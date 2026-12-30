@@ -534,7 +534,7 @@ def test_tui_bindings(box):
                                    "tui.editor.historyPrevious": "f4", "tui.editor.historyNext": "f5", "tui.input.submit": ["ctrl+q"], "tui.input.newLine": "enter",
                                    "app.model.select": [], "app.nothing": "x"}, box.agent)
     ui = Ui(box)
-    ui.see(r'there is no action "app\.nothing"')
+    ui.see(r'there is no\s+action\s+"app\.nothing"')
     ui.do("one" + ENTER + "two\x11", r"noted:\s*one\s+two")
     assert last_messages(box) == ["one\ntwo"]
     ui.do("\x0c")

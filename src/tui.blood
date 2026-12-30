@@ -825,6 +825,15 @@ fn ui_measure(mut ui: Ui, cols: u64, rows: u64) {
     ui.dirty = true
 }
 
+priv fn ui_follow_size(mut ui: Ui, term: std.os.Fd) needs { std.sys.Tty } {
+    let size: Option<std.sys.Winsize> = try {
+        Option.Some(std.sys.Tty.winsize(term)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) { ui_measure(mut ui, s.cols.to_u64(), s.rows.to_u64()) }
+}
+
 /// Bracketed paste, and the keys that only newer terminals tell apart.
 priv const SCREEN_ON: str = "\u{1b}[?2004h\u{1b}[>1u"
 priv const SCREEN_OFF: str = "\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h"
@@ -928,12 +937,7 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode,
             ui_say(mut ui, RED, "", h.failure)
             ui.quit = true
         }
-        let size: Option<std.sys.Winsize> = try {
-            Option.Some(std.sys.Tty.winsize(term)?)
-        } catch {
-            std.sys.IoError { .. } => .None,
-        }
-        if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) { ui_measure(mut ui, s.cols.to_u64(), s.rows.to_u64()) }
+        ui_follow_size(mut ui, term)
         let now: u64 = mono_ms()
         if active && now >= ui.spun_at + 120 {
             ui.spinner += 1
@@ -1004,6 +1008,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
     }
     ui_measure(mut ui, 80, 24)
+    ui_follow_size(mut ui, term)
 
     ui_banner(mut ui, hub.config, o.verbose, cwd)
     if config.trust == "no" { ui_say(mut ui, YELLOW, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)") }
