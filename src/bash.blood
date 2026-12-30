@@ -174,13 +174,14 @@ priv fn put_child(mut job: BashJob, move child: std.sys.IoChild) needs { std.sys
     }
 }
 
-/// Starts `command` in `cwd`; a job that could not start is already done.
+/// Starts `command` in `cwd`, without the `hidden` variables in its environment; a job that could not start is already done.
 pub fn start_bash(
     call_id: str,
     command: str,
     cwd: str,
     timeout_secs: f64,
     extra_env: Vec<(str, str)>,
+    hidden: Vec<str>,
 ) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let job: BashJob = BashJob {
         call_id: call_id.clone(),
@@ -203,7 +204,7 @@ pub fn start_bash(
     cmd.cwd = cwd.clone()
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        if !hub_variable(name) && !name.starts_with("PI_SESSION") && name != "PI_PROVIDER" && name != "PI_MODEL" && name != "PI_REASONING_LEVEL" {
+        if !hub_variable(name) && !name.starts_with("PI_SESSION") && name != "PI_PROVIDER" && name != "PI_MODEL" && name != "PI_REASONING_LEVEL" && !hidden.contains(name) {
             env.push("$name=$value")
         }
     }

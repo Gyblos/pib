@@ -24,12 +24,14 @@ priv const UI_HELP: str = "/threads            list threads
 /compact [notes]    summarize older history now
 /name <name>        name the session
 /session            tokens and cost
+/max-cost <n|none>  show or change what this run may spend, in dollars
+/trust [yes|no]     show or change whether this folder is trusted
 /quit               exit
 !cmd                run a shell command (!!cmd keeps it out of the conversation)
 Enter sends (while working: after the current tools). Alt+Enter sends when it stops.
 Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits."
 
-priv const UI_COMMANDS: str = "/help /threads /go /main /stop /model /thinking /new /resume /tree /fork /clone /compact /name /session /abort /quit"
+priv const UI_COMMANDS: str = "/help /threads /go /main /stop /model /thinking /new /resume /tree /fork /clone /compact /name /session /max-cost /trust /abort /quit"
 
 priv struct Ui {
     width: u64 = 80
@@ -326,7 +328,10 @@ priv fn ui_footer(ui: Ui, h: Hub) -> str {
         cost += h.threads[k].cost
         if k > 0 && (h.threads[k].status == "running" || h.threads[k].status == "queued" || h.threads[k].status == "waiting") { working += 1 }
     }
-    if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    match h.limit {
+        .Some(limit) => parts.push("$$${money(h.spent)} of $$${money(limit)}"),
+        .None => if cost >= 0.0005 { parts.push("$$${money(cost)}") },
+    }
     if working > 0 { parts.push("$working thread(s) working") }
     parts.push("/help")
     brief(std.text.join(parts, " - "), if ui.width > 4 { ui.width - 4 } else { 20 })
@@ -735,6 +740,47 @@ priv fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { S
     let _ = h.command(id, w.finish())
 }
 
+priv fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    if wanted.len() > 0 {
+        match parse_cost(wanted) {
+            .Some(limit) => {
+                let problem: str = h.set_limit(limit)
+                if problem.len() > 0 {
+                    ui_say(mut ui, RED, "", problem)
+                    return
+                }
+            },
+            .None => {
+                ui_say(mut ui, RED, "", "/max-cost needs an amount in dollars, or none")
+                return
+            },
+        }
+    }
+    let limit: str = match h.limit {
+        .Some(v) => "of a limit of $$${money(v)}",
+        .None => "with no limit",
+    }
+    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent)}, $limit")
+}
+
+priv fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    if wanted == "yes" || wanted == "no" {
+        let problem: str = h.trust_folder(wanted == "yes")
+        if problem.len() > 0 { ui_say(mut ui, RED, "", problem) } else { ui_say(mut ui, DIM, "  ", "Saved. It counts from the next time you start pib here.") }
+    } else if wanted.len() > 0 {
+        ui_say(mut ui, RED, "", "/trust takes yes or no")
+    } else {
+        let now: str = if h.threads[0].trust == "yes" {
+            "Trusted: this folder's instructions, settings, skills and prompts are used"
+        } else if h.threads[0].trust == "no" {
+            "Not trusted: this folder's instructions, settings, skills and prompts are left out"
+        } else {
+            "This folder had no instructions, settings, skills or prompts when pib started"
+        }
+        ui_say(mut ui, DIM, "  ", "$now. /trust yes or /trust no changes it for the next start.")
+    }
+}
+
 /// Runs a `/command`. False when it is not one.
 priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     let at: u64 = find_at(line, " ", 0) ?? line.len()
@@ -822,6 +868,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_send(mut h, focus, "compact", "customInstructions", rest)
     } else if command == "/name" {
         ui_send(mut h, focus, "set_session_name", "name", rest)
+    } else if command == "/max-cost" {
+        ui_max_cost(mut ui, mut h, rest)
+    } else if command == "/trust" {
+        ui_trust(mut ui, mut h, rest)
     } else if command == "/session" {
         ui_send(mut h, focus, "get_session_stats", "", "")
     } else {
@@ -850,6 +900,11 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         w.field_bool("excludeFromContext", keep_out)
         w.end_object()
         let _ = h.command(ui.focus, w.finish())
+        return
+    }
+    if h.capped.len() > 0 {
+        ui_say(mut ui, YELLOW, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui.editor.set(text)
         return
     }
     let none: Vec<Block> = []
@@ -1016,6 +1071,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     ui_write("\u{1b}[?2004h")
     let ui: Ui = Ui { editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd) }
     ui_banner(mut ui, cwd)
+    if config.trust == "no" { ui_say(mut ui, YELLOW, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)") }
     for prompt in prompts {
         let images: Vec<Block> = []
         for b in prompt.content {

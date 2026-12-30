@@ -1,0 +1,204 @@
+/// Project trust: whether a folder may tell the agent how to behave. Until the user agrees, its
+/// instruction files, settings, skills and prompts are left alone. Decisions are kept in
+/// `trust.json` in pi's format; the closest one going up from a folder applies to it.
+///
+/// This is no sandbox: whatever the model runs still has the user's permissions.
+namespace pib;
+
+/// `path` with its symbolic links resolved, or as given when it cannot be.
+priv fn real_path(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone(),
+    }
+}
+
+/// Whether `path` is `folder` or lies under it.
+pub fn within(path: str, folder: str) -> bool {
+    path == folder || folder == "/" || path.starts_with("$folder/")
+}
+
+/// What `cwd` would add to a session: names relative to it, or full paths for what comes from
+/// the folders above. The user's own files (in their home and agent directory) don't count.
+/// `for_pi` includes what only pi loads.
+pub fn project_resources(cwd: str, home_in: str, agent_dir_in: str, for_pi: bool) -> Vec<str> needs { std.sys.Fs } {
+    let home: str = real_path(home_in)
+    let own: str = real_path(agent_dir_in)
+    let here: str = real_path(cwd)
+    let found: Vec<str> = []
+    let dir: str = here.clone()
+    let steps: u64 = 0
+    loop {
+        let prefix: str = if dir == here { "" } else if dir == "/" { "/" } else { "$dir/" }
+        if dir != home && dir != own {
+            for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
+                if name == "AGENTS.override.md" && !for_pi { continue }
+                if path_exists(std.path.join(dir, name)) { found.push("$prefix$name") }
+            }
+            if (dir == here || for_pi) && path_exists(std.path.join(dir, ".agents/skills")) { found.push("$prefix.agents/skills") }
+        }
+        let up: str = parent_dir(dir)
+        steps += 1
+        if up == dir || steps > 64 { break }
+        dir = up
+    }
+    for base in [".pib", ".pi"] {
+        let folder: str = std.path.join(here, base)
+        if real_path(folder) == own { continue }
+        let names: Vec<str> = ["settings.json", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts"]
+        if for_pi && base == ".pi" {
+            for name in ["mcp.json", "extensions", "themes"] { names.push(name.clone()) }
+        }
+        for name in names {
+            if path_exists(std.path.join(folder, name)) { found.push("$base/$name") }
+        }
+    }
+    found
+}
+
+priv fn trust_path(config: Config) -> str {
+    std.path.join(config.dir, "trust.json")
+}
+
+/// The saved decisions, or `.None` when the file cannot be understood.
+priv fn read_trust(path: str) -> Option<Vec<(str, bool)>> needs { std.sys.Fs } {
+    let out: Vec<(str, bool)> = []
+    if !path_exists(path) { return .Some(out) }
+    let doc: std.json.Value = match j_parse(read_text_file(path) ?? return .None) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if doc is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).as_bool() is .Some(decision) { out.push((keys.get(i).clone(), decision)) }
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// The closest decision for `folder`: `yes`, `no` or "".
+priv fn closest(entries: Vec<(str, bool)>, folder: str) -> str {
+    let best: u64 = 0
+    let decision: str = ""
+    for e in entries {
+        if within(folder, e.0) && e.0.len() >= best {
+            best = e.0.len()
+            decision = if e.1 { "yes" } else { "no" }
+        }
+    }
+    decision
+}
+
+pub fn saved_trust(config: Config, folder: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    match read_trust(trust_path(config)) {
+        .Some(entries) => closest(entries, real_path(folder)),
+        .None => {
+            std.sys.Stdio.eprintln("Warning: ${trust_path(config)} is not valid, ignoring it")
+            ""
+        },
+    }
+}
+
+/// Saves a decision for `folder`, or forgets it (`.None`). Returns why it could not, or "".
+pub fn save_trust(config: Config, folder: str, decision: Option<bool>) -> str needs { std.sys.Fs } {
+    let path: str = trust_path(config)
+    let entries: Vec<(str, bool)> = match read_trust(path) {
+        .Some(list) => list,
+        .None => return "$path is not valid; fix or remove it first",
+    }
+    let key: str = real_path(folder)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    for e in entries {
+        if e.0 != key { w.field_bool(e.0, e.1) }
+    }
+    if decision is .Some(d) { w.field_bool(key, d) }
+    w.end_object()
+    try {
+        std.sys.Fs.make_dir_all(config.dir)?
+        std.sys.Fs.write_atomic(path, "${w.finish()}\n")?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: $kind",
+    }
+}
+
+/// Whether to load what `folder` brings: `yes`, `no`, `ask` when nobody has decided, or "" when
+/// there is nothing to load.
+pub fn find_trust(o: Options, config: Config, folder: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if o.approve is .Some(yes) { return if yes { "yes" } else { "no" } }
+    if project_resources(folder, config.home, config.dir, runs_pi(o)).len() == 0 { return "" }
+    let saved: str = saved_trust(config, folder)
+    if saved.len() > 0 { return saved }
+    if config.settings.default_trust == "always" { "yes" } else if config.settings.default_trust == "never" { "no" } else { "ask" }
+}
+
+/// The names of what is left out, for a message.
+pub fn left_out(o: Options, config: Config, folder: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = project_resources(folder, config.home, config.dir, runs_pi(o))
+    let shown: Vec<str> = []
+    for i in 0..names.len() {
+        if i < 4 { shown.push(plain_text(names[i])) }
+    }
+    if names.len() > 4 { shown.push("${names.len() - 4} more") }
+    std.text.join(shown, ", ")
+}
+
+/// Asks the user on the terminal, saves the answer, and returns `yes` or `no`.
+pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    let up: str = parent_dir(cwd)
+    let offer_parent: bool = up != cwd && up != "/" && !within(real_path(config.home), up)
+    let text: str = "Do you trust this folder?\n  ${plain_text(cwd)}\n\nIt has files that tell the agent how to behave:\n"
+    for name in project_resources(cwd, config.home, config.dir, runs_pi(o)) { text.push("  ${plain_text(name)}\n") }
+    text.push("\nIn a folder you don't know, they could make the agent run harmful commands.\n\n")
+    text.push("  1  Trust it\n  2  Trust it this time only\n  3  Don't trust it: leave those files out\n  4  Leave them out this time only\n")
+    if offer_parent { text.push("  5  Trust everything in ${plain_text(up)}\n") }
+    let _ = out_text(text)
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let _ = out_text("\nChoose 1-${if offer_parent { "5" } else { "4" }}: ")
+        let line: Option<str> = .None
+        while line is .None {
+            line = take_line(mut input)
+            if line is .None && !read_stdin(mut input, 1000000000) {
+                let _ = out_text("\n")
+                return "no"
+            }
+        }
+        let choice: str = (line ?? "").trim().clone()
+        let problem: str = ""
+        let answer: str = ""
+        if choice == "1" {
+            problem = save_trust(config, cwd, .Some(true))
+            answer = "yes"
+        } else if choice == "2" {
+            answer = "yes"
+        } else if choice == "3" {
+            problem = save_trust(config, cwd, .Some(false))
+            answer = "no"
+        } else if choice == "4" {
+            answer = "no"
+        } else if choice == "5" && offer_parent {
+            problem = save_trust(config, up, .Some(true))
+            answer = "yes"
+        }
+        if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
+        if answer.len() > 0 {
+            let _ = out_text("\n")
+            return answer
+        }
+    }
+}
+
+test "the closest decision applies, and only to what is under it" {
+    let entries: Vec<(str, bool)> = [("/w", true), ("/w/evil", false), ("/w/evil/ok", true)]
+    assert closest(entries, "/w/app") == "yes"
+    assert closest(entries, "/w/evil") == "no"
+    assert closest(entries, "/w/evil/deep/er") == "no"
+    assert closest(entries, "/w/evil/ok/x") == "yes"
+    assert closest(entries, "/w/evil2") == "yes"
+    assert closest(entries, "/wide") == ""
+    assert within("/any", "/") && !within("/ab", "/a")
+}

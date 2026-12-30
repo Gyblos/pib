@@ -18,6 +18,8 @@ pub struct Model {
     pub cost_output: f64 = 0.0
     pub cost_cache_read: f64 = 0.0
     pub cost_cache_write: f64 = 0.0
+    /// Whether the prices above are known, as a spending limit needs.
+    pub priced: bool = false
     pub headers: Vec<(str, str)> = []
 }
 
@@ -31,6 +33,13 @@ pub struct Settings {
     pub retry: bool = true
     pub max_retries: u64 = 3
     pub base_delay_ms: u64 = 2000
+    // The rest is read from the user's settings only, never from a project's.
+    /// Dollars one run may spend, unless `--max-cost` says otherwise.
+    pub max_cost: Option<f64> = .None
+    /// `ask`, `always` or `never` trust folders nobody has decided about.
+    pub default_trust: str = "ask"
+    /// Variables with provider keys, which commands don't get to see.
+    pub hidden_env: Vec<str> = []
 }
 
 pub struct Config {
@@ -39,6 +48,12 @@ pub struct Config {
     pub home: str
     pub settings: Settings
     pub models: Vec<Model>
+    /// Whether the project folder may be loaded from: `yes`, `no`, or "" when it has nothing.
+    pub trust: str = ""
+}
+
+pub fn Config.trusted(c: Config) -> bool {
+    c.trust == "yes"
 }
 
 pub fn env_get(name: str) -> Option<str> needs { std.sys.Env } {
@@ -137,7 +152,7 @@ pub fn resolve_value(value: str) -> str needs { std.sys.Env, std.sys.Process, st
                 ""
             },
         }
-    } else if value.starts_with("$$") {
+    } else if value.starts_with("$$$$") {
         value[1..].clone()
     } else if value.starts_with("$") {
         let name: str = if value.starts_with("$${") && value.ends_with("}") {
@@ -166,6 +181,7 @@ priv fn claude_model(id: str, name: str, input: f64, output: f64, cache_read: f6
         cost_output: output,
         cost_cache_read: cache_read,
         cost_cache_write: input * 1.25,
+        priced: true,
     }
 }
 
@@ -183,12 +199,15 @@ priv fn openai_model(provider: str, id: str, name: str) -> Model {
 pub fn builtin_models() -> Vec<Model> {
     [
         claude_model("claude-opus-5-6", "Claude Opus 5.6", 4.0, 20.0, 0.2),
+        claude_model("claude-opus-5-5", "Claude Opus 5.5", 4.0, 20.0, 0.2),
         claude_model("claude-sonnet-5-6", "Claude Sonnet 5.6", 2.0, 10.0, 0.1),
         claude_model("claude-haiku-5-5", "Claude Haiku 5.5", 0.1, 0.5, 0.01),
         openai_model("openai", "gpt-5.1", "GPT-5.1"),
         openai_model("openrouter", "anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6 (OpenRouter)"),
     ]
 }
+
+priv const KEYED_PROVIDERS: str = "anthropic openai openrouter google groq xai deepseek"
 
 priv fn env_key_name(provider: str) -> str {
     if provider == "anthropic" {
@@ -241,6 +260,7 @@ priv fn model_from_json(
         reasoning: j_bool_or(m, "reasoning", false),
     }
     if m.get_view("cost") is .Some(c) {
+        model.priced = true
         model.cost_input = j_f64(c, "input") ?? 0.0
         model.cost_output = j_f64(c, "output") ?? 0.0
         model.cost_cache_read = j_f64(c, "cacheRead") ?? 0.0
@@ -251,6 +271,29 @@ priv fn model_from_json(
         for pair in headers_of(h) { model.headers.push(pair.clone()) }
     }
     .Some(model)
+}
+
+/// Collects the names of the variables that `$NAME` values anywhere in `v` refer to.
+priv fn key_references(v: std.json.Value, mut out: Vec<str>) {
+    if v is .Object { keys: _, values } {
+        for i in 0..values.len() { key_references(values.get(i), mut out) }
+    } else if v.is_array() {
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(item) { key_references(item, mut out) }
+        }
+    } else if v.as_str() is .Some(s) && s.len() > 1 && s.starts_with("$") && !s.starts_with("$$$$") {
+        out.push(if s.starts_with("$${") && s.ends_with("}") { s[2..s.len() - 1].clone() } else { s[1..].clone() })
+    }
+}
+
+/// The variables that hold provider keys.
+priv fn key_variables(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<str> = []
+    for provider in std.text.split(KEYED_PROVIDERS, " ") { out.push(env_key_name(provider)) }
+    for name in ["models.json", "auth.json"] {
+        if load_json(std.path.join(dir, name)) is .Some(doc) { key_references(doc, mut out) }
+    }
+    out
 }
 
 /// The built-in models overlaid with `models.json`, plus keys from `auth.json` and the
@@ -298,12 +341,25 @@ priv fn load_models(dir: str) -> Vec<Model> needs { std.sys.Fs, std.sys.Env, std
     models
 }
 
-priv fn load_settings(dir: str, cwd: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } {
+priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } {
     let s: Settings = Settings {}
-    apply_settings(mut s, std.path.join(dir, "settings.json"))
-    apply_settings(mut s, std.path.join(std.path.join(cwd, ".pi"), "settings.json"))
-    apply_settings(mut s, std.path.join(std.path.join(cwd, ".pib"), "settings.json"))
+    let path: str = std.path.join(dir, "settings.json")
+    apply_settings(mut s, path)
+    s.hidden_env = key_variables(dir)
+    if load_json(path) is .Some(doc) {
+        if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
+        if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }
+        if j_bool_or(doc, "bashApiKeys", false) { s.hidden_env = [] }
+    }
     s
+}
+
+/// Records whether the project may be loaded from, and applies its settings if so.
+pub fn Config.use_project(mut c: Config, cwd: str, trust: str) needs { std.sys.Fs, std.sys.Stdio } {
+    c.trust = trust.clone()
+    if !c.trusted() { return }
+    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pi"), "settings.json"))
+    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pib"), "settings.json"))
 }
 
 priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.Stdio } {
@@ -326,11 +382,12 @@ priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.S
     }
 }
 
-pub fn load_config(cwd: str) -> Config needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+/// The user's configuration. The project's is added by `Config.use_project`.
+pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let home: str = env_get("HOME") ?? "/"
     let dir: str = agent_dir(home)
     Config {
-        settings: load_settings(dir, cwd),
+        settings: load_settings(dir),
         models: load_models(dir),
         home,
         dir,
@@ -354,6 +411,7 @@ pub fn Model.clone_model(m: Model) -> Model {
         cost_output: m.cost_output,
         cost_cache_read: m.cost_cache_read,
         cost_cache_write: m.cost_cache_write,
+        priced: m.priced,
         headers,
     }
 }
@@ -415,6 +473,7 @@ pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model
                 let custom: Model = m.clone_model()
                 custom.id = want.clone()
                 custom.name = want.clone()
+                custom.priced = false
                 return .Some(custom)
             }
         }
@@ -424,6 +483,21 @@ pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model
 
 test "comments are stripped outside strings only" {
     assert strip_comments("{\"u\":\"http://x\"} // c\n") == "{\"u\":\"http://x\"} \n"
+}
+
+test "configured values may come from the environment" {
+    provide { std.sys.Host } {
+        let home: str = env_get("HOME") ?? ""
+        assert home.len() > 0 && resolve_value("$$HOME") == home && resolve_value("$${HOME}") == home
+        assert resolve_value("$$$$HOME") == "$$HOME" && resolve_value("sk-plain") == "sk-plain"
+        assert resolve_value("$$PIB_NO_SUCH_VARIABLE") == ""
+    }
+}
+
+test "variables named in the configuration are found" {
+    let names: Vec<str> = []
+    key_references(j_parse("{\"a\":{\"apiKey\":\"$$MY_KEY\",\"headers\":{\"x\":\"$${OTHER}\"},\"m\":[{\"k\":\"$$THIRD\"}],\"n\":\"$$$$literal\",\"o\":\"plain\"}}") ?? .Null, mut names)
+    assert std.text.join(names, ",") == "MY_KEY,OTHER,THIRD"
 }
 
 test "model selection understands provider slash id" {

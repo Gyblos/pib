@@ -120,7 +120,7 @@ pub fn event_json(e: Event) -> str {
             w.field_str("type", "compaction_start")
             w.field_str("reason", reason)
         },
-        .CompactionEnd { reason, summary, first_kept, tokens_before, aborted, will_retry, error } => {
+        .CompactionEnd { reason, summary, first_kept, tokens_before, aborted, will_retry, error, usage } => {
             w.field_str("type", "compaction_end")
             w.field_str("reason", reason)
             w.key("result")
@@ -129,9 +129,15 @@ pub fn event_json(e: Event) -> str {
                 w.field_str("summary", summary)
                 w.field_str("firstKeptEntryId", first_kept)
                 w.field_u64("tokensBefore", tokens_before)
+                w.key("usage")
+                write_usage(mut w, usage)
                 w.end_object()
             } else {
                 w.null()
+                if usage.total_tokens() > 0 {
+                    w.key("usage")
+                    write_usage(mut w, usage)
+                }
             }
             w.field_bool("aborted", aborted)
             w.field_bool("willRetry", will_retry)

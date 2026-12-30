@@ -22,8 +22,8 @@ priv fn file_in(dir: str, names: [str; 2]) -> Option<ContextFile> needs { std.sy
 }
 
 /// The global file from the agent directory, then one per directory from the root down to
-/// `cwd`.
-pub fn load_context_files(cwd: str, agent_dir: str) -> Vec<ContextFile> needs { std.sys.Fs } {
+/// `cwd`. In a folder that is not trusted, only the ones in the agent directory and `home`.
+pub fn load_context_files(cwd: str, agent_dir: str, home: str, trusted: bool) -> Vec<ContextFile> needs { std.sys.Fs } {
     let names: [str; 2] = ["AGENTS.md", "CLAUDE.md"]
     let dirs: Vec<str> = []
     let dir: str = cwd.clone()
@@ -37,7 +37,7 @@ pub fn load_context_files(cwd: str, agent_dir: str) -> Vec<ContextFile> needs { 
     let out: Vec<ContextFile> = []
     if file_in(agent_dir, names) is .Some(f) { out.push(f) }
     for d in dirs {
-        if d == agent_dir { continue }
+        if d == agent_dir || !trusted && d != home { continue }
         if file_in(d, names) is .Some(f) { out.push(f) }
     }
     out
@@ -114,10 +114,10 @@ priv fn add_skills(mut out: Vec<Skill>, dir: str) needs { std.sys.Fs } {
 }
 
 /// Project skills first, so they shadow global ones with the same name.
-pub fn load_skills(cwd: str, home: str, agent_dir: str) -> Vec<Skill> needs { std.sys.Fs } {
+pub fn load_skills(cwd: str, home: str, agent_dir: str, trusted: bool) -> Vec<Skill> needs { std.sys.Fs } {
     let out: Vec<Skill> = []
     for dir in [".pib/skills", ".pi/skills", ".agents/skills"] {
-        add_skills(mut out, std.path.join(cwd, dir))
+        if trusted { add_skills(mut out, std.path.join(cwd, dir)) }
     }
     add_skills(mut out, std.path.join(agent_dir, "skills"))
     add_skills(mut out, std.path.join(home, ".agents/skills"))

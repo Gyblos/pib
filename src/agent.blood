@@ -19,7 +19,7 @@ pub enum Event {
     Settled { aborted: bool },
     QueueUpdate { steering: Vec<str>, follow_up: Vec<str> },
     CompactionStart { reason: str },
-    CompactionEnd { reason: str, summary: str, first_kept: str, tokens_before: u64, aborted: bool, will_retry: bool, error: str },
+    CompactionEnd { reason: str, summary: str, first_kept: str, tokens_before: u64, aborted: bool, will_retry: bool, error: str, usage: Usage },
     RetryStart { attempt: u64, max: u64, delay_ms: u64, error: str },
     RetryEnd { success: bool, attempt: u64, error: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
@@ -64,6 +64,9 @@ pub struct Agent {
     pub aborted: bool = false
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
+    /// Dollars this process may spend; no request starts once it has.
+    pub max_cost: Option<f64> = .None
+    pub spent: f64 = 0.0
     priv phase: Phase = .Idle
     priv events: Vec<Event> = []
     priv steering: Vec<Message> = []
@@ -113,6 +116,14 @@ pub fn Agent.compacting(a: Agent) -> bool {
 
 pub fn Agent.retrying(a: Agent) -> bool {
     a.phase is .Retrying
+}
+
+/// Whether the spending limit is used up.
+pub fn Agent.over_limit(a: Agent) -> bool {
+    match a.max_cost {
+        .Some(limit) => a.spent >= limit,
+        .None => false,
+    }
 }
 
 pub fn Agent.queued(a: Agent) -> u64 {
@@ -171,6 +182,11 @@ pub fn Agent.context_size(a: Agent) -> u64 {
 priv fn sleep_ns(ns: u64) needs { std.sys.Clock } {
     let ms: u64 = ns / 1000000
     std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
+}
+
+/// `Spending limit reached: $1.02 of $1.00`.
+pub fn spending_text(spent: f64, limit: f64) -> str {
+    "Spending limit reached: $$${money(spent)} of $$${money(limit)}"
 }
 
 /// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.
@@ -239,11 +255,37 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
         a.run_messages.push(message)
     }
     let limit: u64 = if a.model.context_window > a.settings.reserve_tokens { a.model.context_window - a.settings.reserve_tokens } else { a.model.context_window }
-    if a.settings.compaction && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "") { return }
+    if a.settings.compaction && !a.over_limit() && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "") { return }
     request(mut a)
 }
 
+/// Ends the run in place of a request that the spending limit forbids.
+priv fn refuse_request(mut a: Agent) needs { Sys } {
+    let why: str = spending_text(a.spent, a.max_cost ?? 0.0)
+    if a.attempt > 0 {
+        a.events.push(.RetryEnd { success: false, attempt: a.attempt, error: why.clone() })
+        a.attempt = 0
+    }
+    let reply: Message = Message {
+        role: "assistant",
+        api: a.model.api.clone(),
+        provider: a.model.provider.clone(),
+        model: a.model.id.clone(),
+        timestamp: now_ms(),
+        stop_reason: "error",
+        error_message: why,
+    }
+    a.events.push(.MessageStart { message: reply.clone_message() })
+    record(mut a, reply)
+    end_turn(mut a, reply, [])
+    finish_run(mut a)
+}
+
 priv fn request(mut a: Agent) needs { Sys } {
+    if a.over_limit() {
+        refuse_request(mut a)
+        return
+    }
     let history: Vec<Message> = []
     for item in a.session.context() { history.push(item.message.clone_message()) }
     let call: LlmRequest = build_request(a.model, a.system, history, a.tools, a.thinking)
@@ -280,6 +322,7 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
 }
 
 priv fn record(mut a: Agent, reply: Message) needs { Sys } {
+    a.spent += reply.usage.cost_total()
     let _ = a.session.append_message(reply)
     a.run_messages.push(reply.clone_message())
     a.events.push(.MessageEnd { message: reply.clone_message() })
@@ -458,7 +501,7 @@ priv fn run_command(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
     let command: str = j_str(args, "command") ?? return finish_call(mut a, i, missing_argument("bash", "command"))
     let timeout: f64 = j_f64(args, "timeout") ?? 0.0
     let id: str = a.slots[i].call.id.clone()
-    let job: BashJob = start_bash(id, command, a.cwd, timeout, session_env(a))
+    let job: BashJob = start_bash(id, command, a.cwd, timeout, session_env(a), a.settings.hidden_env)
     a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
 }
 
@@ -574,6 +617,7 @@ priv fn step_retry(mut a: Agent, wait: u64) needs { Sys } {
 }
 
 priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> bool needs { Sys } {
+    if a.over_limit() { return false }
     let items: Vec<ContextItem> = a.session.context()
     let cut: u64 = match cut_point(items, a.settings.keep_recent_tokens) {
         .Some(c) => c,
@@ -625,6 +669,7 @@ priv fn finish_compaction(mut a: Agent, reply: Message) needs { Sys } {
         .Some(p) => p,
         .None => return,
     }
+    a.spent += reply.usage.cost_total()
     let summary: str = reply.text()
     if reply.stop_reason == "error" || summary.trim().len() == 0 {
         let why: str = if reply.error_message.len() > 0 { reply.error_message.clone() } else { "the summary was empty" }
@@ -636,6 +681,7 @@ priv fn finish_compaction(mut a: Agent, reply: Message) needs { Sys } {
             aborted: false,
             will_retry: false,
             error: "Summarization failed: $why",
+            usage: reply.usage.clone(),
         })
     } else {
         let full: str = "$summary${plan.notes}"
@@ -648,6 +694,7 @@ priv fn finish_compaction(mut a: Agent, reply: Message) needs { Sys } {
             aborted: false,
             will_retry: plan.next == 2,
             error: "",
+            usage: reply.usage.clone(),
         })
         if plan.next == 2 {
             request(mut a)
@@ -700,7 +747,16 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
         },
         .Compacting => {
             a.aborted = true
-            drop_stream(mut a)
+            let usage: Usage = Usage {}
+            match move std.mem.replace(mut a.stream, .None) {
+                .Some(s) => {
+                    let stream: LlmStream = s
+                    usage = stream.asm.message.usage.clone()
+                    let _ = finish_stream(mut a, move stream)
+                },
+                .None => {},
+            }
+            a.spent += usage.cost_total()
             let next: u8 = 0
             if std.mem.replace(mut a.pending, .None) is .Some(plan) {
                 next = plan.next
@@ -712,6 +768,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                     aborted: true,
                     will_retry: false,
                     error: "",
+                    usage,
                 })
             }
             if next == 0 { a.phase = .Idle } else { finish_run(mut a) }
@@ -735,7 +792,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
-        max_turns: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
+        max_turns: _, max_cost: _, spent: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {

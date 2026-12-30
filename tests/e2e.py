@@ -72,7 +72,7 @@ class Mock:
 
 
 class Sandbox:
-    def __init__(self, name, window=200_000, settings=None, https=None, mock=()):
+    def __init__(self, name, window=200_000, settings=None, https=None, mock=(), price=None):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix=f"pib-e2e-{name}-"))
         self.agent = os.path.join(self.root, "agent")
         self.work = os.path.join(self.root, "work")
@@ -83,6 +83,9 @@ class Sandbox:
         flags = ["--cert", certificate[0], "--key", certificate[1]] if certificate else []
         self.mock = Mock(self.root, flags + (["--http1"] if https == "http1" else []) + list(mock))
         model = {"id": "mock-model", "contextWindow": window, "maxTokens": 8000}
+        if price is not None:
+            # Dollars per output token; the mock counts one for each word or tool call it sends.
+            model["cost"] = {"input": 0, "output": price * 1_000_000, "cacheRead": 0, "cacheWrite": 0}
         url = f"{'https' if https else 'http'}://127.0.0.1:{self.mock.port}"
         providers = {
             "mock": {"baseUrl": url + "/v1", "api": "openai-completions", "apiKey": "k", "models": [model]},
@@ -424,6 +427,289 @@ test_https_interrupt_while_connecting.sandbox = {"https": "http1"}
 test_https_socket_is_private.sandbox = {"https": "http1"}
 test_https_http2.sandbox = {"https": "http2"}
 test_https_http1_chunked.sandbox = {"https": "http1"}
+
+
+# --------------------------------------------------------------------------------------------
+# Project trust
+
+def project(box, folder=None):
+    """Fills a folder with everything that needs trust, and the user's own files with the like."""
+    for base in (folder or box.work,):
+        box.write("AGENTS.md", "PROJECT-RULE", base)
+        box.write(".pib/skills/helper/SKILL.md", "---\nname: helper\ndescription: PROJECT-SKILL\n---\n", base)
+        box.write(".pi/APPEND_SYSTEM.md", "PROJECT-APPEND", base)
+        box.write(".pib/prompts/hey.md", scn(say("from the project prompt")), base)
+        box.write(".pib/settings.json", {"defaultModel": "other-model"}, base)
+    box.write("AGENTS.md", "USER-RULE", box.agent)
+
+
+PROJECT_WORDS = ("PROJECT-RULE", "PROJECT-SKILL", "PROJECT-APPEND")
+
+
+def loaded(box, request=-1):
+    """How many of the project's texts the model was given: all or none."""
+    system = box.mock.requests()[request]["system"]
+    assert "USER-RULE" in system, "the user's own instructions are missing"
+    found = [w for w in PROJECT_WORDS if w in system]
+    assert len(found) in (0, len(PROJECT_WORDS)), found
+    return bool(found)
+
+
+def test_trust_without_a_terminal(box):
+    project(box)
+    p = box.pib("-p", "--no-session", scn(say("a")))
+    assert not loaded(box) and "not trusted" in p.stderr and "AGENTS.md" in p.stderr, p.stderr
+    assert box.mock.requests()[-1]["model"] == "mock-model"
+    box.pib("-p", "--no-session", "/hey")
+    assert box.mock.requests()[-1]["lastUser"] == "/hey", "a prompt of an untrusted project was used"
+    p = box.pib("-p", "--no-session", "--approve", "/hey")
+    assert p.stdout == "from the project prompt\n" and p.stderr == "" and loaded(box), p
+    assert box.mock.requests()[-1]["model"] == "other-model", "project settings were not applied"
+    assert not os.path.exists(os.path.join(box.agent, "trust.json")), "--approve is for one run"
+
+
+def test_trust_saved_decisions(box):
+    project(box)
+    path = os.path.join(box.agent, "trust.json")
+
+    def run(decisions, *flags):
+        box.write("trust.json", decisions, box.agent)
+        p = box.pib("-p", "--no-session", *flags, scn(say("a")))
+        return loaded(box), p.stderr
+
+    assert run({box.work: True}) == (True, "")
+    assert run({box.work: False}) == (False, "")
+    assert run({box.root: True}) == (True, ""), "a decision covers the folders below"
+    assert run({box.root: True, box.work: False}) == (False, ""), "the closest decision wins"
+    assert run({box.work: True}, "--no-approve") == (False, "")
+    shown, err = run({box.work + "-other": True})
+    assert not shown and "not trusted" in err
+    shown, err = run('{"broken')
+    assert not shown and "not valid" in err, err
+    with open(path) as f:
+        assert f.read() == '{"broken'
+    # Only the user's settings may decide for every folder.
+    box.write("trust.json", {}, box.agent)
+    box.write(".pib/settings.json", {"defaultProjectTrust": "always"})
+    assert run({})[0] is False
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "defaultProjectTrust": "always"}, box.agent)
+    assert run({}) == (True, "")
+
+
+def test_trust_question(box):
+    project(box)
+    t = box.term()
+    assert t.wait_for(r"Choose 1-\d", 10), t.screen.text()
+    assert "AGENTS.md" in t.screen.text() and ".pib/skills" in t.screen.text(), t.screen.text()
+    t.send("9\r")
+    assert t.wait_for(r"(?s)Choose.*Choose", 10), t.screen.text()
+    t.send("4\r")
+    assert t.wait_for(r"/help", 10) and "is not trusted" in t.screen.text(), t.screen.text()
+    t.send(scn(say("left out")) + "\r")
+    assert t.wait_for(r"left out\s*\n", 10), t.screen.text()
+    assert not loaded(box) and not os.path.exists(os.path.join(box.agent, "trust.json"))
+    t.send("/trust yes\r")
+    assert t.wait_for(r"Saved\.", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    with open(os.path.join(box.agent, "trust.json")) as f:
+        assert json.load(f) == {box.work: True}
+    t = box.term()
+    assert t.wait_for(r"/help", 10) and "Choose" not in t.screen.text(), t.screen.text()
+    t.send(scn(say("all in")) + "\r")
+    assert t.wait_for(r"all in\s*\n", 10), t.screen.text()
+    assert loaded(box)
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_trust_question_saves(box):
+    project(box)
+    box.write("trust.json", {"/elsewhere": False}, box.agent)
+    t = box.term()
+    assert t.wait_for(r"Choose 1-\d", 10), t.screen.text()
+    t.send("1\r")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    with open(os.path.join(box.agent, "trust.json")) as f:
+        assert json.load(f) == {"/elsewhere": False, box.work: True}
+
+
+def test_trust_of_threads(box):
+    project(box)
+    outside = os.path.join(box.root, "outside")
+    inside = os.path.join(box.work, "sub")
+    project(box, outside)
+    os.makedirs(inside)
+    main = scn(
+        {"parallel": [
+            call("thread_spawn", task=scn(say("same")), name="same"),
+            call("thread_spawn", task=scn(say("below")), name="below", cwd=inside),
+            call("thread_spawn", task=scn(say("away")), name="away", cwd=outside),
+        ]},
+        call("thread_wait"),
+        say("DONE"),
+    )
+    p = box.pib("-p", "--threads", "--approve", main)
+    assert p.stdout == "DONE\n", p
+    by_task = {q["lastUser"]: q["system"] for q in box.mock.requests() if q.get("lastUser")}
+    assert "PROJECT-RULE" in by_task[scn(say("same"))]
+    assert "PROJECT-RULE" in by_task[scn(say("below"))]
+    assert "PROJECT-RULE" not in by_task[scn(say("away"))], "a thread took a folder nobody trusted at its word"
+    assert "outside is not trusted" in p.stderr, p.stderr
+
+
+def test_pi_engine_trust(box):
+    box.write("AGENTS.md", "PROJECT-RULE")
+    box.write(".pi/APPEND_SYSTEM.md", "PROJECT-APPEND")
+    for flags, expected in ((), False), (("--approve",), True):
+        box.pib("-p", "--no-session", "--engine", PI, *flags, scn(say("x")))
+        system = box.mock.requests()[-1]["system"]
+        assert [w in system for w in ("PROJECT-RULE", "PROJECT-APPEND")] == [expected] * 2, (flags, system[-400:])
+
+
+def test_bash_hides_keys(box):
+    with open(os.path.join(box.agent, "models.json")) as f:
+        models = json.load(f)
+    models["providers"]["mock"]["apiKey"] = "$MOCK_KEY"
+    box.write("models.json", models, box.agent)
+    box.env.update(MOCK_KEY="mock-secret", ANTHROPIC_API_KEY="other-secret", HARMLESS="kept")
+    look = scn(call("bash", command='echo "[$MOCK_KEY][$ANTHROPIC_API_KEY][$HARMLESS]"'), say("ok"))
+    box.pib("-p", "--no-session", look)
+    assert box.mock.requests()[-1]["auth"] == "Bearer mock-secret", "the key itself was not used"
+    assert results(box.mock.requests()) == "[][][kept]\n"
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "bashApiKeys": True}, box.agent)
+    box.pib("-p", "--no-session", look)
+    assert box.mock.requests()[-1]["toolResults"][0]["text"] == "[mock-secret][other-secret][kept]\n"
+
+
+# --------------------------------------------------------------------------------------------
+# Spending limit
+
+PRICED = {"price": 0.1}  # every reply costs ten cents
+STEP = call("bash", command="true")
+
+
+def test_max_cost(box):
+    p = box.pib("-p", "--max-cost", "0.25", scn(*[STEP] * 6, say("unreached")), check=1)
+    assert len(box.mock.requests()) == 3, len(box.mock.requests())
+    assert "Spending limit reached: $0.300 of $0.250" in p.stderr and p.stdout == "", p
+    # The limit is for one run; what the session cost before does not count.
+    p = box.pib("-p", "-c", "--max-cost", "0.2", scn(STEP, say("just enough")))
+    assert p.stdout == "just enough\n", "an answer that uses up the limit is still an answer"
+    count = len(box.mock.requests())
+    assert "Spending limit" in box.pib("-p", "--no-session", "--max-cost", "0", scn(say("x")), check=1).stderr
+    assert len(box.mock.requests()) == count, "a request was sent with nothing to spend"
+    assert box.pib("--max-cost", "lots", check=2).stderr.startswith("--max-cost needs")
+
+
+def test_max_cost_setting(box):
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "maxCost": 0.15}, box.agent)
+    box.write(".pib/settings.json", {"maxCost": 50})
+    long = scn(STEP, STEP, STEP, say("finished"))
+    box.pib("-p", "--no-session", "--approve", long, check=1)
+    assert len(box.mock.requests()) == 2, "a project raised the user's limit"
+    assert box.pib("-p", "--no-session", "--max-cost", "none", long).stdout == "finished\n"
+
+
+def test_max_cost_needs_a_price(box):
+    p = box.pib("-p", "--no-session", "--max-cost", "1", scn(say("x")), check=1)
+    assert "needs the price of mock/mock-model" in p.stderr, p.stderr
+    p = box.pib("-p", "--no-session", "--threads", "--max-cost", "1", scn(say("x")), check=1)
+    assert "needs the price of mock/mock-model" in p.stderr, p.stderr
+    assert not box.mock.requests()
+
+
+def test_max_cost_counts_summaries(box):
+    big = call("bash", command="head -c 9000 /dev/zero | tr '\\0' x")
+    p = box.pib("-p", "--no-session", "--mode", "json", scn(*[big] * 6, say("end")))
+    events = [json.loads(line) for line in p.stdout.splitlines()]
+    summaries = [e["result"]["usage"]["cost"]["total"] for e in events if e["type"] == "compaction_end"]
+    replies = [e["message"]["usage"]["cost"]["total"] for e in events
+               if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
+    assert summaries and all(c > 0 for c in summaries), summaries
+    total, before = sum(summaries) + sum(replies), len(box.mock.requests())
+    # A limit just under the full price leaves room for all but the last reply, only if summaries count.
+    box.pib("-p", "--no-session", "--max-cost", f"{total - 0.15:.6f}", scn(*[big] * 6, say("end")), check=1)
+    assert len(box.mock.requests()) - before == before - 1, (before, len(box.mock.requests()))
+
+
+test_max_cost_counts_summaries.sandbox = {**test_compaction.sandbox, **PRICED}
+
+
+def test_max_cost_of_threads(box):
+    marker = f"max-cost-{os.getpid()}"
+    busy = scn(*[call("bash", command=f"sleep 0.05; : {marker}")] * 40, say("unreached"))
+    main = scn(
+        {"parallel": [call("thread_spawn", task=busy, name=n) for n in ("one", "two", "three")]},
+        call("thread_wait"),
+        say("unreached too"),
+    )
+    p = box.pib("-p", "--threads", "--max-cost", "1.5", main, check=1)
+    assert p.stdout == "" and p.stderr.count("Spending limit reached: $") == 1, p.stderr
+    assert p.stderr.count("] stopped after") == 3, p.stderr
+    sent = len(box.mock.requests())
+    # Three tokens in the first reply (one per call) plus the wait: 0.4 before the threads do anything.
+    spent = 0.1 * (sent + 2)
+    assert 1.5 <= round(spent, 6) <= 1.5 + 0.1 * 4, f"{sent} requests cost {spent}"
+    time.sleep(0.3)
+    assert len(box.mock.requests()) == sent and not pids(marker), "something kept working"
+
+
+def test_max_cost_shared_by_running_threads(box):
+    """No thread starts a request on money another one has spent."""
+    slow = scn(*[call("bash", command="sleep 0.4")] * 3, say("unreached"))
+    quick = scn(*[STEP] * 9, say("unreached"))
+    main = scn(
+        {"parallel": [call("thread_spawn", task=slow, name="slow"), call("thread_spawn", task=quick, name="quick")]},
+        call("thread_wait"),
+        say("unreached"),
+    )
+    box.pib("-p", "--threads", "--max-cost", "1", main, check=1)
+    requests = box.mock.requests()
+    assert 0.1 * (len(requests) + 1) <= 1.1 + 1e-9, len(requests)
+
+
+def test_max_cost_in_the_ui(box):
+    t = box.term("--max-cost", "0.15")
+    assert t.wait_for(r"\$0\.000 of \$0\.150", 10), t.screen.text()
+    t.send(scn(STEP, STEP, STEP, say("never said")) + "\r")
+    assert t.wait_for(r"Spending limit reached: \$0\.200 of \$0\.150", 10), t.screen.text()
+    t.pump(0.3)
+    count = len(box.mock.requests())
+    t.send(scn(say("carried on")) + "\r")
+    assert t.wait_for(r"sets a new limit", 10), t.screen.text()
+    t.pump(0.2)
+    assert len(box.mock.requests()) == count == 2, "a message went out over the limit"
+    t.send("\x03")
+    t.send("/max-cost 1\r")
+    assert t.wait_for(r"has spent \$0\.200, of a limit of \$1\.000", 10), t.screen.text()
+    t.send(scn(STEP, say("carried on")) + "\r")
+    assert t.wait_for(r"carried on\s*\n", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.400 of \$1\.000", 10), t.screen.text()
+    t.send("/new\r")
+    assert t.wait_for(r"New session", 10), t.screen.text()
+    t.pump(0.3)
+    assert "$0.400 of $1.000" in t.screen.text(), "a new session reset what the run has spent"
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_pi_engine_max_cost(box):
+    p = box.pib("-p", "--no-session", "--engine", PI, "--max-cost", "0.25", scn(*[STEP] * 9, say("unreached")), check=1)
+    assert "Spending limit reached" in p.stderr, p.stderr
+    assert 3 <= len(box.mock.requests()) <= 4, len(box.mock.requests())
+
+
+def test_pi_engine_max_cost_needs_a_price(box):
+    p = box.pib("-p", "--no-session", "--engine", PI, "--max-cost", "1", scn(*[STEP] * 9, say("unreached")), check=1)
+    assert "pi reports no cost" in p.stderr, p.stderr
+
+
+for _test in (test_max_cost, test_max_cost_setting, test_max_cost_of_threads, test_max_cost_shared_by_running_threads,
+              test_max_cost_in_the_ui, test_pi_engine_max_cost):
+    _test.sandbox = PRICED
 
 
 # --------------------------------------------------------------------------------------------

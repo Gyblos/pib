@@ -34,6 +34,10 @@ pub struct Options {
     pub engine: str = "pib"
     pub max_threads: u64 = 4
     pub max_depth: u64 = 2
+    /// Dollars this run may spend: `.Some(.None)` is `--max-cost none`.
+    pub max_cost: Option<Option<f64>> = .None
+    /// `--approve` or `--no-approve`: trust the project folder for this run, or don't.
+    pub approve: Option<bool> = .None
     pub version: bool = false
     pub help: bool = false
     pub files: Vec<str> = []
@@ -45,7 +49,7 @@ pub struct UsageError {
 }
 
 priv fn takes_value(flag: str) -> bool {
-    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template"] {
+    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template", "--max-cost"] {
         if f == flag { return true }
     }
     false
@@ -56,6 +60,16 @@ priv fn parse_count(flag: str, value: str) -> u64 fails { UsageError } {
         std.text.parse_u64(value)?
     } catch {
         _ => fail UsageError { message: "$flag needs a number, got \"$value\"" },
+    }
+}
+
+/// A spending limit: dollars, or `none`.
+pub fn parse_cost(value: str) -> Option<Option<f64>> {
+    if value == "none" { return .Some(.None) }
+    let text: str = if value.starts_with("$") { value[1..].clone() } else { value.clone() }
+    match (j_parse(text) ?? return .None).as_f64() {
+        .Some(v) => if v >= 0.0 { .Some(.Some(v)) } else { .None },
+        .None => .None,
     }
 }
 
@@ -145,6 +159,15 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
             o.max_threads = parse_count(flag, value)?
         } else if flag == "--max-depth" {
             o.max_depth = parse_count(flag, value)?
+        } else if flag == "--max-cost" {
+            match parse_cost(value) {
+                .Some(limit) => o.max_cost = .Some(limit),
+                .None => fail UsageError { message: "--max-cost needs an amount in dollars or none, got \"$value\"" },
+            }
+        } else if flag == "--approve" || flag == "-a" {
+            o.approve = .Some(true)
+        } else if flag == "--no-approve" || flag == "-na" {
+            o.approve = .Some(false)
         } else if flag == "--offline" {
             // pib never contacts anything but the model provider.
         } else if flag == "--version" || flag == "-v" {
@@ -182,6 +205,11 @@ Model
   --thinking <level>        off, minimal, low, medium, high, xhigh, max
   --list-models [search]    list the configured models
 
+Limits
+  --max-cost <dollars>      stop once this run, threads included, has spent this (or none)
+  -a, --approve             trust this folder's AGENTS.md, settings, skills and prompts this time
+  -na, --no-approve         leave them out this time
+
 Session
   -c, --continue            continue the latest session of this directory
   -r, --resume              choose a session to resume (interactive)
@@ -209,6 +237,16 @@ Threads
   -v, --version
   -h, --help
 "
+
+test "spending limits are dollars or none" {
+    let cases: Vec<(str, f64)> = [("2.5", 2.5), ("$$3", 3.0), ("0", 0.0)]
+    for good in cases {
+        let limit: Option<f64> = parse_cost(good.0) ?? .None
+        assert (limit ?? -1.0) == good.1
+    }
+    assert parse_cost("none") is .Some(.None)
+    for bad in ["-1", "two", "", "true", "\"1\""] { assert parse_cost(bad) is .None }
+}
 
 test "-- ends the options" {
     let words: Vec<str> = ["-p", "--", "- summarize these", "@notes.md", "--verbose"]

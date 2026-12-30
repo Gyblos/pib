@@ -152,41 +152,44 @@ priv fn first_file(paths: Vec<str>) -> str needs { std.sys.Fs } {
     ""
 }
 
-priv fn prompt_files(cwd: str, dir: str, name: str) -> Vec<str> {
+priv fn prompt_files(cwd: str, config: Config, name: str) -> Vec<str> {
+    if !config.trusted() { return [std.path.join(config.dir, name)] }
     [
         std.path.join(std.path.join(cwd, ".pib"), name),
         std.path.join(std.path.join(cwd, ".pi"), name),
-        std.path.join(dir, name),
+        std.path.join(config.dir, name),
     ]
 }
 
-/// The skills available to the session.
 /// Explicit `--prompt-template` paths, then the project's and the user's `prompts` folders.
 pub fn session_templates(o: Options, config: Config, cwd: str) -> Vec<Template> needs { std.sys.Fs } {
     let out: Vec<Template> = []
     for path in o.prompt_templates { add_templates(mut out, resolve_tool_path(path, cwd, config.home)) }
     if !o.no_prompt_templates {
-        add_templates(mut out, std.path.join(cwd, ".pib/prompts"))
-        add_templates(mut out, std.path.join(cwd, ".pi/prompts"))
+        if config.trusted() {
+            add_templates(mut out, std.path.join(cwd, ".pib/prompts"))
+            add_templates(mut out, std.path.join(cwd, ".pi/prompts"))
+        }
         add_templates(mut out, std.path.join(config.dir, "prompts"))
     }
     out
 }
 
+/// The skills available to the session.
 pub fn session_skills(o: Options, config: Config, cwd: str) -> Vec<Skill> needs { std.sys.Fs } {
     let none: Vec<Skill> = []
     if o.no_skills { return none }
-    load_skills(cwd, config.home, config.dir)
+    load_skills(cwd, config.home, config.dir, config.trusted())
 }
 
 pub fn build_system_prompt(o: Options, config: Config, cwd: str, tools: Vec<ToolSpec>) -> str needs { std.sys.Fs, std.sys.Env } {
     let custom: str = if o.system_prompt.len() > 0 {
         text_or_file(o.system_prompt, cwd, config.home)
     } else {
-        first_file(prompt_files(cwd, config.dir, "SYSTEM.md"))
+        first_file(prompt_files(cwd, config, "SYSTEM.md"))
     }
     let append: Vec<str> = []
-    let from_file: str = first_file(prompt_files(cwd, config.dir, "APPEND_SYSTEM.md"))
+    let from_file: str = first_file(prompt_files(cwd, config, "APPEND_SYSTEM.md"))
     if from_file.len() > 0 { append.push(from_file) }
     for a in o.append_system_prompt { append.push(text_or_file(a, cwd, config.home)) }
     if env_get("PIB_THREAD_ID") is .Some(id) { append.push(thread_prompt(id, env_get("PIB_THREAD_NAME") ?? id)) }
@@ -195,10 +198,22 @@ pub fn build_system_prompt(o: Options, config: Config, cwd: str, tools: Vec<Tool
         cwd: cwd.clone(),
         custom,
         append: std.text.join(append, "\n\n"),
-        context_files: if o.no_context_files { no_files } else { load_context_files(cwd, config.dir) },
+        context_files: if o.no_context_files { no_files } else { load_context_files(cwd, config.dir, config.home, config.trusted()) },
         skills: session_skills(o, config, cwd),
     }
     system_prompt(parts, tools)
+}
+
+/// What this run may spend, in dollars. The flag wins over the settings.
+pub fn spending_limit(o: Options, config: Config) -> Option<f64> {
+    match o.max_cost {
+        .Some(limit) => limit,
+        .None => config.settings.max_cost,
+    }
+}
+
+pub fn no_price(m: Model) -> str {
+    "A spending limit needs the price of ${m.provider}/${m.id}: add its \"cost\" to models.json, or use --max-cost none"
 }
 
 priv fn hub_depth(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
@@ -223,6 +238,8 @@ pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } f
     } else {
         config.settings.default_thinking.clone()
     }
+    let max_cost: Option<f64> = spending_limit(o, config)
+    if max_cost is .Some(_) && !model.priced { fail SetupError { message: no_price(model) } }
     let tools: Vec<ToolSpec> = chosen_tools(o)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
@@ -235,6 +252,7 @@ pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } f
     let settings: Settings = config.settings.clone()
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = thinking.clone()
+    agent.max_cost = max_cost
     if under_hub { agent.external = thread_tool_names() }
     if o.name.len() > 0 && agent.session.name != o.name { agent.session.append_name(o.name) }
     agent

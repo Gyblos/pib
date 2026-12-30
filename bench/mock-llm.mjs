@@ -226,6 +226,8 @@ const handle = (req, res) => {
 					t: Date.now(), path: req.url, bytes: raw.length, messages: messages.length, k, model: body.model,
 					tools: (body.tools ?? []).map((t) => t.name ?? t.function?.name), toolResults: tail,
 					summary, images: imagesIn(body.messages), conn: connections.get(socket),
+					system: textOf(anthropic ? body.system : (body.messages ?? []).find((m) => m.role === "system")?.content),
+					auth: req.headers.authorization ?? req.headers["x-api-key"],
 					lastUser: last?.role === "user" ? last.text.slice(0, 2000) : undefined,
 				})}\n`,
 			);

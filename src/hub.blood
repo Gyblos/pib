@@ -56,12 +56,16 @@ pub struct Thread {
     pub tool_calls: u64 = 0
     pub context_tokens: u64 = 0
     pub cost: f64 = 0.0
+    /// Whether its folder may be loaded from: `yes`, `no`, or "" when it has nothing.
+    pub trust: str = ""
     pub started_ms: u64 = 0
     pub ended_ms: u64 = 0
     /// Recent activity, one line per message or tool call.
     pub log: Vec<str> = []
     /// Prompts sent to the session and not yet accepted.
     priv unacked: u64 = 0
+    /// What the process now running has cost.
+    priv process_cost: f64 = 0.0
     /// Lines to send once its process starts.
     priv held: Vec<str> = []
     priv inbox: Vec<Note> = []
@@ -84,6 +88,11 @@ pub struct Hub {
     pub threads: Vec<Thread> = []
     /// Why the main session ended, when it did.
     pub failure: str = ""
+    /// Dollars that this run, all its sessions included, may spend and has spent.
+    pub limit: Option<f64> = .None
+    pub spent: f64 = 0.0
+    /// Why the hub stopped every session, once it has.
+    pub capped: str = ""
     priv workers: Vec<Option<Worker>> = []
     priv options: Options
     priv config: Config
@@ -245,6 +254,104 @@ priv fn shut_down(mut h: Hub, i: u64) needs { std.sys.Process, std.sys.Clock } {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Spending
+
+/// What the process of session `i` may spend in all: its own cost so far and what is left.
+priv fn allowance(h: Hub, i: u64) -> Option<f64> {
+    match h.limit {
+        .Some(limit) => {
+            let left: f64 = limit - h.spent
+            .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
+        },
+        .None => .None,
+    }
+}
+
+/// Tells the running sessions what they may still spend, so each stops by itself in time.
+/// `except` is one that knows already.
+priv fn share_limit(mut h: Hub, except: Option<u64>) needs { std.sys.Process } {
+    if runs_pi(h.options) { return }
+    for k in 0..h.threads.len() {
+        if h.workers[k] is .None || except is .Some(e) && e == k { continue }
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("id", "h-cost")
+        w.field_str("type", "set_max_cost")
+        match allowance(h, k) {
+            .Some(v) => w.field_f64("maxCost", v),
+            .None => w.field_null("maxCost"),
+        }
+        w.end_object()
+        let _ = tell(mut h, k, w.finish())
+    }
+}
+
+/// Counts what session `i` spent, and stops everything when that uses up the limit.
+priv fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
+    if !(cost > 0.0) { return }
+    h.threads[i].cost += cost
+    h.threads[i].process_cost += cost
+    h.spent += cost
+    let limit: f64 = h.limit ?? return
+    if h.capped.len() > 0 { return }
+    if h.spent >= limit {
+        let why: str = spending_text(h.spent, limit)
+        cap(mut h, why)
+    } else {
+        share_limit(mut h, .Some(i))
+    }
+}
+
+/// Stops every session because of the spending limit.
+priv fn cap(mut h: Hub, why: str) needs { Sys } {
+    h.capped = why.clone()
+    warn(mut h, 0, "$why. Every session was stopped.")
+    h.threads[0].inbox = []
+    // Waiting without a request of its own: it would never hear about its threads.
+    if h.threads[0].status == "waiting" { h.threads[0].error = why.clone() }
+    h.abort("main")
+    let children: Vec<str> = []
+    for k in 1..h.threads.len() {
+        if h.threads[k].parent == "main" { children.push(h.threads[k].id.clone()) }
+    }
+    for id in children { let _ = h.stop(id) }
+}
+
+/// Changes the spending limit of the run. Returns why it could not, or "".
+pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
+    if limit is .Some(_) && !runs_pi(h.options) {
+        for t in h.threads {
+            if t.id != "main" && !unfinished(t.status) { continue }
+            for m in h.config.models {
+                if "${m.provider}/${m.id}" == t.model && !m.priced { return no_price(m) }
+            }
+        }
+    }
+    h.limit = limit
+    h.capped = ""
+    share_limit(mut h, .None)
+    if limit is .Some(v) && h.spent >= v {
+        let why: str = spending_text(h.spent, v)
+        cap(mut h, why)
+    }
+    ""
+}
+
+/// Whether session `i` may load what its folder brings.
+priv fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let of_parent: str = h.threads[parent].trust.clone()
+    if in_worktree || cwd == h.threads[parent].cwd { return of_parent }
+    // `--approve` is about the folder pib was started in, so it doesn't count here.
+    let o: Options = h.options.clone()
+    if o.approve is .Some(true) { o.approve = .None }
+    let own: str = find_trust(o, h.config, cwd)
+    if own == "ask" { if of_parent == "yes" && within(real_path(cwd), real_path(h.threads[parent].cwd)) { "yes" } else { "no" } } else { own }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Starting sessions
+
 /// Flags every session gets.
 priv fn shared_args(mut args: Vec<str>, o: Options) {
     if o.tools.len() > 0 {
@@ -303,6 +410,19 @@ priv fn worker_args(h: Hub, i: u64) -> Vec<str> {
         }
     }
     shared_args(mut args, o)
+    if h.threads[i].trust == "yes" { args.push("--approve") }
+    if h.threads[i].trust == "no" {
+        args.push("--no-approve")
+        // pi reads AGENTS.md and CLAUDE.md even then.
+        if runs_pi(o) && !o.no_context_files { args.push("--no-context-files") }
+    }
+    if !runs_pi(o) {
+        args.push("--max-cost")
+        args.push(match allowance(h, i) {
+            .Some(v) => std.text.fmt_f64_fixed(v, 9),
+            .None => "none",
+        })
+    }
     if runs_pi(o) {
         flag(mut args, "--extension", h.extension)
         // Sessions stay in pib's folder, where `/resume` looks for them.
@@ -350,6 +470,7 @@ priv fn same_provider(a: str, b: str) -> bool {
 
 /// Starts the process of session `i` and sends it what was held for it.
 priv fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
+    h.threads[i].process_cost = 0.0
     let cmd: std.sys.Command = std.sys.command(h.program)
     for a in worker_args(h, i) { std.sys.arg(mut cmd, a.clone()) }
     cmd.cwd = h.threads[i].cwd.clone()
@@ -597,6 +718,7 @@ priv fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     if h.threads[i].unacked > 0 || h.threads[i].status == "stopped" { return }
     h.threads[i].wait = .None
     h.threads[i].activity = ""
+    if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
     if !aborted && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
         h.threads[i].status = "waiting"
@@ -685,7 +807,7 @@ priv fn start_queued(mut h: Hub) needs { Sys } {
 // ---------------------------------------------------------------------------------------------
 // Incoming protocol lines
 
-priv fn session_message(mut h: Hub, i: u64, m: Message) {
+priv fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
     if m.role == "assistant" {
         let text: str = m.text()
         if text.trim().len() > 0 {
@@ -695,8 +817,11 @@ priv fn session_message(mut h: Hub, i: u64, m: Message) {
         h.threads[i].turns += 1
         let used: u64 = m.usage.total_tokens()
         if used > 0 { h.threads[i].context_tokens = used }
-        h.threads[i].cost += m.usage.cost_total()
         h.threads[i].error = if m.stop_reason == "error" { m.error_message.clone() } else { "" }
+        charge(mut h, i, m.usage.cost_total())
+        if h.limit is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
+            cap(mut h, "pi reports no cost for ${h.threads[i].model}, so the spending limit cannot be kept")
+        }
     } else if m.role == "user" {
         hub_log(mut h, i, "user: ${brief(m.text(), 200)}")
     } else if m.role == "toolResult" && m.is_error {
@@ -711,6 +836,7 @@ priv fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { S
         if !j_bool_or(doc, "success", true) { warn(mut h, i, "Message refused: ${j_str_or(doc, "error", "")}") }
         return
     }
+    if id == "h-cost" { return }
     if id == "h-state" {
         if doc.get_view("data") is .Some(data) {
             h.threads[i].session_file = j_str_or(data, "sessionFile", "")
@@ -726,6 +852,20 @@ priv fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { S
     }
     let thread: str = h.threads[i].id.clone()
     h.events.push(HubEvent { thread, kind: "response", data: doc })
+}
+
+/// What a summary cost: its usage is in the result, or beside it when there is none.
+priv fn compaction_cost(doc: std.json.Value) -> f64 {
+    let usage: Option<std.json.Value> = match doc.get_view("result") {
+        .Some(r) => match r.get_view("usage") {
+            .Some(u) => .Some(u.to_owned()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    if usage is .None && doc.get_view("usage") is .Some(u) { usage = .Some(u.to_owned()) }
+    if usage is .Some(u) && u.get_view("cost") is .Some(c) { return j_f64(c, "total") ?? 0.0 }
+    0.0
 }
 
 priv fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
@@ -758,6 +898,7 @@ priv fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         hub_log(mut h, i, "tool: $name $summary")
     } else if kind == "tool_execution_end" || kind == "compaction_end" {
         h.threads[i].activity = ""
+        if kind == "compaction_end" { charge(mut h, i, compaction_cost(doc)) }
     } else if kind == "compaction_start" {
         h.threads[i].activity = "compacting"
     } else if kind == "auto_retry_start" {
@@ -875,7 +1016,7 @@ pub fn Hub.idle(h: Hub) -> bool {
 pub fn Hub.close(move h: Hub) needs { Sys } {
     let Hub {
         threads: _, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, focus: _,
+        spawned: _, requests: _, focus: _, limit: _, spent: _, capped: _,
     } = move h
     let open: Vec<Worker> = []
     for slot in move workers {
@@ -914,8 +1055,8 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     }
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension }
-    h.threads.push(Thread { id: "main", name: "main", status: "done", cwd: cwd.clone() })
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config) }
+    h.threads.push(Thread { id: "main", name: "main", status: "done", cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {
         let why: str = h.threads[0].error.clone()
@@ -971,7 +1112,7 @@ priv fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
 }
 
 /// Brings back the threads of a resumed session. None of them is running.
-priv fn load_record(mut h: Hub) needs { std.sys.Fs } {
+priv fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
     if h.threads.len() > 1 { return }
     let text: str = read_text_file(record_path(h)) ?? return
     for line in std.text.split(text, "\n") {
@@ -1000,6 +1141,7 @@ priv fn load_record(mut h: Hub) needs { std.sys.Fs } {
             tool_calls: j_u64_or(doc, "toolCalls", 0),
             cost: j_f64(doc, "cost") ?? 0.0,
         }
+        thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)
         try {
             let number: u64 = std.text.parse_u64(id[1..])?
             if number > h.spawned { h.spawned = number }
@@ -1038,6 +1180,11 @@ priv fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sy
     let args: std.json.Value = match request.get_view("args") {
         .Some(a) => a.to_owned(),
         .None => .Null,
+    }
+    if h.capped.len() > 0 {
+        let why: str = h.capped.clone()
+        answer(mut h, i, call_id, why, true)
+        return
     }
     if tool == "thread_spawn" {
         tool_spawn(mut h, i, call_id, args)
@@ -1088,6 +1235,11 @@ pub fn Hub.model_named(h: Hub, pattern: str) -> Option<(str, str)> {
             if runs_pi(h.options) && provider.len() > 0 { .Some((provider, id)) } else { .None }
         },
     }
+}
+
+/// Saves whether the folder pib runs in is trusted.
+pub fn Hub.trust_folder(h: Hub, trusted: bool) -> str needs { std.sys.Fs } {
+    save_trust(h.config, h.threads[0].cwd, .Some(trusted))
 }
 
 /// The saved sessions of this directory, newest first.
@@ -1221,7 +1373,13 @@ priv fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs
     let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
     if wanted.len() > 0 {
         match select_model(h.config, "", wanted) {
-            .Some(m) => model = "${m.provider}/${m.id}",
+            .Some(m) => {
+                if h.limit is .Some(_) && !m.priced && !runs_pi(h.options) {
+                    answer(mut h, i, call_id, no_price(m), true)
+                    return
+                }
+                model = "${m.provider}/${m.id}"
+            },
             .None => {
                 // pi knows more models than pib's catalog does: let it resolve the name.
                 if runs_pi(h.options) {
@@ -1268,6 +1426,7 @@ priv fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs
         let inner: str = if prefix.ends_with("/") { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() }
         cwd = if inner.len() > 0 { std.path.join(worktree, inner) } else { worktree.clone() }
     }
+    let trust: str = thread_trust(h, i, cwd, worktree.len() > 0)
     let name: str = brief(j_str_or(args, "name", id), 40)
     if name.len() == 0 { name = id.clone() }
     let file: str = thread_file(h, id)
@@ -1284,10 +1443,12 @@ priv fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs
         session_file: file,
         worktree: worktree.clone(),
         branch: branch.clone(),
+        trust: trust.clone(),
     }
     h.threads.push(thread)
     h.workers.push(.None)
     let k: u64 = h.threads.len() - 1
+    if trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
     let first: str = if forked {
         "You are now a separate thread, forked from the conversation above. Your task:\n\n$task"
     } else {

@@ -24,6 +24,7 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, OPENROUTER_API_KEY,
 ./bin/pib --mode rpc                    # JSON lines on stdin/stdout
 ./bin/pib -c                            # continue the latest session of this directory
 ./bin/pib --model sonnet:high           # model and thinking level
+./bin/pib --max-cost 2                  # stop after spending 2 dollars, threads included
 ./bin/pib --engine pi                   # run every session on your installed pi
 ./bin/pib --help
 ```
@@ -31,6 +32,26 @@ export ANTHROPIC_API_KEY=...            # or OPENAI_API_KEY, OPENROUTER_API_KEY,
 Keys come from `--api-key`, `models.json`, `auth.json` (`api_key` entries only) or environment variables. pib has **no** OAuth or subscription login: if you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
 
 Config directory: `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. `models.json` and `settings.json` use pi's formats.
+
+## Project trust
+
+The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, and settings, skills, prompts and system prompts in `.pib/` or `.pi/`. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
+
+- Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
+- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer.
+- A thread in the same folder, below it or in a worktree inherits the answer. One that is sent elsewhere needs that folder to be trusted too.
+- Unlike pi, pib also holds back `AGENTS.md` and `CLAUDE.md`. With `--engine pi`, a folder you don't trust runs with `--no-context-files`, which leaves out your global `AGENTS.md` as well.
+
+**Trust is not a sandbox.** The model can still read any file and be misled by what it says.
+
+## Spending limit
+
+`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: the main session, all its threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
+
+- `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
+- It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
+- The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
+- Costs come from list prices, not from your bill. The model needs a known price: the Claude models listed by `--list-models` have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
 
 ## Threads
 
@@ -75,7 +96,7 @@ Ported: the `read`, `bash`, `edit` and `write` tools (same results in 29 cases c
 
 - TypeScript extensions (except through `--engine pi`), MCP, themes and the `pi install/update/list/config/auth/mcp` commands.
 - OAuth and subscriptions, `/login`, the `openai-responses` API.
-- Flags: `--agent-dir`, `--approve`/`--no-approve`, `--exclude-tools`, `--no-builtin-tools`, `--extension`, `--no-extensions`, `--no-mcp`, `--export`, `--fork`, `--session-id`, `--models`, `--skill`, `--theme`, `--use-theme`, `--no-themes`, `--tui-mode`, `--verbose`.
+- Flags: `--agent-dir`, `--exclude-tools`, `--no-builtin-tools`, `--extension`, `--no-extensions`, `--no-mcp`, `--export`, `--fork`, `--session-id`, `--models`, `--skill`, `--theme`, `--use-theme`, `--no-themes`, `--tui-mode`, `--verbose`.
 - The `sessionDir` setting, image resizing, fuzzy matching with Unicode normalization in `edit`, file autocompletion and image pasting in the editor, `/reload`, `/export`.
 
 ## Performance
@@ -128,8 +149,8 @@ Saved results are in `bench/results/`.
 ## Good to know
 
 - With an Anthropic key the default model is Claude Opus 5.6, which requires 30-day data retention. Under zero data retention, use `--provider anthropic --model claude-opus-5-5`.
-- **There is no trust prompt.** Project resources (`.pib/`, `.pi/`, `.agents/skills`, `AGENTS.md`, `CLAUDE.md`) are loaded without asking. Be careful with repositories you don't trust.
 - As in pi, there are no permissions and no sandbox: `bash` runs whatever the model asks for. A key written as `!command` in `models.json` or `auth.json` is also executed.
+- Commands don't get the provider keys in their environment: neither the usual variables (`ANTHROPIC_API_KEY`...) nor the ones named in `models.json`. `"bashApiKeys": true` in your `settings.json` passes them on. This avoids accidental leaks; a command that goes looking for a key can still find it. It does not apply to `--engine pi`.
 - `https` honors `https_proxy`, `all_proxy`, `no_proxy`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. It does not read `~/.curlrc`.
 - An idle `https` connection is reused for up to 60 seconds. If the server closed it meanwhile, pib reconnects and sends the request again.
 - With the official Anthropic API, pib enables server-side fallbacks by default (`fallbacks: "default"`): if the model declines a request, the API may retry it on another one. It also asks for `eager_input_streaming` on tools, and for thinking blocks that don't match the conversation to be dropped instead of failing the request.
@@ -138,8 +159,8 @@ Saved results are in `bench/results/`.
 ## Tests
 
 ```sh
-blood test                              # unit tests (61)
-python3 tests/e2e.py                    # end to end (39), with the mock model; PI=/path/to/pi
+blood test                              # unit tests (65)
+python3 tests/e2e.py                    # end to end (55), with the mock model; PI=/path/to/pi
 PI=/path/to/pi python3 tests/parity.py  # tools return the same as in pi (29 cases)
 ```
 
@@ -154,6 +175,7 @@ The source is Blood. GitHub shows it as Rust because it does not support Blood y
 | `src/tools.blood`, `src/edit.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/thread_tools.blood`, `src/pi_engine.blood` | Threads |
+| `src/trust.blood`, `src/config.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui.blood`, `src/editor.blood` | Interactive UI |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `bench/`, `tests/` | Mock model, benchmarks and tests |

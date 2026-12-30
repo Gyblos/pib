@@ -272,7 +272,7 @@ priv fn start_shell(mut r: Rpc, agent: Agent, id: str, command: std.json.Value) 
         },
     }
     let env: Vec<(str, str)> = [("PI_SESSION_ID", agent.session.id.clone()), ("PI_SESSION_FILE", agent.session.file.clone())]
-    let job: BashJob = start_bash("rpc", script, r.cwd, 0.0, env)
+    let job: BashJob = start_bash("rpc", script, r.cwd, 0.0, env, r.config.settings.hidden_env)
     r.shells.push(Shell { job, id: id.clone(), command: script, exclude: j_bool_or(command, "excludeFromContext", false) })
 }
 
@@ -419,6 +419,10 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         }
         match found {
             .Some(m) => {
+                if agent.max_cost is .Some(_) && !m.priced {
+                    refuse(mut r, id, kind, no_price(m))
+                    return
+                }
                 agent.set_model(m)
                 ok(mut r, id, kind, model_data(m))
             },
@@ -427,7 +431,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     } else if kind == "cycle_model" {
         let candidates: Vec<Model> = []
         for m in r.config.models {
-            if usable(m) { candidates.push(m.clone_model()) }
+            if usable(m) && (m.priced || agent.max_cost is .None) { candidates.push(m.clone_model()) }
         }
         if candidates.len() < 2 {
             ok(mut r, id, kind, "")
@@ -472,6 +476,15 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     } else if kind == "set_auto_retry" {
         agent.settings.retry = j_bool_or(command, "enabled", true)
         ok(mut r, id, kind, "")
+    } else if kind == "set_max_cost" {
+        // What this process may spend in all; without a number there is no limit.
+        let limit: Option<f64> = j_f64(command, "maxCost")
+        if limit is .Some(_) && !agent.model.priced {
+            refuse(mut r, id, kind, no_price(agent.model))
+        } else {
+            agent.max_cost = limit
+            ok(mut r, id, kind, "")
+        }
     } else if kind == "abort_retry" {
         if agent.retrying() { agent.abort() }
         ok(mut r, id, kind, "")
@@ -480,7 +493,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         if agent.compact(j_str_or(command, "customInstructions", "")) {
             r.compacting = .Some(id.clone())
         } else {
-            refuse(mut r, id, kind, "Nothing to compact (session too small)")
+            refuse(mut r, id, kind, if agent.over_limit() { spending_text(agent.spent, agent.max_cost ?? 0.0) } else { "Nothing to compact (session too small)" })
         }
     } else if kind == "bash" {
         start_shell(mut r, agent, id, command)

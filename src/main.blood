@@ -49,7 +49,18 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
             return 1
         },
     }
-    let config: Config = load_config(cwd)
+    let config: Config = load_config()
+    let interactive: bool = o.mode.len() == 0 && !o.print && !o.list_models && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let trust: str = find_trust(o, config, cwd)
+    if trust == "ask" {
+        if interactive {
+            trust = ask_trust(o, config, cwd)
+        } else {
+            if !o.list_models { std.sys.Stdio.eprintln("This folder is not trusted yet, so these were left out: ${left_out(o, config, cwd)}. Start pib here to decide, or use --approve.") }
+            trust = "no"
+        }
+    }
+    config.use_project(cwd, trust)
     if o.list_models {
         list_models(config, o.list_search)
         return 0
@@ -62,7 +73,6 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
             return 1
         },
     }
-    let interactive: bool = o.mode.len() == 0 && !o.print && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     let code: u8 = if o.mode == "rpc" {
         run_rpc(o, config, cwd, watcher)
     } else if interactive {
