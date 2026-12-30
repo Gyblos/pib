@@ -1,0 +1,428 @@
+/// The thread tools, as the hub carries them out.
+namespace pib;
+
+fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
+    let call_id: str = j_str_or(doc, "id", "")
+    let title: str = j_str_or(doc, "title", "")
+    if !title.starts_with(HUB_PREFIX) {
+        // Some other extension dialog: nobody can answer it here.
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("type", "extension_ui_response")
+        w.field_str("id", call_id)
+        w.field_bool("cancelled", true)
+        w.end_object()
+        let _ = tell(mut h, i, w.finish())
+        return
+    }
+    let request: std.json.Value = j_parse(title[HUB_PREFIX.len()..]) ?? .Null
+    let tool: str = j_str_or(request, "tool", "")
+    let args: std.json.Value = match request.get_view("args") {
+        .Some(a) => a.to_owned(),
+        .None => .Null,
+    }
+    if h.capped.len() > 0 {
+        let why: str = h.capped.clone()
+        answer(mut h, i, call_id, why, true)
+        return
+    }
+    if tool == "thread_spawn" {
+        tool_spawn(mut h, i, call_id, args)
+    } else if tool == "thread_send" {
+        tool_send(mut h, i, call_id, args)
+    } else if tool == "thread_list" {
+        let text: str = h.describe_threads()
+        answer(mut h, i, call_id, text, false)
+    } else if tool == "thread_read" {
+        tool_read(mut h, i, call_id, args)
+    } else if tool == "thread_wait" {
+        tool_wait(mut h, i, call_id, args)
+    } else if tool == "thread_stop" {
+        tool_stop(mut h, i, call_id, args)
+    } else {
+        answer(mut h, i, call_id, "Unknown tool $tool", true)
+    }
+}
+
+/// The context window of a `provider/id` model (0 when unknown).
+pub fn Hub.window_of(h: Hub, model: str) -> u64 {
+    for m in h.config.models {
+        if "${m.provider}/${m.id}" == model { return m.context_window }
+    }
+    0
+}
+
+pub fn Hub.pick_model(h: Hub, pattern: str) -> Option<Model> {
+    select_model(h.config, "", pattern)
+}
+
+/// `(provider, id)` to ask a session for, when `pattern` names a model.
+pub fn Hub.model_named(h: Hub, pattern: str) -> Option<(str, str)> {
+    match h.pick_model(pattern) {
+        .Some(m) => .Some((m.provider.clone(), m.id.clone())),
+        .None => {
+            // pi has models pib does not list; a `provider/id` is passed on as written.
+            let (provider, id) = model_parts(pattern)
+            if runs_pi(h.options) && provider.len() > 0 { .Some((provider, id)) } else { .None }
+        },
+    }
+}
+
+/// Saves whether the folder pib runs in is trusted.
+pub fn Hub.trust_folder(h: Hub, trusted: bool) -> str needs { std.sys.Fs } {
+    save_trust(h.config, h.threads[0].cwd, .Some(trusted))
+}
+
+/// The saved sessions of this directory, newest first.
+pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    if h.folder.len() == 0 { return [] }
+    project_sessions(h.options, h.config, h.threads[0].cwd)
+}
+
+/// Ends every thread, before the main session moves to another conversation.
+pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
+    for i in 1..h.threads.len() {
+        let id: str = h.threads[i].id.clone()
+        let _ = h.stop(id)
+    }
+    while h.workers.len() > 1 {
+        match move std.mem.replace(mut h.workers[h.workers.len() - 1], .None) {
+            .Some(w) => drop_worker(move w),
+            .None => {},
+        }
+        try {
+            match move h.workers.pop()? {
+                .Some(w) => drop_worker(move w),
+                .None => {},
+            }
+        } catch {
+            std.NotFound { .. } => break,
+        }
+    }
+    while h.threads.len() > 1 {
+        try {
+            let _ = h.threads.pop()?
+        } catch {
+            std.NotFound { .. } => break,
+        }
+    }
+    h.threads[0].inbox = []
+    h.threads[0].session_file = ""
+    h.threads[0].session_id = ""
+}
+
+/// One line per thread, indented by depth.
+pub fn Hub.describe_threads(h: Hub) -> str {
+    let lines: Vec<str> = []
+    for i in 1..h.threads.len() {
+        let t: view Thread = h.threads[i]
+        let line: str = std.text.repeat("  ", if t.depth > 0 { t.depth - 1 } else { 0 })
+        line.push("${t.id} \"${t.name}\" [${t.status}]")
+        if t.activity.len() > 0 { line.push(" ${t.activity}") }
+        line.push(" - ${brief(t.task, 100)}")
+        lines.push(line)
+    }
+    if lines.len() == 0 { return "No threads yet." }
+    std.text.join(lines, "\n")
+}
+
+/// The file a new thread's session is saved in ("" when sessions are not kept).
+fn thread_file(h: Hub, id: str) -> str needs { std.sys.Random, std.sys.Clock } {
+    if h.folder.len() == 0 { return "" }
+    let stamp: str = std.text.replace(std.text.replace(iso_ms(now_ms()), ":", "-"), ".", "-")
+    std.path.join(std.path.join(h.folder, "threads"), "${stamp}_${id}_${random_hex(4)}.jsonl")
+}
+
+/// Writes the history of a session for a forked thread, leaving out the reply that is still
+/// waiting for its tool results.
+fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let session: Session = try {
+        open_session(from)?
+    } catch {
+        SessionError { .. } => return false,
+    }
+    let items: Vec<ContextItem> = session.context()
+    let leaf: str = session.leaf.clone()
+    let last: Option<u64> = .None
+    for k in 0..items.len() {
+        if items[k].message.role == "assistant" { last = .Some(k) }
+    }
+    if last is .Some(k) {
+        let calls: u64 = items[k].message.tool_calls().len()
+        let answered: u64 = items.len() - k - 1
+        if calls > 0 && answered < calls && items[k].entry.len() > 0 {
+            if session.by_id.get_view(items[k].entry) is .Some(at) { leaf = session.entries[at].parent.clone() }
+        }
+    }
+    let child: Session = session.fork_at(leaf, "")
+    child.cwd = cwd.clone()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(session_header(child))
+    out.push_byte('\n')
+    for e in child.entries {
+        out.push_str(e.line)
+        out.push_byte('\n')
+    }
+    append_text(to, out.to_str() ?? "")
+    true
+}
+
+fn git(cwd: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "-C")
+    std.sys.arg(mut cmd, cwd.clone())
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    cmd.timeout_ns = 60000000000
+    try {
+        let out: std.sys.Output = std.sys.Process.run(cmd)?
+        (true, out.stdout.trim().clone())
+    } catch {
+        std.sys.Nonzero { output } => (false, output.stderr.trim().clone()),
+        std.sys.IoError { kind, .. } => (false, "git could not run: $kind"),
+    }
+}
+
+fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let task: str = j_str_or(args, "task", "")
+    if task.trim().len() == 0 {
+        answer(mut h, i, call_id, "thread_spawn needs a task", true)
+        return
+    }
+    if h.threads[i].depth >= h.options.max_depth {
+        answer(mut h, i, call_id, "Threads cannot be nested deeper than ${h.options.max_depth}; do this yourself", true)
+        return
+    }
+    if h.threads.len() > THREAD_LIMIT {
+        answer(mut h, i, call_id, "This session already has $THREAD_LIMIT threads", true)
+        return
+    }
+    let model: str = h.threads[i].model.clone()
+    let (wanted, level) = split_thinking(j_str_or(args, "model", ""))
+    let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
+    if wanted.len() > 0 {
+        match select_model(h.config, "", wanted) {
+            .Some(m) => {
+                if h.limit is .Some(_) && !m.priced && !runs_pi(h.options) {
+                    answer(mut h, i, call_id, no_price(m), true)
+                    return
+                }
+                model = "${m.provider}/${m.id}"
+            },
+            .None => {
+                // pi knows more models than pib's catalog does: let it resolve the name.
+                if runs_pi(h.options) {
+                    model = wanted.clone()
+                } else {
+                    answer(mut h, i, call_id, missing_model(h.config, "", wanted), true)
+                    return
+                }
+            },
+        }
+    }
+    let cwd: str = h.threads[i].cwd.clone()
+    let place: str = j_str_or(args, "cwd", "")
+    if place.len() > 0 {
+        cwd = resolve_tool_path(place, h.threads[i].cwd, h.config.home)
+        let there: bool = try {
+            std.sys.Fs.exists(cwd)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !there {
+            answer(mut h, i, call_id, "Directory does not exist: $cwd", true)
+            return
+        }
+    }
+    h.spawned += 1
+    let id: str = "t${h.spawned}"
+    let worktree: str = ""
+    let branch: str = ""
+    if j_bool_or(args, "worktree", false) {
+        let (inside_repo, prefix) = git(cwd, ["rev-parse", "--show-prefix"])
+        if !inside_repo {
+            answer(mut h, i, call_id, "Cannot create a worktree: $prefix", true)
+            return
+        }
+        branch = "pib/$id-${random_hex(3)}"
+        worktree = std.path.join(std.path.join(h.config.dir, "worktrees"), "$id-${random_hex(4)}")
+        let (added, why) = git(cwd, ["worktree", "add", worktree.clone(), "-b", branch.clone()])
+        if !added {
+            answer(mut h, i, call_id, "Cannot create a worktree: $why", true)
+            return
+        }
+        // `--show-prefix` ends in a slash.
+        let inner: str = if prefix.ends_with("/") { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() }
+        cwd = if inner.len() > 0 { std.path.join(worktree, inner) } else { worktree.clone() }
+    }
+    let trust: str = thread_trust(h, i, cwd, worktree.len() > 0)
+    let name: str = brief(j_str_or(args, "name", id), 40)
+    if name.len() == 0 { name = id.clone() }
+    let file: str = thread_file(h, id)
+    let forked: bool = j_str_or(args, "context", "fresh") == "fork" && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
+    let thread: Thread = Thread {
+        id: id.clone(),
+        name: name.clone(),
+        parent: h.threads[i].id.clone(),
+        depth: h.threads[i].depth + 1,
+        task: task.clone(),
+        cwd: cwd.clone(),
+        model,
+        thinking,
+        session_file: file,
+        worktree: worktree.clone(),
+        branch: branch.clone(),
+        trust: trust.clone(),
+    }
+    h.threads.push(thread)
+    h.workers.push(.None)
+    let k: u64 = h.threads.len() - 1
+    if trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
+    let first: str = if forked {
+        "You are now a separate thread, forked from the conversation above. Your task:\n\n$task"
+    } else {
+        task.clone()
+    }
+    h.requests += 1
+    let none: Vec<Block> = []
+    let line: str = prompt_line(h.requests, first, "followUp", none)
+    h.threads[k].held.push(line)
+    h.threads[k].unacked = 1
+    hub_record(mut h, k)
+    start_queued(mut h)
+    let text: str = if h.threads[k].status == "queued" {
+        "Queued thread \"$name\" ($id): at most ${h.options.max_threads} run at once, it starts when another finishes."
+    } else if h.threads[k].status == "failed" {
+        "Thread \"$name\" ($id) could not start: ${h.threads[k].error}"
+    } else {
+        "Started thread \"$name\" ($id) in $cwd."
+    }
+    if worktree.len() > 0 { text.push("\nIt works in a new worktree at $worktree (branch $branch), made from HEAD: uncommitted changes are not there.") }
+    if h.threads[k].status != "failed" { text.push("\nIts report will arrive as a message when it finishes; call thread_wait to block until then.") }
+    answer(mut h, i, call_id, text, h.threads[k].status == "failed")
+}
+
+fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let to: str = j_str_or(args, "to", "")
+    let message: str = j_str_or(args, "message", "")
+    if message.trim().len() == 0 {
+        answer(mut h, i, call_id, "thread_send needs a message", true)
+        return
+    }
+    let found: Option<u64> = if to == "parent" {
+        h.find(h.threads[i].parent)
+    } else if to == "main" {
+        .Some(0)
+    } else {
+        h.find(to)
+    }
+    if i == 0 && to == "parent" {
+        answer(mut h, i, call_id, "This is the main session: it has no parent. Answer the user instead.", true)
+        return
+    }
+    let t: u64 = match found {
+        .Some(t) => t,
+        .None => {
+            answer(mut h, i, call_id, "No thread \"$to\". ${h.describe_threads()}", true)
+            return
+        },
+    }
+    if t == i {
+        answer(mut h, i, call_id, "That is this session", true)
+        return
+    }
+    let sender: str = if h.threads[t].id == h.threads[i].parent {
+        "your thread \"${h.threads[i].name}\" (${h.threads[i].id})"
+    } else if h.threads[i].id == h.threads[t].parent {
+        "your parent session"
+    } else {
+        "thread \"${h.threads[i].name}\" (${h.threads[i].id})"
+    }
+    let body: str = "[Message from $sender]\n$message"
+    let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
+    let none: Vec<Block> = []
+    if h.threads[t].wait is .Some(_) {
+        hub_prompt(mut h, t, body, "steer", none)
+        end_wait(mut h, t, "A message arrived while you were waiting.")
+    } else {
+        hub_prompt(mut h, t, body, behavior, none)
+    }
+    let text: str = "Sent to \"${h.threads[t].name}\" (${h.threads[t].id})."
+    answer(mut h, i, call_id, text, false)
+}
+
+fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std.sys.Process } {
+    let wanted: str = j_str_or(args, "id", "")
+    let t: u64 = match h.find(wanted) {
+        .Some(t) => t,
+        .None => {
+            answer(mut h, i, call_id, "No thread \"$wanted\". ${h.describe_threads()}", true)
+            return
+        },
+    }
+    let count: u64 = j_u64_or(args, "entries", 10)
+    let thread: view Thread = h.threads[t]
+    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status}, ${thread.turns} turns, ${thread.tool_calls} tool calls\nTask: ${brief(thread.task, 500)}\n"
+    let from: u64 = if thread.log.len() > count { thread.log.len() - count } else { 0 }
+    for k in from..thread.log.len() { text.push("\n${thread.log[k]}") }
+    if !unfinished(thread.status) && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }
+    answer(mut h, i, call_id, text, false)
+}
+
+fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let ids: Vec<str> = []
+    if args.get_view("ids") is .Some(list) && list.is_array() {
+        for k in 0..list.len() {
+            if list.at_view(k) is .Some(v) && v.as_str() is .Some(wanted) {
+                match h.find(wanted) {
+                    .Some(j) => {
+                        if j == i || is_ancestor(h, j, i) {
+                            answer(mut h, i, call_id, "A session cannot wait for itself or for one that started it", true)
+                            return
+                        }
+                        ids.push(h.threads[j].id.clone())
+                    },
+                    .None => {
+                        answer(mut h, i, call_id, "No thread \"$wanted\". ${h.describe_threads()}", true)
+                        return
+                    },
+                }
+            }
+        }
+    }
+    if ids.len() == 0 {
+        for t in h.threads {
+            if t.parent == h.threads[i].id { ids.push(t.id.clone()) }
+        }
+    }
+    if ids.len() == 0 {
+        answer(mut h, i, call_id, "You have no threads to wait for.", false)
+        return
+    }
+    let seconds: f64 = j_f64(args, "timeout_seconds") ?? 600.0
+    let bounded: f64 = if seconds < 1.0 { 1.0 } else if seconds > 7200.0 { 7200.0 } else { seconds }
+    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64() })
+    h.threads[i].status = "waiting"
+    announce(mut h, i, "waiting")
+    check_wait(mut h, i, false)
+}
+
+fn tool_stop(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let wanted: str = j_str_or(args, "id", "")
+    let t: u64 = match h.find(wanted) {
+        .Some(t) => t,
+        .None => {
+            answer(mut h, i, call_id, "No thread \"$wanted\". ${h.describe_threads()}", true)
+            return
+        },
+    }
+    if t == 0 || t == i || is_ancestor(h, t, i) {
+        answer(mut h, i, call_id, "You can only stop threads other than yourself and the ones that started you", true)
+        return
+    }
+    let id: str = h.threads[t].id.clone()
+    let was_working: bool = unfinished(h.threads[t].status)
+    let count: u64 = h.stop(id)
+    let others: u64 = if was_working { count - 1 } else { count }
+    let under: str = if others > 0 { " and $others thread(s) under it" } else { "" }
+    answer(mut h, i, call_id, "Stopped \"${h.threads[t].name}\" ($id)$under. Session files are kept.", false)
+}

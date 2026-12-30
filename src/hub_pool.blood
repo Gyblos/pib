@@ -1,0 +1,198 @@
+/// The processes of the hub: starting, writing to, reading and closing them.
+namespace pib;
+
+fn drop_worker(move w: Worker) needs { std.sys.Process } {
+    let Worker { child, out: _, errors: _, kill_at_ms: _ } = move w
+    child.abort()
+}
+
+fn put_worker(mut h: Hub, i: u64, move w: Worker) needs { std.sys.Process } {
+    match move std.mem.replace(mut h.workers[i], .Some(move w)) {
+        .Some(old) => drop_worker(move old),
+        .None => {},
+    }
+}
+
+/// Writes one protocol line to session `i`. False when it has no running process.
+fn tell(mut h: Hub, i: u64, line: str) -> bool needs { std.sys.Process } {
+    match move std.mem.replace(mut h.workers[i], .None) {
+        .Some(w) => {
+            let worker: Worker = move w
+            let bytes: std.bytes.Bytes = std.bytes.Bytes.with_capacity(line.len() + 1)
+            bytes.push_str(line)
+            bytes.push_byte('\n')
+            let sent: bool = try {
+                worker.child.write_all(bytes.view_of())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            put_worker(mut h, i, move worker)
+            sent
+        },
+        .None => false,
+    }
+}
+
+/// Closes a session's input: it aborts what it is doing and exits.
+fn shut_down(mut h: Hub, i: u64) needs { std.sys.Process, std.sys.Clock } {
+    match move std.mem.replace(mut h.workers[i], .None) {
+        .Some(w) => {
+            let worker: Worker = move w
+            worker.child.close_stdin()
+            worker.kill_at_ms = mono_ms() + 3000
+            put_worker(mut h, i, move worker)
+        },
+        .None => {},
+    }
+}
+
+/// Flags every session gets.
+fn shared_args(mut args: Vec<str>, o: Options) {
+    if o.tools.len() > 0 {
+        args.push("--tools")
+        // pi's list also filters extension tools, so the thread tools have to be named.
+        args.push(if runs_pi(o) && !changes_tools(o.tools.trim()) { "${o.tools},${std.text.join(thread_tool_names(), ",")}" } else { o.tools.clone() })
+    }
+    if o.no_tools { args.push("--no-tools") }
+    if o.offline { args.push("--offline") }
+    if o.no_builtin_tools { args.push("--no-builtin-tools") }
+    if o.exclude_tools.len() > 0 {
+        args.push("--exclude-tools")
+        args.push(o.exclude_tools.clone())
+    }
+    if o.system_prompt.len() > 0 {
+        args.push("--system-prompt")
+        args.push(o.system_prompt.clone())
+    }
+    for a in o.append_system_prompt {
+        args.push("--append-system-prompt")
+        args.push(a.clone())
+    }
+    if o.no_context_files { args.push("--no-context-files") }
+    if o.no_skills { args.push("--no-skills") }
+    if o.no_prompt_templates { args.push("--no-prompt-templates") }
+    for path in o.prompt_templates { flag(mut args, "--prompt-template", path) }
+    for path in o.skills { flag(mut args, "--skill", path) }
+    flag(mut args, "--models", o.models)
+}
+
+fn flag(mut args: Vec<str>, name: str, value: str) {
+    if value.len() == 0 { return }
+    args.push(name.clone())
+    args.push(value.clone())
+}
+
+fn worker_args(h: Hub, i: u64) -> Vec<str> {
+    let args: Vec<str> = ["--mode", "rpc"]
+    let o: view Options = h.options
+    if i == 0 {
+        flag(mut args, "--provider", o.provider)
+        flag(mut args, "--model", o.model)
+        flag(mut args, "--thinking", o.thinking)
+        flag(mut args, "--session-dir", o.session_dir)
+        flag(mut args, "--name", o.name)
+        if o.no_session {
+            args.push("--no-session")
+        } else if h.threads[0].session_file.len() > 0 {
+            flag(mut args, "--session", h.threads[0].session_file)
+        } else {
+            flag(mut args, "--session", o.session)
+            flag(mut args, "--fork", o.fork)
+            flag(mut args, "--session-id", o.session_id.clone() ?? "")
+            if o.continue_last || o.resume { args.push("--continue") }
+        }
+    } else {
+        let model: str = h.threads[i].model.clone()
+        let (provider, id) = model_parts(model)
+        flag(mut args, "--provider", provider)
+        flag(mut args, "--model", id)
+        flag(mut args, "--thinking", h.threads[i].thinking)
+        if h.threads[i].session_file.len() > 0 {
+            flag(mut args, "--session", h.threads[i].session_file)
+        } else {
+            args.push("--no-session")
+        }
+    }
+    shared_args(mut args, o)
+    if h.threads[i].trust == "yes" { args.push("--approve") }
+    if h.threads[i].trust == "no" {
+        args.push("--no-approve")
+        // pi reads AGENTS.md and CLAUDE.md even then.
+        if runs_pi(o) && !o.no_context_files { args.push("--no-context-files") }
+    }
+    if !runs_pi(o) {
+        args.push("--max-cost")
+        args.push(match allowance(h, i) {
+            .Some(v) => std.text.fmt_f64_fixed(v, 9),
+            .None => "none",
+        })
+    }
+    if runs_pi(o) {
+        flag(mut args, "--extension", h.extension)
+        // Sessions stay in pib's folder, where `/resume` looks for them.
+        if o.session_dir.len() == 0 && !o.no_session { flag(mut args, "--session-dir", h.folder) }
+        if i > 0 { flag(mut args, "--append-system-prompt", thread_prompt(h.threads[i].id, h.threads[i].name)) }
+    }
+    args
+}
+
+fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !hub_variable(name) { env.push("$name=$value") }
+    }
+    // Without PIB_HUB a session gets no thread tools: that is `--no-threads`.
+    if !(h.options.threads is .Some(false)) { env.push("PIB_HUB=1") }
+    env.push("PIB_DEPTH=${h.threads[i].depth}")
+    env.push("PIB_MAX_DEPTH=${h.options.max_depth}")
+    if i > 0 {
+        env.push("PIB_THREAD_ID=${h.threads[i].id}")
+        env.push("PIB_THREAD_NAME=${h.threads[i].name}")
+    }
+    // A key given on the command line travels in the environment, not in the argument list.
+    if h.options.api_key.len() > 0 && (i == 0 || same_provider(h.threads[i].model, h.threads[0].model)) {
+        let (of_model, _) = model_parts(h.threads[i].model)
+        let provider: str = if of_model.len() > 0 { of_model } else { h.options.provider.clone() }
+        let name: str = if runs_pi(h.options) { key_variable(provider) } else { "PIB_API_KEY" }
+        if name.len() > 0 { env.push("$name=${h.options.api_key}") }
+    }
+    env
+}
+
+/// `provider/id` split at the first slash (the id may hold more).
+fn model_parts(model: str) -> (str, str) {
+    match find_at(model, "/", 0) {
+        .Some(at) => (model[0..at].clone(), model[at + 1..].clone()),
+        .None => ("", model.clone()),
+    }
+}
+
+fn same_provider(a: str, b: str) -> bool {
+    let (provider, _) = model_parts(a)
+    provider.len() > 0 && b.starts_with("$provider/")
+}
+
+/// Starts the process of session `i` and sends it what was held for it.
+fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
+    h.threads[i].process_cost = 0.0
+    let cmd: std.sys.Command = std.sys.command(h.program)
+    for a in worker_args(h, i) { std.sys.arg(mut cmd, a.clone()) }
+    cmd.cwd = h.threads[i].cwd.clone()
+    cmd.env = .Some(worker_env(h, i))
+    let started: bool = try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        put_worker(mut h, i, Worker { child, out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() })
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            h.threads[i].error = "Could not start ${h.program}: $kind"
+            false
+        },
+    }
+    if !started { return false }
+    let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
+    let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
+    for line in held { let _ = tell(mut h, i, line) }
+    true
+}

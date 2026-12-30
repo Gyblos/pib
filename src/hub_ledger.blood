@@ -1,0 +1,183 @@
+/// What the hub keeps account of: the money spent and the record of threads.
+namespace pib;
+
+/// What the process of session `i` may spend in all: its own cost so far and what is left.
+fn allowance(h: Hub, i: u64) -> Option<f64> {
+    match h.limit {
+        .Some(limit) => {
+            let left: f64 = limit - h.spent
+            .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
+        },
+        .None => .None,
+    }
+}
+
+/// Tells the running sessions what they may still spend, so each stops by itself in time.
+/// `except` is one that knows already.
+fn share_limit(mut h: Hub, except: Option<u64>) needs { std.sys.Process } {
+    if runs_pi(h.options) { return }
+    for k in 0..h.threads.len() {
+        if h.workers[k] is .None || except is .Some(e) && e == k { continue }
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("id", "h-cost")
+        w.field_str("type", "set_max_cost")
+        match allowance(h, k) {
+            .Some(v) => w.field_f64("maxCost", v),
+            .None => w.field_null("maxCost"),
+        }
+        w.end_object()
+        let _ = tell(mut h, k, w.finish())
+    }
+}
+
+/// Counts what session `i` spent, and stops everything when that uses up the limit.
+fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
+    if !(cost > 0.0) { return }
+    h.threads[i].cost += cost
+    h.threads[i].process_cost += cost
+    h.spent += cost
+    let limit: f64 = h.limit ?? return
+    if h.capped.len() > 0 { return }
+    if h.spent >= limit {
+        let why: str = spending_text(h.spent, limit)
+        cap(mut h, why)
+    } else {
+        share_limit(mut h, .Some(i))
+    }
+}
+
+/// Stops every session because of the spending limit.
+fn cap(mut h: Hub, why: str) needs { Sys } {
+    h.capped = why.clone()
+    warn(mut h, 0, "$why. Every session was stopped.")
+    h.threads[0].inbox = []
+    // Waiting without a request of its own: it would never hear about its threads.
+    if h.threads[0].status == "waiting" { h.threads[0].error = why.clone() }
+    h.abort("main")
+    let children: Vec<str> = []
+    for k in 1..h.threads.len() {
+        if h.threads[k].parent == "main" { children.push(h.threads[k].id.clone()) }
+    }
+    for id in children { let _ = h.stop(id) }
+}
+
+/// Changes the spending limit of the run. Returns why it could not, or "".
+pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
+    if limit is .Some(_) && !runs_pi(h.options) {
+        for t in h.threads {
+            if t.id != "main" && !unfinished(t.status) { continue }
+            for m in h.config.models {
+                if "${m.provider}/${m.id}" == t.model && !m.priced { return no_price(m) }
+            }
+        }
+    }
+    h.limit = limit
+    h.capped = ""
+    share_limit(mut h, .None)
+    if limit is .Some(v) && h.spent >= v {
+        let why: str = spending_text(h.spent, v)
+        cap(mut h, why)
+    }
+    ""
+}
+
+/// Whether session `i` may load what its folder brings.
+fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let of_parent: str = h.threads[parent].trust.clone()
+    if in_worktree || cwd == h.threads[parent].cwd { return of_parent }
+    // `--approve` is about the folder pib was started in, so it doesn't count here.
+    let o: Options = h.options.clone()
+    if o.approve is .Some(true) { o.approve = .None }
+    let own: str = find_trust(o, h.config, cwd)
+    if own == "ask" { if of_parent == "yes" && within(real_path(cwd), real_path(h.threads[parent].cwd)) { "yes" } else { "no" } } else { own }
+}
+
+fn record_path(h: Hub) -> str {
+    if h.folder.len() == 0 || h.threads[0].session_id.len() == 0 { return "" }
+    std.path.join(std.path.join(h.folder, "threads"), "${h.threads[0].session_id}.jsonl")
+}
+
+fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let path: str = record_path(h)
+    if i == 0 || path.len() == 0 { return }
+    let t: view Thread = h.threads[i]
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", t.id)
+    w.field_str("name", t.name)
+    w.field_str("parent", t.parent)
+    w.field_u64("depth", t.depth)
+    w.field_str("task", t.task)
+    w.field_str("status", t.status)
+    w.field_str("cwd", t.cwd)
+    w.field_str("model", t.model)
+    w.field_str("thinking", t.thinking)
+    w.field_str("sessionFile", t.session_file)
+    w.field_str("worktree", t.worktree)
+    w.field_str("branch", t.branch)
+    w.field_str("report", t.report)
+    w.field_u64("turns", t.turns)
+    w.field_u64("toolCalls", t.tool_calls)
+    w.field_f64("cost", t.cost)
+    w.end_object()
+    append_text(path, "${w.finish()}\n")
+}
+
+fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(path))?
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
+    }
+}
+
+/// Brings back the threads of a resumed session. None of them is running.
+fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
+    if h.threads.len() > 1 { return }
+    let text: str = read_text_file(record_path(h)) ?? return
+    for line in std.text.split(text, "\n") {
+        let doc: std.json.Value = match j_parse(line) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let id: str = j_str_or(doc, "id", "")
+        if !id.starts_with("t") { continue }
+        let status: str = j_str_or(doc, "status", "stopped")
+        let thread: Thread = Thread {
+            id: id.clone(),
+            name: j_str_or(doc, "name", id),
+            parent: j_str_or(doc, "parent", "main"),
+            depth: j_u64_or(doc, "depth", 1),
+            task: j_str_or(doc, "task", ""),
+            status: if unfinished(status) { "stopped" } else { status },
+            cwd: j_str_or(doc, "cwd", h.threads[0].cwd),
+            model: j_str_or(doc, "model", ""),
+            thinking: j_str_or(doc, "thinking", ""),
+            session_file: j_str_or(doc, "sessionFile", ""),
+            worktree: j_str_or(doc, "worktree", ""),
+            branch: j_str_or(doc, "branch", ""),
+            report: j_str_or(doc, "report", ""),
+            turns: j_u64_or(doc, "turns", 0),
+            tool_calls: j_u64_or(doc, "toolCalls", 0),
+            cost: j_f64(doc, "cost") ?? 0.0,
+        }
+        thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)
+        try {
+            let number: u64 = std.text.parse_u64(id[1..])?
+            if number > h.spawned { h.spawned = number }
+        } catch {
+            _ => {},
+        }
+        match h.find(id) {
+            .Some(j) => h.threads[j] = thread,
+            .None => {
+                h.threads.push(thread)
+                h.workers.push(.None)
+            },
+        }
+    }
+}

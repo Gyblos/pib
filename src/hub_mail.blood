@@ -1,0 +1,321 @@
+/// Messages and reports between sessions, and which thread runs next.
+namespace pib;
+
+fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", "h-prompt-$number")
+    w.field_str("type", "prompt")
+    w.field_str("message", text)
+    w.field_str("streamingBehavior", if behavior == "steer" { "steer" } else { "followUp" })
+    if images.len() > 0 {
+        w.key("images")
+        w.begin_array()
+        for b in images {
+            w.begin_object()
+            w.field_str("type", "image")
+            w.field_str("data", b.text)
+            w.field_str("mimeType", b.mime)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// Gives session `i` a message: it starts on it, or queues it behind what it is doing.
+fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
+    h.requests += 1
+    let line: str = prompt_line(h.requests, text, behavior, images)
+    h.threads[i].unacked += 1
+    if h.threads[i].status == "queued" {
+        h.threads[i].held.push(line)
+        return
+    }
+    if h.threads[i].wait is .None {
+        h.threads[i].status = "running"
+        h.threads[i].ended_ms = 0
+        h.threads[i].error = ""
+        if h.threads[i].started_ms == 0 { h.threads[i].started_ms = mono_ms() }
+    }
+    if h.workers[i] is .None {
+        h.threads[i].held.push(line)
+        if !launch(mut h, i) { session_lost(mut h, i, "") }
+    } else {
+        let _ = tell(mut h, i, line)
+    }
+}
+
+/// A message from the user. It interrupts a `thread_wait` so the model hears it.
+pub fn Hub.prompt(mut h: Hub, id: str, text: str, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
+    let i: u64 = match h.find(id) {
+        .Some(i) => i,
+        .None => return false,
+    }
+    h.threads[i].wakes = 0
+    h.threads[i].paused = false
+    if h.threads[i].wait is .Some(_) {
+        // Queued first, so it goes to the model together with the answer to the wait.
+        hub_prompt(mut h, i, text, "steer", images)
+        end_wait(mut h, i, "The user sent you a message; answer it first.")
+    } else {
+        hub_prompt(mut h, i, text, behavior, images)
+    }
+    true
+}
+
+/// Sends an RPC command (one JSON object) to a session. The answer arrives as a `response` event.
+pub fn Hub.command(mut h: Hub, id: str, line: str) -> bool needs { Sys } {
+    let i: u64 = match h.find(id) {
+        .Some(i) => i,
+        .None => return false,
+    }
+    if h.workers[i] is .None && !launch(mut h, i) { return false }
+    h.asked_at = mono_ms()
+    tell(mut h, i, line)
+}
+
+/// Whether an answer may be on its way, or has arrived in part.
+fn Hub.listening(h: Hub) -> bool needs { std.sys.Clock } {
+    if mono_ms() < h.asked_at + 300 { return true }
+    for w in h.workers {
+        if w is .Some(open) && open.out.len() > 0 { return true }
+    }
+    false
+}
+
+/// Stops what a session is doing. Its threads keep running.
+pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
+    let i: u64 = match h.find(id) {
+        .Some(i) => i,
+        .None => return,
+    }
+    h.threads[i].paused = true
+    h.threads[i].wait = .None
+    let _ = tell(mut h, i, r#"{"type":"clear_queue"}"#)
+    let _ = tell(mut h, i, r#"{"type":"abort"}"#)
+}
+
+/// Stops a thread and the threads under it. Returns how many were still working.
+pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
+    let i: u64 = match h.find(id) {
+        .Some(i) => i,
+        .None => return 0,
+    }
+    if i == 0 { return 0 }
+    let count: u64 = 0
+    let children: Vec<str> = []
+    for t in h.threads {
+        if t.parent == h.threads[i].id { children.push(t.id.clone()) }
+    }
+    for child in children { count += h.stop(child) }
+    let working: bool = unfinished(h.threads[i].status)
+    h.threads[i].held = []
+    h.threads[i].inbox = []
+    h.threads[i].wait = .None
+    h.threads[i].unacked = 0
+    h.threads[i].activity = ""
+    if working {
+        count += 1
+        h.threads[i].status = "stopped"
+        h.threads[i].ended_ms = mono_ms()
+        hub_record(mut h, i)
+        announce(mut h, i, "stopped")
+    }
+    let _ = tell(mut h, i, r#"{"type":"abort"}"#)
+    shut_down(mut h, i)
+    if working && h.find(h.threads[i].parent) is .Some(p) { check_wait(mut h, p, false) }
+    count
+}
+
+fn report_text(h: Hub, i: u64) -> str {
+    let t: view Thread = h.threads[i]
+    let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.status}"
+    if t.worktree.len() > 0 { head.push(", worktree ${t.worktree} on branch ${t.branch}") }
+    let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
+    if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
+    "$head:\n\n$body"
+}
+
+/// Marks session `i` finished and passes its report on.
+fn finish(mut h: Hub, i: u64, status: str) needs { Sys } {
+    let outcome: str = if h.threads[i].error.len() > 0 {
+        "failed"
+    } else if i == 0 {
+        "done"
+    } else {
+        status.clone()
+    }
+    h.threads[i].status = outcome.clone()
+    h.threads[i].activity = ""
+    h.threads[i].ended_ms = mono_ms()
+    announce(mut h, i, outcome)
+    if i == 0 { return }
+    hub_record(mut h, i)
+    let p: u64 = match h.find(h.threads[i].parent) {
+        .Some(p) => p,
+        .None => return,
+    }
+    let id: str = h.threads[i].id.clone()
+    let awaited: bool = match h.threads[p].wait {
+        .Some(w) => listed(w.ids, id),
+        .None => false,
+    }
+    if awaited {
+        check_wait(mut h, p, false)
+    } else {
+        let note: Note = Note { from: id, text: report_text(h, i) }
+        h.threads[p].inbox.push(note)
+    }
+}
+
+fn answer(mut h: Hub, i: u64, call_id: str, text: str, is_error: bool) needs { std.sys.Process } {
+    let value: std.json.Writer = std.json.Writer.new()
+    value.begin_object()
+    value.field_str("text", text)
+    value.field_bool("isError", is_error)
+    value.end_object()
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "extension_ui_response")
+    w.field_str("id", call_id)
+    w.field_str("value", value.finish())
+    w.end_object()
+    let _ = tell(mut h, i, w.finish())
+}
+
+/// Answers the `thread_wait` of session `p` with what there is.
+fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
+    let wait: Wait = match std.mem.replace(mut h.threads[p].wait, .None) {
+        .Some(w) => w,
+        .None => return,
+    }
+    let parts: Vec<str> = []
+    if reason.len() > 0 { parts.push(reason.clone()) }
+    for id in wait.ids {
+        let j: u64 = match h.find(id) {
+            .Some(j) => j,
+            .None => continue,
+        }
+        if unfinished(h.threads[j].status) {
+            parts.push("Thread \"${h.threads[j].name}\" (${h.threads[j].id}) is still ${h.threads[j].status}. ${h.threads[j].activity}")
+        } else {
+            parts.push(report_text(h, j))
+            let rest: Vec<Note> = []
+            for n in h.threads[p].inbox {
+                if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone() }) }
+            }
+            h.threads[p].inbox = rest
+        }
+    }
+    h.threads[p].status = "running"
+    answer(mut h, p, wait.call_id, std.text.join(parts, "\n\n"), false)
+}
+
+/// Answers a wait whose threads have all finished (or whose time ran out).
+fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
+    let ids: Vec<str> = match h.threads[p].wait {
+        .Some(w) => w.ids.clone(),
+        .None => return,
+    }
+    let all: bool = true
+    for id in ids {
+        if h.find(id) is .Some(j) && unfinished(h.threads[j].status) { all = false }
+    }
+    if all {
+        end_wait(mut h, p, "")
+    } else if timed_out {
+        end_wait(mut h, p, "Timed out before every thread finished.")
+    }
+}
+
+fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
+    if h.threads[i].unacked > 0 || h.threads[i].status == "stopped" { return }
+    h.threads[i].wait = .None
+    h.threads[i].activity = ""
+    if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
+    let id: str = h.threads[i].id.clone()
+    if !aborted && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
+        h.threads[i].status = "waiting"
+        announce(mut h, i, "waiting")
+        return
+    }
+    finish(mut h, i, if aborted { "stopped" } else { "done" })
+}
+
+/// A session's process ended or could not start.
+fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
+    let status: str = h.threads[i].status.clone()
+    h.threads[i].wait = .None
+    h.threads[i].unacked = 0
+    if status == "stopped" { return }
+    if i == 0 {
+        h.failure = if errors.len() > 0 {
+            errors.clone()
+        } else if h.threads[0].error.len() > 0 {
+            h.threads[0].error.clone()
+        } else {
+            "The session process exited"
+        }
+        h.threads[0].status = "failed"
+        announce(mut h, 0, "failed")
+        return
+    }
+    if !unfinished(status) { return }
+    let why: str = if errors.len() > 0 { errors.clone() } else { h.threads[i].error.clone() }
+    h.threads[i].error = if why.len() > 0 { why } else { "The thread's process exited unexpectedly" }
+    let children: Vec<str> = []
+    for t in h.threads {
+        if t.parent == h.threads[i].id { children.push(t.id.clone()) }
+    }
+    for child in children { let _ = h.stop(child) }
+    finish(mut h, i, "failed")
+}
+
+/// Sends held reports to sessions that have stopped working.
+fn flush_inboxes(mut h: Hub) needs { Sys } {
+    for p in 0..h.threads.len() {
+        let status: str = h.threads[p].status.clone()
+        if status != "done" && status != "waiting" { continue }
+        if h.threads[p].wait is .Some(_) { continue }
+        if busy_children(h, h.threads[p].id) { continue }
+        if h.threads[p].inbox.len() == 0 {
+            if status == "waiting" { finish(mut h, p, "done") }
+            continue
+        }
+        if h.threads[p].paused { continue }
+        if h.threads[p].wakes >= WAKE_LIMIT {
+            h.threads[p].inbox = []
+            warn(mut h, p, "Thread reports were not delivered: the session has been woken $WAKE_LIMIT times without a message from you")
+            if status == "waiting" { finish(mut h, p, "done") }
+            continue
+        }
+        let notes: Vec<Note> = std.mem.replace(mut h.threads[p].inbox, [])
+        let texts: Vec<str> = []
+        for n in notes { texts.push(n.text.clone()) }
+        h.threads[p].wakes += 1
+        let none: Vec<Block> = []
+        hub_prompt(mut h, p, std.text.join(texts, "\n\n"), "followUp", none)
+    }
+}
+
+/// Starts queued threads while there is room. Threads blocked in a wait don't take a slot.
+fn start_queued(mut h: Hub) needs { Sys } {
+    let active: u64 = 0
+    for i in 1..h.threads.len() {
+        if h.threads[i].status == "running" { active += 1 }
+    }
+    let limit: u64 = if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
+    for i in 1..h.threads.len() {
+        if h.threads[i].status != "queued" || active >= limit { continue }
+        h.threads[i].status = "running"
+        h.threads[i].started_ms = mono_ms()
+        if launch(mut h, i) {
+            active += 1
+            announce(mut h, i, "started")
+        } else {
+            session_lost(mut h, i, "")
+        }
+    }
+}
