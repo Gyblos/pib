@@ -44,6 +44,7 @@ pub shareable extern service Libcurl {
 
 priv const CURLOPT_ERRORBUFFER: i32 = 10010
 priv const CURLOPT_URL: i32 = 10002
+priv const CURLOPT_PROXY: i32 = 10004
 priv const CURLOPT_CAINFO: i32 = 10065
 priv const CURLOPT_CAPATH: i32 = 10097
 priv const CURLOPT_HTTP_VERSION: i32 = 84
@@ -89,8 +90,9 @@ priv fn set_option(easy: u64, option: i32, value: str) -> i32 needs { Libcurl } 
     }
 }
 
-/// Starts connecting. `advance` carries it on.
-pub fn open_link(host: str, port: u64) -> Option<TlsLink> needs { Libcurl, std.sys.Env } {
+/// Starts connecting, through `proxy` unless that is "" or the environment names one. `advance`
+/// carries it on.
+pub fn open_link(host: str, port: u64, proxy: str) -> Option<TlsLink> needs { Libcurl, std.sys.Env } {
     let easy: u64 = Libcurl.easy_init()
     let multi: u64 = Libcurl.multi_init()
     let errors: u64 = Libcurl.alloc(ERROR_SIZE)
@@ -109,6 +111,8 @@ pub fn open_link(host: str, port: u64) -> Option<TlsLink> needs { Libcurl, std.s
     bad |= Libcurl.set_number(easy, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1)
     bad |= Libcurl.set_number(easy, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_LIMIT_MS)
     bad |= Libcurl.set_number(easy, CURLOPT_TCP_KEEPALIVE, 1)
+    let own_proxy: bool = env_get("https_proxy") is .Some(_) || env_get("HTTPS_PROXY") is .Some(_)
+    if proxy.len() > 0 && !own_proxy { bad |= set_option(easy, CURLOPT_PROXY, proxy) }
     // The curl program reads these three; the library leaves them to its caller.
     if env_get("CURL_CA_BUNDLE") is .Some(file) {
         bad |= set_option(easy, CURLOPT_CAINFO, file)

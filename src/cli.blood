@@ -17,6 +17,16 @@ pub struct Options {
     pub session: str = ""
     pub session_dir: str = ""
     pub no_session: bool = false
+    /// Open the session with this id, or start one that has it.
+    pub session_id: Option<str> = .None
+    /// The session to start a copy of.
+    pub fork: str = ""
+    /// The session file to turn into a page.
+    pub export: str = ""
+    /// Patterns of the models to switch among, with commas.
+    pub models: str = ""
+    pub skills: Vec<str> = []
+    pub verbose: bool = false
     /// Comma-separated tool names, or "" for the default set.
     pub tools: str = ""
     pub no_tools: bool = false
@@ -52,7 +62,7 @@ pub struct UsageError {
 }
 
 priv fn takes_value(flag: str) -> bool {
-    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--exclude-tools", "-xt", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template", "--max-cost"] {
+    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--exclude-tools", "-xt", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template", "--max-cost", "--session-id", "--fork", "--export", "--models", "--skill"] {
         if f == flag { return true }
     }
     false
@@ -127,6 +137,18 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
             o.session = value
         } else if flag == "--session-dir" {
             o.session_dir = value
+        } else if flag == "--session-id" {
+            o.session_id = .Some(value)
+        } else if flag == "--fork" {
+            o.fork = value
+        } else if flag == "--export" {
+            o.export = value
+        } else if flag == "--models" {
+            o.models = value
+        } else if flag == "--skill" {
+            o.skills.push(value)
+        } else if flag == "--verbose" {
+            o.verbose = true
         } else if flag == "--no-session" {
             o.no_session = true
         } else if flag == "--tools" || flag == "-t" {
@@ -211,6 +233,7 @@ Model
   --model <pattern>         model id, part of it, or provider/id
   --api-key <key>           key for the chosen provider
   --thinking <level>        off, minimal, low, medium, high, xhigh, max
+  --models <patterns>       the models that Ctrl+P switches among: sonnet:high,openai/*
   --list-models [search]    list the models you have a key for
 
 Limits
@@ -222,6 +245,9 @@ Session
   -c, --continue            continue the latest session of this directory
   -r, --resume              choose a session to resume (interactive)
   --session <path|id>       open a specific session
+  --session-id <id>         open the session with exactly this id, or start it
+  --fork <path|id>          go on in a copy of a session, from any project
+  --export <file> [page]    turn a session file into an HTML page
   --session-dir <dir>       where session files live
   --no-session              keep the conversation in memory only
   -n, --name <name>         name the session
@@ -237,6 +263,7 @@ Prompt and tools
   --offline                 don't download the programs that grep and find need
   -nc, --no-context-files   ignore AGENTS.md and CLAUDE.md
   -ns, --no-skills          ignore skills
+  --skill <path>            load a skill from a file or folder (repeatable)
   --prompt-template <path>  load a /command from a markdown file or folder
   -np, --no-prompt-templates  ignore prompts/*.md
 
@@ -246,6 +273,7 @@ Threads
   --max-depth <n>           how deep threads may nest (default 2)
   --engine <pib|pi>         program that runs each session (default pib)
 
+  --verbose                 show what was loaded, even with quietStartup
   -v, --version
   -h, --help
 "
@@ -261,11 +289,11 @@ test "spending limits are dollars or none" {
 }
 
 test "-- ends the options" {
-    let words: Vec<str> = ["-p", "--", "- summarize these", "@notes.md", "--verbose"]
+    let words: Vec<str> = ["-p", "--", "- summarize these", "@notes.md", "--loud"]
     try {
         let o: Options = parse_args(words)?
         assert o.print
-        assert o.messages.len() == 2 && o.messages[0] == "- summarize these" && o.messages[1] == "--verbose"
+        assert o.messages.len() == 2 && o.messages[0] == "- summarize these" && o.messages[1] == "--loud"
         assert o.files.len() == 1 && o.files[0] == "notes.md"
     } catch {
         UsageError { .. } => assert false,

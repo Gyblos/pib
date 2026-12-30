@@ -59,6 +59,43 @@ priv fn glob_at(p: [u8], from: u64, t: [u8], at: u64) -> bool {
     j == t.len()
 }
 
+/// The texts that a pattern with `{a,b}` stands for.
+priv fn braces(pattern: str) -> Vec<str> {
+    let p: [u8] = pattern
+    let open: u64 = 0
+    let depth: u64 = 0
+    let cuts: Vec<u64> = []
+    for i in 0..p.len() {
+        if p[i] == '{' {
+            if depth == 0 {
+                open = i
+                cuts = [i]
+            }
+            depth += 1
+        } else if p[i] == ',' && depth == 1 {
+            cuts.push(i)
+        } else if p[i] == '}' && depth > 0 {
+            depth -= 1
+            if depth > 0 || cuts.len() < 2 { continue }
+            cuts.push(i)
+            let out: Vec<str> = []
+            for k in 1..cuts.len() {
+                for one in braces("${pattern[0..open]}${pattern[cuts[k - 1] + 1..cuts[k]]}${pattern[i + 1..]}") { out.push(one.clone()) }
+            }
+            return out
+        }
+    }
+    [pattern.clone()]
+}
+
+/// Like `glob_match`, for patterns that may have choices such as `{a,b}`.
+fn glob_choice(pattern: str, text: str) -> bool {
+    for one in braces(pattern) {
+        if glob_match(one, text) { return true }
+    }
+    false
+}
+
 fn glob_match(pattern: str, text: str) -> bool {
     glob_at(pattern, 0, text, 0)
 }

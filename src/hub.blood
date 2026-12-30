@@ -386,6 +386,8 @@ priv fn shared_args(mut args: Vec<str>, o: Options) {
     if o.no_skills { args.push("--no-skills") }
     if o.no_prompt_templates { args.push("--no-prompt-templates") }
     for path in o.prompt_templates { flag(mut args, "--prompt-template", path) }
+    for path in o.skills { flag(mut args, "--skill", path) }
+    flag(mut args, "--models", o.models)
 }
 
 priv fn flag(mut args: Vec<str>, name: str, value: str) {
@@ -409,6 +411,8 @@ priv fn worker_args(h: Hub, i: u64) -> Vec<str> {
             flag(mut args, "--session", h.threads[0].session_file)
         } else {
             flag(mut args, "--session", o.session)
+            flag(mut args, "--fork", o.fork)
+            flag(mut args, "--session-id", o.session_id.clone() ?? "")
             if o.continue_last || o.resume { args.push("--continue") }
         }
     } else {
@@ -1249,12 +1253,9 @@ pub fn Hub.trust_folder(h: Hub, trusted: bool) -> str needs { std.sys.Fs } {
 }
 
 /// The saved sessions of this directory, newest first.
-pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs } {
-    if h.folder.len() == 0 {
-        let none: Vec<str> = []
-        return none
-    }
-    list_session_files(h.folder)
+pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    if h.folder.len() == 0 { return [] }
+    project_sessions(h.options, h.config, h.threads[0].cwd)
 }
 
 /// Ends every thread, before the main session moves to another conversation.

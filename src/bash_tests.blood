@@ -7,7 +7,7 @@ priv fn run_to_end(mut job: BashJob) needs { std.sys.Process, std.sys.Fs, std.sy
 }
 
 priv fn run(command: str, timeout: f64) -> ToolOutput needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
-    let job = start_bash("1", command, "/tmp", timeout, [("PI_MODEL", "m-1")], [])
+    let job = start_bash("1", command, "/tmp", timeout, [("PI_MODEL", "m-1")], [], "")
     run_to_end(mut job)
     job.into_result()
 }
@@ -72,7 +72,7 @@ test "several commands run at once" {
     provide { std.sys.Host } {
         let started = mono_ms()
         let jobs: Vec<BashJob> = []
-        for i in 0u64..3 { jobs.push(start_bash("$i", "sleep 0.5; echo $i", "/tmp", 0.0, [], [])) }
+        for i in 0u64..3 { jobs.push(start_bash("$i", "sleep 0.5; echo $i", "/tmp", 0.0, [], [], "")) }
         loop {
             let pending: u64 = 0
             for i in 0..jobs.len() {

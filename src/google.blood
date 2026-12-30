@@ -36,7 +36,8 @@ priv fn takes_level(m: Model) -> bool {
 }
 
 /// Thinking tokens for the models before Gemini 3; `-1` lets the model decide.
-priv fn gemini_budget(m: Model, level: str) -> str {
+priv fn gemini_budget(m: Model, level: str, t: Tuning) -> str {
+    if t.own_budget(level) is .Some(own) { return "$own" }
     let pro: bool = m.id.contains("2.5-pro")
     if !pro && !m.id.contains("2.5-flash") { return "-1" }
     if level == "minimal" { return if m.id.contains("flash-lite") { "512" } else { "128" } }
@@ -268,7 +269,7 @@ priv fn write_google_thinking(mut w: std.json.Writer, model: Model, ask: Ask) {
         w.field_str("thinkingLevel", gemini_level(model, level))
     } else {
         w.key("thinkingBudget")
-        write_raw_value(mut w, gemini_budget(model, level))
+        write_raw_value(mut w, gemini_budget(model, level, ask.tuning))
     }
     w.end_object()
 }

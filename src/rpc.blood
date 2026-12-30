@@ -341,7 +341,7 @@ priv fn start_shell(mut r: Rpc, agent: Agent, id: str, command: std.json.Value) 
         },
     }
     let env: Vec<(str, str)> = [("PI_SESSION_ID", agent.session.id.clone()), ("PI_SESSION_FILE", agent.session.file.clone())]
-    let job: BashJob = start_bash("rpc", script, r.cwd, 0.0, env, r.config.settings.hidden_env)
+    let job: BashJob = start_bash("rpc", r.config.settings.shell_script(script), r.cwd, 0.0, env, r.config.settings.hidden_env, expand_home(r.config.settings.shell_path, r.config.home))
     if job.done {
         let output: ToolOutput = job.into_result()
         refuse(mut r, id, "bash", output.content[0].text)
@@ -513,6 +513,11 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         ok(mut r, id, kind, field_object({ mut w => {
             if last is .Some(t) { w.field_str("text", t) }
         } }))
+    } else if kind == "export_html" {
+        match write_page(agent.session, agent.system, agent.tools, j_str_or(command, "outputPath", ""), agent.cwd, agent.home) {
+            .Ok(path) => ok(mut r, id, kind, field_object({ mut w => w.field_str("path", path) })),
+            .Err(why) => refuse(mut r, id, kind, why),
+        }
     } else if kind == "set_model" {
         let provider: str = j_str_or(command, "provider", "")
         let model_id: str = j_str_or(command, "modelId", "")
@@ -526,32 +531,29 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
                     refuse(mut r, id, kind, no_price(m))
                     return
                 }
-                agent.set_model(m)
+                agent.set_model(m, "")
                 publish(mut r, agent.drain())
                 ok(mut r, id, kind, model_data(m))
             },
             .None => refuse(mut r, id, kind, "Model not found: $provider/$model_id"),
         }
     } else if kind == "cycle_model" {
-        let candidates: Vec<Model> = []
-        for m in r.config.models {
-            if m.priced || agent.max_cost is .None { candidates.push(m.clone_model()) }
+        // `direction` is pib's own: pi has it on the keyboard only.
+        let (model, level) = match r.config.next_model(agent.model, j_str_or(command, "direction", "") != "backward", agent.max_cost is .Some(_)) {
+            .Some(next) => next,
+            .None => {
+                ok(mut r, id, kind, "")
+                return
+            },
         }
-        if candidates.len() < 2 {
-            ok(mut r, id, kind, "")
-            return
-        }
-        let at: u64 = 0
-        for i in 0..candidates.len() {
-            if candidates[i].provider == agent.model.provider && candidates[i].id == agent.model.id { at = (i + 1) % candidates.len() }
-        }
-        agent.set_model(candidates[at])
+        agent.set_model(model, level)
+        let scoped: bool = r.config.scope.len() > 0
         publish(mut r, agent.drain())
         ok(mut r, id, kind, field_object({ mut w => {
             w.key("model")
             write_model(mut w, agent.model)
             w.field_str("thinkingLevel", agent.thinking)
-            w.field_bool("isScoped", false)
+            w.field_bool("isScoped", scoped)
         } }))
     } else if kind == "get_available_models" {
         ok(mut r, id, kind, field_object({ mut w => {

@@ -17,14 +17,11 @@ priv fn claude_effort(m: Model, level: str) -> str {
     if level == "minimal" { "low" } else if level == "low" || level == "medium" { level.clone() } else { "high" }
 }
 
-priv fn write_cache_mark(mut w: std.json.Writer) {
-    w.key("cache_control")
-    w.begin_object()
-    w.field_str("type", "ephemeral")
-    w.end_object()
+priv fn claude_mark(model: Model, ask: Ask) -> str {
+    ask.cache_time(compat_of(model).flag("supportsLongCacheRetention", true))
 }
 
-priv fn write_input(mut w: std.json.Writer, b: Block, mark: bool) {
+priv fn write_input(mut w: std.json.Writer, b: Block, mark: str) {
     w.begin_object()
     if b.kind == "image" {
         w.field_str("type", "image")
@@ -38,7 +35,7 @@ priv fn write_input(mut w: std.json.Writer, b: Block, mark: bool) {
         w.field_str("type", "text")
         w.field_str("text", b.text)
     }
-    if mark { write_cache_mark(mut w) }
+    write_cache_mark(mut w, mark)
     w.end_object()
 }
 
@@ -46,7 +43,7 @@ priv fn worth_sending(b: Block) -> bool {
     b.kind == "image" || (b.kind == "text" && b.text.trim().len() > 0)
 }
 
-priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<Block>, mark: bool) {
+priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<Block>, mark: str) {
     w.begin_object()
     w.field_str("type", "tool_result")
     w.field_str("tool_use_id", m.tool_call_id)
@@ -57,8 +54,8 @@ priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<
         for b in content {
             if b.kind == "text" { texts = true }
         }
-        if !texts { write_input(mut w, text_block("(see attached image)"), false) }
-        for b in content { write_input(mut w, b, false) }
+        if !texts { write_input(mut w, text_block("(see attached image)"), "") }
+        for b in content { write_input(mut w, b, "") }
         w.end_array()
     } else {
         let parts: Vec<str> = []
@@ -66,13 +63,13 @@ priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<
         w.str(std.text.join(parts, "\n"))
     }
     w.field_bool("is_error", m.is_error)
-    if mark { write_cache_mark(mut w) }
+    write_cache_mark(mut w, mark)
     w.end_object()
 }
 
 /// Writes the results from `from` on as one user message, as the API wants them. Returns the
 /// index after the last one.
-priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, from: u64, mark: bool) -> u64 {
+priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, from: u64, mark: str) -> u64 {
     let end: u64 = from
     while end < history.len() && history[end].role == "toolResult" { end += 1 }
     let images: Vec<Block> = []
@@ -86,15 +83,15 @@ priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, f
     w.begin_array()
     for i in from..end {
         let (content, _) = split_error_images(history[i])
-        write_anthropic_result(mut w, history[i], content, mark && i + 1 == end && images.len() == 0)
+        write_anthropic_result(mut w, history[i], content, mark_if(mark, i + 1 == end && images.len() == 0))
     }
-    for i in 0..images.len() { write_input(mut w, images[i], mark && i + 1 == images.len()) }
+    for i in 0..images.len() { write_input(mut w, images[i], mark_if(mark, i + 1 == images.len())) }
     w.end_array()
     w.end_object()
     end
 }
 
-priv fn write_anthropic_user(mut w: std.json.Writer, m: Message, mark: bool) {
+priv fn write_anthropic_user(mut w: std.json.Writer, m: Message, mark: str) {
     let last: u64 = 0
     for i in 0..m.content.len() {
         if worth_sending(m.content[i]) { last = i }
@@ -104,7 +101,7 @@ priv fn write_anthropic_user(mut w: std.json.Writer, m: Message, mark: bool) {
     w.key("content")
     w.begin_array()
     for i in 0..m.content.len() {
-        if worth_sending(m.content[i]) { write_input(mut w, m.content[i], mark && i == last) }
+        if worth_sending(m.content[i]) { write_input(mut w, m.content[i], mark_if(mark, i == last)) }
     }
     w.end_array()
     w.end_object()
@@ -154,7 +151,7 @@ priv fn write_anthropic_reply(mut w: std.json.Writer, m: Message, unsigned: bool
     w.begin_array()
     for b in m.content {
         if b.kind == "text" {
-            if worth_sending(b) { write_input(mut w, b, false) }
+            if worth_sending(b) { write_input(mut w, b, "") }
         } else if b.kind == "thinking" {
             write_anthropic_thinking(mut w, b, unsigned)
         } else if b.kind == "toolCall" {
@@ -207,7 +204,7 @@ fn Ask.cached(ask: Ask) -> bool {
 }
 
 /// The messages from `from` on that go to the API as one, and the index after them.
-priv fn anthropic_message(history: Vec<Message>, from: u64, unsigned: bool, mark: bool) -> (str, u64) {
+priv fn anthropic_message(history: Vec<Message>, from: u64, unsigned: bool, mark: str) -> (str, u64) {
     let w: std.json.Writer = std.json.Writer.new()
     let m: view Message = history[from]
     let next: u64 = from + 1
@@ -242,12 +239,12 @@ priv fn anthropic_messages(model: Model, ask: Ask, effort: str) -> Written {
         if m.role == "assistant" && effort.len() > 0 && m.effort.len() > 0 && m.api == model.api && m.provider == model.provider { out.list.push(effort_change(m.effort)) }
         last = i
         out.marked_at = out.list.len()
-        let (text, next) = anthropic_message(history, i, unsigned, false)
+        let (text, next) = anthropic_message(history, i, unsigned, "")
         out.list.push(text)
         i = next
     }
     if out.list.len() > 0 {
-        let (text, _) = anthropic_message(history, last, unsigned, ask.cached())
+        let (text, _) = anthropic_message(history, last, unsigned, claude_mark(model, ask))
         out.marked = text
     }
     if effort.len() > 0 { out.list.push(effort_change(effort)) }
@@ -259,7 +256,7 @@ fn reply_as_sent(model: Model, reply: Message) -> str {
     let one: Vec<Message> = [reply.clone_message()]
     let history: Vec<Message> = api_history(one, model)
     if history.len() == 0 || !says_something(history[0]) { return "" }
-    let (text, _) = anthropic_message(history, 0, compat_of(model).flag("allowEmptySignature", false), false)
+    let (text, _) = anthropic_message(history, 0, compat_of(model).flag("allowEmptySignature", false), "")
     text
 }
 
@@ -285,7 +282,7 @@ priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
         if tight.len() > 0 { w.field_bool("strict", true) }
         w.key("input_schema")
         write_raw_value(mut w, if tight.len() > 0 { tight } else { with_required(t.schema) })
-        if i + 1 == ask.tools.len() && ask.cached() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w) }
+        if i + 1 == ask.tools.len() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w, claude_mark(model, ask)) }
         w.end_object()
     }
     w.end_array()
@@ -308,7 +305,7 @@ priv fn thought_of(model: Model, ask: Ask) -> Thought {
     if c.flag("supportsMidConvoEffort", false) { return Thought { kind: "adaptive", effort, inline: true } }
     if !model.reasoning || !ask.thinks() { return Thought { kind: "" } }
     if c.flag("forceAdaptiveThinking", false) { return Thought { kind: "adaptive", effort } }
-    let budget: u64 = thinking_budget(ask.level, ask.limit)
+    let budget: u64 = ask.tuning.budget(ask.level, ask.limit)
     Thought { kind: "enabled", budget: if budget > 0 { budget } else { 1024 } }
 }
 
@@ -317,7 +314,7 @@ priv fn write_anthropic_prompt(mut w: std.json.Writer, model: Model, ask: Ask) {
     if ask.system.len() > 0 {
         w.key("system")
         w.begin_array()
-        write_input(mut w, text_block(ask.system), ask.cached())
+        write_input(mut w, text_block(ask.system), claude_mark(model, ask))
         w.end_array()
     }
     if ask.tools.len() > 0 { write_anthropic_tools(mut w, model, ask) }

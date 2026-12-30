@@ -509,7 +509,7 @@ def test_session_options(box):
     assert count("--continue") == 3
     assert count("--session", first) == 3 and count("--session", entries[0]["id"][:13]) in (3, 5)
     assert len(saved(folder)) == 2
-    assert "No session matches" in box.pib("-p", "--session-dir", folder, "--session", "zzz", "hi", check=1).stderr
+    assert "No session found matching 'zzz'" in box.pib("-p", "--session-dir", folder, "--session", "zzz", "hi", check=1).stderr
     box.env["PI_CODING_AGENT_SESSION_DIR"] = os.path.join(box.root, "third")
     box.pib("-p", scn(say("three")))
     assert len(saved(box.env["PI_CODING_AGENT_SESSION_DIR"])) == 1
@@ -545,6 +545,173 @@ def test_retry_settings(box):
 
 
 test_retry_settings.sandbox = {"settings": {"retry": {"maxRetries": 4, "baseDelayMs": 20, "maxAgentDelayMs": 50}}}
+
+
+def settings(box, **changes):
+    """Changes the user's settings; `None` takes one out."""
+    path = os.path.join(box.agent, "settings.json")
+    now = {**json.load(open(path)), **changes}
+    box.write("settings.json", {k: v for k, v in now.items() if v is not None}, box.agent)
+
+
+def test_provider_retries(box):
+    """`retry.provider`: requests sent again without a word, and the limits on waiting."""
+    settings(box, retry={"enabled": False, "provider": {"maxRetries": 2}})
+    p = box.pib("-p", "--no-session", "--mode", "json", scn({"status": 529, "times": 1}))
+    assert "auto_retry_start" not in p.stdout and "recovered" in p.stdout and len(box.mock.requests()) == 2
+    p = box.pib("-p", "--no-session", scn({"status": 529, "retryAfter": 99}, say("never")), check=1)
+    assert "Server requested 99s retry delay (max: 60s)" in p.stderr, p.stderr
+    assert len(box.mock.requests()) == 3
+    settings(box, retry={"enabled": False, "provider": {"maxRetries": 1, "maxRetryDelayMs": 500}})
+    assert "retry delay (max: 1s)" in box.pib("-p", "--no-session", scn({"status": 529, "retryAfter": 2}), check=1).stderr
+
+
+def test_silent_provider(box):
+    late = scn({"wait": 1500, "text": "late"})
+    settings(box, retry={"enabled": False})
+    assert box.pib("-p", "--no-session", late).stdout == "late\n"
+    for changes in ({"httpIdleTimeoutMs": 300}, {"httpIdleTimeoutMs": "disabled", "retry": {"enabled": False, "provider": {"timeoutMs": 300}}}):
+        settings(box, **changes)
+        started = time.time()
+        p = box.pib("-p", "--no-session", scn({"wait": 1501, "text": "late"}, say(str(changes))), check=1)
+        assert time.time() - started < 1.4 and "stopped responding" in p.stderr, p.stderr
+    settings(box, retry={"enabled": False}, httpIdleTimeoutMs="disabled")
+    assert box.pib("-p", "--no-session", scn({"wait": 600, "text": "no hurry"})).stdout == "no hurry\n"
+
+
+def test_choosing_models(box):
+    """`--models` and `enabledModels`: where to start, at which level, and what `/model` cycles among."""
+    thinking_models(box)
+    settings(box, defaultModel=None)
+    used = lambda *args: (box.pib("-p", "--no-session", *args, scn(say("ok"))), box.mock.body())[1]
+    chosen = lambda *args: (lambda b: (b["model"], b.get("reasoning_effort")))(used(*args))
+    assert chosen("--models", "think-two:high,think-one") == ("think-two", "high")
+    settings(box, enabledModels=["think-two:low"])
+    assert chosen() == ("think-two", "low")
+    assert chosen("--models", "*one") == ("think-one", "medium")
+    # The usual model stays when it is among them.
+    settings(box, enabledModels=["mock/*"], defaultModel="think-two")
+    assert chosen()[0] == "think-two"
+    settings(box, enabledModels=None, modelThinkingLevels={"mock/think-two": "high"}, defaultThinkingLevel="low")
+    assert chosen() == ("think-two", "high") and chosen("--model", "think-one") == ("think-one", "low")
+    assert chosen("--thinking", "medium") == ("think-two", "medium")
+    p = box.pib("-p", "--no-session", "--models", "nothing-like-it,think-one:silly", scn(say("ok")))
+    assert 'No models match pattern "nothing-like-it"' in p.stderr, p.stderr
+    assert 'Invalid thinking level "silly" in pattern "think-one:silly". Using default instead.' in p.stderr, p.stderr
+    rpc = lambda *lines, args=(): [json.loads(x) for x in box.pib("--mode", "rpc", "--no-session", *args, stdin="\n".join(json.dumps(x) for x in lines) + "\n").stdout.splitlines()]
+    turns = [e["data"] for e in rpc(*[{"type": "cycle_model"}] * 2, args=("--models", "think-one:low,think-two")) if e.get("command") == "cycle_model"]
+    assert [(t["model"]["id"], t["thinkingLevel"], t["isScoped"]) for t in turns] == [("think-one", "low", True), ("think-two", "high", True)], turns
+
+
+def test_request_settings(box):
+    """Settings and variables that change what the model is sent."""
+    thinking_models(box)
+    models = json.load(open(os.path.join(box.agent, "models.json")))
+    models["providers"]["mockant"]["models"] = [{**models["providers"]["mock"]["models"][0], "id": "old-claude"}]
+    box.write("models.json", models, box.agent)
+    settings(box, thinkingBudgets={"minimal": 1111, "low": 2222})
+    ask = lambda *args: (box.pib("-p", "--no-session", "--model", "mockant/old-claude", *args, scn(say("ok"))), box.mock.body())[1]
+    assert ask("--thinking", "low")["thinking"]["budget_tokens"] == 2222
+    assert ask("--thinking", "minimal")["thinking"]["budget_tokens"] == 1111
+    assert '"ttl"' not in json.dumps(ask())
+    box.env["PI_CACHE_RETENTION"] = "long"
+    assert '"ttl": "1h"' in json.dumps(ask())
+    box.write("dot.png", PNG)
+    count = lambda: (box.pib("-p", "--no-session", "@dot.png", scn(call("read", path="dot.png"), say("ok"))), box.mock.requests()[-1]["images"])[1]
+    assert count() == 2
+    settings(box, images={"blockImages": True})
+    assert count() == 0 and "Image reading is disabled." in json.dumps(box.mock.body())
+
+
+def test_shell_settings(box):
+    box.write("odd-shell", '#!/bin/sh\necho "odd: $2"\n')
+    os.chmod(os.path.join(box.work, "odd-shell"), 0o755)
+    run = lambda **changes: (settings(box, **changes), box.pib("-p", "--no-session", scn(call("bash", command="echo $AI_AGENT $PI_CODING_AGENT $WORD"), say("ok"))), results(box.mock.requests()[-1:]))[2]
+    assert run() == "pib true\n"
+    assert run(shellCommandPrefix="WORD=before") == "pib true before\n"
+    odd = run(shellPath=os.path.join(box.work, "odd-shell"))
+    assert odd.startswith("odd: WORD=before\necho $AI_AGENT"), odd
+    assert "Custom shell path not found: /no/such" in run(shellPath="/no/such")
+
+
+def test_resource_settings(box):
+    """The `skills` and `prompts` settings, and `--skill`."""
+    skill = lambda name: f"---\nname: {name}\ndescription: about {name}\n---\nDo {name}.\n"
+    for name in ("one", "two"):
+        box.write(f"more/{name}/SKILL.md", skill(name))
+        box.write(f"skills/{name}-own/SKILL.md", skill(f"{name}-own"), box.agent)
+    box.write("extra.md", skill("extra"))
+    box.write("texts/hello.md", scn(say("from the texts")))
+    known = lambda *args: (box.pib("-p", "--no-session", *args, scn(say("ok"))), sorted(set(re.findall(r"about ([\w-]+)", box.mock.requests()[-1]["system"]))))[1]
+    assert known() == ["one-own", "two-own"]
+    assert known("--skill", "extra.md") == ["extra", "one-own", "two-own"]
+    assert known("--skill", "extra.md", "--no-skills") == ["extra"]
+    settings(box, skills=[os.path.join(box.work, "more"), "!**/two/**", "-skills/one-own"], prompts=[os.path.join(box.work, "texts")])
+    assert known() == ["one", "two-own"], known()
+    assert box.pib("-p", "--no-session", "/hello").stdout == "from the texts\n"
+    settings(box, skills={"customDirectories": [os.path.join(box.work, "more")], "enableSkillCommands": False})
+    assert known() == ["one", "one-own", "two", "two-own"]
+
+
+def test_session_folders(box):
+    """The `sessionDir` setting, `--session-id`, `--fork`, and sessions of other projects."""
+    other = os.path.join(box.root, "other")
+    os.makedirs(other)
+    said = lambda: box.mock.requests()[-1]["messages"]
+    box.pib("-p", "--session-id", "mine-1", scn(say("one")))
+    (first,) = saved(os.path.join(box.agent, "sessions"))
+    assert first.endswith("_mine-1.jsonl")
+    box.pib("-p", "--session-id", "mine-1", scn(say("two")))
+    assert said() == 3 and saved(os.path.join(box.agent, "sessions")) == [first]
+    for wrong in ("-x", "a b", ""):
+        assert "session id" in box.pib("-p", "--session-id", wrong, "hi", check=1).stderr.lower()
+    assert box.pib("-p", "--session-id", "x", "--continue", "hi", check=1).stderr
+    box.pib("-p", "--fork", "mine-1", "--session-id", "copy", scn(say("three")))
+    (copy,) = [f for f in saved(os.path.join(box.agent, "sessions")) if f != first]
+    assert said() == 5 and json.loads(open(copy).readline())["parentSession"] == first
+    assert "Session already exists with id 'copy'" in box.pib("-p", "--fork", "mine-1", "--session-id", "copy", "hi", check=1).stderr
+    box.work, here = other, box.work
+    p = box.pib("-p", "--session", "mine-1", "hi", check=1)
+    assert "belongs to another project" in p.stderr and here in p.stderr, p.stderr
+    box.pib("-p", "--fork", "mine-1", scn(say("four")))
+    assert said() == 5
+    # One folder for every project: each still continues its own.
+    settings(box, sessionDir=os.path.join(box.root, "all"))
+    box.pib("-p", scn(say("theirs")))
+    box.work = here
+    box.pib("-p", scn(say("ours")))
+    box.work = other
+    box.pib("-p", "--continue", scn(say("more of theirs")))
+    assert said() == 3 and "theirs" in json.dumps(box.mock.body()) and "ours" not in json.dumps(box.mock.body()).replace("theirs", "")
+    assert len(saved(os.path.join(box.root, "all"))) == 2
+
+
+def test_compaction_for_a_model(box):
+    """`compaction.modelOverrides` changes when one model's conversation is summarized."""
+    settings(box, compaction={"reserveTokens": 100, "keepRecentTokens": 500, "modelOverrides": {"mockant/mock-model": {"reserveTokens": 199_000}}})
+    summaries = lambda: sum(q["summary"] for q in box.mock.requests())
+    for _ in range(2):
+        box.pib("-p", "-c", scn({"n": 2000}))
+    assert summaries() == 0
+    box.pib("-p", "-c", "--model", "mockant/mock-model", scn({"n": 2000}))
+    assert summaries() > 0
+
+
+def test_export(box):
+    box.pib("-p", "--name", "A <b> name", scn(call("bash", command="echo '<script>alert(1)</script>'"), say("Some **bold** text")))
+    (file,) = saved(os.path.join(box.agent, "sessions"))
+    name = f"pib-session-{os.path.basename(file)[:-6]}.html"
+    assert box.pib("--export", file).stdout == f"Exported to: {name}\n"
+    page = box.read(name)
+    assert "A &lt;b&gt; name" in page and "<strong>bold</strong>" in page and "&lt;script&gt;alert(1)" in page
+    assert "<script" not in page and "default-src 'none'" in page
+    assert box.pib("--export", file, "own.html").stdout == "Exported to: own.html\n" and box.read("own.html") == page
+    assert "File not found" in box.pib("--export", "nothing.jsonl", check=1).stderr
+    lines = [{"type": "export_html", "outputPath": "rpc.html"}]
+    answer = json.loads(box.pib("--mode", "rpc", "--session", file, stdin=json.dumps(lines[0]) + "\n").stdout.splitlines()[-1])
+    assert answer["success"] and answer["data"] == {"path": "rpc.html"} and "System prompt" in box.read("rpc.html")
+    answer = json.loads(box.pib("--mode", "rpc", "--no-session", stdin='{"type":"export_html"}\n').stdout.splitlines()[-1])
+    assert answer["error"] == "Cannot export in-memory session to HTML"
 
 
 def test_command_environment(box):
@@ -772,6 +939,17 @@ def test_https_proxy(box):
         p = box.pib("-p", "--no-session", scn(call("bash", command="echo x"), say("through the proxy")))
         assert p.stdout == "through the proxy\n", (p.stdout, p.stderr)
         assert seen == [f"CONNECT 127.0.0.1:{box.mock.port} HTTP/1.1"], seen
+        # The setting does the same, unless the environment names another.
+        proxy = box.env.pop("https_proxy")
+        box.pib("-p", "--no-session", scn(say("straight")))
+        assert len(seen) == 1
+        settings(box, httpProxy=proxy)
+        box.pib("-p", "--no-session", scn(say("through it again")))
+        assert len(seen) == 2
+        settings(box, httpProxy="http://127.0.0.1:9")
+        box.env["HTTPS_PROXY"] = proxy
+        box.pib("-p", "--no-session", scn(say("the environment wins")))
+        assert len(seen) == 3
     finally:
         server.close()
 
@@ -1182,7 +1360,7 @@ def test_threads_talk_and_stop(box):
 
 
 def talk_and_stop(box, *flags):
-    marker = f"sleep 31.{os.getpid()}"
+    marker = f"sleep 31.{box.mock.port}"
     echo = scn(say("first answer"))
     sleeper = scn(call("bash", command=marker), say("never"))
     main = scn(
@@ -1419,6 +1597,29 @@ def test_tui_keys(box):
     # "app.exit"
     t.send("\x04")
     assert t.close() == 0, t.status
+
+
+def test_tui_startup(box):
+    """`quietStartup`, `--verbose`, the models chosen, and `/skill:name` from a few letters."""
+    thinking_models(box)
+    box.write("skills/tidy-up/SKILL.md", "---\nname: tidy-up\ndescription: tidies\n---\nTidy.\n", box.agent)
+
+    def shown(*args, typed="", **changes):
+        settings(box, **changes)
+        t = box.term("--no-threads", "--models", "think-one:low,think-two", *args)
+        assert t.wait_for(r"think-one", 10), t.screen.text()
+        t.send(typed, 0.3)
+        text = t.screen.text()
+        t.send("\x03\x04")
+        assert t.close() == 0, t.status
+        return text
+
+    text = shown(typed="/skill:t\t")
+    assert "Model scope: think-one:low, think-two" in text and "pib 0" in text and "> /skill:tidy-up" in text, text
+    text = shown(quietStartup="header", enableSkillCommands=False, typed="/skill:t\t")
+    assert "Model scope" not in text and "pib 0" in text and "tidy-up" not in text, text
+    assert "pib 0" not in shown(quietStartup=True)
+    assert "Model scope" in shown("--verbose", quietStartup=True)
 
 
 def test_tui_no_threads(box):

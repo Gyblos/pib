@@ -17,6 +17,7 @@ pub struct HttpStream {
     priv complete: bool = false
     priv keep_alive: bool = true
     priv host: str = ""
+    priv proxy: str = ""
     priv port: u64 = 0
     priv ended_ms: u64 = 0
     priv raw: std.bytes.Bytes
@@ -178,7 +179,7 @@ priv fn drop_link(mut s: HttpStream) needs { Libcurl } {
 priv fn dial(mut s: HttpStream) needs { Libcurl, std.sys.Env } {
     s.sent = 0
     s.reused = false
-    match move open_link(s.host, s.port) {
+    match move open_link(s.host, s.port, s.proxy) {
         .Some(link) => put_link(mut s, move link),
         .None => {
             s.error = "Connection error: could not set up TLS"
@@ -192,8 +193,10 @@ priv fn open_tls(
     headers: Vec<(str, str)>,
     body: str,
     move spare: Option<HttpStream>,
+    proxy: str,
 ) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Clock } {
     let s: HttpStream = empty_stream()
+    s.proxy = proxy.clone()
     s.host = url.host.clone()
     s.port = url.port
     s.request.push_str(request_head(url, headers, body.len()))
@@ -261,16 +264,17 @@ priv fn settle_link(mut s: HttpStream, link: TlsLink) -> bool needs { Libcurl, s
 }
 
 /// Sends the request, over the connection of the finished stream `spare` when it goes to the same
-/// server. Failures are reported through `error` on the returned stream.
+/// server. `proxy` is for `https://`. Failures are reported through `error` on the returned stream.
 pub fn http_post(
     url_text: str,
     headers: Vec<(str, str)>,
     body: str,
     move spare: Option<HttpStream>,
+    proxy: str,
 ) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     match parse_url(url_text) {
         .Some(url) => if url.secure {
-            open_tls(url, headers, body, move spare)
+            open_tls(url, headers, body, move spare, proxy)
         } else {
             close_spare(move spare)
             open_socket(url, headers, body)
@@ -591,7 +595,7 @@ pub fn HttpStream.keep(move s: HttpStream, finished: bool) -> Option<HttpStream>
 /// Closes the connection.
 pub fn HttpStream.close(move s: HttpStream) needs { Libcurl, std.sys.Net } {
     let HttpStream {
-        fd, link, request: _, sent: _, reused: _, complete: _, keep_alive: _, host: _, port: _, ended_ms: _,
+        fd, link, request: _, sent: _, reused: _, complete: _, keep_alive: _, host: _, proxy: _, port: _, ended_ms: _,
         raw: _, consumed: _, body: _, status: _, headers_done: _, chunked: _, chunk_left: _,
         chunk_state: _, length_left: _, done: _, error: _, retry_after_ms: _,
     } = move s

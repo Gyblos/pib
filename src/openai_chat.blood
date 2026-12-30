@@ -14,6 +14,10 @@ priv struct Dialect {
     limit_name: str
     /// Requests carry the marks of Anthropic's cache.
     marks: bool
+    /// The mark to use, "" without a cache.
+    mark: str = ""
+    /// The server can keep its cache for longer.
+    long_cache: bool
     /// Replies must be followed by one of the assistant's, before the user speaks.
     needs_reply: bool
     router: bool
@@ -49,6 +53,7 @@ priv fn dialect_of(m: Model) -> Dialect {
         store: c.flag("supportsStore", !other),
         limit_name: c.text("maxTokensField", if old_limit { "max_tokens" } else { "max_completion_tokens" }),
         marks,
+        long_cache: c.flag("supportsLongCacheRetention", !(together || workers || gateway || nvidia || ling)),
         needs_reply: c.flag("requiresAssistantAfterToolResult", false),
         router,
         deepseek,
@@ -91,26 +96,19 @@ priv fn replay_of(m: Message) -> Replay {
     r
 }
 
-priv fn write_mark(mut w: std.json.Writer) {
-    w.key("cache_control")
-    w.begin_object()
-    w.field_str("type", "ephemeral")
-    w.end_object()
-}
-
 /// `content` as plain text, or as the marked block that Anthropic's cache needs.
-priv fn write_chat_text(mut w: std.json.Writer, text: str, mark: bool) {
+priv fn write_chat_text(mut w: std.json.Writer, text: str, mark: str) {
     w.key("content")
-    if !mark {
+    if mark.len() == 0 {
         w.str(text)
         return
     }
     w.begin_array()
-    write_part(mut w, text_block(text), true)
+    write_part(mut w, text_block(text), mark)
     w.end_array()
 }
 
-priv fn write_part(mut w: std.json.Writer, b: Block, mark: bool) {
+priv fn write_part(mut w: std.json.Writer, b: Block, mark: str) {
     w.begin_object()
     if b.kind == "image" {
         w.field_str("type", "image_url")
@@ -121,13 +119,13 @@ priv fn write_part(mut w: std.json.Writer, b: Block, mark: bool) {
     } else {
         w.field_str("type", "text")
         w.field_str("text", b.text)
-        if mark { write_mark(mut w) }
+        write_cache_mark(mut w, mark)
     }
     w.end_object()
 }
 
 /// Returns whether the message had text for a cache mark.
-priv fn write_parts(mut w: std.json.Writer, content: Vec<Block>, mark: bool) -> bool {
+priv fn write_parts(mut w: std.json.Writer, content: Vec<Block>, mark: str) -> bool {
     let last: u64 = content.len()
     let parts: u64 = 0
     for i in 0..content.len() {
@@ -140,7 +138,7 @@ priv fn write_parts(mut w: std.json.Writer, content: Vec<Block>, mark: bool) -> 
     w.key("content")
     w.begin_array()
     for i in 0..content.len() {
-        if content[i].kind == "image" || content[i].text.len() > 0 { write_part(mut w, content[i], mark && i == last) }
+        if content[i].kind == "image" || content[i].text.len() > 0 { write_part(mut w, content[i], mark_if(mark, i == last)) }
     }
     w.end_array()
     w.end_object()
@@ -172,7 +170,7 @@ priv fn write_calls(mut w: std.json.Writer, calls: Vec<Block>) {
     w.end_array()
 }
 
-priv fn write_chat_reply(mut w: std.json.Writer, d: Dialect, model: Model, m: Message, mark: bool) -> bool {
+priv fn write_chat_reply(mut w: std.json.Writer, d: Dialect, model: Model, m: Message, mark: str) -> bool {
     let text: str = ""
     let thoughts: Vec<str> = []
     for b in m.content {
@@ -188,7 +186,7 @@ priv fn write_chat_reply(mut w: std.json.Writer, d: Dialect, model: Model, m: Me
     if as_text {
         w.key("content")
         w.begin_array()
-        write_part(mut w, text_block(std.text.join(thoughts, "\n\n")), mark && text.len() == 0)
+        write_part(mut w, text_block(std.text.join(thoughts, "\n\n")), mark_if(mark, text.len() == 0))
         if text.len() > 0 { write_part(mut w, text_block(text), mark) }
         w.end_array()
     } else if text.len() > 0 {
@@ -230,7 +228,7 @@ priv fn write_chat_messages(mut w: std.json.Writer, d: Dialect, model: Model, as
     if ask.system.len() > 0 {
         w.begin_object()
         w.field_str("role", if model.reasoning && d.developer { "developer" } else { "system" })
-        write_chat_text(mut w, ask.system, d.marks)
+        write_chat_text(mut w, ask.system, d.mark)
         w.end_object()
     }
     let images: Vec<Block> = [text_block("Attached image(s) from tool result:")]
@@ -241,7 +239,7 @@ priv fn write_chat_messages(mut w: std.json.Writer, d: Dialect, model: Model, as
         if m.role == "toolResult" {
             w.begin_object()
             w.field_str("role", "tool")
-            write_chat_text(mut w, result_text(m), number == marked)
+            write_chat_text(mut w, result_text(m), mark_if(d.mark, number == marked))
             w.field_str("tool_call_id", m.tool_call_id)
             if m.tool_name.len() > 0 && d.c.flag("requiresToolResultName", false) { w.field_str("name", m.tool_name) }
             w.end_object()
@@ -255,17 +253,17 @@ priv fn write_chat_messages(mut w: std.json.Writer, d: Dialect, model: Model, as
                 // Only the user can show images: they follow all the results.
                 if d.needs_reply { write_filler(mut w) }
                 number += 1
-                if write_parts(mut w, images, number == marked) { last = number }
+                if write_parts(mut w, images, mark_if(d.mark, number == marked)) { last = number }
                 images = [text_block("Attached image(s) from tool result:")]
                 after_result = false
             }
             continue
         }
         if m.role == "assistant" {
-            if write_chat_reply(mut w, d, model, m, number == marked) { last = number }
+            if write_chat_reply(mut w, d, model, m, mark_if(d.mark, number == marked)) { last = number }
         } else {
             if d.needs_reply && after_result { write_filler(mut w) }
-            if write_parts(mut w, m.content, number == marked) { last = number }
+            if write_parts(mut w, m.content, mark_if(d.mark, number == marked)) { last = number }
         }
         after_result = false
     }
@@ -290,7 +288,7 @@ priv fn write_chat_tools(mut w: std.json.Writer, d: Dialect, ask: Ask) {
         write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
         if strict_mode { w.field_bool("strict", tight.len() > 0) }
         w.end_object()
-        if d.marks && i + 1 == ask.tools.len() { write_mark(mut w) }
+        if i + 1 == ask.tools.len() { write_cache_mark(mut w, d.mark) }
         w.end_object()
     }
     w.end_array()
@@ -341,7 +339,7 @@ priv fn write_switch(mut w: std.json.Writer, name: str, on: bool) {
 priv fn write_chat_thinking(mut w: std.json.Writer, d: Dialect, model: Model, ask: Ask) {
     if !model.reasoning { return }
     let on: bool = ask.thinks()
-    let budget: u64 = if on { thinking_budget(ask.level, ask.limit) } else { 0 }
+    let budget: u64 = if on { ask.tuning.budget(ask.level, ask.limit) } else { 0 }
     let effort: str = if on { model.effort(ask.level) } else { "" }
     let off: str = model.level_name("off")
     let no_off: bool = model.lacks_level("off")
@@ -407,7 +405,7 @@ fn cache_key(session: str) -> str {
 
 priv fn chat_body(model: Model, d: Dialect, ask: Ask) -> str {
     let marked: u64 = 0
-    if d.marks {
+    if d.mark.len() > 0 {
         let trial: std.json.Writer = std.json.Writer.new()
         marked = write_chat_messages(mut trial, d, model, ask, 0)
     }
@@ -418,7 +416,8 @@ priv fn chat_body(model: Model, d: Dialect, ask: Ask) -> str {
     let _ = write_chat_messages(mut w, d, model, ask, marked)
     w.field_bool("stream", true)
     let keyed: str = d.c.text("promptCacheKeyMode", "auto")
-    if ask.session.len() > 0 && (keyed == "enabled" || (keyed == "auto" && model.base_url.contains("api.openai.com"))) { w.field_str("prompt_cache_key", cache_key(ask.session)) }
+    if ask.session.len() > 0 && (keyed == "enabled" || (keyed == "auto" && (model.base_url.contains("api.openai.com") || ask.lasts(d.long_cache)))) { w.field_str("prompt_cache_key", cache_key(ask.session)) }
+    if ask.lasts(d.long_cache) { w.field_str("prompt_cache_retention", "24h") }
     if d.c.flag("supportsUsageInStreaming", true) {
         w.key("stream_options")
         w.begin_object()
@@ -453,7 +452,7 @@ priv fn chat_body(model: Model, d: Dialect, ask: Ask) -> str {
 
 fn chat_request(model: Model, ask: Ask) -> LlmRequest {
     let d: Dialect = dialect_of(model)
-    d.marks = d.marks && ask.cached()
+    if d.marks { d.mark = ask.cache_time(d.long_cache) }
     let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
     if ask.session.len() > 0 && d.c.flag("sendSessionAffinityHeaders", d.router) {
         let format: str = d.c.text("sessionAffinityFormat", if d.router { "openrouter" } else { "openai" })

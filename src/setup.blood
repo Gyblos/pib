@@ -8,15 +8,8 @@ pub struct SetupError {
 pub fn session_folder(o: Options, config: Config, cwd: str) -> str needs { std.sys.Env } {
     if o.session_dir.len() > 0 { return expand_home(o.session_dir, config.home) }
     if env_get("PI_CODING_AGENT_SESSION_DIR") is .Some(d) { return expand_home(d, config.home) }
+    if config.settings.session_dir.len() > 0 { return expand_home(config.settings.session_dir, config.home) }
     session_dir_for(std.path.join(config.dir, "sessions"), cwd)
-}
-
-/// The session file whose name carries the id (or a prefix of it).
-priv fn find_session(dir: str, id: str) -> Option<str> needs { std.sys.Fs } {
-    for file in list_session_files(dir) {
-        if file.contains("_$id") { return .Some(file.clone()) }
-    }
-    .None
 }
 
 priv fn open_existing(path: str) -> Session needs { std.sys.Fs } fails { SetupError } {
@@ -27,27 +20,46 @@ priv fn open_existing(path: str) -> Session needs { std.sys.Fs } fails { SetupEr
     }
 }
 
-pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { SetupError } {
-    if o.no_session { return new_session("", cwd) }
-    let dir: str = session_folder(o, config, cwd)
-    if o.session.len() > 0 {
-        let wanted: str = expand_home(o.session, config.home)
-        if wanted.contains("/") || wanted.ends_with(".jsonl") {
-            let path: str = if wanted.starts_with("/") { wanted.clone() } else { std.path.join(cwd, wanted) }
-            if read_text_file(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
-            let fresh: Session = new_session(dir, cwd)
-            fresh.file = path
-            return fresh
+pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { SetupError } {
+    let problem: str = session_option_problem(o)
+    if problem.len() > 0 { fail SetupError { message: problem } }
+    let id: str = o.session_id ?? ""
+    let dir: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
+    let fresh: Session = new_session(dir, cwd)
+    if id.len() > 0 { fresh.use_id(id) }
+    if o.no_session { return fresh }
+    if o.fork.len() > 0 {
+        if id.len() > 0 && session_with_id(o, config, cwd, id) is .Some(_) { fail SetupError { message: "Session already exists with id '$id'" } }
+        let from: str = match look_up_session(o, config, cwd, o.fork) {
+            .Here { path } => path,
+            .Elsewhere { path, .. } => path,
+            .Nowhere => fail SetupError { message: "No session found matching '${o.fork}'" },
         }
-        match find_session(dir, wanted) {
-            .Some(path) => return open_existing(path)?,
-            .None => fail SetupError { message: "No session matches \"$wanted\" in $dir" },
+        return try {
+            copy_session(from, dir, cwd, id)?
+        } catch {
+            SessionError { message } => fail SetupError { message },
+        }
+    }
+    if o.session.len() > 0 {
+        match look_up_session(o, config, cwd, o.session) {
+            .Here { path } => {
+                if read_text_file(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
+                fresh.file = path
+                return fresh
+            },
+            .Elsewhere { cwd: other, .. } => fail SetupError { message: "Session '${o.session}' belongs to another project, $other. Open it there, or copy it here with --fork ${o.session}" },
+            .Nowhere => fail SetupError { message: "No session found matching '${o.session}'" },
         }
     }
     if o.continue_last || o.resume {
-        for file in list_session_files(dir) { return open_existing(file)? }
+        for file in project_sessions(o, config, cwd) { return open_existing(file)? }
     }
-    new_session(dir, cwd)
+    if id.len() > 0 {
+        if session_with_id(o, config, cwd, id) is .Some(path) { return open_existing(path)? }
+        std.sys.Stdio.eprintln("Warning: No project session found with id '$id'; creating a new session with that id.")
+    }
+    fresh
 }
 
 /// The provider, model and thinking level a resumed session last used ("" when unknown).
@@ -97,7 +109,7 @@ fn account_hint(p: Provider) -> str {
 
 /// Why no model could be chosen, and what to do about it.
 pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
-    if resolve_model(config, provider, pattern) is .Ambiguous { names } {
+    if resolve_model(config, provider, pattern) is .Ambiguous { names, .. } {
         return "Several providers have \"$pattern\": $names. Name one of them"
     }
     let wanted: str = if provider.len() > 0 { provider.clone() } else { config.settings.default_provider.clone() }
@@ -163,6 +175,58 @@ pub fn Config.use_key(mut c: Config, o: Options, used: str) needs { std.sys.Env,
     }
 }
 
+/// The place in the scope of the model that a new session starts with.
+priv fn Config.scope_start(c: Config) -> u64 {
+    for i in 0..c.scope.len() {
+        let m: view Model = c.scope[i].model
+        if m.provider == c.settings.default_provider && m.id == c.settings.default_model { return i }
+    }
+    0
+}
+
+/// Chooses the models to switch among: those of `--models`, or of the `enabledModels` setting.
+/// Returns what is wrong with the patterns.
+pub fn Config.choose_scope(mut c: Config, o: Options) -> Vec<str> {
+    let patterns: Vec<str> = if o.models.len() > 0 { std.text.split(o.models, ",") } else { c.settings.enabled_models.clone() }
+    let (scope, warnings) = scoped_models(c, patterns)
+    c.scope = scope
+    warnings
+}
+
+/// The model after `current`, or before it, and its thinking level ("" for the usual one);
+/// `.None` when there is no other. `priced` leaves out those without a price.
+pub fn Config.next_model(c: Config, current: Model, forward: bool, priced: bool) -> Option<(Model, str)> {
+    let list: Vec<(Model, str)> = []
+    for s in c.scope { list.push((s.model.clone_model(), s.level.clone())) }
+    if c.scope.len() == 0 {
+        for m in c.models { list.push((m.clone_model(), "")) }
+    }
+    if priced { list.retain({ e => e.0.priced }) }
+    let n: u64 = list.len()
+    if n == 0 { return .None }
+    let next: u64 = if forward { 0 } else { n - 1 }
+    for i in 0..n {
+        if list[i].0.provider != current.provider || list[i].0.id != current.id { continue }
+        if n == 1 { return .None }
+        next = if forward { (i + 1) % n } else { (i + n - 1) % n }
+    }
+    .Some(list[next].clone())
+}
+
+/// The thinking level that a session opens with.
+priv fn starting_level(o: Options, config: Config, session: Session, model: Model) -> str {
+    if o.thinking.len() > 0 { return o.thinking.clone() }
+    let usual: str = if config.settings.default_thinking.len() > 0 { config.settings.default_thinking.clone() } else { "medium" }
+    let (_, _, used) = session_choices(session)
+    if session.context().len() > 0 { return if used.len() > 0 { used } else { usual } }
+    if o.provider.len() == 0 && o.model.len() == 0 && config.scope.len() > 0 {
+        let first: view ScopedModel = config.scope[config.scope_start()]
+        if first.level.len() > 0 && first.model.id == model.id { return first.level.clone() }
+    }
+    let own: str = config.settings.level_of(model)
+    if own.len() > 0 { own } else { usual }
+}
+
 pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs { std.sys.Env } fails { SetupError } {
     let provider: str = o.provider.clone()
     let pattern: str = o.model.clone()
@@ -172,6 +236,12 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
             provider = used_provider
             pattern = used_model
         }
+    }
+    if provider.len() == 0 && pattern.len() == 0 && config.scope.len() > 0 {
+        // The usual model if it is among the chosen ones, or else the first of them.
+        let first: view Model = config.scope[config.scope_start()].model
+        provider = first.provider.clone()
+        pattern = first.id.clone()
     }
     let model: Model = match resolve_model(config, provider, pattern) {
         .Found { model } => model,
@@ -299,25 +369,52 @@ priv fn prompt_files(cwd: str, config: Config, name: str) -> Vec<str> {
     ]
 }
 
-/// Explicit `--prompt-template` paths, then the project's and the user's `prompts` folders.
+/// Explicit `--prompt-template` paths, then what the settings name and the `prompts` folders, the
+/// project's before the user's.
 pub fn session_templates(o: Options, config: Config, cwd: str) -> Vec<Template> needs { std.sys.Fs } {
     let out: Vec<Template> = []
     for path in o.prompt_templates { add_templates(mut out, resolve_tool_path(path, cwd, config.home), "temporary") }
-    if !o.no_prompt_templates {
-        if config.trusted() {
-            add_templates(mut out, std.path.join(cwd, ".pib/prompts"), "project")
-            add_templates(mut out, std.path.join(cwd, ".pi/prompts"), "project")
+    if o.no_prompt_templates { return out }
+    for scope in ["project", "user"] {
+        for list in config.settings.prompts {
+            if list.scope != scope { continue }
+            let found: Vec<Template> = []
+            for path in list.paths(config.home) { add_templates(mut found, path, scope) }
+            for t in found {
+                if list.allows(t.location, true) { out.push(t.clone()) }
+            }
         }
-        add_templates(mut out, std.path.join(config.dir, "prompts"), "user")
+        let usual: Vec<Template> = []
+        if scope == "user" {
+            add_templates(mut usual, std.path.join(config.dir, "prompts"), "user")
+        } else if config.trusted() {
+            add_templates(mut usual, std.path.join(cwd, ".pib/prompts"), "project")
+            add_templates(mut usual, std.path.join(cwd, ".pi/prompts"), "project")
+        }
+        for t in usual {
+            let allowed: bool = true
+            for list in config.settings.prompts {
+                if list.scope == scope && !list.allows(t.location, false) { allowed = false }
+            }
+            if allowed { out.push(t.clone()) }
+        }
     }
-    out
+    let unique: Vec<Template> = []
+    for t in out {
+        let known: bool = false
+        for u in unique {
+            if u.name == t.name { known = true }
+        }
+        if !known { unique.push(t.clone()) }
+    }
+    unique
 }
 
 /// The skills available to the session.
 pub fn session_skills(o: Options, config: Config, cwd: str) -> Vec<Skill> needs { std.sys.Fs } {
-    let none: Vec<Skill> = []
-    if o.no_skills { return none }
-    load_skills(cwd, config.home, config.dir, config.trusted())
+    let given: Vec<str> = []
+    for path in o.skills { given.push(resolve_tool_path(path, cwd, config.home)) }
+    load_skills(cwd, config.home, config.dir, config.trusted(), SkillSources { given, lists: config.settings.skills.clone(), only_given: o.no_skills })
 }
 
 pub fn build_system_prompt(o: Options, config: Config, cwd: str, tools: Vec<ToolSpec>) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -374,14 +471,7 @@ pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } f
 /// gets the thread tools; at the deepest level it gets all but `thread_spawn`.
 pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) -> Agent needs { Sys } fails { SetupError } {
     let model: Model = choose_model(config, o, session)?
-    let (_, _, used_thinking) = session_choices(session)
-    let thinking: str = if o.thinking.len() > 0 {
-        o.thinking.clone()
-    } else if used_thinking.len() > 0 {
-        used_thinking
-    } else {
-        config.settings.default_thinking.clone()
-    }
+    let thinking: str = starting_level(o, config, session, model)
     let max_cost: Option<f64> = spending_limit(o, config)
     if max_cost is .Some(_) && !model.priced { fail SetupError { message: no_price(model) } }
     let tools: Vec<ToolSpec> = chosen_tools(o, config.settings)?

@@ -1,0 +1,322 @@
+/// A session as a page to read in a browser, or as a file of its own. The page is plain HTML: it
+/// has no scripts and loads nothing.
+namespace pib;
+
+priv const PAGE_STYLE: str = "
+:root { color-scheme: light dark; --line: #8884; --soft: #8881; --faint: #888; --user: #3b82f61f; --bad: #dc2626; }
+body { font: 15px/1.55 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; overflow-wrap: anywhere; }
+h1 { font-size: 1.3rem; } h2, h3, h4 { font-size: 1.05rem; margin: 1rem 0 .4rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .1rem 1rem; color: var(--faint); font-size: .85rem; } dd { margin: 0; }
+pre { background: var(--soft); border-radius: 6px; padding: .6rem .8rem; overflow-x: auto; white-space: pre-wrap; margin: .5rem 0; }
+pre, code { font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; } code { background: var(--soft); border-radius: 3px; padding: 0 .2em; } pre code { background: none; padding: 0; }
+.user { background: var(--user); border-radius: 8px; padding: .1rem .9rem; margin: 1.6rem 0 1rem; }
+.note { color: var(--faint); font-size: .85rem; } .bad { color: var(--bad); }
+details { border: 1px solid var(--line); border-radius: 6px; padding: .3rem .7rem; margin: .5rem 0; } summary { cursor: pointer; }
+.del { background: #dc26261f; } .add { background: #16a34a1f; } img { max-width: 100%; }
+"
+
+/// `text` with what means something in HTML written out.
+fn html_text(text: str) -> str {
+    let out: str = std.text.replace(text, "&", "&amp;")
+    out = std.text.replace(std.text.replace(out, "<", "&lt;"), ">", "&gt;")
+    std.text.replace(std.text.replace(out, "\"", "&quot;"), "'", "&#39;")
+}
+
+/// Turns pairs of `mark` in escaped text into an element. An odd one stays.
+priv fn paired(text: str, mark: str, tag: str) -> str {
+    let parts: Vec<str> = std.text.split(text, mark)
+    let out: str = ""
+    for i in 0..parts.len() {
+        if i == 0 {
+            out.push(parts[0])
+        } else if i % 2 == 1 {
+            // It needs its other half, and something between them.
+            if i + 1 < parts.len() && parts[i].trim().len() > 0 { out.push("<$tag>${parts[i]}</$tag>") } else { out.push("$mark${parts[i]}") }
+        } else {
+            if parts[i - 1].trim().len() == 0 { out.push(mark) }
+            out.push(parts[i])
+        }
+    }
+    out
+}
+
+/// Links written as `[text](https://...)`, in escaped text.
+priv fn linked(text: str) -> str {
+    let out: str = ""
+    let rest: str = text.clone()
+    loop {
+        let at: u64 = find_at(rest, "](http", 0) ?? break
+        let open: u64 = at
+        let b: [u8] = rest
+        while open > 0 && b[open] != '[' { open -= 1 }
+        let end: u64 = find_at(rest, ")", at) ?? break
+        let url: str = rest[at + 2..end].clone()
+        let good: bool = (url.starts_with("http://") || url.starts_with("https://")) && !url.contains(" ") && b[open] == '[' && open < at
+        if good {
+            out.push(rest[0..open])
+            out.push("<a href=\"$url\" rel=\"noreferrer noopener\">${rest[open + 1..at]}</a>")
+        } else {
+            out.push(rest[0..end + 1])
+        }
+        rest = rest[end + 1..].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// A line of Markdown: code, bold text and links.
+priv fn inline_html(line: str) -> str {
+    let parts: Vec<str> = std.text.split(html_text(line), "`")
+    let out: str = ""
+    for i in 0..parts.len() {
+        if i % 2 == 1 && i + 1 < parts.len() {
+            out.push("<code>${parts[i]}</code>")
+        } else {
+            if i % 2 == 1 { out.push("`") }
+            out.push(linked(paired(parts[i], "**", "strong")))
+        }
+    }
+    out
+}
+
+/// Markdown as HTML: code blocks, headings, lists and paragraphs.
+fn markdown_html(text: str) -> str {
+    let out: str = ""
+    let fence: str = ""
+    let open: str = ""
+    for line in std.text.split(plain_lines(text), "\n") {
+        let bare: str = line.trim()
+        if fence.len() > 0 {
+            if bare == fence {
+                out.push("</code></pre>\n")
+                fence = ""
+            } else {
+                out.push("${html_text(line)}\n")
+            }
+            continue
+        }
+        let item: bool = bare.starts_with("- ") || bare.starts_with("* ")
+        if open.len() > 0 && (bare.len() == 0 || bare.starts_with("```") || bare.starts_with("#") || item != (open == "ul")) {
+            out.push("</$open>\n")
+            open = ""
+        }
+        if bare.starts_with("```") {
+            fence = if bare.starts_with("````") { "````" } else { "```" }
+            out.push("<pre><code>")
+        } else if bare.starts_with("#") && bare.contains("# ") {
+            let title: str = bare.clone()
+            while title.starts_with("#") { title = title[1..].clone() }
+            out.push("<h3>${inline_html(title.trim())}</h3>\n")
+        } else if item {
+            if open.len() == 0 {
+                out.push("<ul>\n")
+                open = "ul"
+            }
+            out.push("<li>${inline_html(bare[2..].clone())}</li>\n")
+        } else if bare.len() > 0 {
+            if open.len() == 0 {
+                out.push("<p>")
+                open = "p"
+            } else {
+                out.push("<br>\n")
+            }
+            out.push(inline_html(line))
+        }
+    }
+    if fence.len() > 0 { out.push("</code></pre>\n") }
+    if open.len() > 0 { out.push("</$open>\n") }
+    out
+}
+
+/// The blocks of a message as HTML: `markdown` for text the model wrote.
+priv fn blocks_html(content: Vec<Block>, markdown: bool) -> str {
+    let out: str = ""
+    for b in content {
+        if b.kind == "image" {
+            // Only what an image can be goes in the address.
+            if b.mime.starts_with("image/") && !b.mime.contains("\"") && !b.text.contains("\"") { out.push("<img alt=\"image\" src=\"data:${html_text(b.mime)};base64,${html_text(b.text)}\">\n") }
+        } else if b.kind == "text" && b.text.trim().len() > 0 {
+            out.push(if markdown { markdown_html(b.text) } else { "<pre>${html_text(b.text)}</pre>\n" })
+        }
+    }
+    out
+}
+
+/// What a tool was asked, one part per argument.
+priv fn call_html(call: Block) -> str {
+    let args: std.json.Value = j_parse(call.text) ?? .Null
+    if call.name == "bash" { return "<pre>$ ${html_text(j_str_or(args, "command", ""))}</pre>\n" }
+    if call.name == "write" { return "<pre>${html_text(j_str_or(args, "content", ""))}</pre>\n" }
+    if call.name == "edit" {
+        let out: str = ""
+        for e in parse_edits(args) { out.push("<pre class=\"del\">${html_text(e.old_text)}</pre><pre class=\"add\">${html_text(e.new_text)}</pre>\n") }
+        return out
+    }
+    "<pre>${html_text(call.text)}</pre>\n"
+}
+
+priv fn reply_html(m: Message, results: Vec<Message>) -> str {
+    let out: str = ""
+    for b in m.content {
+        if b.kind == "text" {
+            if b.text.trim().len() > 0 { out.push(markdown_html(b.text)) }
+        } else if b.kind == "thinking" {
+            if b.text.trim().len() > 0 { out.push("<details><summary class=\"note\">Thinking</summary>${markdown_html(b.text)}</details>\n") }
+        } else if b.kind == "toolCall" {
+            let about: str = tool_summary(b.name, j_parse(b.text) ?? .Null)
+            let inside: str = call_html(b)
+            let failed: str = ""
+            for r in results {
+                if r.tool_call_id != b.id { continue }
+                if r.is_error { failed = " <span class=\"bad\">failed</span>" }
+                inside.push(blocks_html(r.content, false))
+            }
+            out.push("<details><summary><strong>${html_text(b.name)}</strong> <code>${html_text(about)}</code>$failed</summary>$inside</details>\n")
+        }
+    }
+    if m.stop_reason == "error" || m.stop_reason == "aborted" { out.push("<p class=\"bad\">${html_text(if m.error_message.len() > 0 { m.error_message } else { m.stop_reason })}</p>\n") }
+    out
+}
+
+/// An entry of the session as HTML, or "" for one that says nothing to a reader.
+priv fn entry_html(e: Entry, results: Vec<Message>) -> str {
+    let doc: std.json.Value = j_parse(e.line) ?? .Null
+    if e.kind == "compaction" || e.kind == "branch_summary" {
+        let what: str = if e.kind == "compaction" { "The conversation so far was summarized" } else { "Summary of a branch that was left" }
+        return "<details><summary class=\"note\">$what</summary>${markdown_html(j_str_or(doc, "summary", ""))}</details>\n"
+    }
+    if e.kind == "model_change" { return "<p class=\"note\">Model: ${html_text(j_str_or(doc, "provider", ""))}/${html_text(j_str_or(doc, "modelId", ""))}</p>\n" }
+    if e.kind != "message" { return "" }
+    match doc.get_view("message") {
+        .Some(raw) => {
+            let role: str = j_str_or(raw, "role", "")
+            if role == "bashExecution" {
+                return "<details><summary><code>$ ${html_text(j_str_or(raw, "command", ""))}</code></summary><pre>${html_text(j_str_or(raw, "output", ""))}</pre></details>\n"
+            }
+            let m: Message = parse_message(raw)
+            if role == "user" { return "<div class=\"user\">${blocks_html(m.content, true)}</div>\n" }
+            if role == "assistant" { return reply_html(m, results) }
+            ""
+        },
+        .None => "",
+    }
+}
+
+/// The session as a page: its current branch, and the prompt and the tools when they are known.
+pub fn session_page(s: Session, system: str, tools: Vec<ToolSpec>) -> str {
+    let body: str = ""
+    let spent: Usage = Usage {}
+    let results: Vec<Message> = []
+    let path: Vec<u64> = s.path()
+    for i in path {
+        if s.entries[i].said() is .Some(m) {
+            if m.role == "toolResult" { results.push(m.clone_message()) }
+            if m.role == "assistant" { spent.add(m.usage) }
+        }
+    }
+    for i in path { body.push(entry_html(s.entries[i], results)) }
+    let title: str = html_text(if s.name.len() > 0 { s.name } else { "Session ${s.id}" })
+    let about: str = "<dl><dt>Session</dt><dd>${html_text(s.id)}</dd><dt>Folder</dt><dd>${html_text(s.cwd)}</dd><dt>Tokens</dt><dd>${spent.total_tokens()}</dd><dt>Cost</dt><dd>$$${money(spent.cost_total())}</dd></dl>\n"
+    let head: str = ""
+    if system.len() > 0 { head.push("<details><summary>System prompt</summary><pre>${html_text(system)}</pre></details>\n") }
+    if tools.len() > 0 {
+        head.push("<details><summary>Tools</summary>")
+        for t in tools { head.push("<p><strong>${html_text(t.name)}</strong> ${html_text(t.description)}</p>") }
+        head.push("</details>\n")
+    }
+    "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n<title>$title</title>\n<style>$PAGE_STYLE</style>\n</head>\n<body>\n<h1>$title</h1>\n$about$head$body</body>\n</html>\n"
+}
+
+/// Writes `text` to the new or old file `path`. Returns why it can't, or "".
+fn save_text(path: str, text: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(path))?
+        std.sys.Fs.write_atomic(path, text)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: $kind",
+    }
+}
+
+/// The page's name when nobody gave one.
+priv fn page_name(session_file: str) -> str {
+    let name: str = last_part(session_file)
+    "pib-session-${if name.ends_with(".jsonl") { name[0..name.len() - 6].clone() } else { name }}.html"
+}
+
+/// Writes the page of `s` to `path`, or to a name of its own in `cwd`. Returns where it is.
+pub fn write_page(s: Session, system: str, tools: Vec<ToolSpec>, path: str, cwd: str, home: str) -> Result<str, str> needs { std.sys.Fs } {
+    if s.file.len() == 0 { return .Err("Cannot export in-memory session to HTML") }
+    if !path_exists(s.file) { return .Err("Nothing to export yet - start a conversation first") }
+    let shown: str = if path.trim().len() > 0 { path.clone() } else { page_name(s.file) }
+    let why: str = save_text(resolve_tool_path(shown, cwd, home), session_page(s, system, tools))
+    if why.len() > 0 { .Err(why) } else { .Ok(shown) }
+}
+
+/// Writes the current branch of `s` to a session file of its own.
+pub fn write_branch(s: Session, path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(session_header(s))
+    out.push_byte('\n')
+    for i in s.path() {
+        out.push_str(s.entries[i].line)
+        out.push_byte('\n')
+    }
+    save_text(path, out.to_str() ?? "")
+}
+
+/// `--export`: turns a session file into a page.
+pub fn export_file(file: str, page: str, cwd: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let home: str = env_get("HOME") ?? "/"
+    let path: str = resolve_tool_path(file, cwd, home)
+    if !path_exists(path) {
+        std.sys.Stdio.eprintln("Error: File not found: $path")
+        return 1
+    }
+    let written: Result<str, str> = try {
+        write_page(open_session(path)?, "", [], page, cwd, home)
+    } catch {
+        SessionError { message } => .Err(message),
+    }
+    match written {
+        .Ok(at) => {
+            let _ = out_line("Exported to: $at")
+            0
+        },
+        .Err(why) => {
+            std.sys.Stdio.eprintln("Error: $why")
+            1
+        },
+    }
+}
+
+/// Copies a session file into the folder `dir`, under another name if its own is taken. Returns
+/// where it is now.
+pub fn import_session(path: str, dir: str) -> Result<str, str> needs { std.sys.Fs } {
+    let text: str = read_text_file(path) ?? return .Err("File not found: $path")
+    try {
+        let _ = parse_session(path, text)?
+    } catch {
+        SessionError { message } => return .Err(message),
+    }
+    let name: str = last_part(path)
+    let to: str = std.path.join(dir, name)
+    if to == path { return .Ok(to) }
+    let stem: str = if name.ends_with(".jsonl") { name[0..name.len() - 6].clone() } else { name.clone() }
+    let n: u64 = 1
+    to = std.path.join(dir, "$stem.jsonl")
+    while path_exists(to) {
+        to = std.path.join(dir, "$stem-$n.jsonl")
+        n += 1
+    }
+    let why: str = save_text(to, text)
+    if why.len() > 0 { .Err(why) } else { .Ok(to) }
+}
+
+test "a page shows text and never runs it" {
+    assert html_text("<b a='1'>&\"") == "&lt;b a=&#39;1&#39;&gt;&amp;&quot;"
+    assert markdown_html("# Hi\n\none **two** `a<b`\nthree\n\n- x\n- [y](https://e.com/?a=1&b)") == "<h3>Hi</h3>\n<p>one <strong>two</strong> <code>a&lt;b</code><br>\nthree</p>\n<ul>\n<li>x</li>\n<li><a href=\"https://e.com/?a=1&amp;b\" rel=\"noreferrer noopener\">y</a></li>\n</ul>\n"
+    assert markdown_html("```js\n<x>\n```") == "<pre><code>&lt;x&gt;\n</code></pre>\n"
+    assert !markdown_html("[a](javascript:alert(1)) <script>").contains("<a") && !markdown_html("<script>").contains("<script")
+    assert markdown_html("2 ** 3 and [no](http") == "<p>2 ** 3 and [no](http</p>\n"
+}

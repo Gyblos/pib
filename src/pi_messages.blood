@@ -49,6 +49,7 @@ fn pi_messages_request(model: Model, ask: Ask, messages: Vec<Message>) -> LlmReq
     w.key("options")
     w.begin_object()
     if ask.thinks() { w.field_str("reasoning", ask.level) }
+    if ask.lasts(true) { w.field_str("cacheRetention", "long") }
     if ask.session.len() > 0 { w.field_str("sessionId", ask.session) }
     w.end_object()
     w.end_object()

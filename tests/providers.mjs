@@ -251,9 +251,10 @@ await new Promise((ready) => server.listen(0, "127.0.0.1", ready));
 
 const models = builtinModels();
 
-async function askPi(model, context, level, reply) {
+async function askPi(model, context, level, reply, tuning) {
   const seen = { reply };
   const options = { sessionId: "session-1", maxRetries: 0, reasoning: level === "off" ? undefined : level };
+  if (tuning) Object.assign(options, { cacheRetention: "long", thinkingBudgets: tuning.budgets });
   let used = model;
   if (model.api === "bedrock-converse-stream") {
     served = seen;
@@ -366,6 +367,49 @@ async function checkAccounts() {
   expect("google claim", true, verify("sha256", Buffer.from(`${head}.${body}`), publicKey, Buffer.from(signature, "base64url")));
 }
 
+/** Which models a pattern of `--models` names, for patterns made of real names and mistakes. */
+async function checkScopes() {
+  const { resolveModelScopeFromModels } = await import(join(root, "@earendil-works/pi-coding-agent/dist/core/model-resolver.js"));
+  const known = builtinProviders().filter((p) => !LEFT_OUT.includes(p.id)).flatMap((p) => p.getModels());
+  let seed = 7;
+  const pick = (list) => list[(seed = (seed * 48271) % 2147483647) % list.length];
+  const shapes = [
+    (m) => m.id,
+    (m) => `${m.provider}/${m.id}`,
+    (m) => m.id.toUpperCase(),
+    (m) => m.id.slice(0, -2) || m.id,
+    (m) => m.id.slice(2, 9) || m.id,
+    (m) => m.name,
+    (m) => m.name.split(" ").slice(0, 2).join(" "),
+    (m) => `${m.provider}/${m.id.slice(0, 6)}`,
+    (m) => `${m.provider}/*`,
+    (m) => `*${m.id.slice(3, 8)}*`,
+    (m) => `${m.provider}/*{${m.id.slice(-3)},mini}*`,
+    (m) => `${m.id.slice(0, -1)}?`,
+    (m) => `${m.id.slice(0, 4)}[a-z0-9-]*`,
+    () => "no-such-model",
+    () => "nothing/*",
+  ];
+  const endings = ["", "", "", ":high", ":off", ":xhigh", ":nonsense", ":high:low", ":"];
+  const tidy = ({ scopedModels, diagnostics }) => ({ models: scopedModels.map((s) => `${s.model.provider}/${s.model.id}|${s.thinkingLevel ?? ""}`), warnings: diagnostics.map((d) => d.message) });
+  let count = 0;
+  for (; count < 1500; count++) {
+    const patterns = Array.from({ length: 1 + (count % 3) }, () => pick(shapes)(pick(known)) + pick(endings));
+    const pi = tidy(resolveModelScopeFromModels(patterns, known));
+    const pib = await askPib({ patterns });
+    const out = [];
+    differences(pi.models, pib.models, "scope.models", out);
+    differences(pi.warnings, pib.warnings, "scope.warnings", out);
+    for (const d of out) {
+      const key = d.path.replace(/\[\d+\]/g, "[]");
+      const entry = found.get(key) ?? { count: 0, models: new Set(), first: { ...d, model: "patterns", case: JSON.stringify(patterns), level: "" } };
+      entry.count++;
+      found.set(key, entry);
+    }
+  }
+  console.log(`${count} lists of model patterns compared`);
+}
+
 let compared = 0;
 for (const provider of builtinProviders()) {
   if (LEFT_OUT.includes(provider.id) || (only && provider.id !== only)) continue;
@@ -379,8 +423,10 @@ for (const provider of builtinProviders()) {
       const level = clampThinkingLevel(model, wanted);
       const reply = canned[i % canned.length];
       const context = { systemPrompt: "Be brief.", messages, tools };
-      const pi = await askPi(model, context, level, reply);
-      const pib = await askPib({ provider: model.provider, model: model.id, level: wanted, session: "session-1", system: context.systemPrompt, messages, tools, reply: Buffer.from(reply).toString("base64") });
+      // Every second request asks for a long cache, with token budgets of its own.
+      const tuning = compared % 2 ? { longCache: true, budgets: { minimal: 1100, low: 3000, medium: 5000, high: 9000 } } : undefined;
+      const pi = await askPi(model, context, level, reply, tuning);
+      const pib = await askPib({ provider: model.provider, model: model.id, level: wanted, session: "session-1", system: context.systemPrompt, messages, tools, ...tuning, reply: Buffer.from(reply).toString("base64") });
       compared++;
       const out = [];
       const url = (u) => (model.api === "bedrock-converse-stream" ? new URL(u).pathname : u);
@@ -404,6 +450,7 @@ for (const provider of builtinProviders()) {
     }
   }
 }
+if (!only) await checkScopes();
 pibProgram.end();
 server.close();
 await checkAccounts();

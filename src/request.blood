@@ -29,6 +29,72 @@ struct Ask {
     strict: bool
     /// Where the server's copy of the conversation ends.
     server: ServerThread
+    tuning: Tuning
+}
+
+/// How the settings change every request.
+pub struct Tuning {
+    /// The provider should keep its cache for longer.
+    pub long_cache: bool = false
+    /// Tokens of thinking for a level, in place of the usual ones.
+    pub budgets: Vec<(str, u64)> = []
+    /// Images stay here.
+    pub no_images: bool = false
+}
+
+/// The tokens set for `level`. The settings go up to `high`, which stands for the ones above.
+fn Tuning.own_budget(t: Tuning, level: str) -> Option<u64> {
+    let name: str = if level == "xhigh" || level == "max" { "high" } else { level.clone() }
+    for b in t.budgets {
+        if b.0 == name { return .Some(b.1) }
+    }
+    .None
+}
+
+/// Whether to ask for a cache that lasts, of a model whose server takes that unless it says
+/// otherwise.
+fn Ask.lasts(ask: Ask, supported: bool) -> bool {
+    ask.tuning.long_cache && ask.session.len() > 0 && supported
+}
+
+/// How long to cache what is worth caching: `short`, `long`, or "" for not at all.
+fn Ask.cache_time(ask: Ask, supported: bool) -> str {
+    if ask.session.len() == 0 { "" } else if ask.lasts(supported) { "long" } else { "short" }
+}
+
+/// `mark` where it applies.
+fn mark_if(mark: str, applies: bool) -> str {
+    if applies { mark.clone() } else { "" }
+}
+
+/// Marks a block as the end of what to cache, for the time `mark`.
+fn write_cache_mark(mut w: std.json.Writer, mark: str) {
+    if mark.len() == 0 { return }
+    w.key("cache_control")
+    w.begin_object()
+    w.field_str("type", "ephemeral")
+    if mark == "long" { w.field_str("ttl", "1h") }
+    w.end_object()
+}
+
+/// The messages without their images.
+priv fn images_left_out(messages: Vec<Message>) -> Vec<Message> {
+    let note: str = "Image reading is disabled."
+    let out: Vec<Message> = []
+    for m in messages {
+        let copy: Message = m.clone_message()
+        if m.role != "assistant" {
+            copy.content = []
+            for b in m.content {
+                let part: Block = if b.kind == "image" { text_block(note) } else { b.clone() }
+                let last: u64 = copy.content.len()
+                if last > 0 && part.text == note && copy.content[last - 1].text == note { continue }
+                copy.content.push(part)
+            }
+        }
+        out.push(copy)
+    }
+    out
 }
 
 fn Ask.thinks(ask: Ask) -> bool {
@@ -77,7 +143,12 @@ fn join_url(base: str, path: str) -> str {
 /// Builds the request that asks `model` to continue `messages`. `strict` allows holding the
 /// provider to the tools' schemas, which some reject. Without a `session` the provider caches
 /// nothing. `server` says what it has of the conversation.
-pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, session: str, strict: bool, server: ServerThread) -> LlmRequest {
+pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, session: str, strict: bool, server: ServerThread, tuning: Tuning) -> LlmRequest {
+    if tuning.no_images {
+        let plain: Tuning = tuning.clone()
+        plain.no_images = false
+        return build_request(model, system, images_left_out(messages), tools, thinking, session, strict, server, plain)
+    }
     let specs: Vec<ToolSpec> = []
     for t in tools { specs.push(t.clone()) }
     let ask: Ask = Ask {
@@ -89,6 +160,10 @@ pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: V
         limit: reply_limit(model, estimate_request(system, tools, messages)),
         strict,
         server: server.clone(),
+        tuning: tuning.clone(),
+    }
+    for e in model.env {
+        if e.0 == "PI_CACHE_RETENTION" { ask.tuning.long_cache = e.1 == "long" }
     }
     let request: LlmRequest = if model.api == "anthropic-messages" {
         anthropic_request(model, ask)

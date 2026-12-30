@@ -214,16 +214,133 @@ fn agents_skill_dirs(cwd: str, home: str) -> Vec<str> needs { std.sys.Fs } {
     }
 }
 
-/// Project skills first, so they shadow global ones with the same name.
-pub fn load_skills(cwd: str, home: str, agent_dir: str, trusted: bool) -> Vec<Skill> needs { std.sys.Fs } {
-    let out: Vec<Skill> = []
-    if trusted {
-        for dir in [".pib/skills", ".pi/skills"] { add_skills(mut out, std.path.join(cwd, dir), "root", "project") }
-        for dir in agents_skill_dirs(cwd, home) { add_skills(mut out, dir, "below", "project") }
+/// Whether the entry of a `skills` or `prompts` setting leaves some out, or puts one back.
+priv fn is_pattern(entry: str) -> bool {
+    entry.starts_with("!") || entry.starts_with("+") || entry.starts_with("-") || entry.contains("*") || entry.contains("?")
+}
+
+/// The names that a pattern may give a file: its path, from the folder of the settings too, and
+/// `by_name` just its last part. A skill also goes by its folder.
+priv fn known_as(path: str, base: str, by_name: bool) -> Vec<str> {
+    let out: Vec<str> = [path.clone()]
+    if by_name { out.push(last_part(path)) }
+    if path.starts_with("$base/") { out.push(path[base.len() + 1..].clone()) }
+    if last_part(path) == "SKILL.md" {
+        for name in known_as(parent_dir(path), base, by_name) { out.push(name.clone()) }
     }
-    add_skills(mut out, std.path.join(agent_dir, "skills"), "root", "user")
-    add_skills(mut out, std.path.join(home, ".agents/skills"), "below", "user")
     out
+}
+
+priv fn any_named(path: str, base: str, patterns: Vec<str>, exact: bool) -> bool {
+    for p in patterns {
+        let pattern: str = if p.starts_with("./") { p[2..].clone() } else { p.clone() }
+        for name in known_as(path, base, !exact) {
+            if exact && name == pattern { return true }
+            if !exact && glob_choice(pattern, name) { return true }
+        }
+    }
+    false
+}
+
+/// Whether a setting's patterns leave `path` in: `!` and `-` take out, `+` puts back. `-` and `+`
+/// take exact paths. A plain glob leaves out what it doesn't match when `narrows`.
+fn ResourceList.allows(list: ResourceList, path: str, narrows: bool) -> bool {
+    let only: Vec<str> = []
+    let without: Vec<str> = []
+    let back: Vec<str> = []
+    let never: Vec<str> = []
+    for e in list.entries {
+        if e.starts_with("!") {
+            without.push(e[1..].clone())
+        } else if e.starts_with("+") {
+            back.push(e[1..].clone())
+        } else if e.starts_with("-") {
+            never.push(e[1..].clone())
+        } else if is_pattern(e) {
+            only.push(e.clone())
+        }
+    }
+    let allowed: bool = (!narrows || only.len() == 0 || any_named(path, list.base, only, false)) && !any_named(path, list.base, without, false)
+    if any_named(path, list.base, back, true) { allowed = true }
+    allowed && !any_named(path, list.base, never, true)
+}
+
+/// The files and folders that a setting adds.
+fn ResourceList.paths(list: ResourceList, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in list.entries {
+        if !is_pattern(e) && e.trim().len() > 0 { out.push(absolute(expand_home(e.trim(), home), list.base)) }
+    }
+    out
+}
+
+/// Adds the skills that settings and options name: files, or folders to look in.
+priv fn add_named_skills(mut out: Vec<Skill>, paths: Vec<str>, scope: str) needs { std.sys.Fs } {
+    for path in paths {
+        let (is_dir, is_file) = entry_kind(path)
+        if is_dir {
+            add_skills(mut out, path, "root", scope)
+        } else if is_file && path.ends_with(".md") && skill_from(path) is .Some(skill) {
+            let known: bool = false
+            for k in out {
+                if k.name == skill.name || k.location == skill.location { known = true }
+            }
+            if known { continue }
+            skill.scope = scope.clone()
+            skill.base = parent_dir(path)
+            out.push(skill)
+        }
+    }
+}
+
+/// Where skills come from besides the usual folders.
+pub struct SkillSources {
+    /// Those of the command line.
+    pub given: Vec<str> = []
+    pub lists: Vec<ResourceList> = []
+    /// The usual folders and the settings don't count.
+    pub only_given: bool = false
+}
+
+/// Project skills first, so they shadow global ones with the same name.
+pub fn load_skills(cwd: str, home: str, agent_dir: str, trusted: bool, more: SkillSources) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    if !more.only_given {
+        for scope in ["project", "user"] {
+            for list in more.lists {
+                if list.scope != scope { continue }
+                let found: Vec<Skill> = []
+                add_named_skills(mut found, list.paths(home), scope)
+                for s in found {
+                    if list.allows(s.location, true) && !has_skill(out, s) { out.push(s.clone()) }
+                }
+            }
+            let usual: Vec<Skill> = []
+            if scope == "user" {
+                add_skills(mut usual, std.path.join(agent_dir, "skills"), "root", "user")
+                add_skills(mut usual, std.path.join(home, ".agents/skills"), "below", "user")
+            } else if trusted {
+                for dir in [".pib/skills", ".pi/skills"] { add_skills(mut usual, std.path.join(cwd, dir), "root", "project") }
+                for dir in agents_skill_dirs(cwd, home) { add_skills(mut usual, dir, "below", "project") }
+            }
+            for s in usual {
+                let allowed: bool = true
+                for list in more.lists {
+                    if list.scope == scope && !list.allows(s.location, false) { allowed = false }
+                }
+                if allowed && !has_skill(out, s) { out.push(s.clone()) }
+            }
+        }
+    }
+    add_named_skills(mut out, more.given, "temporary")
+    out
+}
+
+priv fn has_skill(list: Vec<Skill>, s: Skill) -> bool {
+    for k in list {
+        if k.name == s.name || k.location == s.location { return true }
+    }
+    false
 }
 
 priv fn xml_escape(text: str) -> str {
@@ -284,4 +401,13 @@ test "the prompt lists skills, but not the hidden ones" {
     assert text.contains("    <description>&quot;x&quot; &amp; y</description>\n")
     assert !text.contains("<name>b</name>")
     assert skills_section([Skill { name: "b", description: "z", location: "", hidden: true }], "read") == ""
+}
+
+test "settings choose among skills" {
+    let list = ResourceList { base: "/a", scope: "user", entries: ["more", "!old-*", "+skills/old-good", "-skills/new/SKILL.md"] }
+    assert list.paths("/h")[0] == "/a/more" && list.paths("/h").len() == 1
+    assert list.allows("/a/skills/fine/SKILL.md", false) && !list.allows("/a/skills/old-bad/SKILL.md", false)
+    assert list.allows("/a/skills/old-good/SKILL.md", false) && !list.allows("/a/skills/new/SKILL.md", false)
+    let only = ResourceList { base: "/a", scope: "user", entries: ["more", "g*"] }
+    assert only.allows("/a/more/go/SKILL.md", true) && !only.allows("/a/more/no/SKILL.md", true) && only.allows("/a/more/no/SKILL.md", false)
 }

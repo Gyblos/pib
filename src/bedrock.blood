@@ -41,11 +41,13 @@ priv fn caches(m: Model) -> bool {
     called(m, "claude") && called_any(m, "fable-5 opus-5 sonnet-5 haiku-5 -4- claude-3-7-sonnet claude-3-5-haiku")
 }
 
-priv fn write_cache_point(mut w: std.json.Writer) {
+/// `mark` is "short", or "long" for a cache that lasts an hour.
+priv fn write_cache_point(mut w: std.json.Writer, mark: str) {
     w.begin_object()
     w.key("cachePoint")
     w.begin_object()
     w.field_str("type", "default")
+    if mark == "long" { w.field_str("ttl", "1h") }
     w.end_object()
     w.end_object()
 }
@@ -93,7 +95,7 @@ priv fn end_message(mut w: std.json.Writer) {
 }
 
 /// Writes the results from `from` on as one message. Returns the index after the last one.
-priv fn write_bedrock_results(mut w: std.json.Writer, model: Model, history: Vec<Message>, from: u64, mark: bool) -> u64 {
+priv fn write_bedrock_results(mut w: std.json.Writer, model: Model, history: Vec<Message>, from: u64, mark: str) -> u64 {
     begin_message(mut w, "user")
     let after: Vec<Block> = []
     let i: u64 = from
@@ -119,7 +121,7 @@ priv fn write_bedrock_results(mut w: std.json.Writer, model: Model, history: Vec
         i += 1
     }
     if after.len() > 0 { write_blocks(mut w, after) }
-    if mark && i == history.len() { write_cache_point(mut w) }
+    if mark.len() > 0 && i == history.len() { write_cache_point(mut w, mark) }
     end_message(mut w)
     i
 }
@@ -247,7 +249,7 @@ priv fn write_model_fields(mut w: std.json.Writer, model: Model, ask: Ask) {
         w.key("thinking")
         w.begin_object()
         w.field_str("type", if adapts { "adaptive" } else { "enabled" })
-        if !adapts { w.field_u64("budget_tokens", thinking_budget(ask.level, ask.limit)) }
+        if !adapts { w.field_u64("budget_tokens", ask.tuning.budget(ask.level, ask.limit)) }
         if !gov { w.field_str("display", "summarized") }
         if bind {
             w.key("block_binding")
@@ -299,7 +301,7 @@ priv fn write_bedrock_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
 }
 
 priv fn bedrock_body(model: Model, ask: Ask) -> str {
-    let mark: bool = caches(model) && ask.cached()
+    let mark: str = mark_if(ask.cache_time(true), caches(model))
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.key("messages")
@@ -317,7 +319,7 @@ priv fn bedrock_body(model: Model, ask: Ask) -> str {
         } else {
             begin_message(mut w, "user")
             write_blocks(mut w, m.content)
-            if mark && i == ask.history.len() { write_cache_point(mut w) }
+            if mark.len() > 0 && i == ask.history.len() { write_cache_point(mut w, mark) }
             end_message(mut w)
         }
     }
@@ -326,7 +328,7 @@ priv fn bedrock_body(model: Model, ask: Ask) -> str {
         w.key("system")
         w.begin_array()
         write_bedrock_text(mut w, ask.system)
-        if mark { write_cache_point(mut w) }
+        if mark.len() > 0 { write_cache_point(mut w, mark) }
         w.end_array()
     }
     w.key("inferenceConfig")

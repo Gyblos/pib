@@ -2,9 +2,6 @@
 /// message.
 namespace pib;
 
-/// How long a reply may be silent before it is abandoned.
-const IDLE_LIMIT_MS: u64 = 600000
-
 /// One streaming request in progress.
 pub struct LlmStream {
     pub http: HttpStream
@@ -17,6 +14,12 @@ pub struct LlmStream {
     priv quiet_since: u64 = 0
     /// The tokens counted when the reply was last priced.
     priv priced_at: u64 = 0
+    priv network: Network = Network {}
+    /// The request, while it may be sent again.
+    priv again: Vec<LlmRequest> = []
+    priv tried: u64 = 0
+    /// When to send it again; 0 while it is on its way.
+    priv resume_at: u64 = 0
 }
 
 priv fn started(model: Model, effort: str) -> Assembler {
@@ -26,13 +29,15 @@ priv fn started(model: Model, effort: str) -> Assembler {
 }
 
 /// Sends `request`, over the connection of `spare` when it can.
-pub fn start_llm(model: Model, request: LlmRequest, move spare: Option<HttpStream>) -> LlmStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+pub fn start_llm(model: Model, request: LlmRequest, move spare: Option<HttpStream>, network: Network) -> LlmStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     LlmStream {
-        http: http_post(request.url, request.headers, request.body, move spare),
+        http: http_post(request.url, request.headers, request.body, move spare, network.proxy),
         asm: started(model, request.effort),
         model: model.clone_model(),
         error_body: std.bytes.Bytes.new(),
         quiet_since: mono_ms(),
+        network: network.clone(),
+        again: if network.retries > 0 { [request.clone()] } else { [] },
     }
 }
 
@@ -88,7 +93,7 @@ priv fn settle(mut s: LlmStream) {
     s.done = true
     let status: u64 = s.http.status
     if status != 0 && (status < 200 || status >= 300) {
-        set_stop(mut s.asm, "error", http_error_message(status, s.error_body.view_of()))
+        set_stop(mut s.asm, "error", "${s.asm.message.error_message}${http_error_message(status, s.error_body.view_of())}")
         s.error_code = error_detail(s.error_body.view_of())
         if s.model.api == "bedrock-converse-stream" && s.http.error_type.len() > 0 {
             set_stop(mut s.asm, "error", bedrock_error(s.http.error_type, s.asm.message.error_message))
@@ -100,9 +105,48 @@ priv fn settle(mut s: LlmStream) {
     if !s.asm.priced { price_reply(s.model, mut s.asm.message) }
 }
 
+/// Plans to send the request again if its failure may pass, as the providers' own libraries do.
+/// Returns whether it will be.
+priv fn try_later(mut s: LlmStream) -> bool needs { std.sys.Clock } {
+    if s.again.len() == 0 || s.tried >= s.network.retries { return false }
+    let status: u64 = s.http.status
+    let passing: bool = if status == 0 { s.http.error.len() > 0 } else { status == 408 || status == 409 || status == 429 || status >= 500 }
+    if !passing { return false }
+    let delay: u64 = 500
+    for _ in 0..s.tried { delay = if delay < 8000 { delay * 2 } else { delay } }
+    if s.http.retry_after_ms > 0 { delay = s.http.retry_after_ms }
+    let longest: u64 = s.network.longest_wait_ms
+    if longest > 0 && delay > longest {
+        s.asm.message.error_message = "Server requested ${(delay + 999) / 1000}s retry delay (max: ${(longest + 999) / 1000}s). "
+        return false
+    }
+    s.tried += 1
+    s.resume_at = mono_ms() + delay
+    true
+}
+
+priv fn send_again(mut s: LlmStream) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    s.resume_at = 0
+    s.error_body.clear()
+    let request: view LlmRequest = s.again[0]
+    let old: HttpStream = move std.mem.replace(mut s.http, http_post(request.url, request.headers, request.body, .None, s.network.proxy))
+    old.close()
+    s.quiet_since = mono_ms()
+}
+
 /// Reads once, waiting at most `wait_ns`, and returns the deltas that arrived.
-pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Env, std.sys.Clock } {
+pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     if s.done { return [] }
+    if s.resume_at > 0 {
+        let now: u64 = mono_ms()
+        if now < s.resume_at {
+            let left: u64 = (s.resume_at - now) * 1000000
+            sleep_ns(if wait_ns < left { wait_ns } else { left })
+        } else {
+            send_again(mut s)
+        }
+        return []
+    }
     if s.http.poll(wait_ns) { s.quiet_since = mono_ms() }
     let status: u64 = s.http.status
     if s.http.body.len() > 0 {
@@ -119,9 +163,11 @@ pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libc
         }
         s.http.body.clear()
     }
+    let limit: u64 = if status == 0 && s.network.answer_ms > 0 { s.network.answer_ms } else { s.network.idle_ms }
     if s.asm.finished || s.http.done {
+        if !s.asm.finished && try_later(mut s) { return [] }
         settle(mut s)
-    } else if mono_ms() > s.quiet_since + IDLE_LIMIT_MS {
+    } else if limit > 0 && mono_ms() > s.quiet_since + limit {
         set_stop(mut s.asm, "error", "The provider stopped responding")
         settle(mut s)
     }
@@ -153,7 +199,7 @@ pub fn is_overflow(error: str) -> bool {
 
 /// The reply and, when it ended well, its connection for the next request.
 pub fn LlmStream.finish(move s: LlmStream) -> (Message, Option<HttpStream>) needs { Libcurl, std.sys.Net, std.sys.Clock } {
-    let LlmStream { http, asm, done: _, model: _, error_body: _, error_code: _, quiet_since: _, priced_at: _ } = move s
+    let LlmStream { http, asm, done: _, model: _, error_body: _, error_code: _, quiet_since: _, priced_at: _, network: _, again: _, tried: _, resume_at: _ } = move s
     let ended: bool = asm.finished
     let spare: Option<HttpStream> = http.keep(ended)
     (asm.message.clone_message(), move spare)

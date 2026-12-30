@@ -47,6 +47,8 @@ priv struct Ui {
     focus: str = "main"
     /// `/name` commands from the `prompts` folders.
     templates: Vec<Template> = []
+    /// The skills to offer as `/skill:name`, unless `enableSkillCommands` is off.
+    skills: Vec<Skill> = []
     /// The part of the streaming reply that has not filled a line yet.
     partial: str = ""
     partial_style: str = ""
@@ -805,6 +807,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_say(mut ui, DIM, "  ", UI_HELP)
         let own: Vec<str> = []
         for t in ui.templates { own.push("/${t.name}  ${t.description}") }
+        for s in ui.skills { own.push("/skill:${s.name}  ${s.description}") }
         for line in own { ui_say(mut ui, DIM, "  ", line) }
     } else if command == "/quit" || command == "/exit" {
         ui.quit = true
@@ -938,6 +941,10 @@ priv fn ui_complete(mut ui: Ui) {
         let name: str = "/${t.name}"
         if name.starts_with(typed) && !matches.contains(name) { matches.push(name) }
     }
+    for s in ui.skills {
+        let name: str = "/skill:${s.name}"
+        if name.starts_with(typed) { matches.push(name) }
+    }
     if matches.len() == 1 {
         ui.editor.set("${matches[0]} ")
     } else if matches.len() > 1 {
@@ -992,9 +999,17 @@ priv fn ui_key(mut ui: Ui, mut h: Hub, key: Key) needs { Sys } {
 
 // ---------------------------------------------------------------------------------------------
 
-priv fn ui_banner(mut ui: Ui, cwd: str) {
+/// What pib says as it starts: with the `quietStartup` setting only the first lines, or nothing.
+priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
+    let quiet: str = if verbose { "" } else { config.settings.quiet.clone() }
+    if quiet == "true" { return }
     ui_say(mut ui, BOLD, "", "pib $VERSION")
     ui_say(mut ui, DIM, "", "$cwd - /help for commands, Esc to interrupt, Ctrl+C twice to quit")
+    if quiet.len() == 0 && config.scope.len() > 0 {
+        let names: Vec<str> = []
+        for s in config.scope { names.push(if s.level.len() > 0 { "${s.model.id}:${s.level}" } else { s.model.id.clone() }) }
+        ui_say(mut ui, DIM, "", "Model scope: ${std.text.join(names, ", ")}")
+    }
     ui_blank(mut ui)
 }
 
@@ -1083,8 +1098,10 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         },
     }
     ui_write("\u{1b}[?2004h")
-    let ui: Ui = Ui { editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd) }
-    ui_banner(mut ui, cwd)
+    let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
+    let ui: Ui = Ui { editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills }
+
+    ui_banner(mut ui, hub.config, o.verbose, cwd)
     if config.trust == "no" { ui_say(mut ui, YELLOW, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)") }
     for prompt in prompts {
         let images: Vec<Block> = []

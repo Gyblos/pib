@@ -1,0 +1,203 @@
+/// Finding sessions on disk: by path, by id, in this project or in any other.
+namespace pib;
+
+/// Where the sessions of `cwd` are kept, and whether other projects keep theirs there too.
+priv struct SessionPlace {
+    dir: str
+    shared: bool
+}
+
+priv fn session_place(o: Options, config: Config, cwd: str) -> SessionPlace needs { std.sys.Env } {
+    let dir: str = session_folder(o, config, cwd)
+    let own: str = session_dir_for(std.path.join(config.dir, "sessions"), cwd)
+    SessionPlace { shared: dir != own, dir }
+}
+
+/// The first line of the session file at `path`, or nothing when it isn't one.
+priv fn session_head(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        loop {
+            let from: u64 = bytes.len()
+            let count: u64 = std.sys.Fs.read_at(fd, from, 4096, mut bytes)?
+            let whole: bool = false
+            let view: [u8] = bytes.view_of()
+            for i in from..view.len() {
+                if view[i] == '\n' {
+                    let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(view[0..i])) ?? .Null
+                    return if j_str_or(doc, "type", "") == "session" { .Some(doc) } else { .None }
+                }
+            }
+            // No header is this long.
+            if count == 0 || bytes.len() > 1000000 { whole = true }
+            if whole { break }
+        }
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(bytes.view_of())) ?? .Null
+    if j_str_or(doc, "type", "") == "session" { .Some(doc) } else { .None }
+}
+
+/// When `path` was last written, in milliseconds.
+priv fn written_at(path: str) -> i64 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.modified.ns
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+/// The session files of the project at `cwd`, the last used first.
+pub fn project_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let place: SessionPlace = session_place(o, config, cwd)
+    let found: Vec<(i64, str)> = []
+    for file in list_session_files(place.dir) {
+        if place.shared {
+            let head: std.json.Value = session_head(file) ?? continue
+            if j_str_or(head, "cwd", "") != cwd { continue }
+        }
+        found.push((written_at(file), file.clone()))
+    }
+    // The names start with the creation time: they decide between equals.
+    found.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<str> = []
+    for f in found { out.push(f.1.clone()) }
+    out
+}
+
+/// Every session file, of all projects.
+priv fn all_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let place: SessionPlace = session_place(o, config, cwd)
+    if place.shared { return list_session_files(place.dir) }
+    let out: Vec<str> = []
+    let root: str = std.path.join(config.dir, "sessions")
+    try {
+        for e in std.sys.Fs.list(root)? {
+            for file in list_session_files(std.path.join(root, e.name)) { out.push(file.clone()) }
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    out
+}
+
+/// What the name of a session stands for.
+pub enum FoundSession {
+    Here { path: str },
+    /// It belongs to the project at `cwd`.
+    Elsewhere { path: str, cwd: str },
+    Nowhere,
+}
+
+/// Whether `wanted` is a path rather than an id.
+fn names_path(wanted: str) -> bool {
+    wanted.contains("/") || wanted.ends_with(".jsonl")
+}
+
+priv fn with_id(files: Vec<str>, id: str, whole: bool) -> Option<(str, str)> needs { std.sys.Fs } {
+    for file in files {
+        let head: std.json.Value = session_head(file) ?? continue
+        let own: str = j_str_or(head, "id", "")
+        if own == id || (!whole && own.starts_with(id)) { return .Some((file.clone(), j_str_or(head, "cwd", ""))) }
+    }
+    .None
+}
+
+/// The session of this project whose id is exactly `id`.
+fn session_with_id(o: Options, config: Config, cwd: str, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let found: (str, str) = with_id(project_sessions(o, config, cwd), id, true) ?? return .None
+    .Some(found.0.clone())
+}
+
+/// The session that a path, an id or the start of an id names.
+pub fn look_up_session(o: Options, config: Config, cwd: str, wanted: str) -> FoundSession needs { std.sys.Fs, std.sys.Env } {
+    if names_path(wanted) { return .Here { path: absolute(expand_home(wanted, config.home), cwd) } }
+    if wanted.len() == 0 { return .Nowhere }
+    let here: Vec<str> = project_sessions(o, config, cwd)
+    let all: Vec<str> = all_sessions(o, config, cwd)
+    for whole in [true, false] {
+        if with_id(here, wanted, whole) is .Some(found) { return .Here { path: found.0.clone() } }
+    }
+    for whole in [true, false] {
+        if with_id(all, wanted, whole) is .Some(found) { return .Elsewhere { path: found.0.clone(), cwd: found.1.clone() } }
+    }
+    .Nowhere
+}
+
+fn absolute(path: str, cwd: str) -> str {
+    if path.starts_with("/") { path.clone() } else { std.path.join(cwd, path) }
+}
+
+/// Why `id` can't name a session, or "".
+priv fn session_id_problem(id: str) -> str {
+    let b: [u8] = id
+    let plain: bool = b.len() > 0
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        let letter: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        let inner: bool = i > 0 && i + 1 < b.len() && (c == '-' || c == '_' || c == '.')
+        if !letter && !inner { plain = false }
+    }
+    if plain { "" } else { "Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character" }
+}
+
+/// What is wrong with the options that choose the session, or "".
+pub fn session_option_problem(o: Options) -> str {
+    let others: Vec<str> = []
+    if o.session.len() > 0 { others.push("--session") }
+    if o.continue_last { others.push("--continue") }
+    if o.resume { others.push("--resume") }
+    if o.session_id is .Some(id) {
+        if others.len() > 0 { return "--session-id cannot be combined with ${std.text.join(others, ", ")}" }
+        let why: str = session_id_problem(id)
+        if why.len() > 0 { return why }
+    }
+    if o.fork.len() > 0 {
+        if o.no_session { others.push("--no-session") }
+        if others.len() > 0 { return "--fork cannot be combined with ${std.text.join(others, ", ")}" }
+    }
+    ""
+}
+
+/// A new session of the project at `cwd` with everything that the one at `path` has.
+pub fn copy_session(path: str, dir: str, cwd: str, id: str) -> Session needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } fails { SessionError } {
+    let from: Session = open_session(path)?
+    let copy: Session = new_session(dir, cwd)
+    if id.len() > 0 { copy.use_id(id) }
+    copy.parent_file = path.clone()
+    copy.name = from.name.clone()
+    copy.leaf = from.leaf.clone()
+    for e in from.entries {
+        copy.by_id.insert(e.id.clone(), copy.entries.len())
+        copy.entries.push(e.clone())
+    }
+    if copy.file.len() > 0 { copy.write_whole(copy.file.clone()) }
+    copy.flushed = copy.file.len() > 0
+    copy
+}
+
+/// The folder where the session that the options name was at work, when that is another one.
+pub fn session_home(o: Options, config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if o.session.len() == 0 || o.no_session { return cwd.clone() }
+    let path: str = match look_up_session(o, config, cwd, o.session) {
+        .Here { path } => path,
+        .Elsewhere { .. } | .Nowhere => return cwd.clone(),
+    }
+    let own: str = match session_head(path) {
+        .Some(head) => j_str_or(head, "cwd", ""),
+        .None => "",
+    }
+    if own.len() == 0 || own == cwd { return cwd.clone() }
+    if path_exists(own) { return own }
+    cwd.clone()
+}
+
+test "ids of sessions are plain words" {
+    for good in ["a", "ab", "nightly-2.1_b"] { assert session_id_problem(good) == "" }
+    for bad in ["", "-a", "a-", "a b", "é", "a/b"] { assert session_id_problem(bad).len() > 0 }
+    assert session_option_problem(Options { fork: "x", no_session: true }) == "--fork cannot be combined with --no-session"
+    assert session_option_problem(Options { session_id: .Some("x"), continue_last: true }) == "--session-id cannot be combined with --continue"
+}

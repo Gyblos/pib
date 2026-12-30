@@ -16,18 +16,17 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 ## Not ported yet
 
 - **Tools**: `edit` does not find text that only matches after Unicode's NFKC normalization.
-- **Longer caches**: Asking the provider to keep its cache for longer, and keeping it warm while pib waits.
-- **Sessions**: `--session-id`, `--fork`, `/export`, `/import`, `/share`, `/copy` and `--export`, the RPC command `export_html`, the `sessionDir` setting, compaction settings for one model, and labels in the tree.
-- **Choosing models**: `--models`, `/scoped-models` and the `enabledModels` setting, a thinking level per model, and token budgets for thinking.
+- **Warm caches**: Keeping the provider's cache warm while pib waits, and other cache times that `models.json` may give.
+- **Sessions**: `/export`, `/import`, `/share` and `/copy`, summaries of the branches that are left, and labels in the tree.
+- **Choosing models**: `/scoped-models`, and keys to change the model and the thinking level.
 - **Describing models**: A few fields of `models.json`: `oauth`, `inputLimits`, `samplingParams`, prices of generated images, and models that make images or classify.
-- **Settings and resources**: `/settings`, `/reload`, `/hotkeys`, `--skill` and `--verbose`, and the settings for the shell, the network, images (pib does not resize them) and where skills and prompts are.
+- **Settings and resources**: `/settings`, `/reload` and `/hotkeys`, and making large images smaller.
 - **The editor**: Completing file names, pasting images, undo, history search, an external editor, and choosing the keys (`keybindings.json`).
 - **MCP**: `/mcp`, `pib mcp` and `--no-mcp`.
-- **Sign-in**: `/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`).
+- **Sign-in**: `/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`), with the WebSocket that ChatGPT answers through.
 - **Themes and the screen**: Themes, the full-screen mode, and fine control of what the terminal can do.
 - **Local models**: `/llama`, which manages a llama.cpp server. One that is already running works, through `models.json`.
 - **Code mode**: Tools called from scripts that the model writes, with the structured results that they use, and searching for tools.
-- **Environment**: The variables that tell a command that an agent runs it.
 
 ## Not planned
 
@@ -39,5 +38,6 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 
 - **The system prompt is not a message**: pi stores its prompt and its tools as the first message of a session, and RPC clients see it. pib builds them for each request, and skips that message in sessions that pi wrote.
 - **Proxies**: `HTTPS_PROXY` and the others are read by libcurl. As in curl, for plain HTTP the name has to be `http_proxy`.
+- **Exported pages**: The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.
 
 <!-- End of the generated part -->

@@ -8,7 +8,8 @@
 //        | {"tool": "read", "args": {...}}                  (one tool call)
 //        | {"tool": "read", "raw": "{\"pa"}                 (the arguments exactly as written, valid or not)
 //        | {"parallel": [{"tool": "...", "args": {...}}]}   (several in one turn)
-//        | {"status": 529}                                  (fail this request)
+//        | {"status": 529}                                  (fail this request; "retryAfter" is the seconds it asks to wait)
+//        | {"wait": 500, ...}                             (say nothing for that long, the first time)
 //        | {"cut": true}                                    (drop the connection mid-reply)
 //        | {"hangup": true}                                 (drop it unanswered, once)
 //        | {"decline": true}                                (stop_reason "refusal" within a message thread)
@@ -277,6 +278,10 @@ const handle = (req, res) => {
 			const error = { type: problem[0] === 404 ? "not_found_error" : "invalid_request_error", message: `mock: ${problem[1]}`, details: { error_code: problem[1] } };
 			return res.end(JSON.stringify({ type: "error", error }));
 		}
+		if (step.wait && !fails.has(key)) {
+			fails.set(key, 1);
+			await sleep(step.wait);
+		}
 		if (step.decline) {
 			const answer = body.thread ? { n: 0, decline: true } : { text: "answered by the fallback" };
 			return reply(res, anthropic, answer, 0, promptTokens, { body, betas });
@@ -297,7 +302,7 @@ const handle = (req, res) => {
 			const seen = fails.get(key) ?? 0;
 			if (seen < (step.times ?? 1)) {
 				fails.set(key, seen + 1);
-				res.writeHead(step.status, { "content-type": "application/json", "retry-after": "0" });
+				res.writeHead(step.status, { "content-type": "application/json", "retry-after": String(step.retryAfter ?? 0) });
 				return res.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "mock overload" } }));
 			}
 			return reply(res, anthropic, { text: "recovered" }, 0, promptTokens, { body, betas });

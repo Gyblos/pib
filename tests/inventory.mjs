@@ -127,7 +127,7 @@ const tested = {
   flags: (f) => !f.startsWith("--") || quoted(tests, f),
   commands: (c) => tests.includes(`"${c}`),
   tools: (t) => quoted(tests, t),
-  settings: (s) => quoted(tests, last(s)) || tests.includes(` ${last(s)}: `),
+  settings: (s) => quoted(tests, last(s)) || tests.includes(` ${last(s)}: `) || new RegExp(`settings\\(.*[ (]${last(s)}=|run\\(${last(s)}=|shown\\(.*${last(s)}=`).test(tests),
   rpc: (c) => quoted(tests, c),
   events: (e) => quoted(tests, e) || Object.keys(shapes[0][0].events).some((name) => name.split(" ")[0] === e),
   entries: (e) => quoted(tests, e),

@@ -63,6 +63,24 @@ pub fn new_session(dir: str, cwd: str) -> Session needs { std.sys.Random, std.sy
     Session { id, cwd: cwd.clone(), file }
 }
 
+/// Gives a session that has no file yet another id.
+fn Session.use_id(mut s: Session, id: str) {
+    s.file = std.text.replace(s.file, "_${s.id}.jsonl", "_$id.jsonl")
+    s.id = id.clone()
+}
+
+/// Writes the header and every entry to the new file `path`.
+fn Session.write_whole(s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(session_header(s))
+    out.push_byte('\n')
+    for e in s.entries {
+        out.push_str(e.line)
+        out.push_byte('\n')
+    }
+    append_lines(path, out.to_str() ?? "")
+}
+
 /// The directory holding `path` ("." for a bare name).
 pub fn parent_dir(path: str) -> str {
     let b: [u8] = path
@@ -162,14 +180,7 @@ priv fn flush_entry(mut s: Session, line: str, is_assistant: bool) needs { std.s
         return
     }
     if !is_assistant { return }
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str(session_header(s))
-    out.push_byte('\n')
-    for e in s.entries {
-        out.push_str(e.line)
-        out.push_byte('\n')
-    }
-    append_lines(s.file, out.to_str() ?? "")
+    s.write_whole(s.file)
     s.flushed = true
 }
 
@@ -446,14 +457,7 @@ pub fn Session.fork_at(s: Session, entry: str, dir: str) -> Session needs { std.
         child.leaf = e.id.clone()
     }
     if has_assistant && child.file.len() > 0 {
-        let out: std.bytes.Bytes = std.bytes.Bytes.new()
-        out.push_str(session_header(child))
-        out.push_byte('\n')
-        for e in child.entries {
-            out.push_str(e.line)
-            out.push_byte('\n')
-        }
-        append_lines(child.file, out.to_str() ?? "")
+        child.write_whole(child.file)
         child.flushed = true
     }
     child

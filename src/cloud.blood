@@ -10,6 +10,7 @@ pub struct CloudKeys {
     priv secret: str = ""
     priv token: str = ""
     priv until_ms: u64 = 0
+    pub proxy: str = ""
 }
 
 // --- AWS -------------------------------------------------------------------------------------
@@ -285,7 +286,7 @@ priv fn find_google_token(mut keys: CloudKeys, m: Model, home: str) -> str needs
     } else {
         return "Google credentials of type \"$kind\" are not supported: use a user's or a service account's ($path)"
     }
-    let stream: HttpStream = http_post(url, [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")], form(fields), .None)
+    let stream: HttpStream = http_post(url, [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")], form(fields), .None, keys.proxy)
     let deadline: u64 = mono_ms() + 30000
     while !stream.done && mono_ms() < deadline { let _ = stream.poll(100_000_000) }
     let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(stream.body.view_of())) ?? .Null

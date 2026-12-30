@@ -53,7 +53,23 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
             return 1
         },
     }
+    let problem: str = session_option_problem(o)
+    if problem.len() > 0 {
+        std.sys.Stdio.eprintln("Error: $problem")
+        return 1
+    }
+    if o.export.len() > 0 { return export_file(o.export, if o.messages.len() > 0 { o.messages[0].clone() } else { "" }, cwd) }
     let config: Config = load_config()
+    // A session goes on where it was, whose settings and files count then.
+    let place: str = session_home(o, config, cwd)
+    if place != cwd {
+        let files: Vec<str> = []
+        for f in o.files { files.push(absolute(expand_home(f, config.home), cwd)) }
+        o.files = files
+        if names_path(o.session) { o.session = absolute(expand_home(o.session, config.home), cwd) }
+        std.sys.Stdio.eprintln("Going on in $place, where this session was")
+        cwd = place
+    }
     let interactive: bool = o.mode.len() == 0 && !o.print && !o.list_models && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
     let trust: str = find_trust(o, config, cwd)
     if trust == "ask" {
@@ -66,6 +82,10 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     }
     config.use_project(cwd, trust)
     config.use_key(o, "")
+    let warnings: Vec<str> = config.choose_scope(o)
+    if env_get("PIB_HUB") is .None {
+        for w in warnings { std.sys.Stdio.eprintln("Warning: $w") }
+    }
     if o.list_models {
         list_models(config, o.list_search)
         return 0

@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -38,6 +38,41 @@ The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_
 pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
 
 The configuration directory is `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. Its `models.json` and `settings.json` use pi's formats; [Compatibility](pi-compatibility.md) says which settings count.
+
+## Sessions
+
+Every session is saved, unless you use `--no-session`, in pi's format and one folder for each project.
+
+```sh
+pib -c                             # continue the last one of this project
+pib --session 01a2                 # open one by its file or the start of its id
+pib --session-id nightly -p "..."  # the one with exactly this id, new if there is none
+pib --fork 01a2                    # work on a copy, even of another project's session
+pib --export session.jsonl         # turn one into a web page
+```
+
+The page is plain HTML without scripts. It has everything that the session has, so look at it before you share it.
+
+## Settings
+
+`settings.json` in the configuration directory holds yours, and `.pib/settings.json` or `.pi/settings.json` the ones of a project that you [trust](#project-trust). These are the most useful; the names are pi's.
+
+| Setting | What it does |
+|---|---|
+| `defaultProvider`, `defaultModel`, `defaultThinkingLevel` | Where a new session starts |
+| `modelThinkingLevels` | The thinking level of some models: `{"anthropic/claude-opus-5-6": "high"}` |
+| `enabledModels` | The models to switch among, as with `--models`: `["anthropic/*", "*sonnet*:high"]` |
+| `thinkingBudgets` | Tokens to think with, for models that take a number: `{"low": 3000}` |
+| `compaction` | When to summarize: `enabled`, `reserveTokens`, `keepRecentTokens`, and `modelOverrides` for one model |
+| `retry` | What to do when a request fails: `maxRetries`, `baseDelayMs`, and `provider` for retries that nobody sees |
+| `httpProxy`, `httpIdleTimeoutMs` | The proxy, and how long a provider may be silent (5 minutes) |
+| `shellPath`, `shellCommandPrefix` | The shell of `bash`, and what goes before every command |
+| `skills`, `prompts` | More files and folders to load. `!pattern` leaves some out |
+| `images.blockImages` | Never send images |
+| `sessionDir` | Where to save sessions |
+| `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
+
+`PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.
 
 ## Tools
 

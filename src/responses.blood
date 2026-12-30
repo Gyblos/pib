@@ -188,6 +188,22 @@ priv fn responses_body(model: Model, ask: Ask, effort: str, azure: bool) -> str 
     w.end_array()
     w.field_bool("stream", true)
     if ask.session.len() > 0 && c.text("promptCacheKeyMode", "auto") != "disabled" { w.field_str("prompt_cache_key", cache_key(ask.session)) }
+    let explicit: bool = c.flag("supportsExplicitPromptCacheMode", false)
+    if explicit && ask.session.len() == 0 {
+        w.key("prompt_cache_options")
+        w.begin_object()
+        w.field_str("mode", "explicit")
+        w.end_object()
+    } else if model.api != "azure-openai-responses" && ask.lasts(c.flag("supportsLongCacheRetention", true)) {
+        if explicit {
+            w.key("prompt_cache_options")
+            w.begin_object()
+            w.field_str("ttl", "30m")
+            w.end_object()
+        } else {
+            w.field_str("prompt_cache_retention", "24h")
+        }
+    }
     w.field_bool("store", false)
     if c.flag("supportsMaxOutputTokens", true) { w.field_u64("max_output_tokens", if ask.limit > 16 { ask.limit } else { 16 }) }
     if ask.tools.len() > 0 && !tools_inside {

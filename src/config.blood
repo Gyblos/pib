@@ -42,10 +42,39 @@ pub struct Model {
     pub known: bool = false
 }
 
+/// How requests travel.
+pub struct Network {
+    /// Used when the environment names no proxy.
+    pub proxy: str = ""
+    /// How long a provider may be silent; 0 for no limit.
+    pub idle_ms: u64 = 300000
+    /// How long it may take to start its answer; 0 for `idle_ms`.
+    pub answer_ms: u64 = 0
+    /// Times to send a request again, without a word, before it counts as failed.
+    pub retries: u64 = 0
+    /// The longest wait that a provider may ask for; 0 for no limit.
+    pub longest_wait_ms: u64 = 60000
+}
+
+pub struct ModelCompaction {
+    pub model: str
+    pub reserve: Option<u64> = .None
+    pub keep_recent: Option<u64> = .None
+}
+
+/// The entries of the `skills` or `prompts` setting of one file.
+pub struct ResourceList {
+    /// The folder that its paths start from.
+    pub base: str
+    pub scope: str
+    pub entries: Vec<str>
+}
+
 pub struct Settings {
     pub default_provider: str = ""
     pub default_model: str = ""
-    pub default_thinking: str = "medium"
+    /// "" for pi's own, `medium`.
+    pub default_thinking: str = ""
     pub compaction: bool = true
     pub reserve_tokens: u64 = 16384
     pub keep_recent_tokens: u64 = 20000
@@ -58,6 +87,24 @@ pub struct Settings {
     pub follow_all: bool = false
     /// The tools to start with: names, or `+name` and `-name` to change the usual ones.
     pub default_tools: Option<Vec<str>> = .None
+    pub tuning: Tuning = Tuning {}
+    /// Changes of `reserveTokens` and `keepRecentTokens` for one `provider/model`.
+    pub model_compaction: Vec<ModelCompaction> = []
+    /// The thinking level that a `provider/model` starts with.
+    pub model_levels: Vec<(str, str)> = []
+    /// Patterns of the models to switch among.
+    pub enabled_models: Vec<str> = []
+    pub network: Network = Network {}
+    pub shell_path: str = ""
+    /// Goes before every command.
+    pub shell_prefix: str = ""
+    pub session_dir: str = ""
+    /// More skills and prompts: paths, and patterns that leave some out.
+    pub skills: Vec<ResourceList> = []
+    pub prompts: Vec<ResourceList> = []
+    pub skill_commands: bool = true
+    /// `true` hides what the interface says when it starts; `header` leaves its first line.
+    pub quiet: str = ""
     // The rest is read from the user's settings only, never from a project's.
     /// Dollars one run may spend, unless `--max-cost` says otherwise.
     pub max_cost: Option<f64> = .None
@@ -75,6 +122,8 @@ pub struct Config {
     pub models: Vec<Model>
     /// Whether the project folder may be loaded from: `yes`, `no`, or "" when it has nothing.
     pub trust: str = ""
+    /// The models to switch among; none for all of them.
+    pub scope: Vec<ScopedModel> = []
 }
 
 pub fn Config.trusted(c: Config) -> bool {
@@ -407,7 +456,9 @@ priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.s
         .Some(v) => v,
         .None => nothing,
     }
+    // In pi's order: by name, and then the ones of `models.json`.
     let providers: Vec<Provider> = known_providers()
+    providers.sort_by { a, b => a.id.cmp(b.id) }
     if configured is .Object { keys, values: _ } {
         for i in 0..keys.len() {
             let id: str = keys.get(i).clone()
@@ -436,16 +487,18 @@ priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.s
     out
 }
 
-priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } {
+priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let s: Settings = Settings {}
     let path: str = std.path.join(dir, "settings.json")
-    apply_settings(mut s, path)
+    apply_settings(mut s, path, "user")
     s.hidden_env = key_variables(dir)
     if load_json(path) is .Some(doc) {
         if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
         if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }
         if j_bool_or(doc, "bashApiKeys", false) { s.hidden_env = [] }
+        if j_str(doc, "httpProxy") is .Some(v) { s.network.proxy = v.trim() }
     }
+    s.tuning.long_cache = (env_get("PI_CACHE_RETENTION") ?? "") == "long"
     s
 }
 
@@ -453,8 +506,8 @@ priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } 
 pub fn Config.use_project(mut c: Config, cwd: str, trust: str) needs { std.sys.Fs, std.sys.Stdio } {
     c.trust = trust.clone()
     if !c.trusted() { return }
-    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pi"), "settings.json"))
-    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pib"), "settings.json"))
+    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pi"), "settings.json"), "project")
+    apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pib"), "settings.json"), "project")
 }
 
 /// The `defaultTools` of a file on top of the ones before: a list that only adds or takes away
@@ -474,7 +527,73 @@ priv fn more_tools(before: Option<Vec<str>>, list: std.json.Value) -> Vec<str> {
     out
 }
 
-priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+/// The thinking tokens of each level.
+fn budget_list(v: std.json.Value) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for level in ["minimal", "low", "medium", "high"] {
+        if j_u64(v, level) is .Some(n) { out.push((level.clone(), n)) }
+    }
+    out
+}
+
+/// A list of texts, or nothing when it isn't one.
+priv fn text_list(doc: std.json.Value, name: str) -> Option<Vec<str>> {
+    match doc.get_view(name) {
+        .Some(list) => {
+            if !list.encode().starts_with("[") { return .None }
+            let out: Vec<str> = []
+            for i in 0..j_len(list) {
+                if list.at_view(i) is .Some(v) && v.as_str() is .Some(text) { out.push(text.clone()) }
+            }
+            .Some(out)
+        },
+        .None => .None,
+    }
+}
+
+/// A time limit: milliseconds, or `disabled`.
+priv fn time_limit(doc: std.json.Value, name: str) -> Option<u64> {
+    if j_f64(doc, name) is .Some(ms) && ms >= 0.0 { return .Some(ms.to_u64()) }
+    let text: str = std.text.lower((j_str(doc, name) ?? return .None).trim())
+    if text == "disabled" { return .Some(0) }
+    try {
+        Option.Some(std.text.parse_u64(text)?)
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Sets the value of `key` in a list of pairs.
+priv fn set_pair(mut list: Vec<(str, str)>, key: str, value: str) {
+    list.retain({ p => p.0 != key })
+    list.push((key.clone(), value.clone()))
+}
+
+/// The two sizes that compaction uses for `m`: what it leaves for the reply, and how much of the
+/// conversation it keeps as it is.
+pub fn Settings.compaction_sizes(s: Settings, m: Model) -> (u64, u64) {
+    let name: str = "${m.provider}/${m.id}"
+    let reserve: u64 = s.reserve_tokens
+    let keep: u64 = s.keep_recent_tokens
+    for c in s.model_compaction {
+        if c.model != name { continue }
+        reserve = c.reserve ?? reserve
+        keep = c.keep_recent ?? keep
+    }
+    (reserve, keep)
+}
+
+/// The thinking level that the settings give `m`, or "".
+pub fn Settings.level_of(s: Settings, m: Model) -> str {
+    let name: str = "${m.provider}/${m.id}"
+    for p in s.model_levels {
+        if p.0 == name { return p.1.clone() }
+    }
+    ""
+}
+
+/// `scope` is `user` or `project`.
+priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.Fs, std.sys.Stdio } {
     let doc: std.json.Value = match load_json(path) {
         .Some(v) => v,
         .None => return,
@@ -486,16 +605,54 @@ priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.S
         s.compaction = j_bool_or(c, "enabled", s.compaction)
         s.reserve_tokens = j_u64_or(c, "reserveTokens", s.reserve_tokens)
         s.keep_recent_tokens = j_u64_or(c, "keepRecentTokens", s.keep_recent_tokens)
+        if c.get_view("modelOverrides") is .Some(v) && v is .Object { keys, values } {
+            for i in 0..keys.len() {
+                s.model_compaction.push(ModelCompaction { model: keys.get(i).clone(), reserve: j_u64(values.get(i), "reserveTokens"), keep_recent: j_u64(values.get(i), "keepRecentTokens") })
+            }
+        }
     }
     if doc.get_view("retry") is .Some(r) {
         s.retry = j_bool_or(r, "enabled", s.retry)
         s.max_retries = j_u64_or(r, "maxRetries", s.max_retries)
         s.base_delay_ms = j_u64_or(r, "baseDelayMs", s.base_delay_ms)
         s.max_delay_ms = j_u64_or(r, "maxAgentDelayMs", s.max_delay_ms)
+        if r.get_view("provider") is .Some(p) {
+            s.network.retries = j_u64_or(p, "maxRetries", s.network.retries)
+            s.network.longest_wait_ms = j_u64_or(p, "maxRetryDelayMs", s.network.longest_wait_ms)
+            s.network.answer_ms = j_u64_or(p, "timeoutMs", s.network.answer_ms)
+        }
     }
     if doc.get_view("defaultTools") is .Some(list) { s.default_tools = .Some(more_tools(s.default_tools, list)) }
     if j_str(doc, "steeringMode") is .Some(v) { s.steer_all = v == "all" }
     if j_str(doc, "followUpMode") is .Some(v) { s.follow_all = v == "all" }
+    if doc.get_view("thinkingBudgets") is .Some(v) {
+        for b in budget_list(v) {
+            s.tuning.budgets.retain({ old => old.0 != b.0 })
+            s.tuning.budgets.push(b.clone())
+        }
+    }
+    if doc.get_view("modelThinkingLevels") is .Some(v) && v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).as_str() is .Some(level) { set_pair(mut s.model_levels, keys.get(i), level) }
+        }
+    }
+    if text_list(doc, "enabledModels") is .Some(list) { s.enabled_models = list }
+    if doc.get_view("images") is .Some(i) { s.tuning.no_images = j_bool_or(i, "blockImages", s.tuning.no_images) }
+    if time_limit(doc, "httpIdleTimeoutMs") is .Some(ms) { s.network.idle_ms = ms }
+    if j_str(doc, "shellPath") is .Some(v) { s.shell_path = v }
+    if j_str(doc, "shellCommandPrefix") is .Some(v) { s.shell_prefix = v }
+    if j_str(doc, "sessionDir") is .Some(v) { s.session_dir = v }
+    s.skill_commands = j_bool_or(doc, "enableSkillCommands", s.skill_commands)
+    if doc.get_view("quietStartup") is .Some(v) { s.quiet = if v.as_str() is .Some(t) && t == "header" { "header" } else if v.encode() == "true" { "true" } else { "" } }
+    let base: str = parent_dir(path)
+    let skills: Option<Vec<str>> = text_list(doc, "skills")
+    if doc.get_view("skills") is .Some(old) && old is .Object { .. } {
+        // How pi wrote it before.
+        skills = text_list(old, "customDirectories")
+        s.skill_commands = j_bool_or(old, "enableSkillCommands", s.skill_commands)
+    }
+    if skills is .Some(entries) { s.skills.push(ResourceList { base: base.clone(), scope: scope.clone(), entries }) }
+    if text_list(doc, "prompts") is .Some(entries) { s.prompts.push(ResourceList { base: base.clone(), scope: scope.clone(), entries }) }
 }
 
 /// The user's configuration. The project's is added by `Config.use_project`.
@@ -569,7 +726,7 @@ test "a thinking level can follow the model" {
 pub enum ModelPick {
     Found { model: Model },
     /// Several providers have it.
-    Ambiguous { names: str },
+    Ambiguous { names: str, models: Vec<Model> },
     Missing,
 }
 
@@ -598,15 +755,44 @@ priv fn dated(id: str) -> bool {
     true
 }
 
+/// The order of characters in text that people read, which is not that of their codes.
+priv const READING_ORDER: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// Whether `a` comes after `b` as a person would sort them, as in pi.
+priv fn sorts_after(a: str, b: str) -> bool {
+    let x: str = std.text.lower(a)
+    let y: str = std.text.lower(b)
+    let left: [u8] = x
+    let right: [u8] = y
+    for i in 0..left.len() {
+        if i >= right.len() { return true }
+        if left[i] != right[i] { return reading_place(left[i]) > reading_place(right[i]) }
+    }
+    // Equal but for capitals, which come later.
+    x == y && a < b
+}
+
+priv fn reading_place(c: u8) -> u64 {
+    let order: [u8] = READING_ORDER
+    for i in 0..order.len() {
+        if order[i] == c { return i }
+    }
+    order.len() + c.to_u64()
+}
+
+priv fn mentions(m: Model, text: str) -> bool {
+    std.text.lower(m.id).contains(text) || std.text.lower(m.name).contains(text)
+}
+
 /// The model whose id or name contains `text`: undated ids first, then the latest.
 priv fn closest_model(models: Vec<Model>, text: str) -> Option<u64> {
     let best: Option<u64> = .None
     for i in 0..models.len() {
         let m: view Model = models[i]
-        if !std.text.lower(m.id).contains(text) && !std.text.lower(m.name).contains(text) { continue }
+        if !mentions(m, text) { continue }
         match best {
             .Some(b) => {
-                let better: bool = if dated(m.id) == dated(models[b].id) { m.id > models[b].id } else { dated(models[b].id) }
+                let better: bool = if dated(m.id) == dated(models[b].id) { sorts_after(m.id, models[b].id) } else { dated(models[b].id) }
                 if better { best = .Some(i) }
             },
             .None => best = .Some(i),
@@ -623,12 +809,139 @@ priv fn only_one(models: Vec<Model>, found: Vec<u64>) -> ModelPick {
         names.push("${models[i].provider}/${models[i].id}")
         if models[i].provider != models[found[0]].provider { same = false }
     }
-    if same { .Found { model: models[found[0]].clone_model() } } else { .Ambiguous { names: std.text.join(names, ", ") } }
+    if same { return .Found { model: models[found[0]].clone_model() } }
+    let all: Vec<Model> = []
+    for i in found { all.push(models[i].clone_model()) }
+    .Ambiguous { names: std.text.join(names, ", "), models: all }
 }
 
 /// Picks the model for `provider`/`pattern` as pi does: `provider/id`, an id, or a part of an id
 /// or name. Empty values fall back to the settings, then to the first provider with an account.
 pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
+    match find_model(config, provider, pattern) {
+        .Missing => {
+            // As in `find_model`, saying nothing means the settings' own.
+            if provider.trim().len() == 0 && pattern.trim().len() == 0 { return custom_model(config, config.settings.default_provider, config.settings.default_model) }
+            custom_model(config, provider, pattern)
+        },
+        found => found,
+    }
+}
+
+/// A model that the catalog lacks: like the usual one of its provider, at an unknown price.
+priv fn custom_model(config: Config, provider: str, pattern: str) -> ModelPick {
+    let id: str = pattern.trim()
+    let owner: str = std.text.lower(provider)
+    let text: str = std.text.lower(id)
+    let named: str = ""
+    for m in config.models {
+        if owner.len() > 0 && m.provider != owner { continue }
+        if m.provider.len() > named.len() && text.starts_with("${std.text.lower(m.provider)}/") { named = m.provider.clone() }
+    }
+    if named.len() > 0 {
+        id = id[named.len() + 1..].clone()
+        owner = named
+    }
+    if id.len() == 0 { return .Missing }
+    match first_of(config.models, owner) {
+        .Some(m) => {
+            let custom: Model = m
+            custom.id = id
+            custom.name = custom.id.clone()
+            custom.priced = false
+            custom.sent_id = ""
+            .Found { model: custom }
+        },
+        .None => .Missing,
+    }
+}
+
+/// One of the models to switch among, and the thinking level it was given, or "".
+pub struct ScopedModel {
+    pub model: Model
+    pub level: str
+}
+
+/// What a pattern of `--models` stands for: the models, the level after it, and what is wrong
+/// with that level.
+priv fn scope_of(config: Config, pattern: str) -> (Vec<Model>, str, str) {
+    match find_model(config, "", pattern) {
+        .Found { model } => return ([model], "", ""),
+        .Ambiguous { models, .. } => return (models, "", ""),
+        .Missing => {},
+    }
+    let (base, level) = split_thinking(pattern)
+    if level.len() > 0 {
+        let (models, _, warning) = scope_of(config, base)
+        return (models, if warning.len() > 0 { "" } else { level }, warning)
+    }
+    let parts: Vec<str> = std.text.split(pattern, ":")
+    if parts.len() == 1 { return ([], "", "") }
+    let suffix: str = parts[parts.len() - 1].clone()
+    let (models, _, _) = scope_of(config, pattern[0..pattern.len() - suffix.len() - 1].clone())
+    (models, "", "Invalid thinking level \"$suffix\" in pattern \"$pattern\". Using default instead.")
+}
+
+/// The warning about a name that several providers use, or "".
+priv fn shared_name(pattern: str, models: Vec<Model>) -> str {
+    let providers: Vec<str> = []
+    for m in models {
+        if !providers.contains(m.provider) { providers.push(m.provider.clone()) }
+    }
+    if providers.len() < 2 { return "" }
+    providers.sort_by { a, b => a.cmp(b) }
+    "Pattern \"$pattern\" matches several providers: ${std.text.join(providers, ", ")}. Use provider/id to choose one."
+}
+
+/// The models that the patterns name, in their order: ids and parts of ids or names, or globs that
+/// are compared with `provider/id` and with the id. Any may end in `:level`. Also returns the
+/// warnings about them.
+pub fn scoped_models(config: Config, patterns: Vec<str>) -> (Vec<ScopedModel>, Vec<str>) {
+    let out: Vec<ScopedModel> = []
+    let warnings: Vec<str> = []
+    for raw in patterns {
+        let pattern: str = raw.trim()
+        if pattern.len() == 0 { continue }
+        let models: Vec<Model> = []
+        let level: str = ""
+        let shared: str = ""
+        if pattern.contains("*") || pattern.contains("?") || pattern.contains("[") {
+            let (glob, suffix) = split_thinking(pattern)
+            level = suffix
+            let text: str = std.text.lower(glob)
+            for m in config.models {
+                // An id may have the brackets of a glob.
+                let id: str = std.text.lower(m.id)
+                if id == text || std.text.lower("${m.provider}/${m.id}") == text { models.push(m.clone_model()) }
+            }
+            shared = shared_name(pattern, models)
+            if models.len() == 0 {
+                for m in config.models {
+                    if glob_choice(text, std.text.lower("${m.provider}/${m.id}")) || glob_choice(text, std.text.lower(m.id)) { models.push(m.clone_model()) }
+                }
+            }
+        } else {
+            let (found, suffix, why) = scope_of(config, pattern)
+            models = found
+            level = suffix
+            shared = shared_name(pattern, models)
+            if models.len() > 0 && why.len() > 0 { warnings.push(why) }
+        }
+        if shared.len() > 0 { warnings.push(shared) }
+        if models.len() == 0 { warnings.push("No models match pattern \"$pattern\"") }
+        for m in models {
+            let taken: bool = false
+            for s in out {
+                if s.model.provider == m.provider && s.model.id == m.id { taken = true }
+            }
+            if !taken { out.push(ScopedModel { model: m.clone_model(), level: level.clone() }) }
+        }
+    }
+    (out, warnings)
+}
+
+/// The model `provider`/`pattern` names, if there is one.
+priv fn find_model(config: Config, provider: str, pattern: str) -> ModelPick {
     let want_provider: str = std.text.lower(provider)
     let want: str = pattern.trim()
     if want.len() == 0 && want_provider.len() == 0 {
@@ -647,7 +960,15 @@ pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
     }
     if pool.len() == 0 { return .Missing }
     if want.len() == 0 {
-        return match first_of(pool, pool[0].provider) {
+        let owner: str = pool[0].provider.clone()
+        // The most usual provider, whatever the order of the list.
+        for p in known_providers() {
+            if pool.any({ m => m.provider == p.id }) {
+                owner = p.id.clone()
+                break
+            }
+        }
+        return match first_of(pool, owner) {
             .Some(m) => .Found { model: m },
             .None => .Missing,
         }
@@ -679,23 +1000,11 @@ pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
     if closest_model(pool, text) is .Some(best) {
         let tied: Vec<u64> = []
         for i in 0..pool.len() {
-            if pool[i].id == pool[best].id { tied.push(i) }
+            if pool[i].id == pool[best].id && mentions(pool[i], text) { tied.push(i) }
         }
         return only_one(pool, tied)
     }
-    // A model newer than the catalog: like the provider's usual one, at an unknown price.
-    let owner: str = if named.len() > 0 { named } else { want_provider }
-    match first_of(pool, owner) {
-        .Some(m) => {
-            let custom: Model = m
-            custom.id = if rest.len() > 0 { want[owner.len() + 1..].clone() } else { want.clone() }
-            custom.name = custom.id.clone()
-            custom.priced = false
-            custom.sent_id = ""
-            .Found { model: custom }
-        },
-        .None => .Missing,
-    }
+    .Missing
 }
 
 pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model> {
@@ -747,7 +1056,7 @@ test "models.json adds to the catalog and changes it" {
 priv fn picked(config: Config, provider: str, pattern: str) -> str {
     match resolve_model(config, provider, pattern) {
         .Found { model } => "${model.provider}/${model.id}",
-        .Ambiguous { names } => "? $names",
+        .Ambiguous { names, .. } => "? $names",
         .Missing => "none",
     }
 }

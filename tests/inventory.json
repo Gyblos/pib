@@ -6,34 +6,26 @@
     "items": []
   },
   {
-    "title": "Longer caches",
+    "title": "Warm caches",
     "status": "later",
-    "text": "Asking the provider to keep its cache for longer, and keeping it warm while pib waits.",
+    "text": "Keeping the provider's cache warm while pib waits, and other cache times that `models.json` may give.",
     "items": [
       "settings:cacheWarming",
       "settings:notices.*",
-      "environment:PI_CACHE_RETENTION",
       "models:providers.*.*promptCache.*"
     ]
   },
   {
     "title": "Sessions",
     "status": "later",
-    "text": "`--session-id`, `--fork`, `/export`, `/import`, `/share`, `/copy` and `--export`, the RPC command `export_html`, the `sessionDir` setting, compaction settings for one model, and labels in the tree.",
+    "text": "`/export`, `/import`, `/share` and `/copy`, summaries of the branches that are left, and labels in the tree.",
     "items": [
-      "flags:--session-id",
-      "flags:--fork",
-      "flags:--export",
       "commands:/export",
       "commands:/import",
       "commands:/share",
       "commands:/copy",
-      "rpc:export_html",
-      "rpc fields:*answers export_html*",
-      "settings:sessionDir",
       "settings:sessionShareDestination",
       "settings:branchSummary.*",
-      "settings:compaction.modelOverrides.*",
       "entries:label",
       "environment:PI_SHARE_VIEWER_URL",
       "keys:app.session.*",
@@ -46,13 +38,9 @@
   {
     "title": "Choosing models",
     "status": "later",
-    "text": "`--models`, `/scoped-models` and the `enabledModels` setting, a thinking level per model, and token budgets for thinking.",
+    "text": "`/scoped-models`, and keys to change the model and the thinking level.",
     "items": [
-      "flags:--models",
       "commands:/scoped-models",
-      "settings:enabledModels",
-      "settings:modelThinkingLevels",
-      "settings:thinkingBudgets.*",
       "keys:app.models.*",
       "keys:app.model.*",
       "keys:app.thinking.*"
@@ -77,27 +65,14 @@
   {
     "title": "Settings and resources",
     "status": "later",
-    "text": "`/settings`, `/reload`, `/hotkeys`, `--skill` and `--verbose`, and the settings for the shell, the network, images (pib does not resize them) and where skills and prompts are.",
+    "text": "`/settings`, `/reload` and `/hotkeys`, and making large images smaller.",
     "items": [
       "commands:/settings",
       "commands:/reload",
       "commands:/hotkeys",
-      "flags:--skill",
-      "flags:--verbose",
-      "settings:shellPath",
-      "settings:shellCommandPrefix",
-      "settings:httpProxy",
-      "settings:httpIdleTimeoutMs",
-      "settings:websocketConnectTimeoutMs",
-      "settings:transport",
-      "settings:retry.provider.*",
-      "settings:images.*",
-      "settings:prompts",
-      "settings:skills.*",
-      "settings:enableSkillCommands",
-      "settings:quietStartup",
       "docs:keybindings.md",
-      "docs:shell-aliases.md"
+      "docs:shell-aliases.md",
+      "settings:images.autoResize"
     ]
   },
   {
@@ -131,7 +106,7 @@
   {
     "title": "Sign-in",
     "status": "later",
-    "text": "`/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`).",
+    "text": "`/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`), with the WebSocket that ChatGPT answers through.",
     "items": [
       "commands:/login",
       "commands:/logout",
@@ -139,7 +114,9 @@
       "settings:warnings.anthropicExtraUsage",
       "environment:PI_RADIUS_GATEWAY",
       "settings:radiusIntroShown",
-      "docs:subscriptions.md"
+      "docs:subscriptions.md",
+      "settings:transport",
+      "settings:websocketConnectTimeoutMs"
     ]
   },
   {
@@ -190,15 +167,6 @@
       "environment:PI_CODEMODE_MAX_WORKERS",
       "docs:codemode.md",
       "rpc fields:- events tool_execution_end * result.structuredContent*"
-    ]
-  },
-  {
-    "title": "Environment",
-    "status": "later",
-    "text": "The variables that tell a command that an agent runs it.",
-    "items": [
-      "environment:AI_AGENT",
-      "environment:PI_CODING_AGENT"
     ]
   },
   {
@@ -271,8 +239,13 @@
     "status": "different",
     "text": "`HTTPS_PROXY` and the others are read by libcurl. As in curl, for plain HTTP the name has to be `http_proxy`.",
     "items": [
-      "environment:HTTP_PROXY",
-      "environment:HTTPS_PROXY"
+      "environment:HTTP_PROXY"
     ]
+  },
+  {
+    "title": "Exported pages",
+    "status": "different",
+    "text": "The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.",
+    "items": []
   }
 ]

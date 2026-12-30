@@ -217,12 +217,18 @@ priv fn put_child(mut job: BashJob, move child: std.sys.IoChild) needs { std.sys
 pub fn start_search(call_id: str, move search: FileSearch, offline: bool, hidden: Vec<str>) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let env: Vec<(str, str)> = []
     if offline { env.push(("PI_OFFLINE", "1")) }
-    let job: BashJob = run_in_shell(call_id, search.command, search.cwd, 0.0, env, hidden, std.sys.Stream.Capture)
+    let job: BashJob = run_in_shell(call_id, search.command, search.cwd, 0.0, env, hidden, std.sys.Stream.Capture, "")
     job.search.push(search)
     job
 }
 
-/// Starts `command` in `cwd`, without the `hidden` variables in its environment; a job that could not start is already done.
+/// The script that runs `command` as the settings want.
+pub fn Settings.shell_script(s: Settings, command: str) -> str {
+    if s.shell_prefix.len() > 0 { "${s.shell_prefix}\n$command" } else { command.clone() }
+}
+
+/// Starts `command` in `cwd` with `shell` ("" for bash), without the `hidden` variables in its
+/// environment; a job that could not start is already done.
 pub fn start_bash(
     call_id: str,
     command: str,
@@ -230,8 +236,9 @@ pub fn start_bash(
     timeout_secs: f64,
     extra_env: Vec<(str, str)>,
     hidden: Vec<str>,
+    shell: str,
 ) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    run_in_shell(call_id, ["-c", command.clone()], cwd, timeout_secs, extra_env, hidden, std.sys.Stream.MergeStdout)
+    run_in_shell(call_id, ["-c", command.clone()], cwd, timeout_secs, extra_env, hidden, std.sys.Stream.MergeStdout, shell)
 }
 
 priv fn run_in_shell(
@@ -242,6 +249,7 @@ priv fn run_in_shell(
     extra_env: Vec<(str, str)>,
     hidden: Vec<str>,
     move stderr: std.sys.Stream,
+    shell: str,
 ) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let job: BashJob = BashJob {
         call_id: call_id.clone(),
@@ -258,15 +266,22 @@ priv fn run_in_shell(
         job.done = true
         return job
     }
-    let cmd: std.sys.Command = std.sys.command(shell_path())
+    if shell.len() > 0 && !path_exists(shell) {
+        job.result = .Some(error_output("Custom shell path not found: $shell"))
+        job.done = true
+        return job
+    }
+    let cmd: std.sys.Command = std.sys.command(if shell.len() > 0 { shell.clone() } else { shell_path() })
     for a in args { std.sys.arg(mut cmd, a.clone()) }
     cmd.cwd = cwd.clone()
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        if !hub_variable(name) && !name.starts_with("PI_SESSION") && name != "PI_PROVIDER" && name != "PI_MODEL" && name != "PI_REASONING_LEVEL" && !hidden.contains(name) {
+        if !hub_variable(name) && !name.starts_with("PI_SESSION") && name != "PI_PROVIDER" && name != "PI_MODEL" && name != "PI_REASONING_LEVEL" && name != "AI_AGENT" && name != "PI_CODING_AGENT" && !hidden.contains(name) {
             env.push("$name=$value")
         }
     }
+    env.push("AI_AGENT=pib")
+    env.push("PI_CODING_AGENT=true")
     for pair in extra_env { env.push("${pair.0}=${pair.1}") }
     cmd.env = .Some(env)
     let options: std.sys.SpawnOptions = std.sys.SpawnOptions {

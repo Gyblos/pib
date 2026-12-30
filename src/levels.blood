@@ -77,8 +77,9 @@ pub fn clamp_level(m: Model, level: str) -> str {
 
 /// Tokens of thinking for the models that take a number. `room` is the most the reply may have;
 /// some is always left for the answer.
-fn thinking_budget(level: str, room: u64) -> u64 {
-    let wanted: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+fn Tuning.budget(t: Tuning, level: str, room: u64) -> u64 {
+    let usual: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+    let wanted: u64 = t.own_budget(level) ?? usual
     let most: u64 = if room > 1024 { room - 1024 } else { 0 }
     if wanted < most { wanted } else { most }
 }
@@ -148,5 +149,7 @@ test "a reply is limited by the room left in the context" {
     assert reply_limit(m, 160000) == 32768
     assert reply_limit(m, 190000) == 5904
     assert reply_limit(m, 250000) == 1
-    assert thinking_budget("high", 64000) == 16384 && thinking_budget("max", 5000) == 3976
+    let t: Tuning = Tuning { budgets: [("high", 9000), ("low", 7)] }
+    assert Tuning {}.budget("high", 64000) == 16384 && Tuning {}.budget("max", 5000) == 3976
+    assert t.budget("max", 64000) == 9000 && t.budget("low", 64000) == 7 && t.budget("medium", 64000) == 8192
 }
