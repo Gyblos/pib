@@ -70,11 +70,13 @@ The colors are the reds of Blood, for dark and for light backgrounds. pib asks t
 
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 
-The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 23 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
+The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 24 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
 
 1. Install the four files of [`fonts/`](../fonts). On macOS: `cp fonts/PibMono-*.ttf ~/Library/Fonts/`. On Linux: copy them to `~/.local/share/fonts/` and run `fc-cache`.
 2. Choose "Pib Mono" in the settings of your terminal.
 3. In pib, `/settings` → Icons, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it is off until you say so.
+
+A light goes over the tools and threads that are working, and leaves them in their own colors when they end. `/settings` → "A light over what is working", or `"shine": false`, turns it off.
 
 When a long turn ends and you are in another window, the terminal rings. Its title says what pib is doing.
 
@@ -135,7 +137,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
-| `theme`, `icons` | The [colors](#colors-and-fonts), `system`, `dark` or `light`, and whether your font has the icons |
+| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark` or `light`; whether your font has the icons; the light over what is working |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.

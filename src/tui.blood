@@ -53,6 +53,8 @@ struct Ui {
     hint_until: u64 = 0
     spinner: u64 = 0
     spun_at: u64 = 0
+    /// Where the light that crosses what is working is, in columns.
+    light: u64 = 0
     busy_since: u64 = 0
     quit: bool = false
     quit_armed_until: u64 = 0
@@ -611,7 +613,7 @@ priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyM
 /// How long the loop may wait for the sessions or a key: until something is due on the screen.
 priv fn ui_patience(ui: Ui, active: bool, typed: bool, reading: bool, watched: bool) -> u64 needs { std.sys.Clock } {
     if typed || reading || ui.keys.pending.len() > 0 || !(active || ui.dirty || watched) { return 0 }
-    let until: u64 = if ui.dirty { ui.drawn_at + 16 } else if active { ui.spun_at + 90 } else { mono_ms() + 100 }
+    let until: u64 = if ui.dirty { ui.drawn_at + 16 } else if active { ui.spun_at + 60 } else { mono_ms() + 100 }
     let now: u64 = mono_ms()
     let left: u64 = if until > now { (until - now) * 1000000 } else { 0 }
     if watched || left < BLIND_WAIT_NS { left } else { BLIND_WAIT_NS }
@@ -652,8 +654,9 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode,
         ui_follow_size(mut ui, term)
         let now: u64 = mono_ms()
         if ui.started.len() > 0 && now >= ui.started_at + 120 { ui_print_started(mut ui, h) }
-        if active && now >= ui.spun_at + 90 {
-            ui.spinner += 1
+        if active && now >= ui.spun_at + 60 {
+            ui.spinner = now / 90
+            ui.light = now / 40
             ui.spun_at = now
             ui.dirty = true
         }
@@ -686,6 +689,16 @@ priv fn ask_background(mut pending: std.bytes.Bytes, chosen: str) -> Option<bool
         return reply
     }
     .None
+}
+
+/// The theme with what the settings say of it.
+fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme {
+    let t: Theme = new_theme(dark, depth, simple)
+    t.icons = s.icons
+    if !s.shine {
+        for k in 61..70 { t.codes[k] = t.codes[60].clone() }
+    }
+    t
 }
 
 /// The branch that a folder is on, or "".
@@ -754,7 +767,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let ready: std.bytes.Bytes = std.bytes.Bytes.new()
     let ground: Option<bool> = ask_background(mut ready, config.settings.theme)
     let ui: Ui = Ui {
-        theme: Theme { icons: config.settings.icons, ..new_theme(wants_dark(config.settings.theme, ground), color_depth(), few_characters()) }, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal",
+        theme: ui_theme(config.settings, wants_dark(config.settings.theme, ground), color_depth(), few_characters()), urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal",
         home: config.home.clone(), branch: branch_of(cwd),
         editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),

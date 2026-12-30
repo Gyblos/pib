@@ -118,7 +118,8 @@ priv fn ui_crew(ui: Ui, h: Hub, now: u64, width: u64) -> Vec<str> {
         let used: u64 = names + cells + took.len() + 9
         let line: str = "${thread_mark(t)}${thread_ink(t.id)}${padded(one_line(t.name), names)}$PLAIN  "
         if cells > 0 { line.push("${strip_of(ui, t.id, from, now, cells)}  ") }
-        line.push("$DIM${cut_text(thread_doing(t), if width > used + 8 { width - used } else { 8 })}  $took$PLAIN")
+        let doing: str = cut_text(thread_doing(t), if width > used + 8 { width - used } else { 8 })
+        line.push("${if t.status == .Running { shimmer(doing, ui.light + 3 * n) } else { "$DIM$doing" }}$DIM  $took$PLAIN")
         out.push(line)
     }
     let more: Vec<str> = []
@@ -208,7 +209,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     for call in ui.running {
         if call.name == "thread_wait" || call.name == "thread_spawn" { continue }
         let took: u64 = if now > call.since { now - call.since } else { 0 }
-        work.push(title_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width))
+        work.push(working_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width, ui.light + work.len() * 3))
         if call.line.len() > 0 { work.push("  $FAINT│ $PLAIN$DIM${cut_text(call.line, width - 4)}$PLAIN") }
     }
     if work.len() > 0 && !(lines.len() == 0 && (ui.spaced || ui.compact)) { lines.push("") }
@@ -217,9 +218,9 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     if ui.focus != "main" { state = [] }
     if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
-        state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.spinner)}$since")
+        state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light + 3 * state.len())}$since")
     }
-    if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.spinner)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
+    if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
     for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(q), width - 12)}$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }
     if state.len() > 0 && !(lines.len() == 0 && ui.spaced) { lines.push("") }

@@ -46,11 +46,17 @@ priv fn tool_verb(name: str) -> str {
     name.clone()
 }
 
+/// The skill that a path belongs to, when it is the file of one.
+fn skill_of(path: str) -> Option<str> {
+    if path.ends_with("/SKILL.md") { .Some(last_part(path[0..path.len() - 9].clone())) } else { .None }
+}
+
 /// What a tool is doing, for a line that says it while it does.
 fn tool_doing(activity: str) -> str {
     let at: u64 = find_at(activity, " ", 0) ?? activity.len()
     let name: str = activity[0..at].clone()
     let rest: str = activity[at..].trim().clone()
+    if name == "read" && skill_of(rest) is .Some(skill) { return "Skill $skill" }
     let verb: str = tool_verb(name)
     if rest.len() > 0 { "$verb $rest" } else { verb }
 }
@@ -70,6 +76,7 @@ fn card_title(name: str, args: std.json.Value, place: CardPlace) -> Vec<Span> {
     if name == "read" || name == "write" || name == "edit" {
         let path: str = one_line(j_str_or(args, "path", ""))
         let whole: str = resolve_tool_path(path, place.cwd, place.home)
+        if name == "read" && skill_of(whole) is .Some(skill) { return [span(BOLD, "Skill"), Span { text: " $skill", look: ROSE, link: if whole.contains(" ") { "" } else { "file://$whole" } }] }
         out.push(span("", " "))
         out.push(Span { text: near_path(whole, place.cwd, place.home), link: if whole.contains(" ") { "" } else { "file://$whole" } })
         return out
@@ -146,6 +153,12 @@ priv fn changed_spans(line: str, t: Tongue, band: str, word: str, head: u64, tai
         for s in cut_spans(spans, from, to) { out.push(Span { look: "$behind${s.look}", ..s.clone() }) }
     }
     out
+}
+
+/// The first line of a card while the tool works: dim, with the light going over it.
+fn working_line(mark: str, title: Vec<Span>, note: str, width: u64, light: u64) -> str {
+    let room: u64 = if width > text_width(note) + 14 { width - text_width(note) - 5 } else { 10 }
+    "$mark ${shimmer(cut_text(spans_text(title), room), light)}${if note.len() > 0 { "$DIM  $note$PLAIN" } else { "" }}"
 }
 
 /// A change with its line numbers. Also how many lines it adds and removes.
@@ -253,7 +266,7 @@ priv fn command_end(text: str) -> (str, str) {
 /// The card of a finished tool.
 fn tool_card(name: str, args: std.json.Value, o: ToolOutcome, place: CardPlace) -> Vec<str> {
     let title: Vec<Span> = card_title(name, args, place)
-    let mark: str = "${if o.failed { BAD } else { GOOD }}${tool_icon(name)}$PLAIN"
+    let mark: str = "${if o.failed { BAD } else { GOOD }}${if name == "read" && j_str_or(args, "path", "").ends_with("/SKILL.md") { ICON_SKILL } else { tool_icon(name) }}$PLAIN"
     let took: str = if o.ms is .Some(ms) && ms >= 100 { elapsed_text(ms) } else { "" }
     let text: str = o.text.trim_end()
     let body: Vec<str> = []
@@ -319,6 +332,8 @@ test "cards say how it went" {
     let card: fn(str, str, str, bool) -> str = { name, args, text, failed => without_icons(without_codes(std.text.join(tool_card(name, j_parse(args) ?? .Null, ToolOutcome { text: text.clone(), failed, ms: .Some(1500) }, CardPlace { width: 60, cwd: "/w", home: "/h" }), "\n"), ""), false) }
     assert card("bash", r#"{"command":"make\ntest"}"#, "a\nb\n\nCommand exited with code 2", true) == "$$ Run make … 1 more line  exit 2 · 1.5s\n  │ a\n  │ b"
     assert card("read", r#"{"path":"/h/x.py"}"#, "a\nb", false) == "≡ Read ~/x.py  2 lines"
+    assert card("read", r#"{"path":"/h/s/tidy/SKILL.md"}"#, "a\nb", false) == "✦ Skill tidy  2 lines"
+    assert tool_doing("read /s/tidy/SKILL.md") == "Skill tidy" && tool_doing("bash make") == "Run make"
     assert card("grep", r#"{"pattern":"x"}"#, "a:1: x", false) == "/ Search /x/ in .  1 match\n  │ a:1: x"
     assert near_path("/w/src/a", "/w", "/h") == "src/a"
     assert text_width(without_codes(title_line("●", [span("", std.text.repeat("x", 90))], "2 lines", 60), "")) <= 60

@@ -194,7 +194,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
         let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(t) }
         let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)}${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
-        if doing > 0 { line.push("${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN") }
+        if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
         line.push("$DIM${std.text.repeat(" ", if took.len() < 8 { 8 - took.len() } else { 0 })}$took${std.text.repeat(" ", if cost.len() < 8 { 8 - cost.len() } else { 0 })}$cost$PLAIN")
         lines.push(if k == at { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }

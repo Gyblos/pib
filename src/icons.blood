@@ -26,10 +26,11 @@ const ICON_REPLY: str = "\u{F2B13}"
 const ICON_LEADER: str = "\u{F2B14}"
 const ICON_THINK: str = "\u{F2B15}"
 const ICON_HOME: str = "\u{F2B16}"
+const ICON_SKILL: str = "\u{F2B17}"
 
 /// What to show instead of each icon, in the order of their numbers.
-priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂"
-priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^"
+priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦"
+priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^ *"
 
 /// The character for the icon number `n` where its font is missing.
 fn icon_stand_in(n: u64, simple: bool) -> str {

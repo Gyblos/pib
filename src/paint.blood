@@ -66,10 +66,6 @@ priv const INKS: str = "910|#ff4258|#c8142f|91
 954|#f3cf7c|#8a6200|33
 955|#d3b3e0|#7c4693|35
 956|#ff93ae|#b8295c|95
-960|#8a5f6d|#a3808c|2
-961|#c4506a|#c25a70|31
-962|#ff7088|#c8142f|91
-963|#ffe3da|#6d0a1a|97
 970|#ff93ae|#e0557c|95
 971|#ff5e78|#d62f4c|91
 972|#ff4258|#c8142f|91
@@ -86,6 +82,10 @@ priv const BANDS: str = "920|#2b1620|#fbedf0
 923|#24583f|#a8e2c5
 924|#7a3f16|#f6c398
 925|#4b1a26|#f8d3da"
+
+/// The light that crosses what is working: its colors far, near and in the middle, for a dark
+/// background and for a light one.
+priv const SHINE: [str; 6] = ["#9b828d", "#ff5e78", "#fff3ec", "#85717a", "#c8142f", "#3d0610"]
 
 /// How many colors a terminal has.
 @derive(Copy, Eq)
@@ -106,6 +106,18 @@ priv fn hex_pair(text: str, at: u64) -> u64 {
     let b: [u8] = text
     let digit: fn(u8) -> u64 = { c => if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_u64() + 10 } }
     digit(b[at]) * 16 + digit(b[at + 1])
+}
+
+/// The color `tenths` of the way from one to another.
+priv fn between(from: str, to: str, tenths: u64) -> str {
+    let digits: str = "0123456789abcdef"
+    let out: str = "#"
+    for at in [1u64, 3, 5] {
+        let mixed: u64 = (hex_pair(from, at) * (10 - tenths) + hex_pair(to, at) * tenths) / 10
+        out.push(digits[mixed / 16..mixed / 16 + 1])
+        out.push(digits[mixed % 16..mixed % 16 + 1])
+    }
+    out
 }
 
 /// The closest of the 256 colors: the cube, or the greys when it has no hue.
@@ -149,6 +161,11 @@ fn new_theme(dark: bool, depth: Depth, simple: bool) -> Theme {
         let f: Vec<str> = std.text.split(line, "|")
         codes[(std.text.parse_u64(f[0]) ?? 900) - 900] = color_code(depth, if dark { f[1] } else { f[2] }, "", true)
     }
+    for k in 0..10 {
+        // From the color of what waits, through the red, to the middle of the light.
+        let (from, to, step): (str, str, u64) = if k < 6 { (SHINE[if dark { 0 } else { 3 }].clone(), SHINE[if dark { 1 } else { 4 }].clone(), k * 2) } else { (SHINE[if dark { 1 } else { 4 }].clone(), SHINE[if dark { 2 } else { 5 }].clone(), k * 5 / 2 - 12) }
+        codes[60 + k] = color_code(depth, between(from, to, step), if k < 3 { "2" } else if k < 8 { "91" } else { "97" }, false)
+    }
     // Without colors, what is chosen still has to show.
     if depth == .None || depth == .Few { codes[25] = "7" }
     Theme { dark, depth, simple, codes }
@@ -172,17 +189,27 @@ fn level_ink(level: str) -> str {
     ink(30)
 }
 
-/// `text` with a light that goes over it.
+/// How bright a letter is by how far it is from the middle of the light, from 0 to 9.
+priv const GLOW_LEVELS: [u64; 9] = [9, 9, 8, 7, 5, 4, 3, 2, 1]
+/// The columns from one light to the next.
+priv const GLOW_GAP: u64 = 56
+
+/// `text`, which starts in some column, with the light that crosses the screen. `at` is where the
+/// light is: lines drawn with the same `at` share one light, and a little more for each line slants it.
 fn shimmer(text: str, at: u64) -> str {
     let out: str = ""
-    let n: u64 = text.len() + 12
-    let center: u64 = at % n
-    let place: u64 = 6
+    let level: u64 = 99
+    let column: u64 = 0
     for ch in text.chars() {
-        let away: u64 = if place > center { place - center } else { center - place }
-        out.push(ink(if away == 0 { 63 } else if away <= 2 { 62 } else if away <= 4 { 61 } else { 60 }))
+        let phase: u64 = (at + GLOW_GAP - column % GLOW_GAP) % GLOW_GAP
+        let away: u64 = if phase > GLOW_GAP / 2 { GLOW_GAP - phase } else { phase }
+        let next: u64 = if away < 9 { GLOW_LEVELS[away] } else { 0 }
+        if next != level {
+            out.push(ink(60 + next))
+            level = next
+        }
         std.text.push_char(mut out, ch)
-        place += 1
+        column += 1
     }
     out.push(PLAIN)
     out
@@ -298,6 +325,15 @@ test "a name becomes the color of the theme, or nothing" {
     assert new_theme(false, .Many, false).paint(GOOD) == "\u{1b}[38;5;29m"
     assert new_theme(true, .Few, true).paint("${BAD}❯ é$PLAIN") == "\u{1b}[93m> é\u{1b}[0m"
     assert all.paint("\u{1b}[2K\u{1b}[9") == "\u{1b}[2K\u{1b}[9"
+}
+
+test "one light crosses the lines" {
+    let still: str = without_codes(shimmer("Run make", 3), "")
+    assert still == "Run make"
+    // The middle of the light is the letter at its column, and it comes round again.
+    assert shimmer("abcdef", 2).contains("${ink(69)}bcd") && shimmer("abcdef", 2) == shimmer("abcdef", 58)
+    assert shimmer("abc", 30) == "${ink(60)}abc$PLAIN"
+    assert between("#000000", "#ff8000", 5) == "#7f4000"
 }
 
 test "the background says whether it is dark" {

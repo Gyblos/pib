@@ -510,6 +510,30 @@ def test_tui_colors(box):
     assert "\U000f2b0e" in drawn() and "\U000f2b0e" not in drawn(TERM="linux")
 
 
+def test_tui_shine(box):
+    """A light goes over what is working, unless you turn it off, and a skill has its own name."""
+    box.write("tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies\n---\nTidy.")
+    middle = b"38;2;255;243;236m"
+    box.env["COLORTERM"] = "truecolor"
+    for shine in (True, False):
+        settings(box, theme="dark", shine=shine)
+        t = box.term("--no-threads")
+        assert t.wait_for(r"/help", 8), t.screen.text()
+        t.send(scn(call("read", path="tidy/SKILL.md"), call("bash", command="sleep 2.5"), say("over")) + ENTER)
+        assert t.wait_for(r"✦ Skill tidy  \d+ lines[\s\S]*Run sleep 2\.5", 8), t.screen.text()
+        start = len(t.raw)
+        t.pump(1.8)
+        assert (middle in t.raw[start:]) == shine
+        assert t.wait_for(r"\$ Run sleep 2\.5  2\.\ds\n\nover", 8), t.screen.text()
+        # Nothing moves once it is over.
+        t.pump(0.5)
+        start = len(t.raw)
+        t.pump(0.6)
+        assert len(t.raw) == start
+        t.send("\x04")
+        assert t.close() == 0, t.status
+
+
 def test_tui_board(box):
     """The board shows every thread; from it you can write to one, stop one and go into one."""
     slow = scn(call("bash", command="echo first; sleep 1.5"), say("**slow** is over"))

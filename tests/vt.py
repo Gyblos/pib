@@ -190,5 +190,8 @@ class Term:
                 break
         if self.status is None:
             os.kill(self.pid, signal.SIGKILL)
+            # A process does not end until someone reads what it left in the terminal.
+            while self.status is None and self.pump(0.05):
+                pass
             self.reap()
         return self.status
