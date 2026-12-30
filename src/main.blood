@@ -2,7 +2,7 @@
 namespace pib;
 
 pub fn main() -> u8 needs { std.os.Libc } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Libcurl } {
         run_main()
     }
 }

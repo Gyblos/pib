@@ -1,0 +1,218 @@
+/// TLS connections made by libcurl: it finds the proxy, connects and checks the certificate, and
+/// then this program speaks HTTP over the open connection. Nothing here blocks.
+namespace pib;
+
+@derive(Copy)
+@repr(C)
+pub struct CurlSocket { fd: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct CurlWait { fd: i32, events: i16, revents: i16 }
+
+/// `struct CURLMsg`.
+@derive(Copy)
+@repr(C)
+pub struct CurlMessage { kind: i32, easy: u64, result: i32 }
+
+@derive(Copy)
+@repr(C)
+pub struct CurlText { bytes: [u8; 256] }
+
+pub shareable extern service Libcurl {
+    fn easy_init() -> u64 = "curl_easy_init"
+    fn easy_cleanup(easy: u64) = "curl_easy_cleanup"
+    fn set_number(easy: u64, option: i32, ...value: i64) -> i32 = "curl_easy_setopt"
+    fn set_text(easy: u64, option: i32, ...value: std.ffi.CStr) -> i32 = "curl_easy_setopt"
+    fn set_address(easy: u64, option: i32, ...value: u64) -> i32 = "curl_easy_setopt"
+    fn get_socket(easy: u64, info: i32, ...mut value: CurlSocket) -> i32 = "curl_easy_getinfo"
+    fn send(easy: u64, data: [u8], mut sent: u64) -> i32 = "curl_easy_send"
+    fn recv(easy: u64, mut into: [u8], mut got: u64) -> i32 = "curl_easy_recv"
+    fn multi_init() -> u64 = "curl_multi_init"
+    fn multi_cleanup(multi: u64) -> i32 = "curl_multi_cleanup"
+    fn multi_add(multi: u64, easy: u64) -> i32 = "curl_multi_add_handle"
+    fn multi_remove(multi: u64, easy: u64) -> i32 = "curl_multi_remove_handle"
+    fn multi_perform(multi: u64, mut running: i32) -> i32 = "curl_multi_perform"
+    fn multi_poll(multi: u64, mut extra: CurlWait, count: u32, timeout_ms: i32, mut ready: i32) -> i32 = "curl_multi_poll"
+    fn multi_message(multi: u64, mut left: i32) -> u64 = "curl_multi_info_read"
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn free(at: u64) = "free"
+    fn copy_message(mut to: CurlMessage, from: u64, size: u64) -> u64 = "memcpy"
+    fn clear(at: u64, from: CurlText, size: u64) -> u64 = "memcpy"
+    fn copy_text(mut to: CurlText, from: u64, size: u64) -> u64 = "memcpy"
+}
+
+priv const CURLOPT_ERRORBUFFER: i32 = 10010
+priv const CURLOPT_URL: i32 = 10002
+priv const CURLOPT_CAINFO: i32 = 10065
+priv const CURLOPT_CAPATH: i32 = 10097
+priv const CURLOPT_HTTP_VERSION: i32 = 84
+priv const CURLOPT_NOSIGNAL: i32 = 99
+priv const CURLOPT_CONNECT_ONLY: i32 = 141
+priv const CURLOPT_CONNECTTIMEOUT_MS: i32 = 156
+priv const CURLOPT_TCP_KEEPALIVE: i32 = 213
+priv const CURLINFO_ACTIVESOCKET: i32 = 0x50002C
+priv const CURL_HTTP_VERSION_1_1: i64 = 2
+priv const CURLE_AGAIN: i32 = 81
+priv const CURL_WAIT_IN: i16 = 1
+priv const CURL_WAIT_OUT: i16 = 4
+/// `CURL_ERROR_SIZE`.
+priv const ERROR_SIZE: u64 = 256
+priv const CONNECT_LIMIT_MS: i64 = 30000
+
+pub linear struct TlsLink {
+    /// `host:port`.
+    pub origin: str
+    priv easy: u64
+    priv multi: u64
+    /// Where libcurl writes the text of its last error.
+    priv errors: u64
+    priv socket: i32 = -1
+}
+
+pub enum LinkStep {
+    /// Bytes moved; 0 only when the other side closed the connection.
+    Moved { count: u64 }
+    /// Nothing can move now.
+    Blocked
+    Failed { why: str }
+}
+
+priv fn set_option(easy: u64, option: i32, value: str) -> i32 needs { Libcurl } {
+    // libcurl copies the text.
+    provide { std.mem.Arena } {
+        try {
+            Libcurl.set_text(easy, option, std.ffi.CStr.from_str(value)?)
+        } catch {
+            std.Malformed { .. } => 1,
+        }
+    }
+}
+
+/// Starts connecting. `advance` carries it on.
+pub fn open_link(host: str, port: u64) -> Option<TlsLink> needs { Libcurl, std.sys.Env } {
+    let easy: u64 = Libcurl.easy_init()
+    let multi: u64 = Libcurl.multi_init()
+    let errors: u64 = Libcurl.alloc(ERROR_SIZE)
+    let origin: str = if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    let link: TlsLink = TlsLink { origin: origin.clone(), easy, multi, errors }
+    if easy == 0 || multi == 0 || errors == 0 {
+        link.close()
+        return .None
+    }
+    let empty: CurlText = CurlText { bytes: [0; 256] }
+    let _ = Libcurl.clear(errors, empty, ERROR_SIZE)
+    let bad: i32 = set_option(easy, CURLOPT_URL, "https://$origin/")
+    bad |= Libcurl.set_address(easy, CURLOPT_ERRORBUFFER, errors)
+    bad |= Libcurl.set_number(easy, CURLOPT_CONNECT_ONLY, 1)
+    bad |= Libcurl.set_number(easy, CURLOPT_NOSIGNAL, 1)
+    bad |= Libcurl.set_number(easy, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1)
+    bad |= Libcurl.set_number(easy, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_LIMIT_MS)
+    bad |= Libcurl.set_number(easy, CURLOPT_TCP_KEEPALIVE, 1)
+    // The curl program reads these three; the library leaves them to its caller.
+    if env_get("CURL_CA_BUNDLE") is .Some(file) {
+        bad |= set_option(easy, CURLOPT_CAINFO, file)
+    } else {
+        if env_get("SSL_CERT_DIR") is .Some(dir) { bad |= set_option(easy, CURLOPT_CAPATH, dir) }
+        if env_get("SSL_CERT_FILE") is .Some(file) { bad |= set_option(easy, CURLOPT_CAINFO, file) }
+    }
+    if bad != 0 || Libcurl.multi_add(multi, easy) != 0 {
+        link.close()
+        return .None
+    }
+    .Some(move link)
+}
+
+pub fn TlsLink.connected(l: TlsLink) -> bool {
+    l.socket >= 0
+}
+
+priv fn wait_ms(wait_ns: u64) -> i32 {
+    // Rounded up, so a short wait is not a busy loop.
+    let ms: u64 = (wait_ns + 999_999) / 1_000_000
+    if ms > 60000 { 60000 } else { ms.to_i32() }
+}
+
+priv fn last_error(l: TlsLink, code: i32) -> str needs { Libcurl } {
+    let text: CurlText = CurlText { bytes: [0; 256] }
+    let _ = Libcurl.copy_text(mut text, l.errors, ERROR_SIZE)
+    let end: u64 = 0
+    while end < 256 && text.bytes[end] != 0 { end += 1 }
+    if end == 0 { return "curl error $code" }
+    std.text.from_utf8_lossy(text.bytes[0..end]).trim()
+}
+
+/// Carries the connection on, waiting at most `wait_ns`. `Moved` means it is open.
+pub fn TlsLink.advance(mut l: TlsLink, wait_ns: u64) -> LinkStep needs { Libcurl, std.os.Libc } {
+    let running: i32 = 0
+    if Libcurl.multi_perform(l.multi, mut running) != 0 { return .Failed { why: "libcurl failed" } }
+    if running > 0 && wait_ns > 0 {
+        let none: CurlWait = CurlWait { fd: -1, events: 0, revents: 0 }
+        let ready: i32 = 0
+        let _ = Libcurl.multi_poll(l.multi, mut none, 0, wait_ms(wait_ns), mut ready)
+        if Libcurl.multi_perform(l.multi, mut running) != 0 { return .Failed { why: "libcurl failed" } }
+    }
+    if running > 0 { return .Blocked }
+    let left: i32 = 0
+    let at: u64 = Libcurl.multi_message(l.multi, mut left)
+    if at == 0 { return .Failed { why: "libcurl gave no result" } }
+    let message: CurlMessage = CurlMessage { kind: 0, easy: 0, result: 0 }
+    let _ = Libcurl.copy_message(mut message, at, 24)
+    if message.result != 0 { return .Failed { why: last_error(l, message.result) } }
+    let socket: CurlSocket = CurlSocket { fd: -1 }
+    if Libcurl.get_socket(l.easy, CURLINFO_ACTIVESOCKET, mut socket) != 0 || socket.fd < 0 {
+        return .Failed { why: "the connection closed" }
+    }
+    // Commands the agent starts must not inherit the connection.
+    try {
+        std.sys.close_on_exec(socket.fd)?
+    } catch {
+        std.os.Errno { code } => return .Failed { why: "cannot protect the socket (errno $code)" },
+    }
+    l.socket = socket.fd
+    .Moved { count: 0 }
+}
+
+/// Sends what the connection takes now.
+pub fn TlsLink.send(l: TlsLink, data: [u8]) -> LinkStep needs { Libcurl } {
+    let sent: u64 = 0
+    let code: i32 = Libcurl.send(l.easy, data, mut sent)
+    if code == CURLE_AGAIN { return .Blocked }
+    if code != 0 { return .Failed { why: last_error(l, code) } }
+    if sent == 0 { .Blocked } else { .Moved { count: sent } }
+}
+
+/// Appends what has arrived to `into`.
+pub fn TlsLink.recv(l: TlsLink, mut into: std.bytes.Bytes) -> LinkStep needs { Libcurl } {
+    let chunk: [u8; 16384] = [0; 16384]
+    let total: u64 = 0
+    // Bounded, so a fast reply still lets the caller look at its other input.
+    while total < 262144 {
+        let got: u64 = 0
+        let code: i32 = Libcurl.recv(l.easy, mut chunk[..], mut got)
+        if code == CURLE_AGAIN { return if total == 0 { .Blocked } else { .Moved { count: total } } }
+        // What came before a failure or the end is delivered first; the next call reports it.
+        if code != 0 { return if total == 0 { .Failed { why: last_error(l, code) } } else { .Moved { count: total } } }
+        if got == 0 { break }
+        into.push_bytes(chunk[0..got])
+        total += got
+    }
+    .Moved { count: total }
+}
+
+/// Waits until something arrives or, with `write`, more can be sent.
+pub fn TlsLink.wait(l: TlsLink, write: bool, wait_ns: u64) needs { Libcurl } {
+    if wait_ns == 0 { return }
+    let events: i16 = if write { CURL_WAIT_IN | CURL_WAIT_OUT } else { CURL_WAIT_IN }
+    let target: CurlWait = CurlWait { fd: l.socket, events, revents: 0 }
+    let ready: i32 = 0
+    let _ = Libcurl.multi_poll(l.multi, mut target, 1, wait_ms(wait_ns), mut ready)
+}
+
+pub fn TlsLink.close(move l: TlsLink) needs { Libcurl } {
+    let TlsLink { origin: _, easy, multi, errors, socket: _ } = move l
+    if multi != 0 && easy != 0 { let _ = Libcurl.multi_remove(multi, easy) }
+    if easy != 0 { Libcurl.easy_cleanup(easy) }
+    if multi != 0 { let _ = Libcurl.multi_cleanup(multi) }
+    if errors != 0 { Libcurl.free(errors) }
+}

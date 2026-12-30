@@ -862,9 +862,10 @@ pub struct LlmStream {
     priv quiet_since: u64 = 0
 }
 
-pub fn start_llm(model: Model, request: LlmRequest) -> LlmStream needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+/// Sends `request`, over the connection of `spare` when it can.
+pub fn start_llm(model: Model, request: LlmRequest, move spare: Option<HttpStream>) -> LlmStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     LlmStream {
-        http: http_post(request.url, request.headers, request.body),
+        http: http_post(request.url, request.headers, request.body, move spare),
         asm: new_assembler(model),
         model: model.clone_model(),
         error_body: std.bytes.Bytes.new(),
@@ -900,7 +901,7 @@ priv fn settle(mut s: LlmStream) {
 }
 
 /// Reads once, waiting at most `wait_ns`, and returns the deltas that arrived.
-pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Env, std.sys.Clock } {
     if s.done { return [] }
     if s.http.poll(wait_ns) { s.quiet_since = mono_ms() }
     let status: u64 = s.http.status
@@ -944,9 +945,10 @@ pub fn is_overflow(error: str) -> bool {
     text.starts_with("413 ")
 }
 
-/// The reply, once `done`. Releases the connection.
-pub fn LlmStream.finish(move s: LlmStream) -> Message needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+/// The reply and, when it ended well, its connection for the next request.
+pub fn LlmStream.finish(move s: LlmStream) -> (Message, Option<HttpStream>) needs { Libcurl, std.sys.Net, std.sys.Clock } {
     let LlmStream { http, asm, done: _, model: _, error_body: _, quiet_since: _ } = move s
-    http.close()
-    asm.message.clone_message()
+    let ended: bool = asm.finished
+    let spare: Option<HttpStream> = http.keep(ended)
+    (asm.message.clone_message(), move spare)
 }

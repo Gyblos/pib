@@ -9,11 +9,13 @@
 //        | {"parallel": [{"tool": "...", "args": {...}}]}   (several in one turn)
 //        | {"status": 529}                                  (fail this request)
 //        | {"cut": true}                                    (drop the connection mid-reply)
+//        | {"hangup": true}                                 (drop it unanswered, once)
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
 // A later user message without a script (a thread's report, a steer) is answered "noted".
 //
-// usage: node mock-llm.mjs [--port N] [--log FILE] [--cert FILE --key FILE [--http1]]
+// usage: node mock-llm.mjs [--port N] [--log FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
 // (prints "listening <port>"). With a certificate it serves https: HTTP/2, or HTTP/1.1 only.
+// --idle closes connections left unused for that long. The log numbers the connections in "conn".
 
 import http from "node:http";
 import http2 from "node:http2";
@@ -27,6 +29,8 @@ const opt = (name, fallback) => {
 };
 const port = Number(opt("--port", "0"));
 const logPath = opt("--log", "");
+const connections = new WeakMap(); // socket -> number
+let connectionCount = 0;
 const fails = new Map(); // script text -> times already failed
 
 const textOf = (content) =>
@@ -186,6 +190,8 @@ const cert = opt("--cert", "");
 const tls = cert ? { cert: fs.readFileSync(cert), key: fs.readFileSync(opt("--key", "")) } : null;
 
 const handle = (req, res) => {
+	const socket = req.stream?.session?.socket ?? req.socket;
+	if (!connections.has(socket)) connections.set(socket, ++connectionCount);
 	const chunks = [];
 	req.on("data", (c) => chunks.push(c));
 	req.on("end", async () => {
@@ -219,10 +225,15 @@ const handle = (req, res) => {
 				`${JSON.stringify({
 					t: Date.now(), path: req.url, bytes: raw.length, messages: messages.length, k, model: body.model,
 					tools: (body.tools ?? []).map((t) => t.name ?? t.function?.name), toolResults: tail,
-					summary, images: imagesIn(body.messages),
+					summary, images: imagesIn(body.messages), conn: connections.get(socket),
 					lastUser: last?.role === "user" ? last.text.slice(0, 2000) : undefined,
 				})}\n`,
 			);
+		}
+		if (step.hangup) {
+			if (fails.has(key)) return reply(res, anthropic, { text: "answered" }, 0, Math.ceil(raw.length / 4));
+			fails.set(key, 1);
+			return socket.destroy();
 		}
 		if (step.cut && !fails.has(key)) {
 			fails.set(key, 1);
@@ -248,5 +259,5 @@ const server = !tls
 	: argv.includes("--http1")
 		? https.createServer(tls, handle)
 		: http2.createSecureServer({ ...tls, allowHTTP1: true }, handle);
-server.keepAliveTimeout = 60_000;
+server.keepAliveTimeout = Number(opt("--idle", "60000"));
 server.listen(port, "127.0.0.1", () => console.log(`listening ${server.address().port}`));

@@ -9,7 +9,7 @@ skipped when there is none.
 Needs node (for bench/mock-llm.mjs) and git. Each test gets its own throwaway HOME, agent
 directory and working directory; a failing test leaves them behind for inspection.
 """
-import base64, json, os, shutil, signal, subprocess, sys, tempfile, time, traceback
+import base64, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -72,7 +72,7 @@ class Mock:
 
 
 class Sandbox:
-    def __init__(self, name, window=200_000, settings=None, https=None):
+    def __init__(self, name, window=200_000, settings=None, https=None, mock=()):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix=f"pib-e2e-{name}-"))
         self.agent = os.path.join(self.root, "agent")
         self.work = os.path.join(self.root, "work")
@@ -81,7 +81,7 @@ class Sandbox:
             os.makedirs(d)
         certificate = make_certificate(self.root) if https else None
         flags = ["--cert", certificate[0], "--key", certificate[1]] if certificate else []
-        self.mock = Mock(self.root, flags + (["--http1"] if https == "http1" else []))
+        self.mock = Mock(self.root, flags + (["--http1"] if https == "http1" else []) + list(mock))
         model = {"id": "mock-model", "contextWindow": window, "maxTokens": 8000}
         url = f"{'https' if https else 'http'}://127.0.0.1:{self.mock.port}"
         providers = {
@@ -280,7 +280,7 @@ def test_rpc(box):
 
 
 def https_run(box):
-    """What a real provider is like: TLS, so the request goes through curl."""
+    """What a real provider is like: TLS."""
     tools_run(box)
     tools_run(box, "--provider", "mockant", "--model", "mock-model")
     assert box.pib("-p", "--no-session", scn({"status": 529})).stdout == "recovered\n"
@@ -296,6 +296,132 @@ def test_https_http1_chunked(box):
     https_run(box)
 
 
+def connections(box):
+    return [q["conn"] for q in box.mock.requests()]
+
+
+def test_https_reuses_connection(box):
+    """One handshake for a whole tool loop, on both APIs, errors included."""
+    steps = [call("bash", command="echo x")] * 4
+    for provider in ("mock", "mockant"):
+        before = len(connections(box))
+        box.pib("-p", "--no-session", "--provider", provider, "--model", "mock-model",
+                scn(*steps, {"status": 529}, say(f"end {provider}")))
+        used = connections(box)[before:]
+        assert len(used) == 6 and len(set(used)) == 1, used
+
+
+def test_https_after_idle_close(box):
+    """The server drops the idle connection while a tool runs."""
+    p = box.pib("-p", "--no-session", scn(call("bash", command="sleep 2.5"), say("still here")))
+    assert p.stdout == "still here\n" and "Retrying" not in p.stderr, (p.stdout, p.stderr)
+    assert len(set(connections(box))) == 2, connections(box)
+
+
+def test_https_closed_on_reuse(box):
+    """The server drops the connection just as the next request arrives."""
+    p = box.pib("-p", "--no-session", scn(call("bash", command="echo x"), {"hangup": True}))
+    assert p.stdout == "answered\n" and "Retrying" not in p.stderr, (p.stdout, p.stderr)
+    # On a new connection the same thing is a real failure, for the agent's own retry.
+    p = box.pib("-p", "--no-session", scn({"hangup": True}, say("unused")))
+    assert p.stdout == "answered\n" and "Retrying" in p.stderr, (p.stdout, p.stderr)
+
+
+def test_https_rejects_bad_certificates(box):
+    good = box.env.pop("CURL_CA_BUNDLE")
+    no_retry = {"defaultProvider": "mock", "defaultModel": "mock-model", "retry": {"enabled": False}}
+    box.write("settings.json", no_retry, box.agent)
+    unknown = box.pib("-p", "--no-session", scn(say("leaked")), check=None)
+    assert unknown.returncode != 0 and "certificate" in unknown.stderr.lower(), (unknown.stdout, unknown.stderr)
+    box.env["SSL_CERT_FILE"] = good
+    assert box.pib("-p", "--no-session", scn(say("trusted"))).stdout == "trusted\n"
+    # The certificate is for 127.0.0.1, not for this name.
+    with open(os.path.join(box.agent, "models.json")) as f:
+        models = f.read()
+    box.write("models.json", models.replace("127.0.0.1", "localhost"), box.agent)
+    name = box.pib("-p", "--no-session", scn(say("leaked")), check=None)
+    assert name.returncode != 0 and "leaked" not in name.stdout and name.stderr.strip(), (name.stdout, name.stderr)
+    assert len(box.mock.requests()) == 1, "a request was sent over an unverified connection"
+
+
+def test_https_proxy(box):
+    """https_proxy is honored, and the proxy's own reply is not taken for the provider's."""
+    seen, server = [], socket.create_server(("127.0.0.1", 0))
+
+    def pump(a, b):
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def serve():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += client.recv(4096)
+            seen.append(head.split(b"\r\n")[0].decode())
+            target = socket.create_connection(("127.0.0.1", box.mock.port))
+            client.sendall(b"HTTP/1.1 200 Connection established\r\nX-Proxy: yes\r\n\r\n")
+            threading.Thread(target=pump, args=(client, target), daemon=True).start()
+            threading.Thread(target=pump, args=(target, client), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    box.env.update(https_proxy=f"http://127.0.0.1:{server.getsockname()[1]}", no_proxy="", NO_PROXY="")
+    try:
+        p = box.pib("-p", "--no-session", scn(call("bash", command="echo x"), say("through the proxy")))
+        assert p.stdout == "through the proxy\n", (p.stdout, p.stderr)
+        assert seen == [f"CONNECT 127.0.0.1:{box.mock.port} HTTP/1.1"], seen
+    finally:
+        server.close()
+
+
+def test_https_interrupt_while_connecting(box):
+    """A server that accepts and never answers the handshake must not freeze pib."""
+    silent = socket.create_server(("127.0.0.1", 0))
+    with open(os.path.join(box.agent, "models.json")) as f:
+        models = f.read()
+    box.write("models.json", models.replace(f":{box.mock.port}", f":{silent.getsockname()[1]}"), box.agent)
+    p = subprocess.Popen([PIB, "-p", "--no-session", "hello"], cwd=box.work, env=box.env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        silent.settimeout(10)
+        client, _ = silent.accept()
+        time.sleep(0.5)
+        assert p.poll() is None, p.communicate()
+        start = time.time()
+        p.send_signal(signal.SIGINT)
+        assert p.wait(10) != 0
+        assert time.time() - start < 2, f"took {time.time() - start:.1f}s to stop"
+        client.close()
+    finally:
+        p.kill()
+        silent.close()
+
+
+def test_https_socket_is_private(box):
+    """Commands run while the connection is kept open; they must not inherit it."""
+    box.pib("-p", "--no-session", scn(call("bash", command="lsof -a -n -P -i -p $$; echo checked"), say("ok")))
+    text = box.mock.requests()[-1]["toolResults"][-1]["text"]
+    assert "checked" in text and "TCP" not in text, text
+
+
+test_https_reuses_connection.sandbox = {"https": "http1"}
+test_https_after_idle_close.sandbox = {"https": "http1", "mock": ["--idle", "300"]}
+test_https_closed_on_reuse.sandbox = {"https": "http1"}
+test_https_rejects_bad_certificates.sandbox = {"https": "http1"}
+test_https_proxy.sandbox = {"https": "http1"}
+test_https_interrupt_while_connecting.sandbox = {"https": "http1"}
+test_https_socket_is_private.sandbox = {"https": "http1"}
 test_https_http2.sandbox = {"https": "http2"}
 test_https_http1_chunked.sandbox = {"https": "http1"}
 

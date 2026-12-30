@@ -3,7 +3,7 @@
 namespace pib;
 
 /// What the running agent may touch.
-pub bundle Sys = { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+pub bundle Sys = { Libcurl, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio }
 
 pub enum Event {
     AgentStart,
@@ -69,6 +69,8 @@ pub struct Agent {
     priv steering: Vec<Message> = []
     priv follow_ups: Vec<Message> = []
     priv stream: Option<LlmStream> = .None
+    /// The last finished request, whose connection the next one can use.
+    priv spare: Option<HttpStream> = .None
     priv reply: Message
     priv slots: Vec<CallSlot> = []
     priv jobs: Vec<Running> = []
@@ -187,7 +189,7 @@ pub fn Agent.step(mut a: Agent, wait_ns: u64) -> Vec<Event> needs { Sys } {
 priv fn put_stream(mut a: Agent, move stream: LlmStream) needs { Sys } {
     match move std.mem.replace(mut a.stream, .Some(move stream)) {
         .Some(old) => {
-            let _ = old.finish()
+            let _ = finish_stream(mut a, move old)
         },
         .None => {},
     }
@@ -196,10 +198,24 @@ priv fn put_stream(mut a: Agent, move stream: LlmStream) needs { Sys } {
 priv fn drop_stream(mut a: Agent) needs { Sys } {
     match move std.mem.replace(mut a.stream, .None) {
         .Some(s) => {
-            let _ = s.finish()
+            let _ = finish_stream(mut a, move s)
         },
         .None => {},
     }
+}
+
+/// Ends `stream`, keeping its connection when it can be used again.
+priv fn finish_stream(mut a: Agent, move stream: LlmStream) -> Message needs { Sys } {
+    let (reply, spare) = stream.finish()
+    close_spare(move std.mem.replace(mut a.spare, move spare))
+    reply
+}
+
+/// Sends `call`, over the connection of the previous request when possible.
+priv fn send_request(mut a: Agent, call: LlmRequest) needs { Sys } {
+    let spare: Option<HttpStream> = move std.mem.replace(mut a.spare, .None)
+    let stream: LlmStream = start_llm(a.model, call, move spare)
+    put_stream(mut a, move stream)
 }
 
 priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
@@ -239,7 +255,7 @@ priv fn request(mut a: Agent) needs { Sys } {
         timestamp: now_ms(),
     }
     a.events.push(.MessageStart { message: a.reply.clone_message() })
-    put_stream(mut a, start_llm(a.model, call))
+    send_request(mut a, call)
     a.phase = .Streaming
 }
 
@@ -253,7 +269,7 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
             }
             if stream.done {
                 let retry_after: u64 = stream.http.retry_after_ms
-                let reply: Message = stream.finish()
+                let reply: Message = finish_stream(mut a, move stream)
                 handle_reply(mut a, reply, retry_after)
             } else {
                 put_stream(mut a, move stream)
@@ -569,7 +585,7 @@ priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str)
     let none: Vec<ToolSpec> = []
     let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, "off")
     a.events.push(.CompactionStart { reason: reason.clone() })
-    put_stream(mut a, start_llm(a.model, call))
+    send_request(mut a, call)
     a.pending = .Some(Pending {
         reason: reason.clone(),
         first_kept: items[cut].entry.clone(),
@@ -597,7 +613,7 @@ priv fn step_compaction(mut a: Agent, wait: u64) needs { Sys } {
                 put_stream(mut a, move stream)
                 return
             }
-            let reply: Message = stream.finish()
+            let reply: Message = finish_stream(mut a, move stream)
             finish_compaction(mut a, reply)
         },
         .None => a.phase = .Idle,
@@ -657,7 +673,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                 .Some(s) => {
                     let stream: LlmStream = s
                     let partial: Message = stream.asm.message.clone_message()
-                    let _ = stream.finish()
+                    let _ = finish_stream(mut a, move stream)
                     partial.stop_reason = "aborted"
                     partial.error_message = "Request was aborted"
                     partial.timestamp = a.reply.timestamp
@@ -719,15 +735,17 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
-        max_turns: _, phase: _, events: _, steering: _, follow_ups: _, stream, reply: _, slots: _, jobs: rest,
+        max_turns: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {
         .Some(s) => {
-            let _ = s.finish()
+            let (_, left) = s.finish()
+            close_spare(move left)
         },
         .None => {},
     }
+    close_spare(move spare)
     for r in move rest {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()

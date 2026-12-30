@@ -8,8 +8,7 @@ machine that gets busier or quieter affects all of them alike.
 
     python3 bench/bench.py --agent pi=/path/to/pi --agent pib=./bin/pib [--only a,b] [--runs N] [--tls]
 
-With --tls the mock serves https with a throwaway certificate, as a real provider would: pib then
-runs one `curl` per request, so memory is the peak of the whole process tree.
+With --tls the mock serves https with a throwaway certificate, as a real provider would.
 """
 
 import argparse
@@ -189,7 +188,7 @@ class Bench:
         self.mock = Mock(self.root, certificate)
         url = f"{'https' if tls else 'http'}://127.0.0.1:{self.mock.port}"
         self.env = environment(make_config(self.root, url))
-        if certificate:  # trusted by curl (pib) and by Node (pi), and only by these runs
+        if certificate:  # trusted by libcurl (pib) and by Node (pi), and only by these runs
             self.env.update(CURL_CA_BUNDLE=certificate[0], NODE_EXTRA_CA_CERTS=certificate[0])
         self.cwd = os.path.join(self.root, "work")
         os.makedirs(self.cwd)
