@@ -3,7 +3,7 @@
 namespace pib;
 
 /// What the running agent may touch.
-pub bundle Sys = { Libcurl, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+pub bundle Sys = { Libcurl, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
 
 pub enum Event {
     AgentStart,
@@ -669,7 +669,7 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
     }
 }
 
-priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Clock } {
     let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? return missing_argument(name, "path")
     if name == "read" {
         read_tool(path, j_u64(args, "offset"), j_u64(args, "limit"), cwd, home)
@@ -751,6 +751,16 @@ priv fn slot_of(a: Agent, id: str) -> Option<u64> {
     }
     .None
 }
+
+/// The process groups of the commands that have been running for a moment.
+pub fn Agent.command_groups(a: Agent, now: u64) -> Vec<u64> {
+    let groups: Vec<u64> = []
+    for r in a.jobs { r.job.add_group(mut groups, now) }
+    groups
+}
+
+/// Whether all it waits for are answers from outside, as those of the thread tools.
+pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 }
 
 /// Collects the commands that finished.
 priv fn reap(mut a: Agent) needs { Sys } {

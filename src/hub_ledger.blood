@@ -14,7 +14,7 @@ fn allowance(h: Hub, i: u64) -> Option<f64> {
 
 /// Tells the running sessions what they may still spend, so each stops by itself in time.
 /// `except` is one that knows already.
-fn share_limit(mut h: Hub, except: Option<u64>) needs { std.sys.Process } {
+fn share_limit(mut h: Hub, except: Option<u64>) needs { std.sys.Process, std.sys.Clock } {
     if runs_pi(h.options) { return }
     for k in 0..h.threads.len() {
         if h.workers[k] is .None || except is .Some(e) && e == k { continue }

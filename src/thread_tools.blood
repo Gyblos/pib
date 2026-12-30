@@ -5,6 +5,10 @@ namespace pib;
 /// Marks a request from a session to the hub inside pi's extension-UI protocol.
 pub const HUB_PREFIX: str = "pib-hub:"
 
+/// Tells the hub which process groups a session's commands run in, so that it can end them if the
+/// session dies.
+pub const GROUPS_EVENT: str = "command_groups"
+
 pub fn thread_specs() -> Vec<ToolSpec> {
     [
         ToolSpec {

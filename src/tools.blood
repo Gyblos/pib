@@ -186,11 +186,43 @@ pub fn overwrite_file(path: str, content: str) needs { std.sys.Fs } fails { std.
     std.sys.Fs.write_all(fd, content)?
 }
 
-pub fn write_tool(path: str, content: str, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+/// Keeps other sessions from changing the file at `path` until `let_go`: between reading it and
+/// writing it, another thread's change would be lost. Whoever holds it for long is not waited for.
+priv fn hold_file(path: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } {
+    let fd: std.os.Fd = try {
+        std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let until: u64 = mono_ms() + 3000
+    loop {
+        let held: bool = try {
+            std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+            true
+        } catch {
+            std.sys.IoError { kind, .. } => !(kind is .WouldBlock),
+        }
+        if held || mono_ms() >= until { break }
+        sleep_ns(2000000)
+    }
+    .Some(move fd)
+}
+
+/// Closing the file is what lets go of it.
+priv fn let_go(move held: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move held {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd),
+        .None => {},
+    }
+}
+
+pub fn write_tool(path: str, content: str, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Clock } {
     let absolute: str = resolve_tool_path(path, cwd, home)
     if is_directory(absolute) {
         return error_output("EISDIR: illegal operation on a directory, open '$absolute'")
     }
+    let held: Option<std.os.Fd> = hold_file(absolute)
+    defer let_go(move held)
     try {
         std.sys.Fs.make_dir_all(parent_dir(absolute))?
         overwrite_file(absolute, content)?
@@ -213,7 +245,7 @@ fn errno_name(kind: std.sys.IoKind) -> str {
     }
 }
 
-pub fn edit_tool(path: str, edits: Vec<EditPair>, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+pub fn edit_tool(path: str, edits: Vec<EditPair>, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Clock } {
     if edits.len() == 0 {
         return error_output("Edit tool input is invalid. edits must contain at least one replacement.")
     }
@@ -221,6 +253,8 @@ pub fn edit_tool(path: str, edits: Vec<EditPair>, cwd: str, home: str) -> ToolOu
     if !path_exists(absolute) {
         return error_output("Could not edit file: $path. Error code: ENOENT.")
     }
+    let held: Option<std.os.Fd> = hold_file(absolute)
+    defer let_go(move held)
     let raw: str = try {
         let bytes: Vec<u8> = std.sys.Fs.read(absolute)?
         std.text.from_utf8_lossy(bytes)

@@ -25,6 +25,9 @@ priv struct Rpc {
     shells: Vec<Shell> = []
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
+    /// Whether a hub is listening, and the commands it has been told of.
+    under_hub: bool = false
+    told: Vec<u64> = []
     open: bool = true
 }
 
@@ -842,6 +845,24 @@ priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
     }
 }
 
+/// Tells the hub which commands are running, when that has changed.
+priv fn tell_groups(mut r: Rpc, agent: Agent) needs { std.sys.Stdio, std.sys.Clock } {
+    if !r.under_hub { return }
+    let now: u64 = mono_ms()
+    let groups: Vec<u64> = agent.command_groups(now)
+    for s in r.shells { s.job.add_group(mut groups, now) }
+    if groups == r.told { return }
+    r.told = groups
+    let line: str = field_object({ mut w => {
+        w.field_str("type", GROUPS_EVENT)
+        w.key("groups")
+        w.begin_array()
+        for g in r.told { w.u64(g) }
+        w.end_array()
+    } })
+    say(mut r, line)
+}
+
 pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals } {
     let agent: Agent = try {
         open_agent(o, config, cwd)?
@@ -857,12 +878,14 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         options: o.clone(),
         config: config.clone(),
         cwd: cwd.clone(),
+        under_hub: env_get("PIB_HUB") is .Some(_) && !runs_pi(o),
     }
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let eof: bool = false
     while r.open && !eof {
         let active: bool = agent.busy() || r.shells.len() > 0
-        if !read_stdin(mut input, if active { 0 } else { 100000000 }) { eof = true }
+        let outside: bool = agent.waits_outside() && r.shells.len() == 0
+        if !read_stdin(mut input, if active && !outside { 0 } else { 100000000 }) { eof = true }
         loop {
             match take_line(mut input) {
                 .Some(line) => {
@@ -874,7 +897,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
         step_shells(mut r, 10000000)
         if agent.busy() {
-            publish(mut r, agent.step(10000000))
+            publish(mut r, agent.step(if outside { 0 } else { 10000000 }))
         } else {
             publish(mut r, agent.drain())
             if r.notes.len() > 0 {
@@ -884,18 +907,20 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
                 }
             }
         }
+        tell_groups(mut r, agent)
         if interrupted(watcher) { break }
     }
     agent.abort()
     publish(mut r, agent.drain())
     cancel_shells(mut r)
+    tell_groups(mut r, agent)
     let _ = agent.close()
     finish_rpc(move r)
     0
 }
 
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
-    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, open: _ } = move r
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, under_hub: _, told: _, open: _ } = move r
     for s in move shells {
         let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()

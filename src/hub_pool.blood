@@ -14,7 +14,10 @@ fn put_worker(mut h: Hub, i: u64, move w: Worker) needs { std.sys.Process } {
 }
 
 /// Writes one protocol line to session `i`. False when it has no running process.
-fn tell(mut h: Hub, i: u64, line: str) -> bool needs { std.sys.Process } {
+fn tell(mut h: Hub, i: u64, line: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    h.threads[i].used_at = mono_ms()
+    // Writing may take in some of its output, and then nothing else says that it is there.
+    h.threads[i].due = true
     match move std.mem.replace(mut h.workers[i], .None) {
         .Some(w) => {
             let worker: Worker = move w
@@ -34,8 +37,47 @@ fn tell(mut h: Hub, i: u64, line: str) -> bool needs { std.sys.Process } {
     }
 }
 
+/// Stops watching session `i`, whose process is about to go.
+fn unwatch(mut h: Hub, i: u64) needs { std.sys.Poll } {
+    for fd in h.threads[i].watched { h.watch.remove(fd) }
+    h.threads[i].watched = []
+    h.threads[i].due = false
+}
+
+/// Ends the commands a session was running when it died. Each has a process group of its own, so
+/// they don't end with it.
+fn end_commands(mut h: Hub, i: u64) needs { std.sys.Process } {
+    // One that ended as it should has reported that none is left.
+    kill_groups(std.mem.replace(mut h.threads[i].groups, []))
+}
+
+fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } {
+    if groups.len() == 0 { return }
+    let cmd: std.sys.Command = std.sys.command("kill")
+    std.sys.arg(mut cmd, "-KILL")
+    std.sys.arg(mut cmd, "--")
+    for g in groups { std.sys.arg(mut cmd, "-$g") }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+    } catch {
+        _ => {},
+    }
+}
+
+/// Ends the processes of threads that finished a while ago. A message brings one back from its
+/// session file, so without one the process stays.
+fn close_finished(mut h: Hub, now: u64) needs { Sys } {
+    for i in 1..h.threads.len() {
+        let t: view Thread = h.threads[i]
+        if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { continue }
+        if t.inbox.len() > 0 || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
+        if path_exists(t.session_file) { shut_down(mut h, i) }
+    }
+}
+
 /// Closes a session's input: it aborts what it is doing and exits.
 fn shut_down(mut h: Hub, i: u64) needs { std.sys.Process, std.sys.Clock } {
+    if h.workers[i] is .Some(_) { h.threads[i].closing = true }
     match move std.mem.replace(mut h.workers[i], .None) {
         .Some(w) => {
             let worker: Worker = move w
@@ -176,6 +218,9 @@ fn same_provider(a: str, b: str) -> bool {
 /// Starts the process of session `i` and sends it what was held for it.
 fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
     h.threads[i].process_cost = 0.0
+    h.threads[i].unanswered = 0
+    h.threads[i].closing = false
+    let before: Vec<i32> = reading_ends()
     let cmd: std.sys.Command = std.sys.command(h.program)
     for a in worker_args(h, i) { std.sys.arg(mut cmd, a.clone()) }
     cmd.cwd = h.threads[i].cwd.clone()
@@ -191,6 +236,18 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
         },
     }
     if !started { return false }
+    let watched: Vec<i32> = []
+    for fd in reading_ends() {
+        if !before.contains(fd) { watched.push(fd) }
+    }
+    // Its output and its errors; anything else and it is safer to look now and then.
+    if watched.len() == 2 && h.watch.add(watched[0], i) {
+        if h.watch.add(watched[1], i) {
+            h.threads[i].watched = watched
+        } else {
+            h.watch.remove(watched[0])
+        }
+    }
     let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
     let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
     for line in held { let _ = tell(mut h, i, line) }

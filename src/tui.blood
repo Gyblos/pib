@@ -911,13 +911,25 @@ priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyM
     ui.dirty = true
 }
 
+/// How long the loop may wait for the sessions or a key: until something is due on the screen.
+priv fn ui_patience(ui: Ui, active: bool, typed: bool, reading: bool, watched: bool) -> u64 needs { std.sys.Clock } {
+    if typed || reading || ui.keys.pending.len() > 0 || !(active || ui.dirty || watched) { return 0 }
+    let until: u64 = if ui.dirty { ui.drawn_at + 16 } else if active { ui.spun_at + 120 } else { mono_ms() + 100 }
+    let now: u64 = mono_ms()
+    let left: u64 = if until > now { (until - now) * 1000000 } else { 0 }
+    if watched || left < BLIND_WAIT_NS { left } else { BLIND_WAIT_NS }
+}
+
 priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
+    let watched: bool = h.watch_keyboard()
     loop {
+        if h.shown != ui.focus { h.shown = ui.focus.clone() }
         let active: bool = !h.idle() || ui.moving || ui.shell || h.listening()
         let reading: bool = ui.listed.waiting.len() > 0
-        if !read_stdin(mut ui.keys.pending, if active || ui.dirty || reading { 0 } else { idle_wait }) { break }
+        if !read_stdin(mut ui.keys.pending, if watched || active || ui.dirty || reading { 0 } else { idle_wait }) { break }
         let flush: bool = false
+        let typed: bool = false
         if ui.keys.pending.len() > 0 && ui.keys.pending.view_of()[0] == 27 && ui.keys.pending.len() < 3 {
             // Give an escape sequence a moment to arrive whole.
             let _ = read_stdin(mut ui.keys.pending, ui.escape_ms * 1000000)
@@ -925,13 +937,16 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode,
         }
         loop {
             match ui.keys.next(flush) {
-                .Some(press) => ui_key(mut ui, mut h, press),
+                .Some(press) => {
+                    typed = true
+                    ui_key(mut ui, mut h, press)
+                },
                 .None => break,
             }
             if ui.outside.len() > 0 || ui.quit { break }
         }
         if ui.outside.len() > 0 { ui_step_out(mut ui, mut h, term, saved) }
-        for e in h.step(if active && ui.keys.pending.len() == 0 { 10000000 } else { 0 }) { ui_event(mut ui, mut h, e) }
+        for e in h.step(ui_patience(ui, active, typed, reading, watched)) { ui_event(mut ui, mut h, e) }
         if reading { read_cards(mut ui, h) }
         if h.failure.len() > 0 {
             ui_say(mut ui, RED, "", h.failure)
@@ -950,7 +965,7 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode,
             ui.dirty = true
         }
         if ui.quit || interrupted(watcher) { break }
-        if ui.dirty && (now >= ui.drawn_at + 16 || h.idle()) { ui_draw(mut ui, h) }
+        if ui.dirty && (typed || now >= ui.drawn_at + 16 || h.idle()) { ui_draw(mut ui, h) }
     }
 }
 

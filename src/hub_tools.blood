@@ -167,18 +167,56 @@ fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sy
     true
 }
 
-fn git(cwd: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
-    let cmd: std.sys.Command = std.sys.command("git")
-    std.sys.arg(mut cmd, "-C")
-    std.sys.arg(mut cmd, cwd.clone())
-    for a in args { std.sys.arg(mut cmd, a.clone()) }
-    cmd.timeout_ns = 60000000000
-    try {
-        let out: std.sys.Output = std.sys.Process.run(cmd)?
-        (true, out.stdout.trim().clone())
-    } catch {
-        std.sys.Nonzero { output } => (false, output.stderr.trim().clone()),
-        std.sys.IoError { kind, .. } => (false, "git could not run: $kind"),
+/// Makes the worktree $2 on the new branch $3 from the repository of $1, and says how deep in it $1 is.
+priv const WORKTREE_SCRIPT: str = r#"
+inner=$(git -C "$1" rev-parse --show-prefix 2>&1) || { printf '%s' "$inner"; exit 1; }
+said=$(git -C "$1" worktree add "$2" -b "$3" 2>&1) || { printf '%s' "$said"; exit 1; }
+printf 'made:%s' "$inner"
+"#
+
+fn drop_job(move j: SideJob) needs { std.sys.Process } {
+    let SideJob { job, thread: _, asker: _, call_id: _, fork: _ } = move j
+    let _ = job.into_result()
+}
+
+/// Goes on with the threads whose worktree is ready.
+fn step_jobs(mut h: Hub) needs { Sys } {
+    if h.jobs.len() == 0 { return }
+    let jobs: Vec<SideJob> = std.mem.replace(mut h.jobs, [])
+    for j in move jobs {
+        let side: SideJob = move j
+        side.job.step(0)
+        if !side.job.done {
+            h.jobs.push(move side)
+            continue
+        }
+        let SideJob { job, thread, asker, call_id, fork } = move side
+        let output: ToolOutput = job.into_result()
+        let k: u64 = h.find(thread) ?? continue
+        let i: u64 = h.find(asker) ?? continue
+        h.threads[k].preparing = false
+        let said: str = if output.content.len() > 0 { output.content[0].text.clone() } else { "" }
+        if !output.is_error && said.starts_with("made:") {
+            // `--show-prefix` ends in a slash.
+            let inner: str = said[5..].trim()
+            if inner.ends_with("/") { inner = inner[0..inner.len() - 1].clone() }
+            h.threads[k].cwd = if inner.len() > 0 { std.path.join(h.threads[k].worktree, inner) } else { h.threads[k].worktree.clone() }
+            if h.threads[k].status == .Queued {
+                begin_thread(mut h, k, i, call_id, fork)
+            } else {
+                hub_record(mut h, k)
+                answer(mut h, i, call_id, "Thread \"${h.threads[k].name}\" ($thread) was stopped before it started.", true)
+            }
+            continue
+        }
+        let why: str = if find_at(said, "\n\nCommand ", 0) is .Some(at) { said[0..at].clone() } else { said }
+        h.threads[k].worktree = ""
+        h.threads[k].branch = ""
+        h.threads[k].error = "Cannot create a worktree: $why"
+        if h.threads[k].status == .Queued { h.threads[k].status = .Failed }
+        let problem: str = h.threads[k].error.clone()
+        answer(mut h, i, call_id, problem, true)
+        check_wait(mut h, i, false)
     }
 }
 
@@ -192,8 +230,16 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         answer(mut h, i, call_id, "Threads cannot be nested deeper than ${h.options.max_depth}; do this yourself", true)
         return
     }
+    let open: u64 = 0
+    for t in h.threads {
+        if t.id != "main" && t.status.unfinished() { open += 1 }
+    }
+    if open >= OPEN_LIMIT {
+        answer(mut h, i, call_id, "$open threads have not finished yet: wait for some of them first", true)
+        return
+    }
     if h.threads.len() > THREAD_LIMIT {
-        answer(mut h, i, call_id, "This session already has $THREAD_LIMIT threads", true)
+        answer(mut h, i, call_id, "This session has started $THREAD_LIMIT threads, which is the limit", true)
         return
     }
     let model: str = h.threads[i].model.clone()
@@ -235,58 +281,59 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     }
     h.spawned += 1
     let id: str = "t${h.spawned}"
-    let worktree: str = ""
-    let branch: str = ""
-    if j_bool_or(args, "worktree", false) {
-        let (inside_repo, prefix) = git(cwd, ["rev-parse", "--show-prefix"])
-        if !inside_repo {
-            answer(mut h, i, call_id, "Cannot create a worktree: $prefix", true)
-            return
-        }
-        branch = "pib/$id-${random_hex(3)}"
-        worktree = std.path.join(std.path.join(h.config.dir, "worktrees"), "$id-${random_hex(4)}")
-        let (added, why) = git(cwd, ["worktree", "add", worktree.clone(), "-b", branch.clone()])
-        if !added {
-            answer(mut h, i, call_id, "Cannot create a worktree: $why", true)
-            return
-        }
-        // `--show-prefix` ends in a slash.
-        let inner: str = if prefix.ends_with("/") { prefix[0..prefix.len() - 1].clone() } else { prefix.clone() }
-        cwd = if inner.len() > 0 { std.path.join(worktree, inner) } else { worktree.clone() }
-    }
-    let trust: str = thread_trust(h, i, cwd, worktree.len() > 0)
+    let apart: bool = j_bool_or(args, "worktree", false)
+    let worktree: str = if apart { std.path.join(std.path.join(h.config.dir, "worktrees"), "$id-${random_hex(4)}") } else { "" }
     let name: str = brief(j_str_or(args, "name", id), 40)
     if name.len() == 0 { name = id.clone() }
     let file: str = thread_file(h, id)
-    let forked: bool = j_str_or(args, "context", "fresh") == "fork" && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
+    let trust: str = thread_trust(h, i, cwd, apart)
     let thread: Thread = Thread {
         id: id.clone(),
-        name: name.clone(),
+        name,
         parent: h.threads[i].id.clone(),
         depth: h.threads[i].depth + 1,
-        task: task.clone(),
+        task,
         cwd: cwd.clone(),
         model,
         thinking,
         session_file: file,
         worktree: worktree.clone(),
-        branch: branch.clone(),
-        trust: trust.clone(),
+        branch: if apart { "pib/$id-${random_hex(3)}" } else { "" },
+        trust,
+        preparing: apart,
     }
     h.threads.push(thread)
     h.workers.push(.None)
     let k: u64 = h.threads.len() - 1
-    if trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
+    let fork: bool = j_str_or(args, "context", "fresh") == "fork"
+    if apart {
+        let job: BashJob = run_in_shell(call_id, ["-c", WORKTREE_SCRIPT, "sh", cwd.clone(), worktree.clone(), h.threads[k].branch.clone()], cwd, 120.0, [], [], std.sys.Stream.MergeStdout, "")
+        h.jobs.push(SideJob { job, thread: id, asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
+        return
+    }
+    begin_thread(mut h, k, i, call_id, fork)
+}
+
+/// Gives thread `k` its task, now that its folder is there, and tells session `i` about it.
+fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sys } {
+    let id: str = h.threads[k].id.clone()
+    let name: str = h.threads[k].name.clone()
+    let cwd: str = h.threads[k].cwd.clone()
+    let file: str = h.threads[k].session_file.clone()
+    if h.threads[k].trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
+    let forked: bool = fork && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
     let first: str = if forked {
-        "You are now a separate thread, forked from the conversation above. Your task:\n\n$task"
+        "You are now a separate thread, forked from the conversation above. Your task:\n\n${h.threads[k].task}"
     } else {
-        task.clone()
+        h.threads[k].task.clone()
     }
     h.requests += 1
     let none: Vec<Block> = []
-    let line: str = prompt_line(h.requests, first, "followUp", none)
-    h.threads[k].held.push(line)
-    h.threads[k].unacked = 1
+    // Before anything that was said to it while it was being prepared.
+    let lines: Vec<str> = [prompt_line(h.requests, first, "followUp", none)]
+    for line in h.threads[k].held { lines.push(line.clone()) }
+    h.threads[k].held = lines
+    h.threads[k].unacked += 1
     hub_record(mut h, k)
     start_queued(mut h)
     let text: str = if h.threads[k].status == .Queued {
@@ -296,7 +343,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     } else {
         "Started thread \"$name\" ($id) in $cwd."
     }
-    if worktree.len() > 0 { text.push("\nIt works in a new worktree at $worktree (branch $branch), made from HEAD: uncommitted changes are not there.") }
+    if h.threads[k].worktree.len() > 0 { text.push("\nIt works in a new worktree at ${h.threads[k].worktree} (branch ${h.threads[k].branch}), made from HEAD: uncommitted changes are not there.") }
     if h.threads[k].status != .Failed { text.push("\nIts report will arrive as a message when it finishes; call thread_wait to block until then.") }
     answer(mut h, i, call_id, text, h.threads[k].status == .Failed)
 }
@@ -350,7 +397,7 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     answer(mut h, i, call_id, text, false)
 }
 
-fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std.sys.Process } {
+fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std.sys.Process, std.sys.Clock } {
     let wanted: str = j_str_or(args, "id", "")
     let t: u64 = match h.find(wanted) {
         .Some(t) => t,

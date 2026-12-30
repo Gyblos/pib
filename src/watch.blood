@@ -1,0 +1,93 @@
+/// Waits for many descriptors at once, so that whoever has something to say is heard right away.
+namespace pib;
+
+/// The token of the keyboard; any other is the number of a session.
+priv const KEYBOARD: u64 = 1000000
+/// How long to wait at most when something can't be watched.
+const BLIND_WAIT_NS: u64 = 10000000
+
+struct Watch {
+    /// Empty when the system gives none.
+    priv queue: Vec<std.sys.Poller> = []
+    priv ready: Vec<std.sys.PollEvent> = []
+}
+
+fn open_watch() -> Watch needs { std.sys.Poll } {
+    let w: Watch = Watch {}
+    try {
+        w.queue.push(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    w
+}
+
+/// Watches descriptor `fd` for session `number`. False when that can't be done.
+fn Watch.add(mut w: Watch, fd: i32, number: u64) -> bool needs { std.sys.Poll } {
+    if w.queue.len() == 0 { return false }
+    try {
+        std.sys.Poll.register(mut w.queue[0], fd, std.sys.Token { raw: number }, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+fn Watch.add_keyboard(mut w: Watch) -> bool needs { std.sys.Poll } { w.add(0, KEYBOARD) }
+
+fn Watch.remove(mut w: Watch, fd: i32) needs { std.sys.Poll } {
+    if w.queue.len() == 0 { return }
+    try {
+        std.sys.Poll.deregister(mut w.queue[0], fd)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Waits until something can be read, at most `wait_ns`, and returns the sessions that can.
+fn Watch.wait(mut w: Watch, wait_ns: u64) -> Vec<u64> needs { std.sys.Poll, std.sys.Clock } {
+    let found: Vec<u64> = []
+    if w.queue.len() == 0 {
+        sleep_ns(wait_ns)
+        return found
+    }
+    try {
+        let _ = std.sys.Poll.wait(mut w.queue[0], mut w.ready, .Some(wait_ns))?
+    } catch {
+        std.sys.IoError { .. } => return found,
+    }
+    for e in w.ready {
+        if e.token.raw != KEYBOARD && !found.contains(e.token.raw) { found.push(e.token.raw) }
+    }
+    found
+}
+
+fn Watch.close(mut w: Watch) needs { std.sys.Poll } {
+    if w.queue.len() == 0 { return }
+    try {
+        std.sys.Poll.close(mut w.queue[0])?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    w.queue = []
+}
+
+/// The descriptors that are open for reading only. Blood's library does not say which ones it reads
+/// a program's output from, so they are the ones that appear while it starts.
+fn reading_ends() -> Vec<i32> needs { std.os.Libc } {
+    let found: Vec<i32> = []
+    let fd: i32 = 3
+    let gap: u64 = 0
+    // New ones take the lowest free numbers, so a long gap means there are no more.
+    while gap < 64 {
+        let mode: i32 = try {
+            std.os.Libc.fcntl(fd, std.os.F_GETFL, 0)?
+        } catch {
+            std.os.Errno { .. } => -1,
+        }
+        gap = if mode < 0 { gap + 1 } else { 0 }
+        if mode >= 0 && mode % 4 == 0 { found.push(fd) }
+        fd += 1
+    }
+    found
+}
