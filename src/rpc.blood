@@ -887,11 +887,10 @@ priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
 }
 
 /// Tells the hub which commands are running, when that has changed.
-priv fn tell_groups(mut r: Rpc, agent: Agent) needs { std.sys.Stdio, std.sys.Clock } {
+priv fn tell_groups(mut r: Rpc, agent: Agent) needs { std.sys.Stdio } {
     if !r.under_hub { return }
-    let now: u64 = mono_ms()
-    let groups: Vec<u64> = agent.command_groups(now)
-    for s in r.shells { s.job.add_group(mut groups, now) }
+    let groups: Vec<u64> = agent.command_groups()
+    for s in r.shells { s.job.add_group(mut groups) }
     if groups == r.told { return }
     r.told = groups
     let line: str = field_object({ mut w => {

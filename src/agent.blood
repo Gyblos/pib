@@ -753,9 +753,9 @@ priv fn slot_of(a: Agent, id: str) -> Option<u64> {
 }
 
 /// The process groups of the commands that have been running for a moment.
-pub fn Agent.command_groups(a: Agent, now: u64) -> Vec<u64> {
+pub fn Agent.command_groups(a: Agent) -> Vec<u64> {
     let groups: Vec<u64> = []
-    for r in a.jobs { r.job.add_group(mut groups, now) }
+    for r in a.jobs { r.job.add_group(mut groups) }
     groups
 }
 

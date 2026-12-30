@@ -163,7 +163,6 @@ pub struct BashJob {
     pub exit_code: Option<i64> = .None
     pub exited_at_ms: u64 = 0
     pub last_data_ms: u64 = 0
-    priv started_ms: u64 = 0
     pub done: bool = false
     pub result: Option<ToolOutput> = .None
     /// For `grep` and `find`: what they have found so far. Empty for a command.
@@ -306,14 +305,13 @@ fn run_in_shell(
         job.deadline_ms = mono_ms() + (timeout_secs * 1000.0).to_u64()
         job.timeout_text = seconds_text(timeout_secs)
     }
-    job.started_ms = mono_ms()
-    job.last_data_ms = job.started_ms
+    job.last_data_ms = mono_ms()
     job
 }
 
-/// Adds the process group of a command that has been running for a moment.
-pub fn BashJob.add_group(job: BashJob, mut groups: Vec<u64>, now: u64) {
-    if job.done || now < job.started_ms + 200 { return }
+/// Adds the process group of a command that is running.
+pub fn BashJob.add_group(job: BashJob, mut groups: Vec<u64>) {
+    if job.done { return }
     if job.child is .Some(c) { groups.push(c.pid().to_u64()) }
 }
 
@@ -349,7 +347,7 @@ pub fn BashJob.kill(mut job: BashJob, status: str) needs { std.sys.Process } {
 pub fn BashJob.into_result(move job: BashJob) -> ToolOutput needs { std.sys.Process } {
     let BashJob {
         call_id: _, child, log: _, deadline_ms: _, timeout_text: _, exit_code: _,
-        exited_at_ms: _, last_data_ms: _, started_ms: _, done: _, result, search: _,
+        exited_at_ms: _, last_data_ms: _, done: _, result, search: _,
     } = move job
     match move child {
         .Some(c) => c.abort(),

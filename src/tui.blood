@@ -217,10 +217,10 @@ priv fn ui_diff(mut ui: Ui, style: str, mark: str, text: str) {
     }
 }
 
-/// Like `brief`, keeping leading spaces.
+/// Like `brief`, keeping leading spaces. The dots count too: past the edge, the terminal would wrap them.
 priv fn brief_raw(text: str, limit: u64) -> str {
     if text_width(text) <= limit { return text.clone() }
-    let parts: Vec<str> = wrap_text(text, limit)
+    let parts: Vec<str> = wrap_text(text, if limit > 3 { limit - 3 } else { limit })
     "${parts[0]}..."
 }
 

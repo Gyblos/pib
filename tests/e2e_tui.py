@@ -441,6 +441,15 @@ def test_tui_clipboard_elsewhere(box):
     ui.leave()
 
 
+def test_tui_long_line(box):
+    """A line cut to the screen stays on one line, dots included."""
+    ui = Ui(box)
+    ui.do(scn(call("bash", command="printf 'x%.0s' $(seq 300)"), say("cut")) + ENTER, r"cut\s*\n")
+    shown = [line for line in ui.t.screen.text().split("\n") if re.match(r"  x+\.*$", line)]
+    assert len(shown) == 1 and shown[0].endswith("x...") and len(shown[0]) < 110, shown
+    ui.leave()
+
+
 def test_tui_menu(box):
     box.write("docs/guide.md", "x")
     box.write("docs/other file.md", "x")

@@ -24,6 +24,7 @@ flowchart LR
 - **Every session is a process.** A thread that crashes or hangs can't take the others with it, and threads use several cores without sharing memory.
 - **Sessions never talk to each other.** A thread tool, such as `thread_spawn`, is a request to the hub, which answers it. The hub never calls a model.
 - **The protocol is pi's RPC**, so the hub can also run pi itself (`--engine pi`).
+- **The hub waits for all of them at once**, and wakes up when there is something to read. `git` runs apart, so a slow one holds up nobody.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
 
 ### Inside a session
@@ -31,35 +32,37 @@ flowchart LR
 | Part | Does | Files in `src/` |
 |---|---|---|
 | Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` |
-| Hub | Threads and their tools | `hub` `thread_tools` `pi_engine` |
+| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` |
 
 One turn: `agent` builds a request → the API's file writes it → `http` streams the reply → `assemble` puts it together → `agent` runs the tools it asks for and goes round again. Every step is also an event, a JSON line for whoever is listening.
 
-### What already holds, and what doesn't
+### What goes wrong, and what happens then
 
-`tests/e2e_swarm.py` puts many threads through what goes wrong in practice. On 2026-12-30:
+`tests/e2e_swarm.py` puts many threads through what goes wrong in practice, on every change:
 
 | What happens | Result |
 |---|---|
-| The hub is killed | Good: every session and command ends |
-| The provider tells 20 threads at once to slow down | Good: all retry and finish |
-| The provider goes silent for one thread | Good: that one fails, the others finish |
-| Messages of 700 KB to a busy thread | Good |
-| Four threads edit different lines of one file | Good: no change lost |
-| Resuming after a crash | Good: finished reports are still there |
-| A thread's process is killed | **Half**: its parent hears, but the command it was running stays alive |
-| A thread finishes | **Bad**: its process stays open, about 7 MB each, until pib ends |
-| `git` takes long to make a worktree | **Bad**: every session waits for it |
-| More than 64 threads in one session | **Bad**: refused, even when the others finished long ago |
+| The hub is killed | Every session and command ends |
+| A thread's process is killed | Its parent hears, its commands end and the others go on |
+| The provider tells 20 threads at once to slow down | All retry and finish |
+| The provider goes silent for one thread | That one fails, the others finish |
+| Messages of 700 KB to a busy thread | They arrive |
+| Threads edit the same file at once | One edit waits for the other, so none is lost |
+| A thread finishes | Its process closes a second later. Write to it and it comes back from its file |
+| `git` takes long to make a worktree | Only the thread that asked for it waits |
+| Twelve worktrees at once | They are made one by one, because `git` fails otherwise |
+| Hundreds of threads in one session | Up to 256 unfinished ones, and 2,000 in all |
+| The system allows few open files | pib asks for more. If it can't have them, the threads that don't fit wait their turn |
+| Resuming after a crash | Finished reports are still there |
 
-Two smaller limits seem to come from how the hub waits: it listens to one session at a time, for up to 20 ms (10 ms in the interface), instead of all of them at once. A report takes longer to arrive the more threads there are (12 ms with one, 113 ms with 64, though there the processor is also busy), and one key in twenty typed during an answer takes 18 ms or more to show, where pi needs 4. Beside a model that takes seconds, neither is urgent. The [measurements](performance.md#many-agents-at-once) have the details.
+What the file lock does not solve: a thread can still decide on a change after reading a file that another has changed since, and commands run with `bash` don't use the lock. For threads that touch the same files, use worktrees.
 
 ## Where it is going
 
-The processes stay: 64 agents fit in less than 200 MB, and none can bring down another. What changes is the hub, from one file that does everything to a small core with clear parts.
+The processes stay: 64 agents fit in less than 200 MB, and none can bring down another. The hub is now a small core with clear parts, and the next ones go around it: a scheduler that knows roles and providers, and a board to see it all.
 
 ```mermaid
 flowchart TB
@@ -89,13 +92,16 @@ flowchart TB
 
 `-p` and `--mode rpc` without threads keep working as now, without a hub.
 
-### 1. A solid base
+### 1. A solid base: done
 
-- **Pool**: wait for all the sessions at once, and wake up only when there is something to read. Close a thread's process when it finishes, and open it again from its session file if someone writes to it. End its commands if it dies.
-- **Side jobs**: `git` runs apart, so it never holds up the others.
-- **Limits by what is running**, not by how many there have been.
-- **Order in the code**: the hub in the parts above, states as types instead of text, and the 322-line `handle()` split by command.
-- Every row of the table above has to say "Good", and the tests run on every change.
+The table above had one "half" and three "bad" before this step, and the tests found one more: threads that edited the same file lost each other's changes. What it changed in numbers, with 3 rounds before and after:
+
+| | Before | After |
+|---|---|---|
+| A report reaches the parent, with 64 threads | 113 ms | 3 ms |
+| A key shows during an answer, slowest 5% | 18 ms | 0.9 ms |
+| A key shows with 32 threads at work, slowest 5% | 17 ms | 1.5 ms |
+| Time and memory of 64 threads | 1.5 s, 177 MB | 1.5 s, 173 MB |
 
 ### 2. Swarms
 

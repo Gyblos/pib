@@ -68,18 +68,18 @@ python3 bench/footprint.py --pi-modules /path/to/node_modules --pi-source /path/
 
 | Agents | pi: time | pib: time | pib, threads: time | pi: memory | pib: memory | pib, threads: memory |
 |---|---|---|---|---|---|---|
-| 1 | 1.5 s | 1.3 s | 1.3 s | 115 MB | 3 MB | 7 MB |
-| 4 | 1.6 s | 1.3 s | 1.3 s | 471 MB | 10 MB | 15 MB |
-| 8 | 1.9 s | 1.3 s | 1.3 s | 940 MB | 20 MB | 26 MB |
-| 16 | 2.5 s | 1.3 s | 1.3 s | 1.9 GB | 41 MB | 48 MB |
-| 32 | 3.6 s | 1.3 s | 1.3 s | 3.8 GB | 82 MB | 91 MB |
-| 64 | 5.7 s | 1.4 s | 1.5 s | 7.4 GB | 164 MB | 177 MB |
+| 1 | 1.6 s | 1.3 s | 1.3 s | 118 MB | 2 MB | 7 MB |
+| 4 | 1.6 s | 1.2 s | 1.3 s | 478 MB | 10 MB | 15 MB |
+| 8 | 1.8 s | 1.3 s | 1.3 s | 933 MB | 20 MB | 26 MB |
+| 16 | 2.4 s | 1.3 s | 1.3 s | 1.9 GB | 40 MB | 47 MB |
+| 32 | 3.8 s | 1.3 s | 1.3 s | 3.8 GB | 80 MB | 88 MB |
+| 64 | 6.5 s | 1.5 s | 1.5 s | 7.5 GB | 160 MB | 173 MB |
 
-"pi" and "pib" are that many separate processes, since pi has no threads. "Threads" is one pib session that starts them, waits and gets their reports, so it does more. With 64, pi used 31.9 seconds of processor and pib's threads 1.2. The hub itself took 0.1.
+"pi" and "pib" are that many separate processes, since pi has no threads. "Threads" is one pib session that starts them, waits and gets their reports, so it does more. With 64, pi used 31.1 seconds of processor and pib's threads 1.1. The hub itself took 0.1. From the end of a thread to its report reaching the parent there are 1 to 3 ms.
 
-Memory here is what macOS calls the footprint, which counts once what several processes share. Adding up the resident memory of each process, as in the table above, gives 10.1 GB for 64 of pi and 490 MB for pib's threads.
+Memory here is what macOS calls the footprint, which counts once what several processes share. Adding up the resident memory of each process, as in the table above, gives 10.2 GB for 64 of pi and 491 MB for pib's threads.
 
-What happens when something fails in the middle of a swarm is another matter, and there pib has [work to do](architecture.md#what-already-holds-and-what-doesnt).
+[What goes wrong in a swarm](architecture.md#what-goes-wrong-and-what-happens-then) has its own tests.
 
 ### How fast the screen answers
 
@@ -87,27 +87,27 @@ Time until the terminal shows it, with a model that answers at once:
 
 | | pi, median | pi, slowest 5% | pib, median | pib, slowest 5% |
 |---|---|---|---|---|
-| A key, with nothing going on | 0.7 ms | 3.2 ms | 0.2 ms | 1.4 ms |
-| A key, during an answer | 0.8 ms | **3.6 ms** | 4.8 ms | 18 ms |
-| A key, with 32 threads at work | — | — | 3.9 ms | 17 ms |
-| From Enter to the answer | 69 ms | | 2 ms | |
+| A key, with nothing going on | 1.5 ms | 4.5 ms | 0.3 ms | 1.3 ms |
+| A key, during an answer | 1.5 ms | 3.4 ms | 0.2 ms | 0.9 ms |
+| A key, with 32 threads at work | — | — | 0.2 ms | 1.5 ms |
+| From Enter to the answer | 52 ms | | 4 ms | |
 
-pi is better at keys during an answer. Nobody notices 18 ms, but it is ours to fix.
+Nobody notices the difference in a key: both are far faster than a screen can draw.
 
 ### A long session
 
-1,000 tool calls in one conversation, medians of 5:
+1,000 tool calls in one conversation, medians of 3:
 
 | | pi | pib |
 |---|---|---|
-| Total time | 22.7 s | 14.3 s |
-| Each call, first 100 and last 100 | 14 → 24 ms | 10 → 15 ms |
-| Memory, at most | 407 MB | 29 MB |
-| Processor instructions | 94.9 thousand million | 14.9 thousand million |
-| Session file | 994 KB | 994 KB |
-| Sent to the model | 180 MB | 179 MB |
+| Total time | 12.4 s | 4.9 s |
+| Each call, first 100 and last 100 | 7 → 16 ms | 4 → 6 ms |
+| Memory, at most | 431 MB | 26 MB |
+| Processor instructions | 94.7 thousand million | 14.9 thousand million |
+| Session file | 993 KB | 991 KB |
+| Sent to the model | 180 MB | 178 MB |
 
-Both slow down as the conversation grows, because this API gets all of it every time. On disk and on the network they are the same.
+An earlier round, with the machine busier, took 22.7 and 14.3 seconds; the processor instructions were the same. Both slow down as the conversation grows, because this API gets all of it every time. On disk and on the network they are the same.
 
 ## Building and installing
 

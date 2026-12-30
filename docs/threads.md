@@ -14,8 +14,10 @@ The model gets these tools:
 | `thread_stop` | Stops a thread and the ones under it |
 
 - If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc, and there is a limit of 20 wake-ups.
-- Limits: 4 threads at once (`--max-threads`), 2 levels deep (`--max-depth`), 64 in total. A waiting thread does not take up a slot.
+- Limits: 4 threads at once (`--max-threads`), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot.
 - With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.**
+- The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
+- `edit` and `write` lock the file, so two threads can change it at the same time without losing either change. Commands run with `bash` don't use the lock: for work on the same files, prefer worktrees.
 - Threads are saved next to the session and are still available when it is resumed.
 - Threads are available in the UI (on by default; `--no-threads` turns them off) and in `-p` / `--mode json` with `--threads`. `--mode rpc` on its own does not offer them.
 
