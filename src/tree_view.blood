@@ -1,0 +1,429 @@
+/// The tree of a session as `/tree` shows it: the filters, the branches that are folded and the
+/// lines that join them.
+namespace pib;
+
+const TREE_FILTERS: str = "default no-tools user-only labeled-only all"
+
+priv struct TreeNode {
+    id: str
+    parent: Option<u64>
+    children: Vec<u64> = []
+    /// The entry's type, or the role of its message.
+    kind: str
+    head: str = ""
+    style: str = ""
+    text: str = ""
+    /// What `ctrl+x` copies.
+    whole: str = ""
+    label: str = ""
+    labeled_at: str = ""
+    /// Bookkeeping, which only `all` shows.
+    quiet: bool = false
+    /// A reply that only calls tools.
+    hollow: bool = false
+}
+
+/// A line on screen.
+priv struct TreeRow {
+    node: u64
+    parent: Option<u64> = .None
+    kids: Vec<u64> = []
+    indent: u64 = 0
+    branched: bool = false
+    last: bool = true
+    /// Where a line comes down from above, and whether it goes on.
+    gutters: Vec<(u64, bool)> = []
+    lead: str = ""
+}
+
+struct TreeView {
+    nodes: Vec<TreeNode> = []
+    /// The nodes from top to bottom, the branch in use first.
+    order: Vec<u64> = []
+    leaf: Option<u64> = .None
+    /// Whether a node is in the branch in use.
+    active: Vec<bool> = []
+    filter: str = "default"
+    times: bool = false
+    folded: Vec<str> = []
+    rows: Vec<TreeRow> = []
+}
+
+priv fn call_line(name: str, args: std.json.Value) -> str {
+    "[$name: ${brief(tool_summary(name, args), 60)}]"
+}
+
+fn content_said(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s }
+    let out: str = ""
+    for b in parse_content(v) {
+        if b.kind == "text" { out.push(b.text) }
+    }
+    out
+}
+
+priv fn tree_node(entry: std.json.Value, mut calls: Map<str, str>) -> TreeNode {
+    let kind: str = j_str_or(entry, "type", "")
+    let node: TreeNode = TreeNode { id: j_str_or(entry, "id", ""), parent: .None, kind: kind.clone() }
+    if kind == "message" {
+        let m: std.json.Value = match entry.get_view("message") {
+            .Some(v) => v.to_owned(),
+            .None => .Null,
+        }
+        let role: str = j_str_or(m, "role", "")
+        node.kind = role.clone()
+        if m.get_view("content") is .Some(content) { node.whole = content_said(content) }
+        let said: str = brief(node.whole, 400)
+        if role == "user" {
+            node.head = "user: "
+            node.style = CYAN.clone()
+            node.text = said
+        } else if role == "assistant" {
+            node.head = "assistant: "
+            node.style = GREEN.clone()
+            if m.get_view("content") is .Some(content) {
+                for b in parse_content(content) {
+                    if b.kind == "toolCall" { calls.insert(b.id.clone(), call_line(b.name, j_parse(b.text) ?? .Null)) }
+                }
+            }
+            let stop: str = j_str_or(m, "stopReason", "")
+            let error: str = j_str_or(m, "errorMessage", "")
+            node.text = if said.len() > 0 { said } else if stop == "aborted" { "(aborted)" } else if error.len() > 0 { brief(error, 80) } else { "(no content)" }
+            if node.whole.trim().len() == 0 {
+                node.whole = error
+                node.hollow = stop.len() == 0 || stop == "stop" || stop == "toolUse"
+            }
+        } else if role == "toolResult" {
+            node.text = match calls.get_view(j_str_or(m, "toolCallId", "")) {
+                .Some(call) => call.to_owned(),
+                .None => "[${j_str_or(m, "toolName", "tool")}]",
+            }
+        } else if role == "bashExecution" {
+            node.whole = j_str_or(m, "command", "")
+            node.text = "[bash]: ${brief(node.whole, 200)}"
+        } else {
+            node.text = "[$role]"
+            node.quiet = role == "system"
+        }
+    } else if kind == "compaction" {
+        node.text = "[compaction: ${(j_u64_or(entry, "tokensBefore", 0) + 500) / 1000}k tokens]"
+        node.whole = j_str_or(entry, "summary", "")
+        node.style = MAGENTA.clone()
+    } else if kind == "branch_summary" {
+        node.whole = j_str_or(entry, "summary", "")
+        node.head = "[branch summary]: "
+        node.style = YELLOW.clone()
+        node.text = brief(node.whole, 400)
+    } else if kind == "custom_message" {
+        if entry.get_view("content") is .Some(content) { node.whole = content_said(content) }
+        node.head = "[${j_str_or(entry, "customType", "")}]: "
+        node.text = brief(node.whole, 400)
+    } else {
+        node.quiet = true
+        node.text = if kind == "model_change" {
+            "[model: ${j_str_or(entry, "modelId", "")}]"
+        } else if kind == "thinking_level_change" {
+            "[thinking: ${j_str_or(entry, "thinkingLevel", "")}]"
+        } else if kind == "session_info" {
+            "[title: ${j_str_or(entry, "name", "empty")}]"
+        } else if kind == "label" {
+            "[label: ${j_str_or(entry, "label", "(cleared)")}]"
+        } else {
+            "[$kind]"
+        }
+    }
+    node
+}
+
+priv fn place_in(places: Map<str, u64>, id: str) -> Option<u64> {
+    match places.get_view(id) {
+        .Some(i) => .Some(i),
+        .None => .None,
+    }
+}
+
+/// The tree of what `get_entries` answers.
+fn tree_view(data: std.json.Value, filter: str) -> TreeView {
+    let t: TreeView = TreeView { filter: if filter.len() > 0 && std.text.split(TREE_FILTERS, " ").contains(filter) { filter.clone() } else { "default" } }
+    let list: std.json.Value = match data.get_view("entries") {
+        .Some(v) => v.to_owned(),
+        .None => return t,
+    }
+    let places: Map<str, u64> = Map.new()
+    let calls: Map<str, str> = Map.new()
+    let roots: Vec<u64> = []
+    for i in 0..j_len(list) {
+        let entry: view std.json.Value = list.at_view(i) ?? continue
+        let node: TreeNode = tree_node(entry, mut calls)
+        if node.id.len() == 0 || node.kind == "usage" { continue }
+        let here: u64 = t.nodes.len()
+        match place_in(places, j_str_or(entry, "parentId", "")) {
+            .Some(p) => {
+                node.parent = .Some(p)
+                t.nodes[p].children.push(here)
+            },
+            .None => roots.push(here),
+        }
+        if node.kind == "label" && place_in(places, j_str_or(entry, "targetId", "")) is .Some(target) {
+            t.nodes[target].label = j_str_or(entry, "label", "")
+            t.nodes[target].labeled_at = j_str_or(entry, "timestamp", "")
+        }
+        places.insert(node.id.clone(), here)
+        t.nodes.push(node)
+        t.active.push(false)
+    }
+    t.leaf = place_in(places, j_str_or(data, "leafId", ""))
+    let at: Option<u64> = t.leaf
+    while at is .Some(i) {
+        t.active[i] = true
+        at = t.nodes[i].parent
+    }
+    // From the last to the first, with the branch in use at the end: it comes out first.
+    let stack: Vec<u64> = []
+    let pending: Vec<u64> = roots
+    loop {
+        for used in [false, true] {
+            for k in 0..pending.len() {
+                let i: u64 = pending[pending.len() - 1 - k]
+                if t.active[i] == used { stack.push(i) }
+            }
+        }
+        let next: u64 = stack.pop() ?? break
+        t.order.push(next)
+        pending = t.nodes[next].children.clone()
+    }
+    t
+}
+
+priv fn TreeView.passes(t: TreeView, i: u64, words: Vec<str>) -> bool {
+    let n: view TreeNode = t.nodes[i]
+    if n.hollow && !(t.leaf is .Some(leaf) && leaf == i) { return false }
+    let kept: bool = if t.filter == "user-only" {
+        n.kind == "user"
+    } else if t.filter == "no-tools" {
+        !n.quiet && n.kind != "toolResult"
+    } else if t.filter == "labeled-only" {
+        n.label.len() > 0
+    } else {
+        t.filter == "all" || !n.quiet
+    }
+    if !kept { return false }
+    if words.len() == 0 { return true }
+    let text: str = std.text.lower("${n.label} ${n.kind} ${n.head} ${n.text}")
+    for w in words {
+        if !text.contains(w) { return false }
+    }
+    true
+}
+
+/// Works out the lines for a search.
+fn TreeView.arrange(mut t: TreeView, search: str) {
+    let words: Vec<str> = std.text.split(std.text.lower(search), " ")
+    words.retain({ w => w.len() > 0 })
+    let row_of: Map<u64, u64> = Map.new()
+    let hidden: Map<u64, bool> = Map.new()
+    let rows: Vec<TreeRow> = []
+    let roots: Vec<u64> = []
+    for i in t.order {
+        if t.nodes[i].parent is .Some(p) && (hidden.contains(p) || t.folded.contains(t.nodes[p].id)) {
+            hidden.insert(i, true)
+            continue
+        }
+        if !t.passes(i, words) { continue }
+        let row: TreeRow = TreeRow { node: i }
+        // What is left out hangs from the closest one that is shown.
+        let above: Option<u64> = t.nodes[i].parent
+        while above is .Some(p) {
+            if row_of.get_view(p) is .Some(r) {
+                row.parent = .Some(r)
+                break
+            }
+            above = t.nodes[p].parent
+        }
+        match row.parent {
+            .Some(r) => rows[r].kids.push(rows.len()),
+            .None => roots.push(rows.len()),
+        }
+        row_of.insert(i, rows.len())
+        rows.push(row)
+    }
+    let many: bool = roots.len() > 1
+    for r in 0..rows.len() {
+        let siblings: Vec<u64> = roots.clone()
+        let base: u64 = 0
+        let after_branch: bool = false
+        let gutters: Vec<(u64, bool)> = []
+        if rows[r].parent is .Some(p) {
+            siblings = rows[p].kids.clone()
+            base = rows[p].indent
+            after_branch = rows[p].branched && base > 0
+            for g in rows[p].gutters { gutters.push(g) }
+            if rows[p].branched && !(rows[p].parent is .None) {
+                let shown: u64 = if many { base - 1 } else { base }
+                gutters.push((if shown > 0 { shown - 1 } else { 0 }, !rows[p].last))
+            }
+        }
+        let branched: bool = siblings.len() > 1
+        let is_root: bool = rows[r].parent is .None
+        rows[r].branched = branched
+        rows[r].last = siblings[siblings.len() - 1] == r
+        rows[r].indent = if is_root { if many { 1 } else { 0 } } else if branched || after_branch { base + 1 } else { base }
+        rows[r].gutters = gutters.clone()
+        let shown: u64 = if many && rows[r].indent > 0 { rows[r].indent - 1 } else { rows[r].indent }
+        let joined: bool = branched && !is_root
+        let folded: bool = t.folded.contains(t.nodes[rows[r].node].id)
+        let foldable: bool = folded || (rows[r].kids.len() > 0 && (is_root || branched))
+        let lead: str = ""
+        for level in 0..shown {
+            let gutter: Option<bool> = .None
+            for g in gutters {
+                if g.0 == level { gutter = .Some(g.1) }
+            }
+            if gutter is .Some(goes_on) {
+                lead.push(if goes_on { "\u{2502}  " } else { "   " })
+            } else if joined && level + 1 == shown {
+                lead.push(if rows[r].last { "\u{2514}" } else { "\u{251c}" })
+                lead.push(if folded { "\u{229e} " } else if foldable { "\u{229f} " } else { "\u{2500} " })
+            } else {
+                lead.push("   ")
+            }
+        }
+        if folded && !joined { lead.push("\u{229e} ") }
+        if t.active[rows[r].node] { lead.push("\u{2022} ") }
+        rows[r].lead = lead
+    }
+    t.rows = rows
+}
+
+/// The lines as choices.
+fn TreeView.choices(t: TreeView) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for row in t.rows {
+        let n: view TreeNode = t.nodes[row.node]
+        let mark: str = if n.label.len() > 0 { "[${n.label}] " } else { "" }
+        if t.times && n.label.len() > 0 && n.labeled_at.len() >= 16 { mark.push("${n.labeled_at[0..10]} ${n.labeled_at[11..16]} ") }
+        let grey: str = if n.style.len() == 0 && n.kind != "user" { DIM.clone() } else { "" }
+        out.push(Choice { id: n.id.clone(), text: "${n.head}${n.text}", lead: row.lead.clone(), mark, style: if n.kind == "user" { CYAN.clone() } else { grey } })
+    }
+    out
+}
+
+/// The entry to select when `id` may not be shown: itself or the closest above it.
+fn TreeView.nearest(t: TreeView, id: str) -> str {
+    let at: Option<u64> = .None
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].id == id { at = .Some(i) }
+    }
+    while at is .Some(i) {
+        for row in t.rows {
+            if row.node == i { return t.nodes[i].id.clone() }
+        }
+        at = t.nodes[i].parent
+    }
+    if t.rows.len() > 0 { t.nodes[t.rows[t.rows.len() - 1].node].id.clone() } else { "" }
+}
+
+fn TreeView.leaf_id(t: TreeView) -> str {
+    match t.leaf {
+        .Some(i) => t.nodes[i].id.clone(),
+        .None => "",
+    }
+}
+
+/// Folds the branch at line `r`, or gives the line to go to instead.
+fn TreeView.fold_or_up(mut t: TreeView, r: u64) -> u64 {
+    if r >= t.rows.len() { return r }
+    let id: str = t.nodes[t.rows[r].node].id.clone()
+    if t.rows[r].kids.len() > 0 && (t.rows[r].parent is .None || t.rows[r].branched) && !t.folded.contains(id) {
+        t.folded.push(id)
+        return r
+    }
+    let at: u64 = r
+    while t.rows[at].parent is .Some(p) {
+        if t.rows[at].branched && at < r { return at }
+        at = p
+    }
+    at
+}
+
+fn TreeView.unfold_or_down(mut t: TreeView, r: u64) -> u64 {
+    if r >= t.rows.len() { return r }
+    let id: str = t.nodes[t.rows[r].node].id.clone()
+    if t.folded.contains(id) {
+        t.folded.retain({ f => f != id })
+        return r
+    }
+    let at: u64 = r
+    loop {
+        if t.rows[at].kids.len() == 0 { return at }
+        let several: bool = t.rows[at].kids.len() > 1
+        at = t.rows[at].kids[0]
+        if several { return at }
+    }
+}
+
+/// Changes the filter: `name` turns it on or off, `+` and `-` go to the next and the one before.
+fn TreeView.set_filter(mut t: TreeView, name: str) {
+    let all: Vec<str> = std.text.split(TREE_FILTERS, " ")
+    let now: u64 = 0
+    for i in 0..all.len() {
+        if all[i] == t.filter { now = i }
+    }
+    t.filter = if name == "+" { all[(now + 1) % all.len()].clone() } else if name == "-" { all[(now + all.len() - 1) % all.len()].clone() } else if t.filter == name { "default" } else { name.clone() }
+    t.folded = []
+}
+
+fn TreeView.set_label(mut t: TreeView, id: str, label: str, when: str) {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].id == id {
+            t.nodes[i].label = label.clone()
+            t.nodes[i].labeled_at = when.clone()
+        }
+    }
+}
+
+/// `(role or type, text)` of an entry.
+fn TreeView.entry(t: TreeView, id: str) -> (str, str) {
+    for n in t.nodes {
+        if n.id == id { return (n.kind.clone(), n.whole.clone()) }
+    }
+    ("", "")
+}
+
+priv fn drawn(t: TreeView) -> str {
+    let out: Vec<str> = []
+    for c in t.choices() { out.push("${c.lead}${c.mark}${c.text}") }
+    std.text.join(out, "\n")
+}
+
+test "branches are drawn as pi draws them" {
+    let said: fn(str, str, str, str) -> str = { id, parent, role, text => "{\"type\":\"message\",\"id\":\"$id\",\"parentId\":\"$parent\",\"message\":{\"role\":\"$role\",\"content\":[{\"type\":\"text\",\"text\":\"$text\"}]}}" }
+    let entries: Vec<str> = [
+        said("a", "", "user", "one"),
+        said("b", "a", "assistant", "two"),
+        said("c", "b", "user", "old"),
+        said("d", "c", "assistant", "old reply"),
+        said("e", "b", "user", "new"),
+        said("f", "e", "assistant", "new reply"),
+        "{\"type\":\"label\",\"id\":\"g\",\"parentId\":\"f\",\"targetId\":\"c\",\"label\":\"mark\",\"timestamp\":\"2026-01-02T03:04:05.000Z\"}",
+    ]
+    let t: TreeView = tree_view(j_parse("{\"leafId\":\"f\",\"entries\":[${std.text.join(entries, ",")}]}") ?? .Null, "")
+    t.arrange("")
+    assert drawn(t) == "\u{2022} user: one\n\u{2022} assistant: two\n\u{251c}\u{229f} \u{2022} user: new\n\u{2502}     \u{2022} assistant: new reply\n\u{2514}\u{229f} [mark] user: old\n      assistant: old reply"
+    assert t.unfold_or_down(0) == 2 && t.fold_or_up(3) == 2 && t.fold_or_up(4) == 4
+    t.arrange("")
+    assert drawn(t).ends_with("\u{2514}\u{229e} [mark] user: old") && t.nearest("d") == "c"
+    t.set_filter("user-only")
+    t.arrange("")
+    assert drawn(t) == "\u{2022} user: one\n\u{251c}\u{2500} \u{2022} user: new\n\u{2514}\u{2500} [mark] user: old"
+    t.set_filter("labeled-only")
+    t.times = true
+    t.arrange("")
+    assert drawn(t) == "[mark] 2026-01-02 03:04 user: old"
+    t.set_filter("+")
+    t.arrange("")
+    assert t.filter == "all" && t.rows.len() == 7
+    t.set_filter("default")
+    t.arrange("assistant new")
+    assert t.rows.len() == 1
+}

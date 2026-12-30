@@ -1530,10 +1530,10 @@ def test_tui_session_commands(box):
     do("/session", r"Garden")
     do("/model think-two", r"think-two")
     do("/thinking high", r"Thinking: high")
-    do("/thinking", r"Thinking: (?!high)\w+")
+    do("/thinking low", r"Thinking: low")
     do("/clone", r"Branched into a new session")
-    do("/tree", r"1\. .*number one[\s\S]*2\. .*number two")
-    do("/fork 2", r"Branched into a new session[\s\S]*Branched into a new session")
+    do("/fork", r"Enter to branch")
+    do("", r"Branched into a new session[\s\S]*Branched into a new session")
     # The message comes back to the editor, to be changed and sent again.
     assert t.wait_for(r"SCN>>", 5), t.screen.text(20)
     t.send("\x03")
@@ -1545,11 +1545,12 @@ def test_tui_session_commands(box):
     do(scn(say("fresh start")), r"fresh start\s*\n")
     assert box.mock.requests()[-1]["messages"] == 1
     do("/resume", r"Garden")
+    t.send("\x1b", 0.2)
     t.send("\x04")
     assert t.close() == 0, t.status
     t = box.term("--resume")
     assert t.wait_for(r"Garden", 10), t.screen.text()
-    t.send("\x04")
+    t.send("\x1b", 0.2)
     assert t.close() == 0, t.status
 
 
@@ -1568,6 +1569,14 @@ KEYS = {
     "tui.editor.deleteWordBackward": ("one two\x17three", "one three"),
     "tui.editor.deleteToLineStart": ("junk\x15abc", "abc"),
     "tui.editor.deleteToLineEnd": ("abcjunk\x1b[D\x1b[D\x1b[D\x1b[D\x0b", "abc"),
+    "tui.editor.deleteWordForward": ("one two\x01\x1bdx", "x two"),
+    "tui.editor.jumpForward": ("abc\x01\x1dcx", "abxc"),
+    "tui.editor.jumpBackward": ("abc\x1b\x1dax", "xabc"),
+    "tui.editor.undo": ("one two\x1f", "one"),
+    "tui.editor.yank": ("one two\x17\x19\x19", "one twotwo"),
+    "tui.editor.yankPop": ("one\x17two\x17\x19\x1by", "one"),
+    "tui.editor.pageUp": ("1\n2\n3\x1b[5~x", "1x\n2\n3"),
+    "tui.editor.pageDown": ("1\n2\n3\x1b[5~\x1b[6~x", "1\n2\n3x"),
     "tui.input.newLine": ("a\x1b[13;2ub", "a\nb"),
     "tui.input.submit": ("abc", "abc"),
     "app.clear": ("junk\x03abc", "abc"),
@@ -1579,7 +1588,10 @@ def test_tui_keys(box):
     assert t.wait_for(r"/help", 10), t.screen.text()
     for number, (name, (typed, expected)) in enumerate(KEYS.items(), 1):
         t.send(typed + "\r")
-        assert t.wait_for(rf"(noted:[\s\S]*){{{number}}}", 5), f"{name}: {t.screen.text(15)}"
+        end = time.time() + 5
+        while t.screen.text().count("noted:") < number and time.time() < end:
+            t.pump(0.02)
+        assert t.screen.text().count("noted:") == number, f"{name}: {t.screen.text(15)}"
         said = box.mock.requests()[-1]["lastUser"]
         assert said == expected, f"{name}: sent {said!r}, not {expected!r}"
     # "tui.input.tab" completes a command, and "app.interrupt" stops the model.
@@ -1652,11 +1664,79 @@ def test_tui_switch_threads(box):
     assert t.close() == 0, t.status
 
 
+def test_rpc_own_commands(box):
+    """What only pib has in RPC: moving in the tree, labels, `reload`, `set_scope` and going back to a model."""
+    thinking_models(box)
+    p = subprocess.Popen([PIB, "--mode", "rpc", "--model", "think-one"], cwd=box.work, env=box.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def ask(kind, **fields):
+        p.stdin.write(json.dumps({"id": kind, "type": kind, **fields}) + "\n")
+        p.stdin.flush()
+        while True:
+            m = json.loads(p.stdout.readline())
+            if m.get("type") == ("agent_settled" if kind == "prompt" else "response") and m.get("command") in (kind, None):
+                return m
+
+    def tell(text):
+        ask("prompt", message=text)
+        return ask("get_entries")["data"]["leafId"]
+
+    signal.alarm(40)
+    try:
+        box.write("notes.txt", "x")
+        tell(scn(call("read", path="notes.txt"), call("write", path="new.txt", content="y"), say("one done")))
+        first = ask("get_fork_messages")["data"]["messages"][0]["entryId"]
+        old = tell("two")
+        second = ask("get_fork_messages")["data"]["messages"][1]["entryId"]
+        # Back to a message: it is given back, and nothing is asked to the model.
+        before = len(box.mock.requests())
+        moved = ask("navigate_tree", entryId=second)
+        assert moved["data"] == {"text": "two", "cancelled": False}, moved
+        assert len(box.mock.requests()) == before
+        assert ask("navigate_tree", entryId="nobody")["success"] is False
+        tell("three")
+        # To the other branch and back to the start, with a summary that names the files.
+        moved = ask("navigate_tree", entryId=old, summarize=True, label="the other way")["data"]
+        entries = ask("get_entries")["data"]["entries"]
+        summary = next(e for e in entries if e["id"] == moved["summaryEntryId"])
+        assert summary["type"] == "branch_summary" and summary["parentId"] == old, summary
+        moved = ask("navigate_tree", entryId=first, summarize=True, customInstructions="Mind the gap")["data"]
+        entries = ask("get_entries")["data"]["entries"]
+        summary = next(e for e in entries if e["id"] == moved["summaryEntryId"])
+        assert summary["details"] == {"readFiles": ["notes.txt"], "modifiedFiles": ["new.txt"]}, summary
+        assert "Mind the gap" in json.dumps(box.mock.body()) and moved["text"].startswith("<<SCN")
+        assert ask("set_label", entryId=first, label="start")["success"]
+        labels = {e["targetId"]: e.get("label") for e in ask("get_entries")["data"]["entries"] if e["type"] == "label"}
+        assert labels[first] == "start" and "the other way" in labels.values(), labels
+        assert ask("set_label", entryId="nobody", label="x")["success"] is False
+        # The models to switch among, both ways.
+        assert ask("cycle_model", direction="backward")["data"]["model"]["id"] != "think-two"
+        ask("set_scope", models=["mock/think-two:low", "mock/think-one:high"])
+        found = [ask("cycle_model", **way)["data"] for way in ({}, {}, {"direction": "backward"})]
+        assert [(m["model"]["id"], m["thinkingLevel"], m["isScoped"]) for m in found] == [
+            ("think-two", "low", True), ("think-one", "high", True), ("think-two", "low", True)], found
+        # New settings and files count after `reload`, and the session goes on.
+        box.write("prompts/hoe.md", "Hoe it", box.agent)
+        settings(box, steeringMode="all")
+        kept = ask("get_state")["data"]["sessionId"]
+        assert ask("reload")["success"]
+        state = ask("get_state")["data"]
+        assert (state["sessionId"], state["steeringMode"], state["model"]["id"], state["thinkingLevel"]) == (kept, "all", "think-two", "low"), state
+        assert "hoe" in [c["name"] for c in ask("get_commands")["data"]["commands"]]
+        p.stdin.close()
+        assert p.wait(10) == 0
+    finally:
+        signal.alarm(0)
+        p.kill()
+
+
 # --------------------------------------------------------------------------------------------
 
 def main():
     wanted = sys.argv[1:]
-    tests = [(n[5:], f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
+    import e2e_tui
+    found = {**globals(), **vars(e2e_tui)}
+    tests = [(n[5:], f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if wanted:
         tests = [(n, f) for n, f in tests if n in wanted]
     if not PI:

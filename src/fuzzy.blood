@@ -1,0 +1,118 @@
+/// Finding by a few letters, as pi does: every letter in order, the better the closer together.
+namespace pib;
+
+/// Points of the letters at `places`, in tenths; the lower the better.
+priv fn places_score(text: [u8], places: Vec<u64>) -> i64 {
+    let score: i64 = 0
+    let last: i64 = -1
+    let run: i64 = 0
+    for p in places {
+        let at: i64 = p.to_i64()
+        if last == at - 1 {
+            run += 1
+            score -= run * 50
+        } else {
+            run = 0
+            if last >= 0 { score += (at - last - 1) * 20 }
+        }
+        let starts: bool = p == 0
+        if p > 0 {
+            let before: u8 = text[p - 1]
+            starts = before == ' ' || before == '\n' || before == '\t' || before == '-' || before == '_' || before == '.' || before == '/' || before == ':'
+        }
+        if starts { score -= 100 }
+        score += at
+        last = at
+    }
+    score
+}
+
+/// The first place of every letter of `query` from `start` on, or nothing if one is missing.
+priv fn letter_places(query: [u8], text: [u8], start: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    let next: u64 = start
+    for c in query {
+        while next < text.len() && text[next] != c { next += 1 }
+        if next >= text.len() { return .None }
+        out.push(next)
+        next += 1
+    }
+    .Some(out)
+}
+
+/// How well `query` fits `text`, both in lower case.
+priv fn query_score(query: str, text: str) -> Option<i64> {
+    let q: [u8] = query
+    let t: [u8] = text
+    if q.len() == 0 { return .Some(0) }
+    if q.len() > t.len() { return .None }
+    let first: Vec<u64> = letter_places(q, t, 0) ?? return .None
+    let best: i64 = places_score(t, first)
+    // The first letters can be scattered before a better place: try where the first word is whole.
+    let letters: u64 = 0
+    while letters < q.len() && q[letters] >= 'a' && q[letters] <= 'z' { letters += 1 }
+    if letters == 0 {
+        while letters < q.len() && q[letters] >= '0' && q[letters] <= '9' { letters += 1 }
+    }
+    let anchor: str = if letters >= 2 { query[0..letters].clone() } else { query.clone() }
+    let from: u64 = first[0] + 1
+    loop {
+        let start: u64 = find_at(text, anchor, from) ?? break
+        let places: Vec<u64> = letter_places(q, t, start) ?? break
+        let score: i64 = places_score(t, places)
+        if score < best { best = score }
+        from = start + 1
+    }
+    if query == text { best -= 1000 }
+    .Some(best)
+}
+
+/// How well one word fits, the lower the better. `opus55` also finds `55opus`.
+fn fuzzy_score(word: str, text: str) -> Option<i64> {
+    let q: str = std.text.lower(word)
+    let t: str = std.text.lower(text)
+    let direct: Option<i64> = query_score(q, t)
+    let b: [u8] = q
+    let digit_first: bool = b.len() > 0 && b[0] >= '0' && b[0] <= '9'
+    let cut: u64 = 0
+    while cut < b.len() && (if digit_first { b[cut] >= '0' && b[cut] <= '9' } else { b[cut] >= 'a' && b[cut] <= 'z' }) { cut += 1 }
+    if cut == 0 || cut == b.len() { return direct }
+    for i in cut..b.len() {
+        let other: bool = if digit_first { b[i] >= 'a' && b[i] <= 'z' } else { b[i] >= '0' && b[i] <= '9' }
+        if !other { return direct }
+    }
+    let swapped: i64 = query_score("${q[cut..]}${q[0..cut]}", t) ?? return direct
+    if direct is .Some(d) && d <= swapped + 50 { return direct }
+    .Some(swapped + 50)
+}
+
+/// The positions in `texts` of those that have every word of `query`, the best first.
+fn fuzzy_order(query: str, texts: Vec<str>) -> Vec<u64> {
+    let words: Vec<str> = std.text.split(std.text.replace(std.text.replace(query, "/", " "), "\t", " "), " ")
+    words.retain({ w => w.len() > 0 })
+    let found: Vec<(i64, u64)> = []
+    for i in 0..texts.len() {
+        let total: Option<i64> = .Some(0)
+        for w in words {
+            total = match (total, fuzzy_score(w, texts[i])) {
+                (.Some(sum), .Some(score)) => .Some(sum + score),
+                _ => .None,
+            }
+            if total is .None { break }
+        }
+        if total is .Some(sum) { found.push((sum, i)) }
+    }
+    if words.len() > 0 { found.sort_by { a, b => a.0.cmp(b.0) } }
+    let out: Vec<u64> = []
+    for f in found { out.push(f.1) }
+    out
+}
+
+test "letters that are close together come first" {
+    let names: Vec<str> = ["openrouter/anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5"]
+    assert fuzzy_order("opus55", names) == [2, 0, 1]
+    assert fuzzy_order("55opus", names)[0] == 2
+    assert fuzzy_order("anth son", names)[0] == 1
+    assert fuzzy_order("", names) == [0, 1, 2]
+    assert fuzzy_order("xyz", names).len() == 0
+}

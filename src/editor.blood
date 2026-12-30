@@ -1,247 +1,118 @@
-/// The terminal UI's input line: keys decoded from raw bytes, the text being edited, and the
-/// column arithmetic the screen needs. Nothing here touches the terminal.
+/// The terminal UI's input line: the text being edited, and the column arithmetic the screen
+/// needs. Nothing here touches the terminal.
 namespace pib;
 
-pub enum Key {
-    Insert { text: str },
-    Enter,
-    /// Alt+Enter: queue the message as a follow-up.
-    FollowUp,
-    Newline,
-    Backspace,
-    Delete,
-    Left,
-    Right,
-    Up,
-    Down,
-    WordLeft,
-    WordRight,
-    Home,
-    End,
-    KillToEnd,
-    KillToStart,
-    KillWord,
-    Tab,
-    Escape,
-    Interrupt,
-    Eof,
-    Redraw,
-    Ignored,
+/// The text as it was, to come back to.
+priv struct Shot {
+    text: str
+    cursor: u64
+    pastes: Vec<str>
 }
-
-/// Bytes read from the terminal that are not decoded yet.
-pub struct KeyReader {
-    pub pending: std.bytes.Bytes
-    /// Set inside a bracketed paste: the text pasted so far.
-    paste: Option<std.bytes.Bytes> = .None
-}
-
-pub fn new_key_reader() -> KeyReader {
-    KeyReader { pending: std.bytes.Bytes.new() }
-}
-
-priv fn marker_at(bytes: [u8], marker: str) -> Option<u64> {
-    let m: [u8] = marker
-    if bytes.len() < m.len() { return .None }
-    for i in 0..bytes.len() - m.len() + 1 {
-        let same: bool = true
-        for k in 0..m.len() {
-            if bytes[i + k] != m[k] {
-                same = false
-                break
-            }
-        }
-        if same { return .Some(i) }
-    }
-    .None
-}
-
-priv fn utf8_length(lead: u8) -> u64 {
-    if lead < 128 { 1 } else if lead >= 240 { 4 } else if lead >= 224 { 3 } else if lead >= 192 { 2 } else { 1 }
-}
-
-/// Carriage returns in pasted text become newlines.
-priv fn pasted_text(bytes: [u8]) -> str {
-    let text: str = std.text.from_utf8_lossy(bytes)
-    std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
-}
-
-priv fn take_bytes(mut r: KeyReader, n: u64, move key: Key) -> Option<Key> {
-    r.pending.consume(n)
-    .Some(key)
-}
-
-/// The next key, or `.None` when more bytes are needed. With `flush`, no more bytes are coming
-/// soon: a lone escape is the Escape key.
-pub fn KeyReader.next(mut r: KeyReader, flush: bool) -> Option<Key> {
-    if r.paste is .Some(_) { return r.next_paste() }
-    let bytes: [u8] = r.pending.view_of()
-    let n: u64 = bytes.len()
-    if n == 0 { return .None }
-    let b: u8 = bytes[0]
-    if b == 27 {
-        if n == 1 {
-            if !flush { return .None }
-            return take_bytes(mut r, 1, .Escape)
-        }
-        let c: u8 = bytes[1]
-        if c == '[' {
-            let end: u64 = 2
-            while end < n && !(bytes[end] >= 64 && bytes[end] <= 126) { end += 1 }
-            if end >= n {
-                if !flush { return .None }
-                return take_bytes(mut r, n, .Ignored)
-            }
-            let params: str = std.text.from_utf8_lossy(bytes[2..end])
-            let last: u8 = bytes[end]
-            let modified: bool = params.ends_with(";3") || params.ends_with(";5")
-            r.pending.consume(end + 1)
-            return .Some(if last == 'A' {
-                Key.Up
-            } else if last == 'B' {
-                Key.Down
-            } else if last == 'C' {
-                if modified { Key.WordRight } else { Key.Right }
-            } else if last == 'D' {
-                if modified { Key.WordLeft } else { Key.Left }
-            } else if last == 'H' {
-                Key.Home
-            } else if last == 'F' {
-                Key.End
-            } else if last == 'u' && (params == "13;2" || params == "13;5") {
-                Key.Newline
-            } else if last == '~' && (params == "1" || params == "7") {
-                Key.Home
-            } else if last == '~' && (params == "4" || params == "8") {
-                Key.End
-            } else if last == '~' && params == "3" {
-                Key.Delete
-            } else if last == '~' && params == "200" {
-                r.paste = .Some(std.bytes.Bytes.new())
-                Key.Ignored
-            } else {
-                Key.Ignored
-            })
-        }
-        if c == 'O' {
-            if n < 3 {
-                if !flush { return .None }
-                return take_bytes(mut r, n, .Ignored)
-            }
-            let last: u8 = bytes[2]
-            r.pending.consume(3)
-            return .Some(if last == 'A' { Key.Up } else if last == 'B' { Key.Down } else if last == 'C' { Key.Right } else if last == 'D' { Key.Left } else if last == 'H' { Key.Home } else if last == 'F' { Key.End } else { Key.Ignored })
-        }
-        if c == 13 { return take_bytes(mut r, 2, .FollowUp) }
-        if c == 127 || c == 8 { return take_bytes(mut r, 2, .KillWord) }
-        if c == 'b' { return take_bytes(mut r, 2, .WordLeft) }
-        if c == 'f' { return take_bytes(mut r, 2, .WordRight) }
-        return take_bytes(mut r, 1, .Escape)
-    }
-    if b < 32 || b == 127 {
-        let key: Key = if b == 13 {
-            Key.Enter
-        } else if b == 10 {
-            Key.Newline
-        } else if b == 127 || b == 8 {
-            Key.Backspace
-        } else if b == 3 {
-            Key.Interrupt
-        } else if b == 4 {
-            Key.Eof
-        } else if b == 1 {
-            Key.Home
-        } else if b == 5 {
-            Key.End
-        } else if b == 2 {
-            Key.Left
-        } else if b == 6 {
-            Key.Right
-        } else if b == 16 {
-            Key.Up
-        } else if b == 14 {
-            Key.Down
-        } else if b == 11 {
-            Key.KillToEnd
-        } else if b == 21 {
-            Key.KillToStart
-        } else if b == 23 {
-            Key.KillWord
-        } else if b == 12 {
-            Key.Redraw
-        } else if b == 9 {
-            Key.Tab
-        } else {
-            Key.Ignored
-        }
-        return take_bytes(mut r, 1, move key)
-    }
-    // A run of printable bytes, without splitting a character that is still arriving.
-    let end: u64 = 0
-    while end < n && bytes[end] >= 32 && bytes[end] != 127 {
-        let size: u64 = utf8_length(bytes[end])
-        if end + size > n {
-            if !flush { break }
-            end = n
-            break
-        }
-        end += size
-    }
-    if end == 0 { return .None }
-    let text: str = std.text.from_utf8_lossy(bytes[0..end])
-    r.pending.consume(end)
-    .Some(.Insert { text })
-}
-
-priv fn KeyReader.next_paste(mut r: KeyReader) -> Option<Key> {
-    let collected: std.bytes.Bytes = match std.mem.replace(mut r.paste, .None) {
-        .Some(c) => c,
-        .None => return .None,
-    }
-    let bytes: [u8] = r.pending.view_of()
-    match marker_at(bytes, "\u{1b}[201~") {
-        .Some(at) => {
-            collected.push_bytes(bytes[0..at])
-            r.pending.consume(at + 6)
-            .Some(.Insert { text: pasted_text(collected.view_of()) })
-        },
-        .None => {
-            // Keep what could be the start of the end marker.
-            let keep: u64 = if bytes.len() < 5 { bytes.len() } else { 5 }
-            let moved: u64 = bytes.len() - keep
-            collected.push_bytes(bytes[0..moved])
-            r.pending.consume(moved)
-            r.paste = .Some(collected)
-            .None
-        },
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The text being edited
 
 pub struct Editor {
     pub text: str = ""
     /// Byte offset, always on a character boundary.
     pub cursor: u64 = 0
+    /// The columns the text has on screen, and the rows that a page is.
+    pub width: u64 = 80
+    pub page: u64 = 5
     history: Vec<str> = []
     /// Position in the history while browsing it.
     browsing: Option<u64> = .None
-    draft: str = ""
+    draft: Option<Shot> = .None
+    undo: Vec<Shot> = []
+    /// What was deleted by lines and words, the latest last.
+    kills: Vec<str> = []
+    /// "type", "kill" or "yank" when the last key did that.
+    last: str = ""
+    /// "forward" or "backward" while waiting for the character to jump to.
+    jump: str = ""
+    /// Long pastes, which the text only names: `[paste #1 +20 lines]` is the first.
+    pastes: Vec<str> = []
+    /// The column that moving up and down tries to keep.
+    column: Option<u64> = .None
 }
 
-priv fn previous_boundary(text: str, at: u64) -> u64 {
+/// Undo goes back at most this many steps.
+priv const UNDO_STEPS: u64 = 200
+
+/// Where the paste marker that starts at `at` ends, if there is one.
+priv fn marker_end(e: Editor, at: u64) -> Option<u64> {
+    if e.pastes.len() == 0 || !e.text[at..].starts_with("[paste #") { return .None }
+    let close: u64 = find_at(e.text, "]", at) ?? return .None
+    let words: Vec<str> = std.text.split(e.text[at + 8..close].clone(), " ")
+    let number: u64 = std.text.parse_u64(words[0]) ?? return .None
+    if number == 0 || number > e.pastes.len() || words.len() != 3 { return .None }
+    .Some(close + 1)
+}
+
+priv fn marker_number(e: Editor, at: u64) -> u64 {
+    let text: str = e.text[at + 8..].clone()
+    std.text.parse_u64(std.text.split(text, " ")[0]) ?? 0
+}
+
+/// Forgets a paste. The ones after it get the number before theirs.
+priv fn drop_paste(mut e: Editor, gone: u64) {
+    let before: str = e.text[0..e.cursor].clone()
+    let after: str = e.text[e.cursor..].clone()
+    let kept: Vec<str> = []
+    for i in 0..e.pastes.len() {
+        let number: u64 = i + 1
+        if number != gone { kept.push(e.pastes[i].clone()) }
+        if number > gone {
+            before = std.text.replace(before, "[paste #$number ", "[paste #$i ")
+            after = std.text.replace(after, "[paste #$number ", "[paste #$i ")
+        }
+    }
+    e.pastes = kept
+    e.text = "$before$after"
+    e.cursor = before.len()
+}
+
+/// Where the paste marker that has `at` inside it, or that ends there, starts.
+priv fn marker_start(e: Editor, at: u64) -> Option<u64> {
+    if e.pastes.len() == 0 { return .None }
+    let bytes: [u8] = e.text
+    let i: u64 = at
+    while i > 0 && bytes[i - 1] != '\n' {
+        i -= 1
+        if bytes[i] == '[' { return if marker_end(e, i) is .Some(end) && end >= at && i < at { .Some(i) } else { .None } }
+    }
+    .None
+}
+
+priv fn previous_boundary(e: Editor, at: u64) -> u64 {
     if at == 0 { return 0 }
+    if marker_start(e, at) is .Some(start) { return start }
     let i: u64 = at - 1
-    while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+    while i > 0 && !e.text.is_char_boundary(i) { i -= 1 }
+    // A mark that combines goes with its letter.
+    let c: u32 = char_at(e.text, i)
+    if i > 0 && c != '\n' && char_width(c) == 0 { return previous_boundary(e, i) }
     i
 }
 
-priv fn next_boundary(text: str, at: u64) -> u64 {
-    if at >= text.len() { return text.len() }
+priv fn next_boundary(e: Editor, at: u64) -> u64 {
+    if at >= e.text.len() { return e.text.len() }
+    if marker_end(e, at) is .Some(end) { return end }
+    let i: u64 = at + char_size(e.text, at)
+    while i < e.text.len() {
+        let c: u32 = char_at(e.text, i)
+        if c == '\n' || char_width(c) > 0 { break }
+        i += char_size(e.text, i)
+    }
+    i
+}
+
+priv fn char_size(text: str, at: u64) -> u64 {
     let i: u64 = at + 1
     while i < text.len() && !text.is_char_boundary(i) { i += 1 }
-    i
+    i - at
+}
+
+priv fn char_at(text: str, at: u64) -> u32 {
+    for c: u32 in text[at..at + char_size(text, at)].chars() { return c }
+    32
 }
 
 priv fn line_begin(text: str, at: u64) -> u64 {
@@ -258,20 +129,76 @@ priv fn line_stop(text: str, at: u64) -> u64 {
     i
 }
 
-priv fn word_start(text: str, at: u64) -> u64 {
-    let bytes: [u8] = text
+/// 0 for space, 1 for a letter or a digit, 2 for anything else.
+priv fn char_kind(c: u32) -> u8 {
+    if c == 32 || c == 9 || c == 160 || c == 0x3000 { return 0 }
+    if c < 128 {
+        return if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' { 1 } else { 2 }
+    }
+    if (c >= 0x2010 && c <= 0x205E) || (c >= 0x3001 && c <= 0x3020) || (c >= 0x1F000 && c <= 0x1FAFF) || (c >= 0x2190 && c <= 0x2BFF) || (c >= 0xA1 && c <= 0xBF && c != 0xAA && c != 0xB5 && c != 0xBA) { 2 } else { 1 }
+}
+
+/// The kind of the character at `at`. An underscore is of a word that has something else.
+priv fn kind_at(text: str, at: u64) -> u8 {
+    let b: [u8] = text
+    if b[at] != '_' { return char_kind(char_at(text, at)) }
+    let from: u64 = at
+    while from > 0 && b[from] == '_' { from -= 1 }
+    let to: u64 = at
+    while to + 1 < b.len() && b[to] == '_' { to += 1 }
+    while !text.is_char_boundary(from) { from -= 1 }
+    if char_kind(char_at(text, from)) == 1 && b[from] != '_' { return 1 }
+    if char_kind(char_at(text, to)) == 1 && b[to] != '_' { 1 } else { 2 }
+}
+
+/// The start of the word before `at`, which can be on the line above.
+priv fn word_start(e: Editor, at: u64) -> u64 {
+    let begin: u64 = line_begin(e.text, at)
+    if at == begin { return if at > 0 { at - 1 } else { 0 } }
     let i: u64 = at
-    while i > 0 && (bytes[i - 1] == ' ' || bytes[i - 1] == '\n') { i -= 1 }
-    while i > 0 && bytes[i - 1] != ' ' && bytes[i - 1] != '\n' { i -= 1 }
+    while i > begin {
+        let before: u64 = previous_boundary(e, i)
+        if kind_at(e.text, before) != 0 { break }
+        i = before
+    }
+    if i == begin { return i }
+    if marker_start(e, i) is .Some(start) { return start }
+    let kind: u8 = kind_at(e.text, previous_boundary(e, i))
+    while i > begin {
+        let before: u64 = previous_boundary(e, i)
+        if kind_at(e.text, before) != kind || marker_start(e, i) is .Some(_) { break }
+        i = before
+    }
     i
 }
 
-priv fn word_stop(text: str, at: u64) -> u64 {
-    let bytes: [u8] = text
+/// The end of the word after `at`, which can be on the line below.
+priv fn word_stop(e: Editor, at: u64) -> u64 {
+    let stop: u64 = line_stop(e.text, at)
+    if at == stop { return if at < e.text.len() { at + 1 } else { at } }
     let i: u64 = at
-    while i < bytes.len() && (bytes[i] == ' ' || bytes[i] == '\n') { i += 1 }
-    while i < bytes.len() && bytes[i] != ' ' && bytes[i] != '\n' { i += 1 }
+    while i < stop && kind_at(e.text, i) == 0 { i = next_boundary(e, i) }
+    if i == stop { return i }
+    if marker_end(e, i) is .Some(end) { return end }
+    let kind: u8 = kind_at(e.text, i)
+    while i < stop && kind_at(e.text, i) == kind && !(marker_end(e, i) is .Some(_)) { i = next_boundary(e, i) }
     i
+}
+
+priv fn shot_of(e: Editor) -> Shot {
+    Shot { text: e.text.clone(), cursor: e.cursor, pastes: e.pastes.clone() }
+}
+
+/// Remembers the text as it is, for undo.
+priv fn remember(mut e: Editor) {
+    if e.undo.len() >= UNDO_STEPS {
+        try {
+            let _ = e.undo.remove(0)?
+        } catch {
+            std.NotFound { .. } => {},
+        }
+    }
+    e.undo.push(shot_of(e))
 }
 
 /// Replaces the bytes from `from` to `to` and leaves the cursor after the new text.
@@ -281,97 +208,442 @@ priv fn splice_text(mut e: Editor, from: u64, to: u64, with: str) {
     out.push(e.text[to..])
     e.text = out
     e.cursor = from + with.len()
-}
-
-pub fn Editor.insert(mut e: Editor, text: str) {
-    splice_text(mut e, e.cursor, e.cursor, text)
-}
-
-pub fn Editor.set(mut e: Editor, text: str) {
-    e.text = text.clone()
-    e.cursor = e.text.len()
     e.browsing = .None
+    e.draft = .None
+    e.column = .None
 }
 
-/// The text, emptying the line and remembering it in the history.
-pub fn Editor.take(mut e: Editor) -> str {
-    let out: str = e.text.clone()
-    if out.trim().len() > 0 {
-        let repeated: bool = e.history.len() > 0 && e.history[e.history.len() - 1] == out
-        if !repeated { e.history.push(out.clone()) }
+/// Deletes to put it back later: what is deleted in a row is put back together.
+priv fn kill(mut e: Editor, from: u64, to: u64, backward: bool) {
+    if from == to { return }
+    remember(mut e)
+    let gone: str = e.text[from..to].clone()
+    if e.last == "kill" && e.kills.len() > 0 {
+        let k: u64 = e.kills.len() - 1
+        e.kills[k] = if backward { "$gone${e.kills[k]}" } else { "${e.kills[k]}$gone" }
+    } else {
+        e.kills.push(gone)
     }
-    e.set("")
+    splice_text(mut e, from, to, "")
+    e.last = "kill"
+}
+
+/// Tabs as spaces, and no carriage returns.
+priv fn typed_text(text: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n"), "\t", "    ")
+}
+
+/// Puts `text` at the cursor, in one step for undo.
+pub fn Editor.insert(mut e: Editor, text: str) {
+    if text.len() == 0 { return }
+    remember(mut e)
+    e.last = ""
+    splice_text(mut e, e.cursor, e.cursor, typed_text(text))
+}
+
+/// Puts `text` in the place of what is between `from` and the cursor.
+pub fn Editor.complete(mut e: Editor, from: u64, text: str) {
+    remember(mut e)
+    e.last = ""
+    splice_text(mut e, from, e.cursor, text)
+}
+
+/// What a key writes: undo takes whole words back.
+pub fn Editor.type_text(mut e: Editor, text: str) {
+    if e.jump.len() > 0 {
+        jump_to(mut e, text)
+        return
+    }
+    if text.contains(" ") || e.last != "type" { remember(mut e) }
+    splice_text(mut e, e.cursor, e.cursor, text)
+    e.last = "type"
+}
+
+/// What is pasted: a long text is only named, until it is sent.
+pub fn Editor.paste(mut e: Editor, pasted: str) {
+    e.jump = ""
+    let text: str = without_codes(typed_text(pasted), "    ")
+    if text.len() == 0 { return }
+    if (text.starts_with("/") || text.starts_with("~") || text.starts_with(".")) && e.cursor > 0 {
+        let before: u32 = char_at(e.text, previous_boundary(e, e.cursor))
+        if before < 128 && char_kind(before) == 1 { text = " $text" }
+    }
+    let lines: u64 = std.text.split(text, "\n").len()
+    let chars: u64 = 0
+    for _c in text.chars() { chars += 1 }
+    if lines <= 10 && chars <= 1000 {
+        e.insert(text)
+        return
+    }
+    remember(mut e)
+    e.last = ""
+    e.pastes.push(text)
+    splice_text(mut e, e.cursor, e.cursor, if lines > 10 { "[paste #${e.pastes.len()} +$lines lines]" } else { "[paste #${e.pastes.len()} $chars chars]" })
+}
+
+/// The text with every long paste in its place.
+pub fn Editor.expanded(e: Editor) -> str {
+    if e.pastes.len() == 0 { return e.text.clone() }
+    let out: str = ""
+    let at: u64 = 0
+    loop {
+        let next: u64 = find_at(e.text, "[paste #", at) ?? break
+        out.push(e.text[at..next])
+        match marker_end(e, next) {
+            .Some(end) => {
+                out.push(e.pastes[marker_number(e, next) - 1])
+                at = end
+            },
+            .None => {
+                out.push("[")
+                at = next + 1
+            },
+        }
+    }
+    out.push(e.text[at..])
     out
 }
 
-priv fn browse(mut e: Editor, to: Option<u64>) {
-    if e.browsing is .None { e.draft = e.text.clone() }
-    let text: str = match to {
-        .Some(i) => e.history[i].clone(),
-        .None => e.draft.clone(),
-    }
-    e.set(text)
-    e.browsing = to
+pub fn Editor.set(mut e: Editor, text: str) {
+    let clean: str = typed_text(text)
+    if clean != e.text { remember(mut e) }
+    e.text = clean
+    e.cursor = e.text.len()
+    e.browsing = .None
+    e.draft = .None
+    e.pastes = []
+    e.last = ""
+    e.jump = ""
+    e.column = .None
 }
 
-priv fn go_up(mut e: Editor) {
-    let begin: u64 = line_begin(e.text, e.cursor)
-    if begin > 0 {
-        let column: u64 = e.cursor - begin
-        let above: u64 = line_begin(e.text, begin - 1)
-        let at: u64 = if above + column < begin - 1 { above + column } else { begin - 1 }
-        while at > above && !e.text.is_char_boundary(at) { at -= 1 }
-        e.cursor = at
-        return
+/// Adds a message to what the up arrow brings back.
+pub fn Editor.add_history(mut e: Editor, text: str) {
+    let clean: str = text.trim().clone()
+    if clean.len() == 0 { return }
+    let kept: Vec<str> = []
+    for h in e.history {
+        if h != clean { kept.push(h.clone()) }
     }
+    kept.push(clean)
+    e.history = []
+    let from: u64 = if kept.len() > 100 { 1 } else { 0 }
+    for i in from..kept.len() { e.history.push(kept[i].clone()) }
+    e.browsing = .None
+}
+
+/// The text to send, emptying the line and remembering it in the history.
+pub fn Editor.take(mut e: Editor) -> str {
+    let out: str = e.expanded().trim().clone()
+    e.add_history(out)
+    e.set("")
+    e.undo = []
+    out
+}
+
+priv fn browse(mut e: Editor, back: bool) {
+    e.last = ""
     if e.history.len() == 0 { return }
-    let target: u64 = match e.browsing {
-        .Some(i) => if i > 0 { i - 1 } else { 0 },
-        .None => e.history.len() - 1,
+    let text: str = ""
+    match e.browsing {
+        .Some(i) => {
+            if back {
+                if i == 0 { return }
+                e.browsing = .Some(i - 1)
+            } else if i + 1 < e.history.len() {
+                e.browsing = .Some(i + 1)
+            } else {
+                e.browsing = .None
+                if std.mem.replace(mut e.draft, .None) is .Some(d) {
+                    e.text = d.text.clone()
+                    e.cursor = d.cursor
+                    e.pastes = d.pastes.clone()
+                }
+                return
+            }
+        },
+        .None => {
+            if !back { return }
+            remember(mut e)
+            e.draft = .Some(shot_of(e))
+            e.browsing = .Some(e.history.len() - 1)
+        },
     }
-    browse(mut e, .Some(target))
+    if e.browsing is .Some(i) { text = e.history[i].clone() }
+    e.text = text
+    e.cursor = if back { 0 } else { e.text.len() }
+    e.column = .None
 }
 
-priv fn go_down(mut e: Editor) {
-    let stop: u64 = line_stop(e.text, e.cursor)
-    if stop < e.text.len() {
-        let column: u64 = e.cursor - line_begin(e.text, e.cursor)
-        let below: u64 = stop + 1
-        let end: u64 = line_stop(e.text, below)
-        let at: u64 = if below + column < end { below + column } else { end }
-        while at > below && !e.text.is_char_boundary(at) { at -= 1 }
-        e.cursor = at
+/// A row of the input box: the bytes of the text in it, and whether its line ends there.
+struct TextRow {
+    from: u64
+    to: u64
+    ends: bool
+}
+
+/// Chinese and Japanese can break between any two characters.
+priv fn breaks_anywhere(c: u32) -> bool {
+    (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF) || (c >= 0x20000 && c <= 0x3FFFD)
+}
+
+/// Splits the text into rows of at most `width` columns, at spaces when there are.
+fn Editor.rows(e: Editor, width: u64) -> Vec<TextRow> {
+    let limit: u64 = if width < 4 { 4 } else { width }
+    let out: Vec<TextRow> = []
+    let from: u64 = 0
+    let used: u64 = 0
+    // The last place where the row could end, and the columns before it.
+    let cut: u64 = 0
+    let before_cut: u64 = 0
+    let after_space: bool = false
+    let after_wide: bool = false
+    let at: u64 = 0
+    while at < e.text.len() {
+        let c: u32 = char_at(e.text, at)
+        if c == 10 {
+            out.push(TextRow { from, to: at, ends: true })
+            at += 1
+            from = at
+            used = 0
+            cut = 0
+            after_space = false
+            after_wide = false
+            continue
+        }
+        let next: u64 = next_boundary(e, at)
+        let marked: bool = marker_end(e, at) is .Some(_)
+        let w: u64 = text_width(e.text[at..next].clone())
+        let space: bool = !marked && char_kind(c) == 0
+        let wide: bool = !marked && breaks_anywhere(c)
+        if at > from && !space && (after_space || wide || after_wide) {
+            cut = at
+            before_cut = used
+        }
+        if used + w > limit {
+            if cut > from && used - before_cut + w <= limit {
+                out.push(TextRow { from, to: cut, ends: false })
+                from = cut
+                used -= before_cut
+            } else if from < at {
+                out.push(TextRow { from, to: at, ends: false })
+                from = at
+                used = 0
+            }
+            cut = 0
+        }
+        used += w
+        after_space = space
+        after_wide = wide
+        at = next
+    }
+    out.push(TextRow { from, to: e.text.len(), ends: true })
+    out
+}
+
+/// The row of the cursor, and its column there.
+fn Editor.place(e: Editor, rows: Vec<TextRow>) -> (u64, u64) {
+    let row: u64 = 0
+    for i in 0..rows.len() {
+        if rows[i].from <= e.cursor { row = i }
+    }
+    (row, text_width(e.text[rows[row].from..e.cursor].clone()))
+}
+
+/// The columns that the cursor can reach in a row: before the last character, when the text goes
+/// on in the next one.
+priv fn last_column(e: Editor, row: TextRow) -> u64 {
+    let end: u64 = if row.ends || row.to == row.from { row.to } else { previous_boundary(e, row.to) }
+    if end <= row.from { 0 } else { text_width(e.text[row.from..end].clone()) }
+}
+
+/// Moves the cursor `count` rows on screen. False when it is already on the last one that way.
+priv fn move_rows(mut e: Editor, count: u64, up: bool) -> bool {
+    let rows: Vec<TextRow> = e.rows(e.width)
+    let (row, column) = e.place(rows)
+    if if up { row == 0 } else { row + 1 == rows.len() } { return false }
+    let target: u64 = if up { if row > count { row - count } else { 0 } } else if row + count < rows.len() { row + count } else { rows.len() - 1 }
+    let most: u64 = last_column(e, rows[target])
+    // The column to go back to when a row is long enough again.
+    let wanted: u64 = column
+    let keep: Option<u64> = .None
+    if e.column is .Some(kept) && column >= last_column(e, rows[row]) {
+        if most < column || most < kept {
+            wanted = most
+            keep = .Some(kept)
+        } else {
+            wanted = kept
+        }
+    } else if most < column {
+        wanted = most
+        keep = .Some(column)
+    }
+    let at: u64 = rows[target].from
+    let used: u64 = 0
+    while at < rows[target].to {
+        let next: u64 = next_boundary(e, at)
+        used += text_width(e.text[at..next].clone())
+        if used > wanted { break }
+        at = next
+    }
+    e.cursor = at
+    e.column = keep
+    true
+}
+
+priv fn on_first_row(e: Editor) -> bool {
+    let rows: Vec<TextRow> = e.rows(e.width)
+    e.place(rows).0 == 0
+}
+
+priv fn jump_to(mut e: Editor, wanted: str) {
+    let forward: bool = e.jump == "forward"
+    e.jump = ""
+    e.last = ""
+    if forward {
+        if e.cursor < e.text.len() && find_at(e.text, wanted, next_boundary(e, e.cursor)) is .Some(at) { e.cursor = at }
         return
     }
-    if e.browsing is .Some(i) { browse(mut e, if i + 1 < e.history.len() { .Some(i + 1) } else { .None }) }
+    let found: Option<u64> = .None
+    let at: u64 = 0
+    loop {
+        let next: u64 = find_at(e.text, wanted, at) ?? break
+        if next >= e.cursor { break }
+        found = .Some(next)
+        at = next + 1
+        while at < e.text.len() && !e.text.is_char_boundary(at) { at += 1 }
+    }
+    if found is .Some(place) { e.cursor = place }
 }
 
-/// Applies an editing key. Keys with another meaning are left to the caller.
-pub fn Editor.apply(mut e: Editor, key: Key) {
-    match key {
-        .Insert { text } => e.insert(text),
-        .Newline => e.insert("\n"),
-        .Backspace => if e.cursor > 0 { splice_text(mut e, previous_boundary(e.text, e.cursor), e.cursor, "") },
-        .Delete => if e.cursor < e.text.len() {
-            let at: u64 = e.cursor
-            splice_text(mut e, at, next_boundary(e.text, at), "")
-        },
-        .Left => e.cursor = previous_boundary(e.text, e.cursor),
-        .Right => e.cursor = next_boundary(e.text, e.cursor),
-        .WordLeft => e.cursor = word_start(e.text, e.cursor),
-        .WordRight => e.cursor = word_stop(e.text, e.cursor),
-        .Home => e.cursor = line_begin(e.text, e.cursor),
-        .End => e.cursor = line_stop(e.text, e.cursor),
-        .KillToEnd => {
-            let at: u64 = e.cursor
-            let stop: u64 = line_stop(e.text, at)
-            splice_text(mut e, at, if stop == at && at < e.text.len() { at + 1 } else { stop }, "")
-        },
-        .KillToStart => splice_text(mut e, line_begin(e.text, e.cursor), e.cursor, ""),
-        .KillWord => splice_text(mut e, word_start(e.text, e.cursor), e.cursor, ""),
-        .Up => go_up(mut e),
-        .Down => go_down(mut e),
-        _ => {},
+/// Does what a key is for. False when it isn't for the editor.
+pub fn Editor.press(mut e: Editor, b: Bindings, p: Press) -> bool {
+    if p.pasted {
+        e.paste(p.text)
+        return true
+    }
+    if e.jump.len() > 0 && p.text.len() > 0 {
+        jump_to(mut e, p.text)
+        return true
+    }
+    let action: str = b.action("tui.editor.", p.key)
+    if !action.contains(".jump") { e.jump = "" }
+    if action.len() == 0 && b.has("tui.input.newLine", p.key) { action = "tui.input.newLine" }
+    if action.len() > 0 {
+        e.apply(action)
+        return true
+    }
+    if p.text.len() == 0 { return false }
+    e.type_text(p.text)
+    true
+}
+
+/// Does one of pi's `tui.editor.` actions, or `tui.input.newLine`.
+pub fn Editor.apply(mut e: Editor, action: str) {
+    let name: str = if action.starts_with("tui.editor.") { action[11..].clone() } else { action.clone() }
+    let waiting: str = std.mem.replace(mut e.jump, "")
+    let at: u64 = e.cursor
+    let size: u64 = e.text.len()
+    let up_or_down: bool = name == "cursorUp" || name == "cursorDown" || name == "pageUp" || name == "pageDown"
+    if !up_or_down { e.column = .None }
+    if name == "jumpForward" || name == "jumpBackward" {
+        // The same key again gives up.
+        if waiting.len() == 0 { e.jump = if name == "jumpForward" { "forward" } else { "backward" } }
+        return
+    }
+    if name == "undo" {
+        e.last = ""
+        e.browsing = .None
+        let shot: Shot = e.undo.pop() ?? return
+        e.text = shot.text.clone()
+        e.cursor = shot.cursor
+        e.pastes = shot.pastes.clone()
+        return
+    }
+    if name == "deleteToLineEnd" {
+        let stop: u64 = line_stop(e.text, at)
+        kill(mut e, at, if stop == at && at < size { at + 1 } else { stop }, false)
+        return
+    }
+    if name == "deleteToLineStart" {
+        let begin: u64 = line_begin(e.text, at)
+        kill(mut e, if begin == at && at > 0 { at - 1 } else { begin }, at, true)
+        return
+    }
+    if name == "deleteWordBackward" {
+        kill(mut e, word_start(e, at), at, true)
+        return
+    }
+    if name == "deleteWordForward" {
+        kill(mut e, at, word_stop(e, at), false)
+        return
+    }
+    if name == "yank" || name == "yankPop" {
+        if e.kills.len() == 0 { return }
+        let from: u64 = at
+        if name == "yankPop" {
+            if e.last != "yank" || e.kills.len() < 2 { return }
+            let used: str = e.kills.pop() ?? ""
+            from = at - used.len()
+            let rest: Vec<str> = std.mem.replace(mut e.kills, [used])
+            for k in rest { e.kills.push(k.clone()) }
+        }
+        remember(mut e)
+        let text: str = e.kills[e.kills.len() - 1].clone()
+        splice_text(mut e, from, at, text)
+        e.last = "yank"
+        return
+    }
+    e.last = ""
+    if name == "tui.input.newLine" {
+        e.insert("\n")
+    } else if name == "deleteCharBackward" {
+        if at > 0 {
+            remember(mut e)
+            let from: u64 = previous_boundary(e, at)
+            let gone: u64 = if marker_end(e, from) is .Some(_) { marker_number(e, from) } else { 0 }
+            splice_text(mut e, from, at, "")
+            if gone > 0 { drop_paste(mut e, gone) }
+        }
+    } else if name == "deleteCharForward" {
+        if at < size {
+            remember(mut e)
+            splice_text(mut e, at, next_boundary(e, at), "")
+        }
+    } else if name == "cursorLeft" {
+        e.cursor = previous_boundary(e, at)
+    } else if name == "cursorRight" {
+        e.cursor = next_boundary(e, at)
+        // At the end it only says where to go up from.
+        if at == size { e.column = .Some(e.place(e.rows(e.width)).1) }
+    } else if name == "cursorWordLeft" {
+        e.cursor = word_start(e, at)
+    } else if name == "cursorWordRight" {
+        e.cursor = word_stop(e, at)
+    } else if name == "cursorLineStart" {
+        e.cursor = line_begin(e.text, at)
+    } else if name == "cursorLineEnd" {
+        e.cursor = line_stop(e.text, at)
+    } else if name == "historyPrevious" {
+        browse(mut e, true)
+    } else if name == "historyNext" {
+        browse(mut e, false)
+    } else if name == "cursorUp" {
+        if on_first_row(e) && (size == 0 || at == 0 || e.browsing is .Some(_)) {
+            browse(mut e, true)
+        } else if !move_rows(mut e, 1, true) {
+            e.cursor = line_begin(e.text, at)
+            e.column = .None
+        }
+    } else if name == "cursorDown" {
+        if !move_rows(mut e, 1, false) {
+            e.column = .None
+            if e.browsing is .Some(_) { browse(mut e, false) } else { e.cursor = line_stop(e.text, at) }
+        }
+    } else if name == "pageUp" {
+        let _ = move_rows(mut e, e.page, true)
+    } else if name == "pageDown" {
+        let _ = move_rows(mut e, e.page, false)
     }
 }
 
@@ -467,47 +739,93 @@ pub fn without_codes(text: str, tab: str) -> str {
     out
 }
 
-test "keys are decoded from raw bytes" {
-    let r: KeyReader = new_key_reader()
-    r.pending.push_str("hi\r\u{1b}[A\u{1b}[1;5C\u{1b}\r\u{7f}\u{3}")
-    assert r.next(false) is .Some(.Insert { text: "hi" })
-    assert r.next(false) is .Some(.Enter)
-    assert r.next(false) is .Some(.Up)
-    assert r.next(false) is .Some(.WordRight)
-    assert r.next(false) is .Some(.FollowUp)
-    assert r.next(false) is .Some(.Backspace)
-    assert r.next(false) is .Some(.Interrupt)
-    assert r.next(false) is .None
-    r.pending.push_str("\u{1b}")
-    assert r.next(false) is .None
-    assert r.next(true) is .Some(.Escape)
-}
-
-test "a paste arrives in pieces and keeps its newlines" {
-    let r: KeyReader = new_key_reader()
-    r.pending.push_str("\u{1b}[200~one\rtw")
-    assert r.next(false) is .Some(.Ignored)
-    assert r.next(false) is .None
-    r.pending.push_str("o\u{1b}[201~x")
-    assert r.next(false) is .Some(.Insert { text: "one\ntwo" })
-    assert r.next(false) is .Some(.Insert { text: "x" })
+priv fn after_keys(text: str, actions: str) -> str {
+    let e: Editor = Editor {}
+    e.insert(text)
+    for a in std.text.split(actions, " ") {
+        if a.starts_with("'") { e.type_text(std.text.replace(a[1..].clone(), "_", " ")) } else { e.apply(if a == "newLine" { "tui.input.newLine" } else { a.clone() }) }
+    }
+    "${e.text[0..e.cursor]}|${e.text[e.cursor..]}"
 }
 
 test "editing respects characters wider than a byte" {
-    let e: Editor = Editor {}
-    e.insert("añ")
-    e.apply(.Left)
-    assert e.cursor == 1
-    e.apply(.Delete)
-    assert e.text == "a"
-    e.insert("b c")
-    e.apply(.KillWord)
-    assert e.text == "ab "
-    assert e.take() == "ab "
-    e.apply(.Up)
-    assert e.text == "ab "
-    e.apply(.Down)
+    assert after_keys("a\u{f1}", "cursorLeft") == "a|\u{f1}"
+    assert after_keys("a\u{f1}", "cursorLeft deleteCharForward 'b_c deleteWordBackward") == "ab |"
+    // A letter and its accent are one.
+    assert after_keys("e\u{301}x", "cursorLeft deleteCharBackward") == "|x"
+}
+
+test "words end at punctuation" {
+    assert after_keys("foo.bar-baz  ", "deleteWordBackward") == "foo.bar-|"
+    assert after_keys("foo.bar-baz", "cursorWordLeft cursorWordLeft") == "foo.bar|-baz"
+    assert after_keys("foo(); x", "cursorLineStart cursorWordRight cursorWordRight cursorWordRight") == "foo(); x|"
+    assert after_keys("one\ntwo", "cursorLineStart cursorWordLeft") == "one|\ntwo"
+    assert after_keys("one\ntwo", "cursorLineStart deleteWordBackward") == "one|two"
+}
+
+test "what is deleted comes back, together if it was deleted in a row" {
+    assert after_keys("a b c", "deleteWordBackward deleteWordBackward yank yank") == "a b cb c|"
+    assert after_keys("one two", "deleteWordBackward 'x deleteWordBackward yank yankPop") == "one two|"
+    assert after_keys("one two", "cursorLineStart deleteToLineEnd yank 'x yankPop") == "one twox|"
+}
+
+test "undo takes words back" {
+    assert after_keys("", "'a 'b '_ 'c 'd undo") == "ab|"
+    assert after_keys("", "'a 'b '_ 'c undo undo undo") == "|"
+    assert after_keys("one two", "deleteWordBackward deleteWordBackward undo") == "one |"
+}
+
+test "the cursor jumps to a character" {
+    assert after_keys("a.b.c", "cursorLineStart jumpForward '. jumpForward '.") == "a.b|.c"
+    assert after_keys("a.b.c", "jumpBackward '. jumpBackward '.") == "a|.b.c"
+    assert after_keys("a.b.c", "jumpForward jumpForward '!") == "a.b.c!|"
+}
+
+test "up and down follow the rows on screen, then the history" {
+    let e: Editor = Editor { width: 10 }
+    e.add_history("first")
+    e.add_history("second")
+    e.add_history("first")
+    e.apply("cursorUp")
+    assert e.text == "first" && e.cursor == 0
+    e.apply("cursorUp")
+    assert e.text == "second"
+    e.apply("cursorUp")
+    assert e.text == "second"
+    e.apply("cursorDown")
+    e.apply("cursorDown")
     assert e.text == ""
+    e.insert("0123456789abcdefghijklm")
+    e.apply("cursorUp")
+    assert e.cursor == 13
+    e.apply("pageUp")
+    assert e.cursor == 3
+    e.apply("cursorUp")
+    assert e.cursor == 0
+    e.apply("cursorDown")
+    e.apply("pageDown")
+    assert e.cursor == 20
+}
+
+test "a long paste is named, moves as one and is sent whole" {
+    let e: Editor = Editor {}
+    let long: str = std.text.repeat("x\n", 12)
+    e.type_text("see ")
+    e.paste(long)
+    assert e.text == "see [paste #1 +13 lines]"
+    e.type_text("!")
+    e.apply("cursorLeft")
+    e.apply("cursorLeft")
+    assert e.cursor == 4
+    e.apply("cursorRight")
+    e.apply("deleteCharBackward")
+    assert e.text == "see !"
+    e.apply("undo")
+    assert e.take() == "see $long!"
+    assert e.text == "" && e.pastes.len() == 0
+    e.type_text("at")
+    e.paste("/tmp/a")
+    assert e.text == "at /tmp/a"
 }
 
 test "lines wrap at spaces and count wide characters twice" {
@@ -519,55 +837,23 @@ test "lines wrap at spaces and count wide characters twice" {
     assert plain_text("\u{1b}[31mred\u{1b}[0m\tx\r") == "red    x"
 }
 
-/// The input box: the text cut to `width` columns, and the row and column of the cursor in it.
-pub fn input_rows(text: str, cursor: u64, width: u64) -> (Vec<str>, u64, u64) {
-    let limit: u64 = if width < 4 { 4 } else { width }
-    let rows: Vec<str> = []
-    let row: str = ""
-    let used: u64 = 0
-    let at_row: u64 = 0
-    let at_column: u64 = 0
-    for (i, ch) in text.char_indices() {
-        let c: u32 = ch
-        let w: u64 = char_width(c)
-        if c != 10 && used + w > limit {
-            rows.push(row)
-            row = ""
-            used = 0
-        }
-        if i == cursor {
-            at_row = rows.len()
-            at_column = used
-        }
-        if c == 10 {
-            rows.push(row)
-            row = ""
-            used = 0
-            continue
-        }
-        std.text.push_char(mut row, ch)
-        used += w
-    }
-    if cursor >= text.len() {
-        if used >= limit {
-            rows.push(row)
-            row = ""
-            used = 0
-        }
-        at_row = rows.len()
-        at_column = used
-    }
-    rows.push(row)
-    (rows, at_row, at_column)
+/// The rows of the input box, and the row and column of the cursor.
+fn Editor.drawn(e: Editor, width: u64) -> (Vec<str>, u64, u64) {
+    let rows: Vec<TextRow> = e.rows(width)
+    let (row, column) = e.place(rows)
+    let out: Vec<str> = []
+    for r in rows { out.push(e.text[r.from..r.to].clone()) }
+    (out, row, column)
+}
+
+priv fn drawn_box(text: str, cursor: u64, width: u64) -> str {
+    let (rows, row, column) = Editor { text: text.clone(), cursor }.drawn(width)
+    "${std.text.join(rows, "|")} $row $column"
 }
 
 test "the cursor follows wrapped input" {
-    let (rows, row, column) = input_rows("abcdefg", 7, 4)
-    assert rows.len() == 2
-    assert row == 1
-    assert column == 3
-    let (lines, r2, c2) = input_rows("ab\ncd", 3, 10)
-    assert lines.len() == 2
-    assert r2 == 1
-    assert c2 == 0
+    assert drawn_box("abcdefg", 7, 4) == "abcd|efg 1 3"
+    assert drawn_box("ab\ncd", 3, 10) == "ab|cd 1 0"
+    assert drawn_box("one two three", 13, 8) == "one two |three 1 5"
+    assert drawn_box("one two three", 8, 8) == "one two |three 1 0"
 }

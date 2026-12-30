@@ -276,8 +276,13 @@ pub fn Session.omit(mut s: Session, target: str) -> str needs { std.sys.Fs, std.
 
 /// Entry positions from the root to the current leaf.
 pub fn Session.path(s: Session) -> Vec<u64> {
+    s.path_to(s.leaf)
+}
+
+/// Entry positions from the root to `entry`.
+pub fn Session.path_to(s: Session, entry: str) -> Vec<u64> {
     let out: Vec<u64> = []
-    let id: str = s.leaf.clone()
+    let id: str = entry.clone()
     while id.len() > 0 && out.len() <= s.entries.len() {
         match s.by_id.get_view(id) {
             .Some(i) => {
@@ -332,7 +337,7 @@ priv fn entry_message(e: Entry) -> Option<Message> {
 }
 
 /// The message that stands for everything before a compaction.
-priv fn compaction_message(doc: std.json.Value) -> Message {
+fn compaction_message(doc: std.json.Value) -> Message {
     own_message("compactionSummary", parse_iso(j_str_or(doc, "timestamp", "")), { mut w => {
         w.field_str("summary", j_str_or(doc, "summary", ""))
         w.field_u64("tokensBefore", j_u64_or(doc, "tokensBefore", 0))
@@ -373,7 +378,7 @@ pub fn Session.kept_from(s: Session, entry: str) -> str {
 
 /// The message of an entry after the last `context_edit` about it, which takes it out or changes
 /// its content.
-priv fn edited_message(e: Entry, edits: Map<str, str>) -> Option<Message> {
+fn edited_message(e: Entry, edits: Map<str, str>) -> Option<Message> {
     let message: Message = e.said() ?? return .None
     let line: str = match edits.get_view(e.id) {
         .Some(l) => l.to_owned(),
@@ -392,6 +397,65 @@ priv fn edited_message(e: Entry, edits: Map<str, str>) -> Option<Message> {
     }
 }
 
+/// The last change of each message among the entries `path`.
+fn Session.edits(s: Session, path: Vec<u64>) -> Map<str, str> {
+    let out: Map<str, str> = []
+    for i in path {
+        let e: view Entry = s.entries[i]
+        if e.kind == "context_edit" { out.insert(j_str_or(j_parse(e.line) ?? .Null, "targetId", ""), e.line.clone()) }
+    }
+    out
+}
+
+/// The entries of the current branch that are not on the way to `target`, the oldest first.
+pub fn Session.left_behind(s: Session, target: str) -> Vec<u64> {
+    let there: Vec<u64> = s.path_to(target)
+    let out: Vec<u64> = s.path()
+    out.retain({ i => !there.contains(i) })
+    out
+}
+
+/// Goes on from `entry` ("" for the start), in the same file. What is after it stays in the tree.
+pub fn Session.move_to(mut s: Session, entry: str) {
+    s.leaf = entry.clone()
+}
+
+/// Goes on from `target` with a summary of the branch that is left. Returns the summary's id.
+pub fn Session.append_branch_summary(mut s: Session, target: str, c: Compacted) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let from: str = if s.leaf.len() > 0 { s.leaf.clone() } else { "root" }
+    s.leaf = target.clone()
+    s.append("branch_summary", { mut w => {
+        w.field_str("fromId", from)
+        w.field_str("summary", c.summary)
+        w.key("details")
+        write_file_lists(mut w, c)
+        w.key("usage")
+        write_usage(mut w, c.usage)
+        w.field_bool("fromHook", false)
+    } }, false)
+}
+
+/// Names an entry in the tree. "" takes its name away.
+pub fn Session.append_label(mut s: Session, target: str, label: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("label", { mut w => {
+        w.field_str("targetId", target)
+        if label.len() > 0 { w.field_str("label", label) }
+    } }, false)
+}
+
+/// The labels of the entries, each with when it was given.
+pub fn Session.labels(s: Session) -> Map<str, (str, str)> {
+    let out: Map<str, (str, str)> = []
+    for e in s.entries {
+        if e.kind != "label" { continue }
+        let doc: std.json.Value = j_parse(e.line) ?? .Null
+        let target: str = j_str_or(doc, "targetId", "")
+        let label: str = j_str_or(doc, "label", "")
+        if label.len() > 0 { out.insert(target, (label, j_str_or(doc, "timestamp", ""))) } else { let _ = out.remove(target) }
+    }
+    out
+}
+
 /// The messages to send, with their entry ids.
 pub fn Session.context(s: Session) -> Vec<ContextItem> {
     let path: Vec<u64> = s.path()
@@ -399,11 +463,7 @@ pub fn Session.context(s: Session) -> Vec<ContextItem> {
     for k in 0..path.len() {
         if s.entries[path[k]].kind == "compaction" { compaction = .Some(k) }
     }
-    let edits: Map<str, str> = []
-    for i in path {
-        let e: view Entry = s.entries[i]
-        if e.kind == "context_edit" { edits.insert(j_str_or(j_parse(e.line) ?? .Null, "targetId", ""), e.line.clone()) }
-    }
+    let edits: Map<str, str> = s.edits(path)
     let out: Vec<ContextItem> = []
     let start: u64 = 0
     if compaction is .Some(k) {

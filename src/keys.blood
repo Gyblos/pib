@@ -1,0 +1,511 @@
+/// Keys: what the terminal sends, by the names that pi gives to keys, and what each one does.
+/// `keybindings.json` changes that, in pi's format.
+namespace pib;
+
+/// One key, or some text that came at once.
+pub struct Press {
+    /// Its name in lower case, as `ctrl+shift+p`; "" for text of several characters.
+    pub key: str
+    /// What it writes, if it isn't used for something else.
+    pub text: str = ""
+    pub pasted: bool = false
+}
+
+/// Bytes read from the terminal that are not decoded yet.
+pub struct KeyReader {
+    pub pending: std.bytes.Bytes
+    /// Set inside a bracketed paste: the text pasted so far.
+    paste: Option<std.bytes.Bytes> = .None
+}
+
+pub fn new_key_reader() -> KeyReader {
+    KeyReader { pending: std.bytes.Bytes.new() }
+}
+
+priv fn marker_at(bytes: [u8], marker: str) -> Option<u64> {
+    let m: [u8] = marker
+    if bytes.len() < m.len() { return .None }
+    for i in 0..bytes.len() - m.len() + 1 {
+        let same: bool = true
+        for k in 0..m.len() {
+            if bytes[i + k] != m[k] {
+                same = false
+                break
+            }
+        }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+priv fn utf8_length(lead: u8) -> u64 {
+    if lead < 128 { 1 } else if lead >= 240 { 4 } else if lead >= 224 { 3 } else if lead >= 192 { 2 } else { 1 }
+}
+
+/// Carriage returns in pasted text become newlines.
+priv fn pasted_text(bytes: [u8]) -> str {
+    let text: str = std.text.from_utf8_lossy(bytes)
+    std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+}
+
+priv fn take_bytes(mut r: KeyReader, n: u64, key: str) -> Option<Press> {
+    r.pending.consume(n)
+    .Some(Press { key: key.clone() })
+}
+
+/// Modifiers as terminals send them: one more than the sum of shift 1, alt 2, ctrl 4 and super 8.
+priv fn with_modifiers(sent: u64, key: str) -> str {
+    let bits: u64 = if sent > 0 { sent - 1 } else { 0 }
+    let out: str = ""
+    if bits / 4 % 2 == 1 { out.push("ctrl+") }
+    if bits % 2 == 1 { out.push("shift+") }
+    if bits / 2 % 2 == 1 { out.push("alt+") }
+    if bits / 8 % 2 == 1 { out.push("super+") }
+    out.push(key)
+    out
+}
+
+/// The name of a key that is sent as a number: a character, or one of the few with a name.
+priv fn numbered_key(code: u64) -> str {
+    let names: [(u64, str); 24] = [
+        (9, "tab"), (13, "enter"), (27, "escape"), (32, "space"), (127, "backspace"), (8, "backspace"), (57409, "."), (57410, "/"), (57411, "*"), (57412, "-"), (57413, "+"), (57414, "enter"),
+        (57415, "="), (57416, ","), (57417, "left"), (57418, "right"), (57419, "up"), (57420, "down"), (57421, "pageup"), (57422, "pagedown"), (57423, "home"), (57424, "end"), (57425, "insert"), (57426, "delete"),
+    ]
+    for n in names {
+        if n.0 == code { return n.1.clone() }
+    }
+    if code >= 57399 && code <= 57408 { return "${code - 57399}" }
+    if code < 32 || (code >= 57344 && code <= 63743) { return "" }
+    std.text.lower(std.text.from_scalar(code.to_u32()))
+}
+
+/// `ESC [ <n> ~`
+priv fn tilde_key(n: u64) -> str {
+    let names: [(u64, str); 22] = [
+        (1, "home"), (2, "insert"), (3, "delete"), (4, "end"), (5, "pageup"), (6, "pagedown"), (7, "home"), (8, "end"), (11, "f1"), (12, "f2"), (13, "f3"), (14, "f4"),
+        (15, "f5"), (17, "f6"), (18, "f7"), (19, "f8"), (20, "f9"), (21, "f10"), (23, "f11"), (24, "f12"), (25, ""), (26, ""),
+    ]
+    for k in names {
+        if k.0 == n { return k.1.clone() }
+    }
+    ""
+}
+
+priv fn letter_key(last: u8) -> str {
+    if last == 'A' { "up" } else if last == 'B' { "down" } else if last == 'C' { "right" } else if last == 'D' { "left" } else if last == 'H' { "home" } else if last == 'F' { "end" } else if last == 'E' { "clear" } else if last == 'P' { "f1" } else if last == 'Q' { "f2" } else if last == 'R' { "f3" } else if last == 'S' { "f4" } else { "" }
+}
+
+/// The key of a control sequence, `ESC [ params last`, or "" for one without a use here.
+priv fn sequence_key(params: str, last: u8) -> str {
+    let parts: Vec<str> = std.text.split(params, ";")
+    let number: fn(str) -> u64 = { text => std.text.parse_u64(std.text.split(text, ":")[0]) ?? 0 }
+    let first: u64 = number(parts[0])
+    let modifiers: u64 = if parts.len() > 1 { number(parts[1]) } else { 0 }
+    // A terminal may also tell when a key is let go.
+    if parts.len() > 1 && parts[1].ends_with(":3") { return "" }
+    if last == 'Z' { return "shift+tab" }
+    if last == 'u' {
+        let name: str = numbered_key(first)
+        return if name.len() > 0 { with_modifiers(modifiers, name) } else { "" }
+    }
+    if last == '~' && first == 27 && parts.len() > 2 {
+        let name: str = numbered_key(number(parts[2]))
+        return if name.len() > 0 { with_modifiers(modifiers, name) } else { "" }
+    }
+    let shifted: bool = last == 36
+    if last == '~' || last == '^' || shifted {
+        let name: str = tilde_key(first)
+        if name.len() == 0 { return "" }
+        return if last == '^' { "ctrl+$name" } else if shifted { "shift+$name" } else { with_modifiers(modifiers, name) }
+    }
+    if last >= 'a' && last <= 'e' {
+        let name: str = letter_key(last - 32)
+        return if name.len() > 0 { "shift+$name" } else { "" }
+    }
+    let name: str = letter_key(last)
+    if name.len() > 0 { with_modifiers(modifiers, name) } else { "" }
+}
+
+/// What a key writes when it is sent by its name.
+priv fn written_by(key: str) -> str {
+    let shifted: bool = key.starts_with("shift+")
+    let name: str = if shifted { key[6..].clone() } else { key.clone() }
+    if name == "space" { return " " }
+    let chars: u64 = 0
+    for _c in name.chars() { chars += 1 }
+    if chars != 1 { "" } else if shifted { std.text.upper(name) } else { name }
+}
+
+/// The key that sends one byte below 32, or 127.
+priv fn control_key(b: u8) -> str {
+    if b == 13 { return "enter" }
+    if b == 9 { return "tab" }
+    if b == 27 { return "escape" }
+    if b == 127 || b == 8 { return "backspace" }
+    if b == 0 { return "ctrl+space" }
+    if b == 31 { return "ctrl+-" }
+    if b == 28 { return "ctrl+\\" }
+    if b == 29 { return "ctrl+]" }
+    if b == 30 { return "ctrl+^" }
+    "ctrl+${std.text.from_scalar((b + 96).to_u32())}"
+}
+
+/// The name of a character typed alone.
+priv fn character_key(text: str) -> str {
+    let b: [u8] = text
+    if text == " " { return "space" }
+    if b.len() == 1 && b[0] >= 'A' && b[0] <= 'Z' { return "shift+${std.text.lower(text)}" }
+    text.clone()
+}
+
+/// The next key, or `.None` when more bytes are needed. With `flush`, no more bytes are coming
+/// soon: a lone escape is the Escape key.
+pub fn KeyReader.next(mut r: KeyReader, flush: bool) -> Option<Press> {
+    if r.paste is .Some(_) { return r.next_paste() }
+    let bytes: [u8] = r.pending.view_of()
+    let n: u64 = bytes.len()
+    if n == 0 { return .None }
+    let b: u8 = bytes[0]
+    if b == 27 {
+        if n == 1 { return if flush { take_bytes(mut r, 1, "escape") } else { .None } }
+        // Alt sends an escape before the key's own bytes.
+        let alt: bool = bytes[1] == 27 && n > 2 && (bytes[2] == '[' || bytes[2] == 'O')
+        let at: u64 = if alt { 2 } else { 1 }
+        let c: u8 = bytes[at]
+        if (c == '[' || c == 'O') && n == at + 1 {
+            if !flush { return .None }
+            return take_bytes(mut r, n, if c == '[' { "alt+[" } else { "shift+alt+o" })
+        }
+        if c == '[' {
+            let end: u64 = at + 1
+            // The Linux console has a second bracket for its first function keys.
+            if bytes[end] == '[' { end += 1 }
+            while end < n && !(bytes[end] >= 64 && bytes[end] <= 126) && bytes[end] != 36 { end += 1 }
+            if end >= n {
+                if !flush { return .None }
+                return take_bytes(mut r, n, "")
+            }
+            let params: str = std.text.from_utf8_lossy(bytes[at + 1..end])
+            let last: u8 = bytes[end]
+            r.pending.consume(end + 1)
+            if last == '~' && params == "200" {
+                r.paste = .Some(std.bytes.Bytes.new())
+                return .Some(Press { key: "" })
+            }
+            let key: str = sequence_key(std.text.replace(params, "[", ""), last)
+            return .Some(Press { text: if alt { "" } else { written_by(key) }, key: if alt && key.len() > 0 && !key.contains("alt+") { "alt+$key" } else { key } })
+        }
+        if c == 'O' {
+            let last: u8 = bytes[at + 1]
+            let name: str = if last >= 'a' && last <= 'e' { "ctrl+${letter_key(last - 32)}" } else { letter_key(last) }
+            return take_bytes(mut r, at + 2, if alt { "alt+$name" } else { name })
+        }
+        if c == 27 { return take_bytes(mut r, 1, "escape") }
+        if c < 32 || c == 127 {
+            let key: str = control_key(c)
+            return take_bytes(mut r, 2, if key.starts_with("ctrl+") { "ctrl+alt+${key[5..]}" } else { "alt+$key" })
+        }
+        let size: u64 = utf8_length(c)
+        if n < 1 + size { return if flush { take_bytes(mut r, n, "") } else { .None } }
+        let key: str = character_key(std.text.from_utf8_lossy(bytes[1..1 + size]))
+        return take_bytes(mut r, 1 + size, if key.starts_with("shift+") { "shift+alt+${key[6..]}" } else { "alt+$key" })
+    }
+    if b < 32 || b == 127 { return take_bytes(mut r, 1, control_key(b)) }
+    // A run of printable bytes, without splitting a character that is still arriving.
+    let end: u64 = 0
+    let count: u64 = 0
+    while end < n && bytes[end] >= 32 && bytes[end] != 127 {
+        let size: u64 = utf8_length(bytes[end])
+        if end + size > n {
+            if !flush { break }
+            end = n
+            break
+        }
+        end += size
+        count += 1
+    }
+    if end == 0 { return .None }
+    let text: str = std.text.from_utf8_lossy(bytes[0..end])
+    r.pending.consume(end)
+    .Some(Press { key: if count == 1 { character_key(text) } else { "" }, text })
+}
+
+priv fn KeyReader.next_paste(mut r: KeyReader) -> Option<Press> {
+    let collected: std.bytes.Bytes = match std.mem.replace(mut r.paste, .None) {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    let bytes: [u8] = r.pending.view_of()
+    match marker_at(bytes, "\u{1b}[201~") {
+        .Some(at) => {
+            collected.push_bytes(bytes[0..at])
+            r.pending.consume(at + 6)
+            .Some(Press { key: "", text: pasted_text(collected.view_of()), pasted: true })
+        },
+        .None => {
+            // Keep what could be the start of the end marker.
+            let keep: u64 = if bytes.len() < 5 { bytes.len() } else { 5 }
+            let moved: u64 = bytes.len() - keep
+            collected.push_bytes(bytes[0..moved])
+            r.pending.consume(moved)
+            r.paste = .Some(collected)
+            .None
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What keys do
+
+/// pi's actions, the keys that start them and what they do.
+priv const ACTIONS: str = r##"tui.editor.cursorUp|up|Move cursor up
+tui.editor.cursorDown|down|Move cursor down
+tui.editor.historyPrevious||Select previous prompt history entry
+tui.editor.historyNext||Select next prompt history entry
+tui.editor.cursorLeft|left ctrl+b|Move cursor left
+tui.editor.cursorRight|right ctrl+f|Move cursor right
+tui.editor.cursorWordLeft|alt+left ctrl+left alt+b|Move cursor word left
+tui.editor.cursorWordRight|alt+right ctrl+right alt+f|Move cursor word right
+tui.editor.cursorLineStart|home ctrl+a|Move to line start
+tui.editor.cursorLineEnd|end ctrl+e|Move to line end
+tui.editor.jumpForward|ctrl+]|Jump forward to character
+tui.editor.jumpBackward|ctrl+alt+]|Jump backward to character
+tui.editor.pageUp|pageup ctrl+pageup|Page up
+tui.editor.pageDown|pagedown ctrl+pagedown|Page down
+tui.editor.deleteCharBackward|backspace shift+backspace|Delete character backward
+tui.editor.deleteCharForward|delete shift+delete ctrl+d|Delete character forward
+tui.editor.deleteWordBackward|ctrl+w alt+backspace|Delete word backward
+tui.editor.deleteWordForward|alt+d alt+delete|Delete word forward
+tui.editor.deleteToLineStart|ctrl+u|Delete to line start
+tui.editor.deleteToLineEnd|ctrl+k|Delete to line end
+tui.editor.yank|ctrl+y|Yank
+tui.editor.yankPop|alt+y|Yank pop
+tui.editor.undo|ctrl+-|Undo
+tui.input.newLine|shift+enter ctrl+j|Insert newline
+tui.input.submit|enter|Submit input
+tui.input.tab|tab|Tab / autocomplete
+tui.input.copy|ctrl+c|Copy selection
+tui.select.up|up|Move selection up
+tui.select.down|down|Move selection down
+tui.select.pageUp|pageup|Selection page up
+tui.select.pageDown|pagedown|Selection page down
+tui.select.confirm|enter|Confirm selection
+tui.select.cancel|escape ctrl+c|Cancel selection
+app.interrupt|escape|Cancel or abort
+app.clear|ctrl+c|Clear editor
+app.exit|ctrl+d|Exit when editor is empty
+app.suspend|ctrl+z|Suspend to background
+app.thinking.cycle|shift+tab|Cycle thinking level
+app.thinking.save|ctrl+s|Save thinking level
+app.model.cycleForward|ctrl+p|Cycle to next model
+app.model.cycleBackward|ctrl+shift+p|Cycle to previous model
+app.model.select|ctrl+l|Open model selector
+app.tools.expand|ctrl+o|Toggle tool output
+app.thinking.toggle|ctrl+t|Toggle thinking blocks
+app.session.toggleNamedFilter|ctrl+n|Toggle named session filter
+app.editor.external|ctrl+g|Open external editor
+app.message.copy|ctrl+x|Copy selection or last assistant message
+app.message.followUp|alt+enter|Queue follow-up message
+app.message.dequeue|alt+up|Restore queued messages
+app.clipboard.pasteImage|ctrl+v|Paste files on macOS, images, or text from clipboard
+app.session.new||Start a new session
+app.session.tree||Open session tree
+app.session.fork||Fork current session
+app.session.resume||Resume a session
+app.tree.foldOrUp|alt+left ctrl+left|Fold tree branch or move up
+app.tree.unfoldOrDown|alt+right ctrl+right|Unfold tree branch or move down
+app.tree.editLabel|shift+l|Edit tree label
+app.tree.toggleLabelTimestamp|shift+t|Toggle tree label timestamps
+app.session.togglePath|ctrl+p|Toggle session path display
+app.session.toggleSort|ctrl+s|Toggle session sort mode
+app.session.rename|ctrl+r|Rename session
+app.session.delete|ctrl+d|Delete session
+app.session.deleteNoninvasive|ctrl+backspace|Delete session when query is empty
+app.models.save|ctrl+s|Save model selection
+app.models.enableAll|ctrl+a|Enable all models
+app.models.clearAll|ctrl+x|Clear all models
+app.models.toggleProvider|ctrl+p|Toggle all models for provider
+app.models.reorderUp|alt+up|Move model up in order
+app.models.reorderDown|alt+down|Move model down in order
+app.tree.filter.default|ctrl+d|Tree filter: default view
+app.tree.filter.noTools|ctrl+t|Tree filter: hide tool results
+app.tree.filter.userOnly|ctrl+u|Tree filter: user messages only
+app.tree.filter.labeledOnly|ctrl+l|Tree filter: labeled entries only
+app.tree.filter.all|ctrl+a|Tree filter: show all entries
+app.tree.filter.cycleForward|ctrl+o|Tree filter: cycle forward
+app.tree.filter.cycleBackward|ctrl+shift+o|Tree filter: cycle backward"##
+
+priv struct Binding {
+    action: str
+    keys: Vec<str>
+    about: str
+}
+
+pub struct Bindings {
+    list: Vec<Binding> = []
+    /// What is wrong with `keybindings.json`.
+    pub problems: Vec<str> = []
+}
+
+/// The name of a key as `KeyReader` gives it: `Shift+Ctrl+Esc` is `ctrl+shift+escape`.
+fn key_name(written: str) -> str {
+    let text: str = std.text.lower(written.trim())
+    let ends_in_plus: bool = text == "+" || text.ends_with("++")
+    let parts: Vec<str> = std.text.split(if ends_in_plus { text[0..text.len() - 1].clone() } else { text }, "+")
+    let base: str = if ends_in_plus { "+" } else { parts[parts.len() - 1].clone() }
+    if base == "esc" { base = "escape" }
+    if base == "return" { base = "enter" }
+    let out: str = ""
+    for m in ["ctrl", "shift", "alt", "super"] {
+        for k in 0..parts.len() {
+            if parts[k] == m && (k + 1 < parts.len() || ends_in_plus) {
+                out.push("$m+")
+                break
+            }
+        }
+    }
+    out.push(base)
+    out
+}
+
+/// pi's keys.
+fn usual_bindings() -> Bindings {
+    let out: Bindings = Bindings {}
+    for line in std.text.split(ACTIONS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        let keys: Vec<str> = std.text.split(f[1], " ")
+        keys.retain({ k => k.len() > 0 })
+        out.list.push(Binding { action: f[0].clone(), keys, about: f[2].clone() })
+    }
+    out
+}
+
+/// The usual keys, changed by the file `path` if there is one.
+pub fn load_bindings(path: str) -> Bindings needs { std.sys.Fs } {
+    let out: Bindings = usual_bindings()
+    let text: str = read_text_file(path) ?? return out
+    let doc: std.json.Value = j_parse(text) ?? .Null
+    if doc is .Object { keys: names, values } {
+        for i in 0..names.len() {
+            let name: str = names.get(i).clone()
+            if name.starts_with("$$") { continue }
+            let keys: Vec<str> = []
+            if values.get(i).as_str() is .Some(one) { keys.push(key_name(one)) }
+            for k in text_list(doc, name) ?? [] { keys.push(key_name(k)) }
+            let known: bool = false
+            for b in mut out.list {
+                if b.action != name { continue }
+                b.keys = keys.clone()
+                known = true
+            }
+            if !known && !name.starts_with("tui.altScreen.") { out.problems.push("$path: there is no action \"$name\"") }
+        }
+    } else {
+        out.problems.push("$path is not a JSON object")
+    }
+    out
+}
+
+/// Whether `key` starts `action`.
+pub fn Bindings.has(b: Bindings, action: str, key: str) -> bool {
+    if key.len() == 0 { return false }
+    for one in b.list {
+        if one.action == action { return one.keys.contains(key) }
+    }
+    false
+}
+
+/// The first action that starts with `prefix` and that `key` starts, or "".
+pub fn Bindings.action(b: Bindings, prefix: str, key: str) -> str {
+    if key.len() == 0 { return "" }
+    for one in b.list {
+        if one.action.starts_with(prefix) && one.keys.contains(key) { return one.action.clone() }
+    }
+    ""
+}
+
+/// The keys of `action` as a person reads them, or "" when it has none.
+pub fn Bindings.shown(b: Bindings, action: str) -> str {
+    for one in b.list {
+        if one.action == action { return shown_keys(one.keys) }
+    }
+    ""
+}
+
+priv fn shown_keys(keys: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for name in keys {
+        let key: str = std.text.replace(std.text.replace(name, "pageup", "pageUp"), "pagedown", "pageDown")
+        let parts: Vec<str> = []
+        for p in std.text.split(if key.ends_with("++") { key[0..key.len() - 1].clone() } else { key.clone() }, "+") {
+            parts.push(if p.len() > 0 { "${std.text.upper(p[0..1].clone())}${p[1..]}" } else { "+" })
+        }
+        out.push(std.text.join(parts, "+"))
+    }
+    std.text.join(out, " or ")
+}
+
+/// Where an action counts, for `/hotkeys`.
+priv fn place_of(action: str) -> str {
+    for (start, title) in [("tui.editor", "Writing"), ("tui.input", "Sending"), ("tui.select", "In lists"), ("app.tree", "In /tree"), ("app.models", "In /model, /thinking and /scoped-models"), ("app.thinking.save", "In /model, /thinking and /scoped-models")] {
+        if action.starts_with(start) { return title.clone() }
+    }
+    for only in ["toggle", "rename", "delete"] {
+        if action.starts_with("app.session.$only") { return "In /resume" }
+    }
+    "Anywhere"
+}
+
+/// Every action that has a key, for `/hotkeys`.
+pub fn Bindings.describe(b: Bindings) -> str {
+    let out: Vec<str> = []
+    for title in ["Writing", "Sending", "Anywhere", "In lists", "In /model, /thinking and /scoped-models", "In /resume", "In /tree"] {
+        out.push("${if out.len() > 0 { "\n" } else { "" }}$title")
+        for one in b.list {
+            if one.keys.len() == 0 || one.action == "tui.input.copy" || place_of(one.action) != title { continue }
+            let keys: str = shown_keys(one.keys)
+            out.push("  $keys${std.text.repeat(" ", if keys.len() < 28 { 28 - keys.len() } else { 1 })}${one.about}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn read_keys(bytes: str) -> str {
+    let r: KeyReader = new_key_reader()
+    r.pending.push_str(bytes)
+    let out: Vec<str> = []
+    loop {
+        match r.next(true) {
+            .Some(p) => out.push(if p.key.len() > 0 { p.key.clone() } else { "'${p.text}'" }),
+            .None => break,
+        }
+    }
+    std.text.join(out, " ")
+}
+
+test "keys have the names that pi gives them" {
+    assert read_keys("hi\r\u{1b}[A\u{1b}[1;5C\u{1b}\r\u{7f}\u{3}") == "'hi' enter up ctrl+right alt+enter backspace ctrl+c"
+    assert read_keys("a") == "a" && read_keys("L") == "shift+l" && read_keys(" ") == "space" && read_keys("\u{1b}") == "escape"
+    assert read_keys("\u{1b}b\u{1b}B\u{1b}\u{7f}\u{1b}\u{1d}\u{1f}") == "alt+b shift+alt+b alt+backspace ctrl+alt+] ctrl+-"
+    assert read_keys("\u{1b}[Z\u{1b}[3~\u{1b}[3;5~\u{1b}[5~\u{1b}[1;3A\u{1b}\u{1b}[B") == "shift+tab delete ctrl+delete pageup alt+up alt+down"
+    assert read_keys("\u{1b}OA\u{1b}OP\u{1b}[15~\u{1b}[13;2u\u{1b}[112;6u\u{1b}[27;5;13~\u{1b}[57414u") == "up f1 f5 shift+enter ctrl+shift+p ctrl+enter enter"
+    assert read_keys("\u{1b}[99;5:3u") == "''"
+    let r: KeyReader = new_key_reader()
+    r.pending.push_str("\u{1b}")
+    assert r.next(false) is .None
+}
+
+test "a paste arrives in pieces and keeps its newlines" {
+    let r: KeyReader = new_key_reader()
+    r.pending.push_str("\u{1b}[200~one\rtw")
+    let _ = r.next(false)
+    assert r.next(false) is .None
+    r.pending.push_str("o\u{1b}[201~x")
+    assert r.next(false) is .Some(p) && p.text == "one\ntwo" && p.pasted
+    assert r.next(false) is .Some(q) && q.key == "x" && !q.pasted
+}
+
+test "key names can be written in several ways" {
+    assert key_name("Shift+Ctrl+Esc") == "ctrl+shift+escape" && key_name("return") == "enter" && key_name("pageUp") == "pageup"
+    assert key_name("+") == "+" && key_name("ctrl++") == "ctrl++" && key_name("alt+shift+ctrl+x") == "ctrl+shift+alt+x"
+}

@@ -1,0 +1,267 @@
+/// A list to choose from, which takes the place of the input box: typing narrows it down.
+namespace pib;
+
+const DIM: str = "\u{1b}[2m"
+const BOLD: str = "\u{1b}[1m"
+const RED: str = "\u{1b}[31m"
+const GREEN: str = "\u{1b}[32m"
+const YELLOW: str = "\u{1b}[33m"
+const CYAN: str = "\u{1b}[36m"
+const MAGENTA: str = "\u{1b}[35m"
+const PLAIN: str = "\u{1b}[0m"
+
+struct Choice {
+    id: str
+    text: str
+    /// After the text, in grey.
+    note: str = ""
+    /// Before the text, in grey: the lines of a tree.
+    lead: str = ""
+    /// Between both, in yellow: a label.
+    mark: str = ""
+    style: str = ""
+    /// What else a search finds it by.
+    extra: str = ""
+}
+
+struct Picker {
+    kind: str
+    title: str
+    /// The keys that do something here, in one line.
+    help: str = ""
+    choices: Vec<Choice>
+    /// The choices that fit the search, in order.
+    shown: Vec<u64> = []
+    at: u64 = 0
+    search: Editor
+    /// Whoever opened it narrows it down.
+    own_search: bool = false
+    /// A question in the place of the list: what it is for, about which choice, and the answer.
+    asking: str = ""
+    asked: str = ""
+    about: str = ""
+    answer: Editor
+    /// What was chosen before this list.
+    before: str = ""
+    /// Something to say under the list.
+    warning: str = ""
+}
+
+enum Pick {
+    Nothing,
+    /// The search has changed.
+    Searched,
+    Chosen,
+    Cancelled,
+    Answered { text: str },
+}
+
+fn new_picker(kind: str, title: str, choices: Vec<Choice>, selected: str) -> Picker {
+    let p: Picker = Picker { kind: kind.clone(), title: title.clone(), choices: [], search: Editor {}, answer: Editor {} }
+    p.offer(choices, selected)
+    p
+}
+
+/// Changes the choices, keeping the search and, if it is still there, the one that is `selected`.
+fn Picker.offer(mut p: Picker, choices: Vec<Choice>, selected: str) {
+    p.choices = []
+    for c in choices { p.choices.push(c.clone()) }
+    p.narrow()
+    for i in 0..p.shown.len() {
+        if p.choices[p.shown[i]].id == selected {
+            p.at = i
+            break
+        }
+    }
+}
+
+priv fn Picker.narrow(mut p: Picker) {
+    p.at = 0
+    p.shown = []
+    if p.own_search || p.search.text.trim().len() == 0 {
+        for i in 0..p.choices.len() { p.shown.push(i) }
+        return
+    }
+    let texts: Vec<str> = []
+    for c in p.choices { texts.push("${c.text} ${c.note} ${c.extra}") }
+    p.shown = fuzzy_order(p.search.text, texts)
+}
+
+/// Starts with a search.
+fn Picker.look_for(mut p: Picker, text: str) {
+    p.search.set(one_line(text))
+    p.narrow()
+}
+
+fn Picker.selected(p: Picker) -> Option<Choice> {
+    if p.at < p.shown.len() { .Some(p.choices[p.shown[p.at]].clone()) } else { .None }
+}
+
+fn Picker.selected_id(p: Picker) -> str {
+    if p.at < p.shown.len() { p.choices[p.shown[p.at]].id.clone() } else { "" }
+}
+
+/// Asks something about a choice.
+fn Picker.ask(mut p: Picker, asking: str, asked: str, about: str, start: str) {
+    p.asking = asking.clone()
+    p.asked = asked.clone()
+    p.about = about.clone()
+    p.answer = Editor {}
+    p.answer.set(start)
+}
+
+/// Types into a one-line field. False when the key is for something else.
+fn Editor.field_key(mut e: Editor, b: Bindings, p: Press) -> bool {
+    if p.pasted || (p.text.len() > 0 && !p.key.contains("ctrl+")) {
+        e.type_text(std.text.replace(p.text, "\n", " "))
+        return true
+    }
+    let action: str = b.action("tui.editor.", p.key)
+    if action.len() == 0 || action.ends_with("Up") || action.ends_with("Down") || action.contains("history") { return false }
+    e.apply(action)
+    true
+}
+
+fn Picker.press(mut p: Picker, b: Bindings, key: Press) -> Pick {
+    p.warning = ""
+    if p.asking.len() > 0 {
+        if b.has("tui.select.cancel", key.key) {
+            p.asking = ""
+        } else if b.has("tui.select.confirm", key.key) {
+            return .Answered { text: p.answer.text.trim().clone() }
+        } else {
+            let _ = p.answer.field_key(b, key)
+        }
+        return .Nothing
+    }
+    let n: u64 = p.shown.len()
+    let page: u64 = 10
+    if b.has("tui.select.confirm", key.key) { return if n > 0 { .Chosen } else { .Nothing } }
+    if b.has("tui.select.cancel", key.key) {
+        // The first time, only the search goes.
+        if p.kind == "tree" && p.search.text.len() > 0 {
+            p.search.set("")
+            p.narrow()
+            return .Searched
+        }
+        return .Cancelled
+    }
+    if n > 0 {
+        if b.has("tui.select.up", key.key) {
+            p.at = if p.at == 0 { n - 1 } else { p.at - 1 }
+            return .Nothing
+        }
+        if b.has("tui.select.down", key.key) {
+            p.at = if p.at + 1 >= n { 0 } else { p.at + 1 }
+            return .Nothing
+        }
+        if b.has("tui.select.pageUp", key.key) {
+            p.at = if p.at > page { p.at - page } else { 0 }
+            return .Nothing
+        }
+        if b.has("tui.select.pageDown", key.key) {
+            p.at = if p.at + page < n { p.at + page } else { n - 1 }
+            return .Nothing
+        }
+    }
+    let before: str = p.search.text.clone()
+    let _ = p.search.field_key(b, key)
+    if p.search.text == before { return .Nothing }
+    if !p.own_search { p.narrow() }
+    .Searched
+}
+
+/// `text` cut to `width` columns.
+fn cut_text(text: str, width: u64) -> str {
+    if text_width(text) <= width { return text.clone() }
+    let out: str = ""
+    let used: u64 = 0
+    for ch in text.chars() {
+        let w: u64 = char_width(ch)
+        if used + w + 1 > width { break }
+        std.text.push_char(mut out, ch)
+        used += w
+    }
+    out.push("\u{2026}")
+    out
+}
+
+/// One line without anything that moves the cursor.
+fn one_line(text: str) -> str {
+    std.text.replace(plain_text(text), "\n", " ")
+}
+
+/// What goes on screen in the place of the input box, and where the cursor is in it.
+fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
+    let out: Vec<str> = []
+    out.push("$DIM--$PLAIN $BOLD${cut_text(p.title, width - 4)}$PLAIN")
+    if p.asking.len() > 0 {
+        for line in std.text.split(p.asked, "\n") {
+            for part in wrap_text(line, width - 2) { out.push("  $part") }
+        }
+        let (rows, row, column) = p.answer.drawn(width - 3)
+        let at: u64 = out.len() + row
+        for k in 0..rows.len() { out.push("${if k == 0 { "> " } else { "  " }}${rows[k]}") }
+        out.push("$DIM  Enter to accept - Esc to go back$PLAIN")
+        return (out, at, column + 2)
+    }
+    let (rows, _row, column) = p.search.drawn(100000)
+    let field: u64 = out.len()
+    out.push("> ${cut_text(rows[0], width - 3)}")
+    let room: u64 = if p.kind == "tree" { if height > 14 { height - 8 } else { 6 } } else { if height > 24 { 12 } else if height > 14 { height - 10 } else { 5 } }
+    let n: u64 = p.shown.len()
+    let first: u64 = if n <= room || p.at < room / 2 { 0 } else if p.at + (room - room / 2) >= n { n - room } else { p.at - room / 2 }
+    let last: u64 = if first + room < n { first + room } else { n }
+    for k in first..last {
+        let c: view Choice = p.choices[p.shown[k]]
+        let chosen: bool = k == p.at
+        let lead: str = c.lead.clone()
+        // Deep branches would leave no room for the text.
+        let deep: u64 = text_width(lead)
+        if deep + 30 > width && deep > 12 {
+            let skip: u64 = if deep + 30 - width < deep - 12 { deep + 30 - width } else { deep - 12 }
+            let kept: str = "\u{2026}"
+            let seen: u64 = 0
+            for ch in lead.chars() {
+                if seen > skip { std.text.push_char(mut kept, ch) }
+                seen += 1
+            }
+            lead = kept
+        }
+        let mark: str = one_line(c.mark)
+        let used: u64 = 2 + text_width(lead) + text_width(mark)
+        let left: u64 = if width > used + 8 { width - used } else { 8 }
+        let note: str = one_line(c.note)
+        let text: str = one_line(c.text)
+        // The text goes first; the note has what is left.
+        let text_room: u64 = if note.len() > 0 && text_width(text) + text_width(note) + 2 > left && left > 40 { left - (if text_width(note) + 2 < left / 3 { text_width(note) + 2 } else { left / 3 }) } else { left }
+        text = cut_text(text, text_room)
+        let line: str = if chosen { "$CYAN> $PLAIN" } else { "  " }
+        line.push("$DIM$lead$PLAIN$YELLOW$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
+        let rest: u64 = if left > text_width(text) + 3 { left - text_width(text) - 2 } else { 0 }
+        if note.len() > 0 && rest > 3 { line.push("$DIM  ${cut_text(note, rest)}$PLAIN") }
+        out.push(line)
+    }
+    if n == 0 { out.push("$DIM  ${if p.choices.len() == 0 { "Nothing here yet" } else { "Nothing fits" }}$PLAIN") }
+    let foot: str = if n > 0 { "(${p.at + 1}/$n) ${p.help}" } else { p.help.clone() }
+    for part in wrap_text(foot, if width > 6 { width - 2 } else { 8 }) { out.push("$DIM  $part$PLAIN") }
+    if p.warning.len() > 0 { out.push("$YELLOW  ${cut_text(p.warning, width - 2)}$PLAIN") }
+    (out, field, if column + 2 < width { column + 2 } else { width - 1 })
+}
+
+test "typing narrows a list down, and a question takes its place" {
+    let b: Bindings = usual_bindings()
+    let p: Picker = new_picker("model", "Model", [Choice { id: "1", text: "alpha" }, Choice { id: "2", text: "beta" }, Choice { id: "3", text: "gamma" }], "2")
+    assert p.selected_id() == "2"
+    let _ = p.press(b, Press { key: "down" })
+    let _ = p.press(b, Press { key: "down" })
+    assert p.selected_id() == "1"
+    assert p.press(b, Press { key: "g", text: "g" }) is .Searched
+    assert p.selected_id() == "3" && p.shown.len() == 1
+    assert p.press(b, Press { key: "enter" }) is .Chosen
+    p.ask("rename", "New name", "3", "old")
+    assert p.press(b, Press { key: "x", text: "x" }) is .Nothing
+    assert p.press(b, Press { key: "enter" }) is .Answered { text } && text == "oldx"
+    assert p.press(b, Press { key: "escape" }) is .Nothing
+    assert p.press(b, Press { key: "escape" }) is .Cancelled
+}

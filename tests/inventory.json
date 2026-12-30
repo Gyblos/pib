@@ -16,34 +16,11 @@
     ]
   },
   {
+    "status": "later",
     "title": "Sessions",
-    "status": "later",
-    "text": "`/export`, `/import`, `/share` and `/copy`, summaries of the branches that are left, and labels in the tree.",
+    "text": "Sharing a session through Radius, and searching sessions with regular expressions (`re:`).",
     "items": [
-      "commands:/export",
-      "commands:/import",
-      "commands:/share",
-      "commands:/copy",
-      "settings:sessionShareDestination",
-      "settings:branchSummary.*",
-      "entries:label",
-      "environment:PI_SHARE_VIEWER_URL",
-      "keys:app.session.*",
-      "keys:app.tree.*",
-      "keys:app.message.copy",
-      "settings:treeFilterMode",
-      "settings:doubleEscapeAction"
-    ]
-  },
-  {
-    "title": "Choosing models",
-    "status": "later",
-    "text": "`/scoped-models`, and keys to change the model and the thinking level.",
-    "items": [
-      "commands:/scoped-models",
-      "keys:app.models.*",
-      "keys:app.model.*",
-      "keys:app.thinking.*"
+      "settings:sessionShareDestination"
     ]
   },
   {
@@ -63,32 +40,11 @@
     ]
   },
   {
-    "title": "Settings and resources",
+    "title": "Images",
     "status": "later",
-    "text": "`/settings`, `/reload` and `/hotkeys`, and making large images smaller.",
+    "text": "Making large images smaller before sending them.",
     "items": [
-      "commands:/settings",
-      "commands:/reload",
-      "commands:/hotkeys",
-      "docs:keybindings.md",
-      "docs:shell-aliases.md",
       "settings:images.autoResize"
-    ]
-  },
-  {
-    "title": "The editor",
-    "status": "later",
-    "text": "Completing file names, pasting images, undo, history search, an external editor, and choosing the keys (`keybindings.json`).",
-    "items": [
-      "keys:tui.*",
-      "keys:app.*",
-      "settings:externalEditor",
-      "settings:editorPaddingX",
-      "settings:autocompleteMaxVisible",
-      "settings:hideThinkingBlock",
-      "environment:VISUAL",
-      "environment:EDITOR",
-      "environment:PI_TUI_ESC_TIMEOUT"
     ]
   },
   {
@@ -138,14 +94,15 @@
       "settings:markdown.*",
       "environment:PI_CLEAR_ON_SHRINK",
       "environment:PI_HARDWARE_CURSOR",
-      "environment:PI_CLIPBOARD_OSC52",
       "environment:PI_HYPERLINKS",
       "environment:PI_PROGRAM_STATUS",
       "environment:OSC7577_TOKEN",
       "environment:PI_IMAGE_PROTOCOL",
       "environment:PI_TRUE_COLOR",
       "docs:themes.md",
-      "docs:terminal-setup.md"
+      "docs:terminal-setup.md",
+      "keys:tui.altScreen.*",
+      "keys:tui.input.copy"
     ]
   },
   {
@@ -246,6 +203,12 @@
     "title": "Exported pages",
     "status": "different",
     "text": "The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.",
+    "items": []
+  },
+  {
+    "status": "different",
+    "title": "The interface",
+    "text": "It prints into the terminal's own scrollback, so what is already there stays as it was: showing tool output in full (Ctrl+O) prints the last one again. `/share` asks before it uploads, and `/import` does not ask. A session of another folder opens as a copy in this one. The times of labels are in UTC.",
     "items": []
   }
 ]

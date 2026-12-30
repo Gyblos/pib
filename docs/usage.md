@@ -8,16 +8,42 @@
 
 | Command | What it does |
 |---|---|
-| `/threads` | List the threads |
-| `/go <id\|name>` | Watch and talk to a thread (`/main` to return) |
-| `/stop <id\|name>` | Stop a thread |
-| `/model`, `/thinking` | Show or change the model and thinking level |
-| `/new`, `/resume`, `/tree`, `/fork`, `/clone`, `/name` | Sessions |
-| `/compact`, `/session`, `/quit` | Compact, show cost, exit |
-| `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
+| `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | List the threads, talk to one, come back, stop one |
+| `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
+| `/scoped-models` | Choose the models that Ctrl+P goes through |
+| `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
+| `/tree` | The whole session with its branches. Go on from any point, with a summary of what you leave if you want |
+| `/fork` | A new session from before one of your messages |
+| `/export [path]`, `/import <path.jsonl>` | Save the session as a web page or as `.jsonl`; go on with a file from elsewhere |
+| `/copy`, `/share` | Copy the last reply; upload the session as a secret gist. It asks first and needs [GitHub's `gh`](https://cli.github.com/) |
+| `/compact`, `/session` | Summarize the older part now; tokens and cost |
+| `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
+| `/hotkeys`, `/help`, `/quit` | |
+| `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
 
-Enter sends (while the agent works, the message is delivered after the current tool calls), Alt+Enter sends when it stops, Ctrl+J adds a line, Esc interrupts, Ctrl+C twice quits.
+Commands, their arguments and files after `@` are offered while you type: the arrows choose and Tab completes. In every list, typing searches.
+
+### Keys
+
+The keys are pi's; `/hotkeys` lists them all.
+
+| Key | What it does |
+|---|---|
+| Enter, Alt+Enter | Send. While the agent works: after the current tool calls, or when it stops |
+| Shift+Enter, Ctrl+J, `\` and Enter | Add a line |
+| Esc | Stop. What was waiting to be sent comes back to the box. Twice in an empty box: `/tree` |
+| Alt+Up | Take back what is waiting |
+| Ctrl+C twice, Ctrl+D, Ctrl+Z | Quit, quit when the box is empty, go to the shell until `fg` |
+| Ctrl+L, Ctrl+P, Shift+Tab | Choose the model, next model, next thinking level |
+| Ctrl+O, Ctrl+T | Show what tools give in full; hide what it thinks |
+| Ctrl+G, Ctrl+V, Ctrl+X | Write in your own editor; paste files, an image or text; copy the last reply |
+
+`keybindings.json` in the configuration directory changes them, in pi's format:
+
+```json
+{ "app.session.tree": "ctrl+y", "tui.input.newLine": ["shift+enter", "ctrl+j"], "app.suspend": [] }
+```
 
 ## Without the interface
 
@@ -28,6 +54,8 @@ git diff | pib -p "review this"           # piped input goes first
 pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
 ```
+
+RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, and `"direction": "backward"` in `cycle_model`.
 
 Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 
@@ -45,6 +73,7 @@ Every session is saved, unless you use `--no-session`, in pi's format and one fo
 
 ```sh
 pib -c                             # continue the last one of this project
+pib --resume                       # choose one from a list
 pib --session 01a2                 # open one by its file or the start of its id
 pib --session-id nightly -p "..."  # the one with exactly this id, new if there is none
 pib --fork 01a2                    # work on a copy, even of another project's session
@@ -71,6 +100,9 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `images.blockImages` | Never send images |
 | `sessionDir` | Where to save sessions |
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
+| `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
+| `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
+| `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.
 
@@ -86,7 +118,7 @@ pib --exclude-tools bash                               # all but this one
 
 `"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
 
-`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads their latest release from GitHub over HTTPS, as pi does. `--offline` or `PI_OFFLINE=1` prevents it. It is the only time that pib contacts anything but the model provider.
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads their latest release from GitHub over HTTPS, as pi does. `--offline` or `PI_OFFLINE=1` prevents it. That and `/share` are the only times that pib contacts anything but the model provider.
 
 ## Project trust
 

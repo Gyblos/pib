@@ -90,7 +90,7 @@ for (const k in pi) pi[k] = [...new Set(pi[k])];
 // ---- What pib has
 
 const sources = readdirSync(join(ROOT, "src")).filter((f) => f.endsWith(".blood")).map((f) => read(ROOT, "src", f)).join("\n");
-const tests = ["e2e.py", "rpc_shapes.mjs", "providers.mjs", "parity.py"].map((f) => read(ROOT, "tests", f)).join("\n");
+const tests = ["e2e.py", "e2e_tui.py", "rpc_shapes.mjs", "providers.mjs", "parity.py"].map((f) => read(ROOT, "tests", f)).join("\n");
 const settingsCode = read(ROOT, "src/config.blood").split("fn load_settings")[1].split("fn load_config")[0];
 const quoted = (text, word) => text.includes(`"${word}"`) || text.includes(`\\"${word}\\"`);
 const empty = mkdtempSync(join(tmpdir(), "pib-inventory-"));
@@ -108,7 +108,7 @@ const has = {
     return all.filter((_, i) => !/unknown option/i.test(texts[i]));
   },
   subcommands: async () => [],
-  commands: async (all) => all.filter((c) => read(ROOT, "src/tui.blood").includes(`command == "${c}"`)),
+  commands: async (all) => all.filter((c) => read(ROOT, "src/tui_commands.blood").includes(`command == "${c}"`)),
   tools: async (all) => all.filter((t) => read(ROOT, "src/setup.blood").includes(`${t}_spec()`)),
   settings: async (all) => all.filter((s) => s.split(".").filter((p) => p !== "*").every((p) => quoted(settingsCode, p))),
   // The routing fields go to the provider as they are.

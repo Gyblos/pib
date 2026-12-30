@@ -50,6 +50,49 @@ priv fn written_at(path: str) -> i64 needs { std.sys.Fs } {
     }
 }
 
+/// What a list of sessions says of one.
+struct SessionCard {
+    path: str
+    id: str
+    cwd: str
+    name: str = ""
+    /// The user's first message.
+    first: str = ""
+    /// Everything that was said, in lower case, to search in it.
+    said: str = ""
+    messages: u64 = 0
+    parent: str = ""
+    /// Milliseconds.
+    used: u64 = 0
+}
+
+/// Reads the card of the session at `path`, or nothing when it isn't one.
+fn session_card(path: str) -> Option<SessionCard> needs { std.sys.Fs } {
+    let head: std.json.Value = session_head(path) ?? return .None
+    let text: str = read_text_file(path) ?? return .None
+    let card: SessionCard = SessionCard { path: path.clone(), id: j_str_or(head, "id", ""), cwd: j_str_or(head, "cwd", ""), parent: j_str_or(head, "parentSession", ""), used: (written_at(path) / 1000000).to_u64() }
+    for line in std.text.split(text, "\n") {
+        let named: bool = line.contains("\"session_info\"")
+        // Results of tools are most of a session, and nobody looks for them.
+        if !named && line.contains("\"role\":\"toolResult\"") { continue }
+        let doc: std.json.Value = j_parse(line) ?? continue
+        if named && j_str_or(doc, "type", "") == "session_info" {
+            card.name = j_str_or(doc, "name", "")
+            continue
+        }
+        let m: view std.json.Value = doc.get_view("message") ?? continue
+        let role: str = j_str_or(m, "role", "")
+        if role != "user" && role != "assistant" { continue }
+        card.messages += 1
+        let content: view std.json.Value = m.get_view("content") ?? continue
+        let words: str = content_said(content)
+        if role == "user" && card.first.trim().len() == 0 { card.first = brief(words, 300) }
+        card.said.push(std.text.lower(words))
+        card.said.push("\n")
+    }
+    .Some(card)
+}
+
 /// The session files of the project at `cwd`, the last used first.
 pub fn project_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let place: SessionPlace = session_place(o, config, cwd)
@@ -69,7 +112,7 @@ pub fn project_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs 
 }
 
 /// Every session file, of all projects.
-priv fn all_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+fn all_sessions(o: Options, config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let place: SessionPlace = session_place(o, config, cwd)
     if place.shared { return list_session_files(place.dir) }
     let out: Vec<str> = []

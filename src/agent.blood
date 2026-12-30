@@ -24,12 +24,16 @@ pub enum Event {
     /// `usage` is what a failed one spent.
     CompactionEnd { reason: str, result: Option<Compacted>, aborted: bool, will_retry: bool, error: str, usage: Usage },
     SummaryRetryScheduled { attempt: u64, max: u64, delay_ms: u64, error: str },
+    /// `reason` is that of the compaction, or "" for the summary of a branch.
     SummaryRetryStart { reason: str },
     SummaryRetryDone,
     ThinkingChanged { level: str },
     NameChanged { name: str },
     RetryStart { attempt: u64, max: u64, delay_ms: u64, error: str },
     RetryEnd { success: bool, attempt: u64, error: str },
+    /// The session went on from another point of its tree, or could not. `text` is the message
+    /// that was there, to write it again; `summary` the entry with what the branch left behind.
+    Moved { text: Option<str>, summary: str, aborted: bool, error: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
     ExternalCall { id: str, name: str, args: str },
 }
@@ -64,6 +68,17 @@ priv struct Pending {
     before: str
     attempt: u64 = 0
     usage: Usage = Usage {}
+    /// Set when the summary is of a branch to leave, rather than for a compaction.
+    branch: Option<Move> = .None
+}
+
+/// A change of place in the session's tree.
+priv struct Move {
+    /// The entry that was chosen, and the one to go on from ("" for the start).
+    chosen: str
+    to: str
+    text: Option<str>
+    label: str
 }
 
 pub struct Agent {
@@ -841,13 +856,17 @@ priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str)
 
 /// Sends the request for the next part of the summary.
 priv fn ask_summary(mut a: Agent) needs { Sys } {
+    let level: str = a.thinking.clone()
     let text: str = match a.pending {
-        .Some(p) => if p.in_prefix { prefix_prompt(p.plan.prefix, p.instructions) } else { summary_prompt(p.plan.history, p.plan.previous, p.instructions) },
+        .Some(p) => if p.branch is .Some(_) {
+            level = "off"
+            branch_prompt(p.plan.history, p.instructions)
+        } else if p.in_prefix { prefix_prompt(p.plan.prefix, p.instructions) } else { summary_prompt(p.plan.history, p.plan.previous, p.instructions) },
         .None => return,
     }
     let ask: Vec<Message> = [user_message(text, now_ms())]
     let none: Vec<ToolSpec> = []
-    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, a.thinking, "", false, ServerThread {}, a.settings.tuning)
+    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, level, "", false, ServerThread {}, a.settings.tuning)
     send_request(mut a, move call)
 }
 
@@ -856,6 +875,71 @@ pub fn Agent.compact(mut a: Agent, instructions: str) -> str needs { Sys } {
     if a.busy() { return "Agent is already processing" }
     a.aborted = false
     start_compaction(mut a, "manual", 0, instructions)
+}
+
+/// Goes on from the entry `chosen` of the session's tree. A message of the user's is taken back, to
+/// write it again. With `summarize`, what the current branch has beyond that point is summarized
+/// first. Ends with a `Moved` event; returns why it can't start, or "".
+pub fn Agent.navigate(mut a: Agent, chosen: str, summarize: bool, instructions: str, label: str) -> str needs { Sys } {
+    if a.busy() { return "Wait for the current response to finish before navigating the session tree." }
+    let i: u64 = match a.session.by_id.get_view(chosen) {
+        .Some(at) => at,
+        .None => return "Entry $chosen not found",
+    }
+    let e: view Entry = a.session.entries[i]
+    let to: str = chosen.clone()
+    let text: Option<str> = .None
+    if e.kind == "message" && e.said() is .Some(m) && m.role == "user" {
+        to = e.parent.clone()
+        text = .Some(m.text())
+    } else if e.kind == "custom_message" {
+        to = e.parent.clone()
+        text = .Some(content_text(j_parse(e.line) ?? .Null))
+    }
+    a.aborted = false
+    if to == chosen && chosen == a.session.leaf {
+        a.events.push(.Moved { text: .None, summary: "", aborted: false, error: "" })
+        return ""
+    }
+    let going: Move = Move { chosen: chosen.clone(), to, text, label: label.clone() }
+    let left: Vec<u64> = a.session.left_behind(going.to)
+    if !summarize || left.len() == 0 {
+        finish_move(mut a, going, .None)
+        return ""
+    }
+    if a.over_limit() { return spending_text(a.spent, a.max_cost ?? 0.0) }
+    let window: u64 = if a.model.context_window > 0 { a.model.context_window } else { 128000 }
+    let reserve: u64 = a.settings.branch_reserve
+    let plan: CompactionPlan = plan_branch(a.session, left, if window > reserve { window - reserve } else { 0 })
+    if plan.history.len() == 0 {
+        finish_move(mut a, going, .Some(Compacted { summary: "No content to summarize", first_kept: "", tokens_before: 0 }))
+        return ""
+    }
+    a.pending = .Some(Pending { reason: "", plan, tokens_before: 0, next: 0, instructions: instructions.clone(), in_prefix: false, before: "", branch: .Some(going) })
+    a.phase = .Compacting
+    ask_summary(mut a)
+    ""
+}
+
+/// The text of a message that an extension of pi wrote.
+priv fn content_text(doc: std.json.Value) -> str {
+    let c: view std.json.Value = match doc.get_view("content") {
+        .Some(v) => v,
+        .None => return "",
+    }
+    if c.as_str() is .Some(text) { return text.clone() }
+    let out: str = ""
+    for b in parse_content(c) {
+        if b.kind == "text" { out.push(b.text) }
+    }
+    out
+}
+
+priv fn finish_move(mut a: Agent, m: Move, summary: Option<Compacted>) needs { Sys } {
+    let entry: str = ""
+    if summary is .Some(c) { entry = a.session.append_branch_summary(m.to, c) } else { a.session.move_to(m.to) }
+    if m.label.len() > 0 { a.session.append_label(if entry.len() > 0 { entry } else { m.chosen }, m.label) }
+    a.events.push(.Moved { text: m.text.clone(), summary: entry, aborted: false, error: "" })
 }
 
 priv fn step_compaction(mut a: Agent, wait: u64) needs { Sys } {
@@ -932,6 +1016,16 @@ priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
         }
     }
     let next: u8 = p.next
+    if p.branch is .Some(going) {
+        a.phase = .Idle
+        if why.len() > 0 {
+            a.events.push(.Moved { text: .None, summary: "", aborted: false, error: "Branch s${why[1..]}" })
+        } else {
+            let done: Compacted = Compacted { summary: "$BRANCH_INTRO${reply.text()}${file_notes(p.plan.read, p.plan.modified)}", first_kept: "", tokens_before: 0, usage: p.usage.clone(), read: p.plan.read.clone(), modified: p.plan.modified.clone() }
+            finish_move(mut a, going, .Some(done))
+        }
+        return
+    }
     if why.len() > 0 {
         let what: str = if p.reason == "manual" { "Compaction failed" } else if p.reason == "overflow" { "Context overflow recovery failed" } else { "Auto-compaction failed" }
         a.events.push(.CompactionEnd { reason: p.reason.clone(), result: .None, aborted: false, will_retry: false, error: "$what: $why", usage: p.usage.clone() })
@@ -1015,7 +1109,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                 next = p.next
                 usage.add(p.usage)
                 if p.attempt > 0 { a.events.push(.SummaryRetryDone) }
-                a.events.push(.CompactionEnd { reason: p.reason.clone(), result: .None, aborted: true, will_retry: false, error: "", usage })
+                a.events.push(if p.branch is .Some(_) { Event.Moved { text: .None, summary: "", aborted: true, error: "" } } else { Event.CompactionEnd { reason: p.reason.clone(), result: .None, aborted: true, will_retry: false, error: "", usage } })
             }
             if next == 0 { a.phase = .Idle } else { finish_run(mut a) }
         },

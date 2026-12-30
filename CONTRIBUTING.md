@@ -55,10 +55,11 @@ blood build pib.probe.main -o bin/pib-probe
 node tests/providers.mjs /path/to/node_modules   # the requests to every model are the same as pi's
 node tests/edits.mjs /path/to/node_modules       # thousands of random edits end the same
 node tests/search.mjs /path/to/node_modules      # hundreds of grep, find and ls calls answer the same
+node tests/keyboard.mjs /path/to/node_modules    # random keys, trees and searches end the same
 node tests/inventory.mjs /path/to/node_modules   # what pib lacks is written down
 ```
 
-The last three take the `node_modules` folder where pi is installed.
+The ones that end in `.mjs` take the `node_modules` folder where pi is installed.
 
 `tests/providers.mjs` makes both programs write their requests for the same conversations and read the same replies, without a network. Add a provider's name to check only that one, and `--show` for longer output. What pib does differently on purpose is listed in the test.
 

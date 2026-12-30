@@ -1,0 +1,879 @@
+/// The lists of the interface: models, thinking levels, sessions, the tree and the settings.
+namespace pib;
+
+/// Asks session `to` for something. The values of `fields` are JSON; `id` comes back in the answer.
+fn ui_ask(mut h: Hub, to: str, id: str, kind: str, fields: Vec<(str, str)>) needs { Sys } {
+    let line: str = "{\"id\":${j_quote(id)},\"type\":${j_quote(kind)}"
+    for f in fields { line.push(",${j_quote(f.0)}:${f.1}") }
+    line.push("}")
+    let _ = h.command(to, line)
+}
+
+/// `ctrl+s` as a person reads it, and what it does.
+priv fn ui_key_help(ui: Ui, action: str, what: str) -> str {
+    let keys: str = ui.bindings.shown(action)
+    if keys.len() > 0 { " - $keys $what" } else { "" }
+}
+
+fn ui_saved(mut ui: Ui, h: Hub, group: str, name: str, value: str) -> bool needs { std.sys.Fs } {
+    let why: str = save_setting(h.config.dir, group, name, value)
+    if why.len() > 0 { ui_say(mut ui, RED, "", why) }
+    why.len() == 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Models
+
+priv fn model_choices(h: Hub, chosen_only: bool, current: str) -> Vec<Choice> {
+    let models: Vec<Model> = []
+    if chosen_only {
+        for s in h.config.scope { models.push(s.model.clone_model()) }
+    } else {
+        for m in h.config.models { models.push(m.clone_model()) }
+    }
+    let out: Vec<Choice> = []
+    // The one in use goes first.
+    for first in [true, false] {
+        for m in models {
+            let id: str = "${m.provider}/${m.id}"
+            if (id == current) != first { continue }
+            out.push(Choice { id, text: m.id.clone(), note: m.provider.clone(), mark: if first { "\u{2713} " } else { "" }, extra: "${m.name} ${m.provider}/${m.id}" })
+        }
+    }
+    out
+}
+
+fn open_model(mut ui: Ui, h: Hub, search: str) {
+    if h.config.models.len() == 0 {
+        ui_say(mut ui, DIM, "  ", missing_model(h.config, "", ""))
+        return
+    }
+    let i: u64 = h.find(ui.focus) ?? 0
+    let scoped: bool = h.config.scope.len() > 0
+    let p: Picker = new_picker("model", if scoped { "Model, among the chosen ones" } else { "Model" }, model_choices(h, scoped, h.threads[i].model), h.threads[i].model)
+    p.before = if scoped { "scoped" } else { "all" }
+    p.help = "Enter to use it${ui_key_help(ui, "app.models.save", "to also start with it")}${if scoped { " - Tab for all of them" } else { "" }}"
+    p.look_for(search)
+    ui.picker = .Some(p)
+}
+
+fn use_model(ui: Ui, mut h: Hub, name: str) needs { Sys } {
+    let at: u64 = find_at(name, "/", 0) ?? return
+    ui_ask(mut h, ui.focus, "u-model", "set_model", [("provider", j_quote(name[0..at])), ("modelId", j_quote(name[at + 1..]))])
+}
+
+/// The answer to `/thinking`: a list, or the level that was asked for.
+fn answer_levels(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { Sys } {
+    let levels: Vec<str> = text_list(data, "levels") ?? []
+    let wanted: str = std.mem.replace(mut ui.wanted_level, "")
+    if wanted.len() > 0 {
+        if levels.contains(wanted) {
+            use_level(mut ui, mut h, i, wanted)
+        } else {
+            ui_say(mut ui, RED, "", "Unknown thinking level \"$wanted\". Available levels: ${std.text.join(levels, ", ")}.")
+        }
+        return
+    }
+    let usual: str = if ui.settings.default_thinking.len() > 0 { ui.settings.default_thinking.clone() } else { "medium" }
+    let list: Vec<Choice> = []
+    for l in levels { list.push(Choice { id: l.clone(), text: l.clone(), mark: if l == h.threads[i].thinking { "\u{2713} " } else { "" }, note: if l == usual { "default" } else { "" } }) }
+    let p: Picker = new_picker("thinking", "Thinking level", list, h.threads[i].thinking)
+    p.help = "Enter to use it${ui_key_help(ui, "app.thinking.save", "to also start with it")}"
+    ui.picker = .Some(p)
+}
+
+priv fn use_level(mut ui: Ui, mut h: Hub, i: u64, level: str) needs { Sys } {
+    let id: str = h.threads[i].id.clone()
+    ui_ask(mut h, id, "u-level", "set_thinking_level", [("level", j_quote(level))])
+    h.threads[i].thinking = level.clone()
+    ui_say(mut ui, DIM, "  ", "Thinking: $level")
+}
+
+/// The name of a model in the scope, with its level if it has one.
+priv fn scoped_name(h: Hub, name: str) -> str {
+    for s in h.config.scope {
+        if "${s.model.provider}/${s.model.id}" == name && s.level.len() > 0 { return "$name:${s.level}" }
+    }
+    name.clone()
+}
+
+/// The models with those that are chosen first, in their order.
+priv fn scope_choices(ui: Ui, h: Hub) -> Vec<Choice> {
+    let chosen: Vec<str> = []
+    if ui.chosen_models is .Some(list) { chosen = list.clone() }
+    let names: Vec<str> = chosen.clone()
+    for m in h.config.models {
+        let name: str = "${m.provider}/${m.id}"
+        if !chosen.contains(name) { names.push(name) }
+    }
+    let out: Vec<Choice> = []
+    for name in names {
+        let on: bool = ui.chosen_models is .None || chosen.contains(name)
+        let at: u64 = find_at(name, "/", 0) ?? 0
+        out.push(Choice { id: name.clone(), text: name[at + 1..].clone(), note: name[0..at].clone(), mark: if on { "[x] " } else { "[ ] " }, style: if on { "" } else { DIM }, extra: name.clone() })
+    }
+    out
+}
+
+fn open_scope(mut ui: Ui, h: Hub) {
+    if h.config.models.len() == 0 {
+        ui_say(mut ui, DIM, "  ", missing_model(h.config, "", ""))
+        return
+    }
+    ui.chosen_models = .None
+    if h.config.scope.len() > 0 {
+        let chosen: Vec<str> = []
+        for s in h.config.scope { chosen.push("${s.model.provider}/${s.model.id}") }
+        ui.chosen_models = .Some(chosen)
+    }
+    let p: Picker = new_picker("scope", "Models to switch among${ui_key_help(ui, "app.model.cycleForward", "goes through them")}", scope_choices(ui, h), "")
+    p.help = "Enter to change${ui_key_help(ui, "app.models.enableAll", "all")}${ui_key_help(ui, "app.models.clearAll", "none")}${ui_key_help(ui, "app.models.toggleProvider", "the provider")}${ui_key_help(ui, "app.models.reorderUp", "or")}${ui_key_help(ui, "app.models.reorderDown", "to order them")}${ui_key_help(ui, "app.models.save", "to keep it for other sessions")} - Esc to finish"
+    ui.picker = .Some(p)
+}
+
+/// Turns the models in `names` on or off.
+priv fn choose_models(mut ui: Ui, h: Hub, names: Vec<str>, on: bool) {
+    let every: Vec<str> = []
+    for m in h.config.models { every.push("${m.provider}/${m.id}") }
+    let now: Vec<str> = if ui.chosen_models is .Some(list) { list.clone() } else { every.clone() }
+    if !on { now.retain({ n => !names.contains(n) }) }
+    if on {
+        for n in names {
+            if !now.contains(n) { now.push(n.clone()) }
+        }
+    }
+    ui.chosen_models = if now.len() >= every.len() { .None } else { .Some(now) }
+}
+
+priv fn scope_key(mut ui: Ui, mut h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
+    let id: str = p.selected_id()
+    let b: view Bindings = ui.bindings
+    let all: bool = b.has("app.models.enableAll", key)
+    let none: bool = b.has("app.models.clearAll", key)
+    let provider: bool = b.has("app.models.toggleProvider", key)
+    let up: bool = b.has("app.models.reorderUp", key)
+    let down: bool = b.has("app.models.reorderDown", key)
+    if b.has("app.models.save", key) {
+        let names: Vec<str> = []
+        if ui.chosen_models is .Some(list) {
+            for n in list { names.push(j_quote(scoped_name(h, n))) }
+        }
+        if ui_saved(mut ui, h, "", "enabledModels", "[${std.text.join(names, ", ")}]") { ui_say(mut ui, DIM, "  ", "Model selection saved to settings") }
+        return .Some(true)
+    }
+    if !(all || none || provider || up || down) { return .None }
+    if all || none {
+        // With a search, only what it finds.
+        let names: Vec<str> = []
+        for k in p.shown { names.push(p.choices[k].id.clone()) }
+        choose_models(mut ui, h, names, all)
+    } else if provider && id.len() > 0 {
+        let start: str = id[0..(find_at(id, "/", 0) ?? 0) + 1].clone()
+        let names: Vec<str> = []
+        for c in p.choices {
+            if c.id.starts_with(start) { names.push(c.id.clone()) }
+        }
+        let on: bool = true
+        if ui.chosen_models is .Some(list) { on = !names.all({ n => list.contains(n) }) } else { on = false }
+        choose_models(mut ui, h, names, on)
+    } else if ui.chosen_models is .Some(list) {
+        let now: Vec<str> = list.clone()
+        for k in 0..now.len() {
+            if now[k] != id { continue }
+            let to: u64 = if up { if k > 0 { k - 1 } else { k } } else if k + 1 < now.len() { k + 1 } else { k }
+            let other: str = now[to].clone()
+            now[to] = id.clone()
+            now[k] = other
+            break
+        }
+        ui.chosen_models = .Some(now)
+    }
+    let at: u64 = p.at
+    p.offer(scope_choices(ui, h), id)
+    if all || none { p.at = if at < p.shown.len() { at } else { 0 } }
+    .Some(true)
+}
+
+/// The models chosen count from now on, in this run.
+priv fn apply_scope(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let names: Vec<str> = []
+    if ui.chosen_models is .Some(list) {
+        for n in list { names.push(scoped_name(h, n)) }
+    }
+    let quoted: Vec<str> = []
+    for n in names { quoted.push(j_quote(n)) }
+    let before: Vec<str> = []
+    for s in h.config.scope { before.push(scoped_name(h, "${s.model.provider}/${s.model.id}")) }
+    if std.text.join(before, ",") == std.text.join(names, ",") { return }
+    h.options.models = std.text.join(names, ",")
+    if names.len() == 0 { h.config.settings.enabled_models = [] }
+    let _ = h.config.choose_scope(h.options)
+    ui_ask(mut h, "main", "u-scope", "set_scope", [("models", "[${std.text.join(quoted, ",")}]")])
+    if ui.focus != "main" { ui_ask(mut h, ui.focus, "u-scope", "set_scope", [("models", "[${std.text.join(quoted, ",")}]")]) }
+    ui_say(mut ui, DIM, "  ", if names.len() == 0 { "Switching among all the models" } else { "Switching among ${names.len()} model(s)" })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sessions
+
+/// With `starting`, pib ends if nothing is chosen, as pi does.
+fn open_resume(mut ui: Ui, h: Hub, search: str, starting: bool) needs { Sys } {
+    if h.folder.len() == 0 {
+        ui_say(mut ui, RED, "", "This run keeps no sessions (--no-session)")
+        return
+    }
+    ui.listed = SessionList { waiting: h.session_files() }
+    let p: Picker = new_picker("resume", "", [], "")
+    p.own_search = true
+    p.before = if starting { "start" } else { "" }
+    p.look_for(search)
+    ui.picker = .Some(p)
+    // Most projects have few: then the list comes at once.
+    read_cards(mut ui, h)
+}
+
+/// Reads some more of the sessions that `/resume` shows.
+fn read_cards(mut ui: Ui, h: Hub) needs { Sys } {
+    let p: Picker = match std.mem.replace(mut ui.picker, .None) {
+        .Some(open) => open,
+        .None => {
+            ui.listed.waiting = []
+            return
+        },
+    }
+    if p.kind == "resume" {
+        let until: u64 = mono_ms() + 30
+        let left: Vec<str> = []
+        for file in ui.listed.waiting {
+            if mono_ms() >= until {
+                left.push(file.clone())
+            } else if session_card(file) is .Some(card) {
+                ui.listed.cards.push(card)
+            }
+        }
+        ui.listed.waiting = left
+        fill_resume(ui, h, mut p)
+        ui.dirty = true
+    }
+    ui.picker = .Some(p)
+}
+
+/// The words of a search, those in quotes together, in lower case.
+priv fn search_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let quoted: bool = false
+    for ch in std.text.lower(text).chars() {
+        let c: str = ""
+        std.text.push_char(mut c, ch)
+        if c == "\"" {
+            quoted = !quoted
+        } else if c == " " && !quoted {
+            if word.len() > 0 { out.push(word.clone()) }
+            word = ""
+        } else {
+            word.push(c)
+        }
+    }
+    if word.trim().len() > 0 { out.push(word) }
+    out
+}
+
+/// How well a session fits a search: 0 is best. Nothing when it doesn't.
+priv fn card_rank(c: SessionCard, words: Vec<str>) -> Option<u64> {
+    let out: u64 = 0
+    let name: str = std.text.lower(c.name)
+    let start: str = std.text.lower("${c.first} ${c.id} ${c.cwd}")
+    for w in words {
+        out += if name.contains(w) { 0 } else if start.contains(w) { 1 } else if c.said.contains(w) { 3 } else { return .None }
+    }
+    .Some(out)
+}
+
+priv fn age_text(used: u64, now: u64) -> str {
+    let minutes: u64 = if now > used { (now - used) / 60000 } else { 0 }
+    let days: u64 = minutes / 1440
+    if minutes < 1 { "now" } else if minutes < 60 { "${minutes}m" } else if days < 1 { "${minutes / 60}h" } else if days < 7 { "${days}d" } else if days < 30 { "${days / 7}w" } else if days < 365 { "${days / 30}mo" } else { "${days / 365}y" }
+}
+
+/// The sessions to show, each with the lines that join it to the one it came from.
+priv fn listed_order(l: SessionList, search: str) -> Vec<(u64, str)> {
+    let words: Vec<str> = search_words(search)
+    let found: Vec<(u64, u64, u64)> = []
+    for i in 0..l.cards.len() {
+        if l.named && l.cards[i].name.len() == 0 { continue }
+        if card_rank(l.cards[i], words) is .Some(rank) { found.push((i, rank, l.cards[i].used)) }
+    }
+    let by_rank: bool = words.len() > 0 && l.order != "recent"
+    found.sort_by { a, b => if by_rank && a.1 != b.1 { a.1.cmp(b.1) } else { b.2.cmp(a.2) } }
+    let out: Vec<(u64, str)> = []
+    if l.order != "threaded" || words.len() > 0 {
+        for f in found { out.push((f.0, "")) }
+        return out
+    }
+    let parent_of: Map<str, str> = Map.new()
+    for f in found { parent_of.insert(l.cards[f.0].path.clone(), l.cards[f.0].parent.clone()) }
+    // What is left to show: a session, the lines before its own, and whether it is the last child.
+    let stack: Vec<(u64, str, str)> = []
+    let k: u64 = found.len()
+    while k > 0 {
+        k -= 1
+        if !parent_of.contains(l.cards[found[k].0].parent) || l.cards[found[k].0].parent == l.cards[found[k].0].path { stack.push((found[k].0, "", "")) }
+    }
+    while stack.len() > 0 {
+        let (i, above, own) = stack.pop() ?? break
+        out.push((i, "$above$own"))
+        let below: str = if own.len() == 0 { "" } else if own.starts_with("\u{2514}") { "$above   " } else { "$above\u{2502}  " }
+        let last: bool = true
+        let j: u64 = found.len()
+        while j > 0 {
+            j -= 1
+            if found[j].0 == i || l.cards[found[j].0].parent != l.cards[i].path { continue }
+            stack.push((found[j].0, below.clone(), if last { "\u{2514}\u{2500} " } else { "\u{251c}\u{2500} " }))
+            last = false
+        }
+    }
+    out
+}
+
+priv fn short_path(path: str, home: str) -> str {
+    if home.len() > 1 && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+fn fill_resume(ui: Ui, h: Hub, mut p: Picker) needs { std.sys.Clock } {
+    let now: u64 = now_ms()
+    let list: Vec<Choice> = []
+    for (i, lead) in listed_order(ui.listed, p.search.text) {
+        let c: view SessionCard = ui.listed.cards[i]
+        let note: str = "${c.messages} ${age_text(c.used, now)}"
+        if ui.listed.everywhere { note = "${short_path(c.cwd, h.config.home)} $note" }
+        if ui.listed.paths { note = "${if ui.listed.everywhere { short_path(c.path, h.config.home) } else { last_part(c.path) }} $note" }
+        if c.path == h.threads[0].session_file { note.push(" (current)") }
+        let text: str = if c.name.len() > 0 { c.name.clone() } else if c.first.trim().len() > 0 { c.first.clone() } else { "(no messages)" }
+        list.push(Choice { id: c.path.clone(), text, note, lead: lead.clone(), style: if c.name.len() > 0 { YELLOW } else { "" } })
+    }
+    let kept: str = if p.at == 0 { "" } else { p.selected_id() }
+    p.offer(list, kept)
+    let reading: u64 = ui.listed.waiting.len()
+    p.title = "Sessions of ${if ui.listed.everywhere { "all folders" } else { "this folder" }}, ${if ui.listed.order == "threaded" { "by origin" } else if ui.listed.order == "recent" { "the last used first" } else { "the closest first" }}${if ui.listed.named { ", only with a name" } else { "" }}${if reading > 0 { " (reading $reading more)" } else { "" }}"
+    p.help = "Enter to open - Tab for ${if ui.listed.everywhere { "this folder" } else { "all folders" }}${ui_key_help(ui, "app.session.toggleSort", "order")}${ui_key_help(ui, "app.session.toggleNamedFilter", "named")}${ui_key_help(ui, "app.session.togglePath", "path")}${ui_key_help(ui, "app.session.rename", "rename")}${ui_key_help(ui, "app.session.delete", "delete")}"
+}
+
+priv fn resume_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
+    let b: view Bindings = ui.bindings
+    if b.has("tui.input.tab", key) {
+        let everywhere: bool = !ui.listed.everywhere
+        let files: Vec<str> = if everywhere { all_sessions(h.options, h.config, ui.cwd) } else { h.session_files() }
+        ui.listed.everywhere = everywhere
+        ui.listed.cards = []
+        ui.listed.waiting = files
+        p.at = 0
+    } else if b.has("app.session.toggleSort", key) {
+        ui.listed.order = if ui.listed.order == "threaded" { "recent" } else if ui.listed.order == "recent" { "relevance" } else { "threaded" }
+    } else if b.has("app.session.toggleNamedFilter", key) {
+        ui.listed.named = !ui.listed.named
+    } else if b.has("app.session.togglePath", key) {
+        ui.listed.paths = !ui.listed.paths
+    } else if b.has("app.session.rename", key) {
+        let path: str = p.selected_id()
+        for c in ui.listed.cards {
+            if c.path == path { p.ask("rename", "The new name of the session", path, c.name) }
+        }
+        return .Some(true)
+    } else if b.has("app.session.delete", key) || (b.has("app.session.deleteNoninvasive", key) && p.search.text.len() == 0) {
+        let chosen: Choice = p.selected() ?? return .Some(true)
+        if chosen.id == h.threads[0].session_file {
+            p.warning = "The session in use can't be deleted"
+        } else {
+            p.ask("delete", "Delete \"${cut_text(one_line(chosen.text), 60)}\"?", chosen.id, "")
+        }
+        return .Some(true)
+    } else {
+        return .None
+    }
+    fill_resume(ui, h, mut p)
+    .Some(true)
+}
+
+/// Goes on with the session at `path`. One of another folder is copied to this one.
+fn ui_reopen(mut ui: Ui, mut h: Hub, path: str) needs { Sys } {
+    let file: str = path.clone()
+    for c in ui.listed.cards {
+        if c.path != path || c.cwd == ui.cwd || c.cwd.len() == 0 { continue }
+        try {
+            let copy: Session = copy_session(path, h.folder, ui.cwd, "")?
+            file = copy.file.clone()
+            ui_say(mut ui, DIM, "  ", "It belongs to ${short_path(c.cwd, h.config.home)}: this is a copy of it in this folder")
+        } catch {
+            SessionError { message } => {
+                ui_say(mut ui, RED, "", message)
+                return
+            },
+        }
+    }
+    h.forget_threads()
+    ui.focus = "main"
+    ui_ask(mut h, "main", "u-open", "switch_session", [("sessionPath", j_quote(file))])
+}
+
+priv fn ui_rename(mut ui: Ui, mut h: Hub, path: str, name: str) needs { Sys } {
+    if path == h.threads[0].session_file {
+        ui_ask(mut h, "main", "u-name", "set_session_name", [("name", j_quote(name))])
+    } else {
+        try {
+            let s: Session = open_session(path)?
+            s.append_name(name)
+        } catch {
+            SessionError { message } => {
+                ui_say(mut ui, RED, "", message)
+                return
+            },
+        }
+    }
+    for c in mut ui.listed.cards {
+        if c.path == path { c.name = name.clone() }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tree
+
+fn open_tree(mut ui: Ui, h: Hub, data: std.json.Value) {
+    ui.tree = tree_view(data, ui.settings.tree_filter)
+    if ui.tree.order.len() == 0 {
+        ui_say(mut ui, DIM, "  ", "No entries in session")
+        return
+    }
+    let leaf: str = ui.tree.leaf_id()
+    show_tree(mut ui, leaf)
+}
+
+priv fn show_tree(mut ui: Ui, selected: str) {
+    let p: Picker = new_picker("tree", "", [], "")
+    p.own_search = true
+    fill_tree(mut ui, mut p, selected)
+    ui.picker = .Some(p)
+}
+
+priv fn fill_tree(mut ui: Ui, mut p: Picker, selected: str) {
+    ui.tree.arrange(p.search.text)
+    p.title = "Session tree${if ui.tree.filter != "default" { " [${ui.tree.filter}]" } else { "" }}"
+    p.help = "Enter to go on from there${ui_key_help(ui, "app.tree.filter.cycleForward", "filter")}${ui_key_help(ui, "app.tree.foldOrUp", "fold")}${ui_key_help(ui, "app.tree.editLabel", "label")}${ui_key_help(ui, "app.tree.toggleLabelTimestamp", "times")}${ui_key_help(ui, "app.message.copy", "copy")}"
+    p.offer(ui.tree.choices(), ui.tree.nearest(selected))
+}
+
+priv fn tree_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
+    let id: str = p.selected_id()
+    let b: view Bindings = ui.bindings
+    for (action, filter) in [("default", ""), ("noTools", "no-tools"), ("userOnly", "user-only"), ("labeledOnly", "labeled-only"), ("all", "all"), ("cycleForward", "+"), ("cycleBackward", "-")] {
+        if !b.has("app.tree.filter.$action", key) { continue }
+        if filter.len() == 0 { ui.tree.filter = "default" } else { ui.tree.set_filter(filter) }
+        fill_tree(mut ui, mut p, id)
+        return .Some(true)
+    }
+    if b.has("app.tree.foldOrUp", key) || b.has("app.tree.unfoldOrDown", key) {
+        let row: u64 = if b.has("app.tree.foldOrUp", key) { ui.tree.fold_or_up(p.at) } else { ui.tree.unfold_or_down(p.at) }
+        let to: str = if row < p.shown.len() { p.choices[row].id.clone() } else { id }
+        fill_tree(mut ui, mut p, to)
+        return .Some(true)
+    }
+    if b.has("app.tree.editLabel", key) && runs_pi(h.options) {
+        p.warning = "pi can't be asked to write labels"
+        return .Some(true)
+    }
+    if b.has("app.tree.editLabel", key) {
+        for n in ui.tree.nodes {
+            if n.id == id { p.ask("label", "The label of this entry; leave it empty to take it away", id, n.label) }
+        }
+        return .Some(true)
+    }
+    if b.has("app.tree.toggleLabelTimestamp", key) {
+        ui.tree.times = !ui.tree.times
+        fill_tree(mut ui, mut p, id)
+        return .Some(true)
+    }
+    if b.has("app.message.copy", key) {
+        let (_, text) = ui.tree.entry(id)
+        if text.trim().len() == 0 {
+            p.warning = "This entry has no text to copy"
+        } else {
+            let (why, sequence) = copy_text(text)
+            if sequence.len() > 0 { ui_write(sequence) }
+            p.warning = if why.len() > 0 { why } else { "Copied the text of the entry" }
+        }
+        return .Some(true)
+    }
+    .None
+}
+
+/// Goes on from the entry chosen in the tree.
+priv fn go_in_tree(mut ui: Ui, mut h: Hub, summarize: bool, instructions: str) needs { Sys } {
+    let entry: str = std.mem.replace(mut ui.going, "")
+    ui.moving = summarize
+    let focus: str = ui.focus.clone()
+    ui_ask(mut h, focus, "u-move", "navigate_tree", [("entryId", j_quote(entry)), ("summarize", "$summarize"), ("customInstructions", j_quote(instructions))])
+}
+
+priv fn tree_chosen(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
+    if id == ui.tree.leaf_id() {
+        ui_say(mut ui, DIM, "  ", "Already at this point")
+        return
+    }
+    if runs_pi(h.options) {
+        let (kind, _) = ui.tree.entry(id)
+        if kind == "user" {
+            let focus: str = ui.focus.clone()
+            ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
+        } else {
+            ui_say(mut ui, RED, "", "With --engine pi only your own messages can be chosen: pi has no way to ask it for the rest")
+        }
+        return
+    }
+    ui.going = id.clone()
+    if ui.settings.branch_quiet {
+        go_in_tree(mut ui, mut h, false, "")
+        return
+    }
+    let p: Picker = new_picker("summary", "Summarize the branch that you are leaving?", [
+        Choice { id: "no", text: "No summary" },
+        Choice { id: "yes", text: "Summarize" },
+        Choice { id: "own", text: "Summarize with custom prompt" },
+    ], "no")
+    p.before = id.clone()
+    p.help = "Enter to choose - Esc to go back to the tree"
+    ui.picker = .Some(p)
+}
+
+/// The user's messages, to branch from before one of them.
+fn open_fork(mut ui: Ui, data: std.json.Value) {
+    let list: Vec<Choice> = []
+    if data.get_view("messages") is .Some(all) {
+        for k in 0..j_len(all) {
+            if all.at_view(k) is .Some(m) { list.push(Choice { id: j_str_or(m, "entryId", ""), text: j_str_or(m, "text", "") }) }
+        }
+    }
+    if list.len() == 0 {
+        ui_say(mut ui, DIM, "  ", "No messages to fork from")
+        return
+    }
+    let last: str = list[list.len() - 1].id.clone()
+    let p: Picker = new_picker("fork", "A new session from before one of your messages", list, last)
+    p.help = "Enter to branch - Esc to stay"
+    ui.picker = .Some(p)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The settings
+
+/// `id|label|the values it can take`.
+priv const SETTINGS_LIST: str = "compaction|Compact long conversations by themselves|true false
+steering|Messages while it works|one-at-a-time all
+followUp|Messages for when it ends|one-at-a-time all
+thinking|Hide what it thinks|false true
+idle|How long a provider may be silent|30s 1m 2m 5m disabled
+images|Never send images|false true
+skills|Offer skills as commands|true false
+quiet|Quiet start|false header true
+trust|Folders nobody decided about|ask always never
+escape|Escape twice in an empty box|tree fork none
+filter|What /tree shows first|default no-tools user-only labeled-only all
+padding|Space at the sides of the box|0 1 2 3
+rows|Suggestions at once|3 5 7 10 15 20"
+
+priv const IDLE_TIMES: str = "30s:30000 1m:60000 2m:120000 5m:300000 disabled:0"
+
+priv fn setting_value(s: Settings, id: str) -> str {
+    let order: fn(bool) -> str = { all => if all { "all" } else { "one-at-a-time" } }
+    if id == "compaction" { return "${s.compaction}" }
+    if id == "steering" { return order(s.steer_all) }
+    if id == "followUp" { return order(s.follow_all) }
+    if id == "thinking" { return "${s.hide_thinking}" }
+    if id == "images" { return "${s.tuning.no_images}" }
+    if id == "skills" { return "${s.skill_commands}" }
+    if id == "quiet" { return if s.quiet.len() > 0 { s.quiet.clone() } else { "false" } }
+    if id == "trust" { return s.default_trust.clone() }
+    if id == "escape" { return s.double_escape.clone() }
+    if id == "filter" { return s.tree_filter.clone() }
+    if id == "padding" { return "${s.editor_padding}" }
+    if id == "rows" { return "${s.menu_rows}" }
+    for t in std.text.split(IDLE_TIMES, " ") {
+        let at: u64 = find_at(t, ":", 0) ?? 0
+        if t[at + 1..] == "${s.network.idle_ms}" { return t[0..at].clone() }
+    }
+    "${s.network.idle_ms} ms"
+}
+
+priv fn setting_choices(ui: Ui) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    for line in std.text.split(SETTINGS_LIST, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push(Choice { id: f[0].clone(), text: "${f[1]}${std.text.repeat(" ", 42 - f[1].len())}", note: setting_value(ui.settings, f[0]) })
+    }
+    out
+}
+
+fn open_settings(mut ui: Ui) {
+    let p: Picker = new_picker("settings", "Settings", setting_choices(ui), "")
+    p.help = "Enter or Space to change - Esc to finish - the rest is in settings.json"
+    ui.picker = .Some(p)
+}
+
+/// Gives a setting its next value.
+priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
+    let values: Vec<str> = []
+    for line in std.text.split(SETTINGS_LIST, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        if f[0] == id { values = std.text.split(f[2], " ") }
+    }
+    let now: str = setting_value(ui.settings, id)
+    let next: str = values[0].clone()
+    for k in 0..values.len() {
+        if values[k] == now { next = values[(k + 1) % values.len()].clone() }
+    }
+    let on: bool = next == "true"
+    let number: u64 = std.text.parse_u64(next) ?? 0
+    let quoted: str = j_quote(next)
+    let focus: str = ui.focus.clone()
+    // The session keeps the first three itself, even while it works.
+    if id == "compaction" {
+        ui.settings.compaction = on
+        ui_ask(mut h, focus, "u-setting", "set_auto_compaction", [("enabled", next)])
+        return
+    }
+    if id == "steering" || id == "followUp" {
+        if id == "steering" { ui.settings.steer_all = next == "all" } else { ui.settings.follow_all = next == "all" }
+        ui_ask(mut h, focus, "u-setting", if id == "steering" { "set_steering_mode" } else { "set_follow_up_mode" }, [("mode", quoted)])
+        return
+    }
+    if id == "thinking" {
+        if ui_saved(mut ui, h, "", "hideThinkingBlock", next) { ui.settings.hide_thinking = on }
+    } else if id == "images" {
+        if ui_saved(mut ui, h, "images", "blockImages", next) {
+            ui.settings.tuning.no_images = on
+            ui.changed = true
+        }
+    } else if id == "skills" {
+        if ui_saved(mut ui, h, "", "enableSkillCommands", next) {
+            ui.settings.skill_commands = on
+            ui.changed = true
+        }
+    } else if id == "quiet" {
+        if ui_saved(mut ui, h, "", "quietStartup", if next == "header" { quoted } else { next }) { ui.settings.quiet = if next == "false" { "" } else { next } }
+    } else if id == "trust" {
+        if ui_saved(mut ui, h, "", "defaultProjectTrust", quoted) { ui.settings.default_trust = next }
+    } else if id == "escape" {
+        if ui_saved(mut ui, h, "", "doubleEscapeAction", quoted) { ui.settings.double_escape = next }
+    } else if id == "filter" {
+        if ui_saved(mut ui, h, "", "treeFilterMode", quoted) { ui.settings.tree_filter = next }
+    } else if id == "padding" {
+        if ui_saved(mut ui, h, "", "editorPaddingX", next) {
+            ui.settings.editor_padding = number
+            let (width, height) = (ui.width, ui.height)
+            ui_measure(mut ui, width, height)
+        }
+    } else if id == "rows" {
+        if ui_saved(mut ui, h, "", "autocompleteMaxVisible", next) { ui.settings.menu_rows = number }
+    } else {
+        for t in std.text.split(IDLE_TIMES, " ") {
+            let at: u64 = find_at(t, ":", 0) ?? 0
+            if t[0..at] != next { continue }
+            if ui_saved(mut ui, h, "", "httpIdleTimeoutMs", t[at + 1..]) {
+                ui.settings.network.idle_ms = std.text.parse_u64(t[at + 1..]) ?? 0
+                ui.changed = true
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys in any list
+
+/// A key while a list is open.
+fn ui_pick(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
+    let p: Picker = std.mem.replace(mut ui.picker, .None) ?? return
+    // Whoever closes a list may open another one.
+    if list_key(mut ui, mut h, mut p, key) { ui.picker = .Some(p) }
+}
+
+/// Returns whether the list stays open.
+priv fn list_key(mut ui: Ui, mut h: Hub, mut p: Picker, key: Press) -> bool needs { Sys } {
+    if p.asking.len() == 0 && !key.pasted {
+        let own: Option<bool> = if p.kind == "tree" {
+            tree_key(mut ui, h, mut p, key.key)
+        } else if p.kind == "resume" {
+            resume_key(mut ui, h, mut p, key.key)
+        } else if p.kind == "scope" {
+            scope_key(mut ui, mut h, mut p, key.key)
+        } else {
+            .None
+        }
+        if own is .Some(stays) { return stays }
+        let save: bool = ui.bindings.has(if p.kind == "thinking" { "app.thinking.save" } else { "app.models.save" }, key.key)
+        if save && (p.kind == "model" || p.kind == "thinking") {
+            let id: str = p.selected_id()
+            if id.len() == 0 { return true }
+            if p.kind == "thinking" {
+                if ui_saved(mut ui, h, "", "defaultThinkingLevel", j_quote(id)) {
+                    ui.settings.default_thinking = id.clone()
+                    ui_say(mut ui, DIM, "  ", "New sessions will start with it")
+                }
+            } else {
+                let at: u64 = find_at(id, "/", 0) ?? 0
+                if ui_saved(mut ui, h, "", "defaultProvider", j_quote(id[0..at])) && ui_saved(mut ui, h, "", "defaultModel", j_quote(id[at + 1..])) { ui_say(mut ui, DIM, "  ", "New sessions will start with it") }
+            }
+            return list_chosen(mut ui, mut h, mut p)
+        }
+        if p.kind == "model" && h.config.scope.len() > 0 && ui.bindings.has("tui.input.tab", key.key) {
+            let scoped: bool = p.before != "scoped"
+            let i: u64 = h.find(ui.focus) ?? 0
+            p.before = if scoped { "scoped" } else { "all" }
+            p.title = if scoped { "Model, among the chosen ones" } else { "Model" }
+            p.help = std.text.replace(p.help, if scoped { "for the chosen ones" } else { "for all of them" }, if scoped { "for all of them" } else { "for the chosen ones" })
+            let selected: str = p.selected_id()
+            p.offer(model_choices(h, scoped, h.threads[i].model), selected)
+            return true
+        }
+        if p.kind == "settings" && key.key == "space" && p.search.text.len() == 0 { return list_chosen(mut ui, mut h, mut p) }
+    }
+    match p.press(ui.bindings, key) {
+        .Nothing => true,
+        .Searched => {
+            if p.kind == "tree" {
+                let id: str = p.selected_id()
+                fill_tree(mut ui, mut p, if id.len() > 0 { id } else { ui.tree.leaf_id() })
+            } else if p.kind == "resume" {
+                p.at = 0
+                fill_resume(ui, h, mut p)
+                if p.search.text.starts_with("re:") { p.warning = "Regular expressions are not supported: write words, or a phrase in quotes" }
+            }
+            true
+        },
+        .Cancelled => {
+            list_closed(mut ui, mut h, p)
+            false
+        },
+        .Chosen => list_chosen(mut ui, mut h, mut p),
+        .Answered { text } => list_answered(mut ui, mut h, mut p, text),
+    }
+}
+
+priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
+    if p.kind == "summary" {
+        ui.going = ""
+        show_tree(mut ui, p.before)
+    } else if p.kind == "scope" {
+        apply_scope(mut ui, mut h)
+    } else if p.kind == "settings" && ui.changed {
+        if runs_pi(h.options) {
+            ui.changed = false
+            ui_say(mut ui, DIM, "  ", "Saved. It counts from the next start")
+        } else if ui_busy(ui, h) {
+            ui.changed = false
+            ui_say(mut ui, DIM, "  ", "Saved. This session takes the change with /reload, once it has finished")
+        } else {
+            ui_ask(mut h, "main", "u-reload", "reload", [])
+        }
+    } else if p.kind == "resume" {
+        ui.listed = SessionList {}
+        if p.before == "start" { ui.quit = true }
+    }
+}
+
+/// Does what the list is for with the selected choice.
+priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
+    let id: str = p.selected_id()
+    let kind: str = p.kind.clone()
+    if id.len() == 0 { return true }
+    if kind == "settings" {
+        next_setting(mut ui, mut h, id)
+        p.offer(setting_choices(ui), id)
+        return true
+    }
+    if kind == "scope" {
+        let on: bool = false
+        if ui.chosen_models is .Some(list) { on = !list.contains(id) }
+        choose_models(mut ui, h, [id.clone()], on)
+        let at: u64 = p.at
+        p.offer(scope_choices(ui, h), id)
+        // The order changes under the cursor, which stays where it is.
+        p.at = if at < p.shown.len() { at } else { 0 }
+        return true
+    }
+    if kind == "summary" && id == "own" {
+        p.ask("instructions", "What should the summary keep or leave out?", "", "")
+        return true
+    }
+    if kind == "model" {
+        use_model(ui, mut h, id)
+    } else if kind == "thinking" {
+        let i: u64 = h.find(ui.focus) ?? 0
+        use_level(mut ui, mut h, i, id)
+    } else if kind == "resume" {
+        if id != h.threads[0].session_file { ui_reopen(mut ui, mut h, id) }
+        ui.listed = SessionList {}
+    } else if kind == "tree" {
+        tree_chosen(mut ui, mut h, id)
+    } else if kind == "summary" {
+        go_in_tree(mut ui, mut h, id == "yes", "")
+    } else if kind == "fork" {
+        let focus: str = ui.focus.clone()
+        ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
+    } else if kind == "share" && id == "yes" {
+        start_share(mut ui, mut h)
+    }
+    false
+}
+
+/// The answer to a question about a choice.
+priv fn list_answered(mut ui: Ui, mut h: Hub, mut p: Picker, text: str) -> bool needs { Sys } {
+    let about: str = p.about.clone()
+    let asked: str = std.mem.replace(mut p.asking, "")
+    if asked == "instructions" {
+        go_in_tree(mut ui, mut h, true, text)
+        return false
+    }
+    if asked == "label" {
+        let focus: str = ui.focus.clone()
+        ui_ask(mut h, focus, "u-label", "set_label", [("entryId", j_quote(about)), ("label", j_quote(text))])
+        ui.tree.set_label(about, text, iso_ms(now_ms()))
+        fill_tree(mut ui, mut p, about)
+    } else if asked == "rename" {
+        if text.len() == 0 {
+            p.warning = "A name can't be empty"
+        } else {
+            ui_rename(mut ui, mut h, about, text)
+            fill_resume(ui, h, mut p)
+        }
+    } else if asked == "delete" {
+        let why: str = discard_file(about)
+        if why.len() > 0 {
+            p.warning = why
+        } else {
+            ui.listed.cards.retain({ c => c.path != about })
+            let at: u64 = p.at
+            fill_resume(ui, h, mut p)
+            p.at = if at < p.shown.len() { at } else if p.shown.len() > 0 { p.shown.len() - 1 } else { 0 }
+        }
+    }
+    true
+}
+
+test "sessions are found by their words and hang from the one they came from" {
+    let l: SessionList = SessionList { cards: [
+        SessionCard { path: "/a", id: "a", cwd: "/w", first: "plant trees", said: "plant trees\n", used: 1 },
+        SessionCard { path: "/b", id: "b", cwd: "/w", name: "Garden", first: "water", said: "water the old trees\n", parent: "/a", used: 5 },
+        SessionCard { path: "/c", id: "c", cwd: "/w", first: "cook", said: "cook\n", parent: "/a", used: 3 },
+        SessionCard { path: "/d", id: "d", cwd: "/w", first: "walk", said: "walk\n", parent: "/gone", used: 2 },
+    ] }
+    let shown: fn(SessionList, str) -> str = { list, search => {
+        let out: Vec<str> = []
+        for (i, lead) in listed_order(list, search) { out.push("$lead${list.cards[i].id}") }
+        std.text.join(out, ",")
+    } }
+    assert shown(l, "") == "d,a,\u{251c}\u{2500} b,\u{2514}\u{2500} c"
+    assert shown(l, "trees") == "a,b" && shown(l, "GARDEN trees") == "b" && shown(l, "\"old trees\"") == "b" && shown(l, "none") == ""
+    l.order = "recent"
+    assert shown(l, "") == "b,c,d,a"
+    l.named = true
+    assert shown(l, "") == "b"
+}

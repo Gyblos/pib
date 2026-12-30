@@ -20,6 +20,8 @@ priv struct Rpc {
     cwd: str
     /// Request id of a manual compaction in progress.
     compacting: Option<str> = .None
+    /// Request id of a change of place in the tree.
+    moving: Option<str> = .None
     shells: Vec<Shell> = []
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
@@ -30,21 +32,16 @@ priv fn say(mut r: Rpc, line: str) needs { std.sys.Stdio } {
     if r.open && line.len() > 0 && !out_line(line) { r.open = false }
 }
 
-/// A response line; `data` is JSON text or "".
+/// A response line; `data` is JSON text or "". It goes in as it is, because the tree of a long
+/// session is deeper than what can be read again here.
 priv fn response(id: str, command: str, data: str, error: str) -> str {
-    let w: std.json.Writer = std.json.Writer.new()
-    w.begin_object()
-    if id.len() > 0 { w.field_str("id", id) }
-    w.field_str("type", "response")
-    w.field_str("command", command)
-    w.field_bool("success", error.len() == 0)
-    if data.len() > 0 {
-        w.key("data")
-        write_raw_object(mut w, data)
-    }
-    if error.len() > 0 { w.field_str("error", error) }
-    w.end_object()
-    w.finish()
+    let out: str = "{"
+    if id.len() > 0 { out.push("\"id\":${j_quote(id)},") }
+    out.push("\"type\":\"response\",\"command\":${j_quote(command)},\"success\":${error.len() == 0}")
+    if data.len() > 0 { out.push(",\"data\":$data") }
+    if error.len() > 0 { out.push(",\"error\":${j_quote(error)}") }
+    out.push("}")
+    out
 }
 
 priv fn ok(mut r: Rpc, id: str, command: str, data: str) needs { std.sys.Stdio } {
@@ -222,18 +219,38 @@ priv fn last_text(session: Session) -> Option<str> {
     found
 }
 
-priv fn write_node(mut w: std.json.Writer, session: Session, children: Map<str, Vec<u64>>, i: u64) {
-    let e: view Entry = session.entries[i]
-    w.begin_object()
-    w.key("entry")
-    write_raw_object(mut w, e.line)
-    w.key("children")
-    w.begin_array()
-    if children.get_view(e.id) is .Some(list) {
-        for c in list { write_node(mut w, session, children, c) }
+/// Writes the nodes under `roots` one inside the other. It keeps its own stack: a node is as deep as
+/// the messages before it.
+priv fn write_nodes(mut out: std.bytes.Bytes, session: Session, children: Map<str, Vec<u64>>, roots: Vec<u64>) {
+    let labels: Map<str, (str, str)> = session.labels()
+    let none: Vec<u64> = []
+    // The lists being written, how far each one is, and the entry that each belongs to.
+    let lists: Vec<Vec<u64>> = [roots.clone()]
+    let at: Vec<u64> = [0]
+    let owners: Vec<u64> = []
+    out.push_byte('[')
+    while lists.len() > 0 {
+        let top: u64 = lists.len() - 1
+        if at[top] < lists[top].len() {
+            let i: u64 = lists[top][at[top]]
+            if at[top] > 0 { out.push_byte(',') }
+            at[top] += 1
+            let e: view Entry = session.entries[i]
+            out.push_str("{\"entry\":")
+            out.push_str(e.line.trim())
+            out.push_str(",\"children\":[")
+            lists.push(if children.get_view(e.id) is .Some(list) { list.to_owned() } else { none.clone() })
+            at.push(0)
+            owners.push(i)
+            continue
+        }
+        out.push_byte(']')
+        let _ = lists.pop() ?? none
+        let _ = at.pop() ?? 0
+        let owner: u64 = owners.pop() ?? break
+        if labels.get_view(session.entries[owner].id) is .Some(l) { out.push_str(",\"label\":${j_quote(l.0)},\"labelTimestamp\":${j_quote(l.1)}") }
+        out.push_byte('}')
     }
-    w.end_array()
-    w.end_object()
 }
 
 priv fn tree_data(session: Session) -> str {
@@ -252,15 +269,11 @@ priv fn tree_data(session: Session) -> str {
         list.push(i)
         children.insert(parent, list)
     }
-    let w: std.json.Writer = std.json.Writer.new()
-    w.begin_object()
-    w.key("tree")
-    w.begin_array()
-    for i in roots { write_node(mut w, session, children, i) }
-    w.end_array()
-    if session.leaf.len() > 0 { w.field_str("leafId", session.leaf) } else { w.field_null("leafId") }
-    w.end_object()
-    w.finish()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("{\"tree\":")
+    write_nodes(mut out, session, children, roots)
+    out.push_str(",\"leafId\":${if session.leaf.len() > 0 { j_quote(session.leaf) } else { "null" }}}")
+    out.to_str() ?? "{}"
 }
 
 priv fn entries_data(session: Session, since: str) -> Option<str> {
@@ -295,7 +308,6 @@ priv fn prompt_message(r: Rpc, command: std.json.Value) -> Option<Message> needs
     .Some(message)
 }
 
-/// Replaces the session, keeping model and settings.
 /// Saves a setting for the next sessions too. One that can't be saved still counts for this process.
 priv fn keep_setting(r: Rpc, group: str, name: str, value: str) needs { std.sys.Fs, std.sys.Stdio } {
     let why: str = save_setting(r.config.dir, group, name, value)
@@ -317,6 +329,33 @@ priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session) -> str ne
     next.max_turns = agent.max_turns
     let old: Agent = std.mem.replace(mut agent, move next)
     let _ = old.close()
+    ""
+}
+
+/// Reads the settings, the models and the files for the agent again, and goes on with the same
+/// session. Returns why it can't, or "".
+priv fn reload(mut r: Rpc, mut agent: Agent) -> str needs { Sys } {
+    if agent.busy() { return "Wait until the session has finished" }
+    let fresh: Config = load_config()
+    fresh.use_project(r.cwd, r.config.trust)
+    fresh.use_key(r.options, agent.model.provider)
+    let _ = fresh.choose_scope(r.options)
+    let provider: str = agent.model.provider.clone()
+    let id: str = agent.model.id.clone()
+    let level: str = agent.thinking.clone()
+    let before: Config = std.mem.replace(mut r.config, fresh)
+    let session: Session = agent.session.clone()
+    let why: str = switch_to(mut r, mut agent, move session)
+    if why.len() > 0 {
+        r.config = before
+        return why
+    }
+    for m in r.config.models {
+        if m.provider == provider && m.id == id { agent.model = m.clone_model() }
+    }
+    agent.thinking = clamp_level(agent.model, level)
+    r.skills = session_skills(r.options, r.config, r.cwd)
+    r.templates = session_templates(r.options, r.config, r.cwd)
     ""
 }
 
@@ -693,6 +732,30 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         }
     } else if kind == "get_tree" {
         ok(mut r, id, kind, tree_data(agent.session))
+    } else if kind == "navigate_tree" {
+        // pib's own: pi moves in the tree from its interface only.
+        let why: str = agent.navigate(j_str_or(command, "entryId", ""), j_bool_or(command, "summarize", false), j_str_or(command, "customInstructions", ""), j_str_or(command, "label", ""))
+        if why.len() > 0 { refuse(mut r, id, kind, why) } else { r.moving = .Some(id.clone()) }
+        publish(mut r, agent.drain())
+    } else if kind == "set_label" {
+        // pib's own too.
+        let entry: str = j_str_or(command, "entryId", "")
+        if agent.session.by_id.contains(entry) {
+            agent.session.append_label(entry, j_str_or(command, "label", "").trim())
+            ok(mut r, id, kind, "")
+        } else {
+            refuse(mut r, id, kind, "Entry $entry not found")
+        }
+    } else if kind == "reload" {
+        let why: str = reload(mut r, mut agent)
+        if why.len() > 0 { refuse(mut r, id, kind, why) } else { ok(mut r, id, kind, "") }
+    } else if kind == "set_scope" {
+        // The models to switch among from now on: `provider/id` with `:level` or not. None for all.
+        let patterns: Vec<str> = text_list(command, "models") ?? []
+        r.options.models = std.text.join(patterns, ",")
+        if patterns.len() == 0 { r.config.settings.enabled_models = [] }
+        let _ = r.config.choose_scope(r.options)
+        ok(mut r, id, kind, "")
     } else if kind == "set_session_name" {
         let name: str = j_str_or(command, "name", "").trim()
         if name.len() == 0 {
@@ -748,6 +811,19 @@ priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
                 w.field_str("method", "input")
                 w.field_str("title", "$HUB_PREFIX$request")
             } }))
+            continue
+        }
+        if e is .Moved { text, summary, aborted, error } {
+            let id: str = std.mem.replace(mut r.moving, .None) ?? ""
+            if error.len() > 0 {
+                refuse(mut r, id, "navigate_tree", error)
+            } else {
+                ok(mut r, id, "navigate_tree", field_object({ mut w => {
+                    if text is .Some(t) { w.field_str("text", t) }
+                    if summary.len() > 0 { w.field_str("summaryEntryId", summary) }
+                    w.field_bool("cancelled", aborted)
+                } }))
+            }
             continue
         }
         say(mut r, event_json(e))

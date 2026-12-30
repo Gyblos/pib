@@ -81,6 +81,8 @@ pub struct Thread {
 priv struct Worker {
     child: std.sys.IoChild
     out: std.bytes.Bytes
+    /// How much of `out` has been looked at.
+    seen: u64 = 0
     errors: std.bytes.Bytes
     /// Set while shutting down: the process is killed after this time.
     kill_at_ms: u64 = 0
@@ -105,6 +107,8 @@ pub struct Hub {
     priv events: Vec<HubEvent> = []
     priv spawned: u64 = 0
     priv requests: u64 = 0
+    /// When the front end last asked a session for something.
+    priv asked_at: u64 = 0
     /// The worker that wrote last; the hub blocks on it while waiting for output.
     priv focus: u64 = 0
 }
@@ -584,7 +588,17 @@ pub fn Hub.command(mut h: Hub, id: str, line: str) -> bool needs { Sys } {
         .None => return false,
     }
     if h.workers[i] is .None && !launch(mut h, i) { return false }
+    h.asked_at = mono_ms()
     tell(mut h, i, line)
+}
+
+/// Whether an answer may be on its way, or has arrived in part.
+fn Hub.listening(h: Hub) -> bool needs { std.sys.Clock } {
+    if mono_ms() < h.asked_at + 300 { return true }
+    for w in h.workers {
+        if w is .Some(open) && open.out.len() > 0 { return true }
+    }
+    false
 }
 
 /// Stops what a session is doing. Its threads keep running.
@@ -974,7 +988,7 @@ priv fn read_worker(mut h: Hub, i: u64, wait_ns: u64) needs { Sys } {
             }
             let lines: Vec<str> = []
             loop {
-                match take_line(mut worker.out) {
+                match take_line_from(mut worker.out, mut worker.seen) {
                     .Some(line) => lines.push(line),
                     .None => break,
                 }
@@ -1035,7 +1049,7 @@ pub fn Hub.idle(h: Hub) -> bool {
 pub fn Hub.close(move h: Hub) needs { Sys } {
     let Hub {
         threads: _, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, focus: _, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, focus: _, limit: _, spent: _, capped: _,
     } = move h
     let open: Vec<Worker> = []
     for slot in move workers {

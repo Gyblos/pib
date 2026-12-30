@@ -3,37 +3,26 @@
 /// main one included, runs under the hub.
 namespace pib;
 
-priv const DIM: str = "\u{1b}[2m"
-priv const BOLD: str = "\u{1b}[1m"
-priv const RED: str = "\u{1b}[31m"
-priv const GREEN: str = "\u{1b}[32m"
-priv const YELLOW: str = "\u{1b}[33m"
-priv const CYAN: str = "\u{1b}[36m"
-priv const MAGENTA: str = "\u{1b}[35m"
-priv const PLAIN: str = "\u{1b}[0m"
 
-priv const UI_HELP: str = "/threads            list threads
-/go <id|name>       watch and talk to a thread (/main to return)
-/stop <id|name>     stop a thread and the ones under it
-/model [name]       show or change the model
-/thinking [level]   show or change the thinking level
-/new                start a new session
-/resume [n]         reopen an earlier session
-/tree, /fork <n>    list your messages, branch from one
-/clone              copy the session
-/compact [notes]    summarize older history now
-/name <name>        name the session
-/session            tokens and cost
-/max-cost <n|none>  show or change what this run may spend, in dollars
-/trust [yes|no]     show or change whether this folder is trusted
-/quit               exit
-!cmd                run a shell command (!!cmd keeps it out of the conversation)
-Enter sends (while working: after the current tools). Alt+Enter sends when it stops.
-Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits."
+/// What the interface knows of the sessions on the disk while `/resume` is open.
+struct SessionList {
+    cards: Vec<SessionCard> = []
+    /// The files that are still to be read.
+    waiting: Vec<str> = []
+    everywhere: bool = false
+    named: bool = false
+    paths: bool = false
+    /// `threaded`, `recent` or `relevance`.
+    order: str = "threaded"
+}
 
-priv const UI_COMMANDS: str = "/help /threads /go /main /stop /model /thinking /new /resume /tree /fork /clone /compact /name /session /max-cost /trust /abort /quit"
+struct ToolSaid {
+    name: str = ""
+    text: str = ""
+    failed: bool = false
+}
 
-priv struct Ui {
+struct Ui {
     width: u64 = 80
     height: u64 = 24
     /// Finished lines waiting to be printed above the live region.
@@ -62,10 +51,37 @@ priv struct Ui {
     busy_since: u64 = 0
     quit: bool = false
     quit_armed_until: u64 = 0
-    /// Entry ids listed by `/tree`.
-    forks: Vec<str> = []
-    /// Session files listed by `/resume`.
-    sessions: Vec<str> = []
+    bindings: Bindings
+    settings: Settings
+    /// The list that takes the place of the input box, and what it shows.
+    picker: Option<Picker> = .None
+    tree: TreeView = TreeView {}
+    listed: SessionList = SessionList {}
+    /// The models to switch among that `/scoped-models` is choosing; none for all.
+    chosen_models: Option<Vec<str>> = .None
+    /// Whether `/settings` changed something that the session has to read again.
+    changed: bool = false
+    /// What is offered while typing.
+    menu: Option<Menu> = .None
+    files: Vec<str> = []
+    files_at: u64 = 0
+    /// Whether to show what tools give in full, and the last one.
+    expanded: bool = false
+    last_tool: ToolSaid = ToolSaid {}
+    /// The page on its way to be shared.
+    sharing: str = ""
+    /// The entry of the tree to go to, while asking about a summary.
+    going: str = ""
+    /// The level that `/thinking` asks for, until the possible ones arrive.
+    wanted_level: str = ""
+    /// A `!command` or the summary of a branch is on its way.
+    shell: bool = false
+    moving: bool = false
+    escaped_at: u64 = 0
+    escape_ms: u64 = 10
+    /// What needs the terminal for itself: `editor` or `suspend`.
+    outside: str = ""
+    cwd: str
     /// Set while the history of the focused session is on its way.
     replaying: bool = false
     /// Whether the transcript already ends in a blank line.
@@ -77,19 +93,19 @@ priv struct Ui {
 // ---------------------------------------------------------------------------------------------
 // Printing into the transcript
 
-priv fn ui_line(mut ui: Ui, line: str) {
+fn ui_line(mut ui: Ui, line: str) {
     ui.above.push(line.clone())
     ui.spaced = line.len() == 0
     ui.dirty = true
 }
 
 /// Starts a new block: one blank line, never two.
-priv fn ui_blank(mut ui: Ui) {
+fn ui_blank(mut ui: Ui) {
     if !ui.spaced { ui_line(mut ui, "") }
 }
 
 /// Adds lines to the transcript, wrapped to the screen, the first one after `prefix`.
-priv fn ui_say(mut ui: Ui, style: str, prefix: str, text: str) {
+fn ui_say(mut ui: Ui, style: str, prefix: str, text: str) {
     let indent: str = std.text.repeat(" ", text_width(prefix))
     let width: u64 = if ui.width > text_width(prefix) + 1 { ui.width - 1 - text_width(prefix) } else { 8 }
     let first: bool = true
@@ -119,7 +135,7 @@ priv fn ui_reply_line(mut ui: Ui, line: str, style: str) {
 }
 
 /// Moves what is streaming into the transcript.
-priv fn ui_flush(mut ui: Ui) {
+fn ui_flush(mut ui: Ui) {
     if ui.partial.len() == 0 { return }
     let text: str = std.mem.replace(mut ui.partial, "")
     let width: u64 = if ui.width > 9 { ui.width - 1 } else { 8 }
@@ -208,9 +224,14 @@ priv fn brief_raw(text: str, limit: u64) -> str {
     "${parts[0]}..."
 }
 
-priv fn ui_tool_result(mut ui: Ui, name: str, text: str, is_error: bool) {
+fn ui_tool_result(mut ui: Ui, name: str, text: str, is_error: bool) {
     let trimmed: str = text.trim()
     let lines: Vec<str> = std.text.split(trimmed, "\n")
+    ui.last_tool = ToolSaid { name: name.clone(), text: text.clone(), failed: is_error }
+    if ui.expanded {
+        if trimmed.len() > 0 { ui_say(mut ui, if is_error { RED } else { DIM }, "  ", trimmed) }
+        return
+    }
     if is_error {
         let shown: Vec<str> = []
         for k in 0..lines.len() {
@@ -254,7 +275,7 @@ priv fn ui_content_text(result: std.json.Value) -> str {
     out
 }
 
-priv fn ui_history(mut ui: Ui, messages: std.json.Value) {
+fn ui_history(mut ui: Ui, messages: std.json.Value) {
     let n: u64 = j_len(messages)
     let from: u64 = if n > 40 { n - 40 } else { 0 }
     if from > 0 { ui_say(mut ui, DIM, "", "... $from earlier messages") }
@@ -267,7 +288,10 @@ priv fn ui_history(mut ui: Ui, messages: std.json.Value) {
             ui_echo_user(mut ui, m)
         } else if m.role == "assistant" {
             for b in m.content {
-                if b.kind == "text" {
+                if b.kind == "thinking" && b.text.trim().len() > 0 {
+                    ui_blank(mut ui)
+                    ui_say(mut ui, DIM, "", if ui.settings.hide_thinking { "Thinking..." } else { b.text.trim() })
+                } else if b.kind == "text" {
                     ui_blank(mut ui)
                     ui.fenced = false
                     for line in std.text.split(plain_text(b.text), "\n") {
@@ -339,11 +363,11 @@ priv fn ui_footer(ui: Ui, h: Hub) -> str {
     brief(std.text.join(parts, " - "), if ui.width > 4 { ui.width - 4 } else { 20 })
 }
 
-priv fn token_text(n: u64) -> str {
+fn token_text(n: u64) -> str {
     if n < 1000 { "$n" } else if n < 1000000 { "${n / 1000}.${(n % 1000) / 100}k" } else { "${n / 1000000}.${(n % 1000000) / 100000}M" }
 }
 
-priv fn money(cost: f64) -> str {
+fn money(cost: f64) -> str {
     let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
     let rest: u64 = mills % 1000
     let pad: str = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
@@ -382,35 +406,50 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         let since: str = if ui.busy_since > 0 && now > ui.busy_since { " ${elapsed_text(now - ui.busy_since)}" } else { "" }
         lines.push("$CYAN${SPINNER[at..at + 1]}$PLAIN $DIM$what$since - esc to interrupt$PLAIN")
     }
+    if ui.moving { lines.push("$CYAN${SPINNER[ui.spinner % 4..ui.spinner % 4 + 1]}$PLAIN ${DIM}Summarizing the branch - esc to cancel$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { lines.push("$YELLOW${brief(ui.hint, width)}$PLAIN") }
+    if ui.picker is .Some(p) {
+        let (rows, row, column) = p.lines(width, ui.height)
+        let top: u64 = lines.len()
+        for r in rows { lines.push(r.clone()) }
+        return fit_screen(ui, lines, top + row, column)
+    }
     // The input box.
     let label: str = if ui.focus == "main" { "" } else { " thread ${ui.focus} ${h.threads[i].name} (/main to return) " }
     let label_width: u64 = text_width(label)
     let rest: u64 = if width > label_width + 2 { width - label_width - 2 } else { 0 }
     lines.push("$DIM--$PLAIN$MAGENTA$label$PLAIN$DIM${std.text.repeat("-", rest)}$PLAIN")
-    let (rows, cursor_row, cursor_column) = input_rows(ui.editor.text, ui.editor.cursor, width - 2)
+    let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
+    let margin: str = std.text.repeat(" ", ui.settings.editor_padding)
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
     let top: u64 = lines.len()
     for k in first..first + shown {
         let lead: str = if k == 0 { "> " } else { "  " }
-        lines.push("$lead${rows[k]}")
+        lines.push("$margin$lead${rows[k]}")
     }
     let at_row: u64 = top + cursor_row - first
+    if ui.menu is .Some(m) {
+        for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
+    }
     lines.push("$DIM  ${ui_footer(ui, h)}$PLAIN")
+    fit_screen(ui, lines, at_row, cursor_column + 2 + ui.settings.editor_padding)
+}
+
+priv fn fit_screen(ui: Ui, lines: Vec<str>, at_row: u64, column: u64) -> (Vec<str>, u64, u64) {
     // A live region taller than the screen can't be redrawn: drop lines from its top.
     let most: u64 = if ui.height > 4 { ui.height - 2 } else { 4 }
     if lines.len() > most {
         let cut: u64 = lines.len() - most
         let kept: Vec<str> = []
         for k in cut..lines.len() { kept.push(lines[k].clone()) }
-        return (kept, if at_row >= cut { at_row - cut } else { 0 }, cursor_column + 2)
+        return (kept, if at_row >= cut { at_row - cut } else { 0 }, column)
     }
-    (lines, at_row, cursor_column + 2)
+    (lines.clone(), at_row, column)
 }
 
-priv fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
+fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
     let (lines, row, column) = ui_live(ui, h)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
@@ -441,12 +480,12 @@ priv fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
     }
 }
 
-priv fn ui_write(text: str) needs { std.sys.Stdio } {
+fn ui_write(text: str) needs { std.sys.Stdio } {
     let _ = out_text(text)
 }
 
 /// Removes the live region, leaving only the transcript.
-priv fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
+fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
     out.push_str("\r\u{1b}[J")
@@ -462,7 +501,7 @@ priv fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
 // ---------------------------------------------------------------------------------------------
 // Events from the hub
 
-priv fn ui_thread_name(h: Hub, i: u64) -> str {
+fn ui_thread_name(h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
     if t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
 }
@@ -481,7 +520,7 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) {
     }
 }
 
-priv fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
+fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
     let text: str = "Session ${j_str_or(data, "sessionId", "")}"
     if name.len() > 0 { text.push("\nName: $name") }
     if j_str(data, "sessionFile") is .Some(f) { text.push("\n$f") }
@@ -497,20 +536,24 @@ priv fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
 }
 
 /// Asks the focused session for its history, to show it.
-priv fn ui_replay(mut ui: Ui, mut h: Hub) needs { Sys } {
+fn ui_replay(mut ui: Ui, mut h: Hub) needs { Sys } {
     ui.replaying = true
     let _ = h.command(ui.focus, r#"{"type":"get_messages"}"#)
 }
 
-priv fn ui_refresh_state(mut h: Hub, id: str) needs { Sys } {
+fn ui_refresh_state(mut h: Hub, id: str) needs { Sys } {
     let _ = h.command(id, r#"{"id":"h-state","type":"get_state"}"#)
 }
 
 priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { Sys } {
     let command: str = j_str_or(data, "command", "")
     let id: str = h.threads[i].id.clone()
+    let asked: str = j_str_or(data, "id", "")
     if !j_bool_or(data, "success", false) {
         ui.replaying = false
+        if command == "navigate_tree" { ui.moving = false }
+        if command == "bash" { ui.shell = false }
+        if asked == "u-share" { ui_share(mut ui, h, false) }
         ui_say(mut ui, RED, "", "$command: ${j_str_or(data, "error", "failed")}")
         return
     }
@@ -525,6 +568,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         }
     } else if command == "bash" {
         let output: str = j_str_or(inner, "output", "")
+        ui.shell = false
         ui_tool_result(mut ui, "bash", output, false)
         if j_u64(inner, "exitCode") is .Some(code) && code != 0 { ui_say(mut ui, RED, "  ", "exit code $code") }
     } else if command == "set_model" || command == "cycle_model" {
@@ -535,8 +579,12 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         h.threads[i].model = "${j_str_or(model, "provider", "")}/${j_str_or(model, "id", "")}"
         ui_say(mut ui, DIM, "  ", "Model: ${h.threads[i].model}")
     } else if command == "cycle_thinking_level" {
-        h.threads[i].thinking = j_str_or(inner, "level", "off")
-        ui_say(mut ui, DIM, "  ", "Thinking: ${h.threads[i].thinking}")
+        if j_str(inner, "level") is .Some(level) {
+            h.threads[i].thinking = level.clone()
+            ui_say(mut ui, DIM, "  ", "Thinking: $level")
+        } else {
+            ui_say(mut ui, DIM, "  ", "This model has no other thinking level")
+        }
     } else if command == "get_session_stats" {
         let name: str = h.threads[i].title.clone()
         ui_stats(mut ui, name, inner)
@@ -545,22 +593,39 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         h.threads[i].context_tokens = 0
         ui_refresh_state(mut h, id)
     } else if command == "switch_session" || command == "fork" || command == "clone" {
-        if j_str(inner, "text") is .Some(t) { ui.editor.set(t) }
+        if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(t) }
         ui_blank(mut ui)
         ui_say(mut ui, DIM, "  ", if command == "switch_session" { "Session reopened" } else { "Branched into a new session" })
         ui_refresh_state(mut h, id)
         ui_replay(mut ui, mut h)
-    } else if command == "get_fork_messages" {
-        ui.forks = []
-        if inner.get_view("messages") is .Some(list) {
-            for k in 0..j_len(list) {
-                if list.at_view(k) is .Some(m) {
-                    ui.forks.push(j_str_or(m, "entryId", ""))
-                    ui_say(mut ui, DIM, "  ${ui.forks.len()}. ", brief(j_str_or(m, "text", ""), 200))
-                }
-            }
+    } else if command == "navigate_tree" {
+        ui.moving = false
+        if j_bool_or(inner, "cancelled", false) {
+            ui_say(mut ui, YELLOW, "  ", "The summary was cancelled; the session is where it was")
+            return
         }
-        ui_say(mut ui, DIM, "  ", if ui.forks.len() == 0 { "Nothing to branch from yet" } else { "/fork <number> branches from just before that message" })
+        if j_str(inner, "text") is .Some(t) && ui.editor.text.trim().len() == 0 { ui.editor.set(t) }
+        ui_blank(mut ui)
+        ui_say(mut ui, DIM, "  ", "Went on from the selected point")
+        ui_refresh_state(mut h, id)
+        ui_replay(mut ui, mut h)
+    } else if command == "get_entries" && asked == "u-tree" {
+        open_tree(mut ui, h, inner)
+    } else if command == "get_fork_messages" {
+        open_fork(mut ui, inner)
+    } else if command == "get_available_thinking_levels" {
+        answer_levels(mut ui, mut h, i, inner)
+    } else if command == "get_last_assistant_text" && asked == "u-copy" {
+        match j_str(inner, "text") {
+            .Some(t) => ui_copy(mut ui, t, "Copied last agent message to clipboard"),
+            .None => ui_say(mut ui, RED, "", "No agent messages to copy yet."),
+        }
+    } else if command == "export_html" {
+        if asked == "u-share" { ui_share(mut ui, h, true) } else { ui_say(mut ui, DIM, "  ", "Session exported to: ${j_str_or(inner, "path", "")}") }
+    } else if command == "clear_queue" && asked == "u-queue" {
+        ui_dequeued(mut ui, mut h, id, inner)
+    } else if command == "reload" && asked == "u-reload" {
+        ui_reload(mut ui, mut h)
     } else if command == "set_session_name" {
         ui_say(mut ui, DIM, "  ", "Session named")
         ui_refresh_state(mut h, id)
@@ -578,10 +643,11 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
             if what == "text_start" || what == "thinking_start" {
                 ui_flush(mut ui)
                 ui_blank(mut ui)
+                if what == "thinking_start" && ui.settings.hide_thinking { ui_say(mut ui, DIM, "", "Thinking...") }
             } else if what == "text_delta" {
                 ui_stream(mut ui, j_str_or(part, "delta", ""), "")
             } else if what == "thinking_delta" {
-                ui_stream(mut ui, j_str_or(part, "delta", ""), DIM)
+                if !ui.settings.hide_thinking { ui_stream(mut ui, j_str_or(part, "delta", ""), DIM) }
             } else if what == "text_end" || what == "thinking_end" {
                 ui_flush(mut ui)
             }
@@ -661,14 +727,14 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Commands and keys
+// What the commands share
 
-priv fn ui_busy(ui: Ui, h: Hub) -> bool {
+fn ui_busy(ui: Ui, h: Hub) -> bool {
     let i: u64 = h.find(ui.focus) ?? 0
     h.threads[i].status == "running" || h.threads[i].status == "waiting"
 }
 
-priv fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
+fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
     ui_flush(mut ui)
     ui.focus = h.threads[i].id.clone()
     ui.queued = []
@@ -683,71 +749,7 @@ priv fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
     ui_replay(mut ui, mut h)
 }
 
-/// How many models of one provider `/model` lists: some have hundreds.
-priv const MODELS_SHOWN: u64 = 12
-
-priv fn ui_models(mut ui: Ui, h: Hub) {
-    let provider: str = ""
-    let n: u64 = 0
-    for m in h.config.models {
-        if m.provider != provider {
-            if n > MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "... and ${n - MODELS_SHOWN} more of $provider (pib --list-models $provider)") }
-            provider = m.provider.clone()
-            n = 0
-        }
-        n += 1
-        if n <= MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "${m.provider}/${m.id}") }
-    }
-    if n > MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "... and ${n - MODELS_SHOWN} more of $provider (pib --list-models $provider)") }
-    if provider.len() == 0 { ui_say(mut ui, DIM, "  ", missing_model(h.config, "", "")) }
-}
-
-priv fn ui_resume(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
-    if wanted.len() > 0 {
-        let number: u64 = try {
-            std.text.parse_u64(wanted)?
-        } catch {
-            _ => 0,
-        }
-        if number == 0 || number > ui.sessions.len() {
-            ui_say(mut ui, RED, "", "Run /resume to list sessions, then /resume <number>")
-            return
-        }
-        let w: std.json.Writer = std.json.Writer.new()
-        w.begin_object()
-        w.field_str("type", "switch_session")
-        w.field_str("sessionPath", ui.sessions[number - 1])
-        w.end_object()
-        h.forget_threads()
-        let _ = h.command("main", w.finish())
-        ui.focus = "main"
-        return
-    }
-    ui.sessions = []
-    for file in h.session_files() {
-        if ui.sessions.len() >= 15 { break }
-        let session: Session = try {
-            open_session(file)?
-        } catch {
-            SessionError { .. } => continue,
-        }
-        let title: str = session.name.clone()
-        if title.len() == 0 {
-            for item in session.context() {
-                if item.message.role == "user" {
-                    title = item.message.text()
-                    break
-                }
-            }
-        }
-        ui.sessions.push(file.clone())
-        let current: str = if h.threads[0].session_file == file { " (current)" } else { "" }
-        ui_say(mut ui, DIM, "  ${ui.sessions.len()}. ", "${brief(title, 90)}$current")
-    }
-    ui_say(mut ui, DIM, "  ", if ui.sessions.len() == 0 { "No saved sessions for this directory" } else { "/resume <number> reopens one" })
-}
-
-priv fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { Sys } {
+fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { Sys } {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_str("type", kind)
@@ -756,7 +758,7 @@ priv fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { S
     let _ = h.command(id, w.finish())
 }
 
-priv fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     if wanted.len() > 0 {
         match parse_cost(wanted) {
             .Some(limit) => {
@@ -779,7 +781,7 @@ priv fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent)}, $limit")
 }
 
-priv fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     if wanted == "yes" || wanted == "no" {
         let problem: str = h.trust_folder(wanted == "yes")
         if problem.len() > 0 { ui_say(mut ui, RED, "", problem) } else { ui_say(mut ui, DIM, "  ", "Saved. It counts from the next time you start pib here.") }
@@ -794,206 +796,6 @@ priv fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
             "This folder had no instructions, settings, skills or prompts when pib started"
         }
         ui_say(mut ui, DIM, "  ", "$now. /trust yes or /trust no changes it for the next start.")
-    }
-}
-
-/// Runs a `/command`. False when it is not one.
-priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
-    let at: u64 = find_at(line, " ", 0) ?? line.len()
-    let command: str = line[0..at].clone()
-    let rest: str = line[at..].trim().clone()
-    let focus: str = ui.focus.clone()
-    if command == "/help" {
-        ui_say(mut ui, DIM, "  ", UI_HELP)
-        let own: Vec<str> = []
-        for t in ui.templates { own.push("/${t.name}  ${t.description}") }
-        for s in ui.skills { own.push("/skill:${s.name}  ${s.description}") }
-        for line in own { ui_say(mut ui, DIM, "  ", line) }
-    } else if command == "/quit" || command == "/exit" {
-        ui.quit = true
-    } else if command == "/threads" {
-        ui_say(mut ui, DIM, "  ", h.describe_threads())
-    } else if command == "/go" {
-        match h.find(rest) {
-            .Some(i) => ui_focus(mut ui, mut h, i),
-            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
-        }
-    } else if command == "/main" {
-        ui_focus(mut ui, mut h, 0)
-    } else if command == "/stop" {
-        match h.find(rest) {
-            .Some(i) => if i == 0 {
-                ui_say(mut ui, RED, "", "Esc interrupts the main session")
-            } else {
-                let id: str = h.threads[i].id.clone()
-                let count: u64 = h.stop(id)
-                ui_say(mut ui, DIM, "  ", "Stopped $count working thread(s)")
-            },
-            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
-        }
-    } else if command == "/abort" {
-        h.abort(focus)
-    } else if command == "/model" {
-        if rest.len() == 0 {
-            ui_models(mut ui, h)
-        } else {
-            match h.model_named(rest) {
-                .Some(found) => {
-                    let (provider, id) = found
-                    let w: std.json.Writer = std.json.Writer.new()
-                    w.begin_object()
-                    w.field_str("type", "set_model")
-                    w.field_str("provider", provider)
-                    w.field_str("modelId", id)
-                    w.end_object()
-                    let _ = h.command(focus, w.finish())
-                },
-                .None => ui_say(mut ui, RED, "", missing_model(h.config, "", rest)),
-            }
-        }
-    } else if command == "/thinking" {
-        if rest.len() == 0 {
-            ui_send(mut h, focus, "cycle_thinking_level", "", "")
-        } else {
-            ui_send(mut h, focus, "set_thinking_level", "level", rest)
-            if h.find(focus) is .Some(i) { h.threads[i].thinking = rest.clone() }
-            ui_say(mut ui, DIM, "  ", "Thinking: $rest")
-        }
-    } else if command == "/new" {
-        h.forget_threads()
-        ui.focus = "main"
-        ui_send(mut h, "main", "new_session", "", "")
-    } else if command == "/resume" {
-        ui_resume(mut ui, mut h, rest)
-    } else if command == "/tree" {
-        ui_send(mut h, focus, "get_fork_messages", "", "")
-    } else if command == "/fork" {
-        let number: u64 = try {
-            std.text.parse_u64(rest)?
-        } catch {
-            _ => 0,
-        }
-        if number == 0 || number > ui.forks.len() {
-            ui_say(mut ui, RED, "", "Run /tree to list your messages, then /fork <number>")
-        } else {
-            let entry: str = ui.forks[number - 1].clone()
-            ui_send(mut h, focus, "fork", "entryId", entry)
-        }
-    } else if command == "/clone" {
-        ui_send(mut h, focus, "clone", "", "")
-    } else if command == "/compact" {
-        ui_send(mut h, focus, "compact", "customInstructions", rest)
-    } else if command == "/name" {
-        ui_send(mut h, focus, "set_session_name", "name", rest)
-    } else if command == "/max-cost" {
-        ui_max_cost(mut ui, mut h, rest)
-    } else if command == "/trust" {
-        ui_trust(mut ui, mut h, rest)
-    } else if command == "/session" {
-        ui_send(mut h, focus, "get_session_stats", "", "")
-    } else {
-        return false
-    }
-    true
-}
-
-priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
-    if ui.editor.text.trim().len() == 0 { return }
-    let text: str = ui.editor.take()
-    // A template is sent as typed; the session expands it.
-    if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
-        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, RED, "", "Unknown command ${brief(text, 40)} (see /help)") }
-        return
-    }
-    if text.starts_with("!") {
-        let keep_out: bool = text.starts_with("!!")
-        let script: str = text[if keep_out { 2 } else { 1 }..].clone()
-        ui_blank(mut ui)
-        ui_say(mut ui, BOLD, "$ ", script)
-        let w: std.json.Writer = std.json.Writer.new()
-        w.begin_object()
-        w.field_str("type", "bash")
-        w.field_str("command", script)
-        w.field_bool("excludeFromContext", keep_out)
-        w.end_object()
-        let _ = h.command(ui.focus, w.finish())
-        return
-    }
-    if h.capped.len() > 0 {
-        ui_say(mut ui, YELLOW, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
-        ui.editor.set(text)
-        return
-    }
-    let none: Vec<Block> = []
-    let focus: str = ui.focus.clone()
-    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, RED, "", "That thread is gone (/main to return)") }
-    if ui.busy_since == 0 { ui.busy_since = mono_ms() }
-}
-
-priv fn ui_complete(mut ui: Ui) {
-    let typed: str = ui.editor.text.clone()
-    if !typed.starts_with("/") || typed.contains(" ") { return }
-    let matches: Vec<str> = []
-    for name in std.text.split(UI_COMMANDS, " ") {
-        if name.starts_with(typed) { matches.push(name.clone()) }
-    }
-    for t in ui.templates {
-        let name: str = "/${t.name}"
-        if name.starts_with(typed) && !matches.contains(name) { matches.push(name) }
-    }
-    for s in ui.skills {
-        let name: str = "/skill:${s.name}"
-        if name.starts_with(typed) { matches.push(name) }
-    }
-    if matches.len() == 1 {
-        ui.editor.set("${matches[0]} ")
-    } else if matches.len() > 1 {
-        ui_say(mut ui, DIM, "  ", std.text.join(matches, "  "))
-    }
-}
-
-priv fn ui_key(mut ui: Ui, mut h: Hub, key: Key) needs { Sys } {
-    ui.dirty = true
-    let now: u64 = mono_ms()
-    match key {
-        .Enter => {
-            // A backslash before Enter continues on the next line.
-            if ui.editor.cursor == ui.editor.text.len() && ui.editor.text.ends_with("\\") {
-                ui.editor.apply(.Backspace)
-                ui.editor.apply(.Newline)
-            } else {
-                ui_submit(mut ui, mut h, false)
-            }
-        },
-        .FollowUp => ui_submit(mut ui, mut h, true),
-        .Escape => if ui_busy(ui, h) {
-            let focus: str = ui.focus.clone()
-            h.abort(focus)
-        },
-        .Interrupt => {
-            if ui_busy(ui, h) && ui.editor.text.len() == 0 {
-                let focus: str = ui.focus.clone()
-                h.abort(focus)
-                ui.hint = "Press Ctrl+C again to quit"
-                ui.hint_until = now + 2000
-                ui.quit_armed_until = now + 2000
-            } else if ui.editor.text.len() > 0 {
-                ui.editor.set("")
-            } else if now < ui.quit_armed_until {
-                ui.quit = true
-            } else {
-                ui.hint = "Press Ctrl+C again to quit"
-                ui.hint_until = now + 2000
-                ui.quit_armed_until = now + 2000
-            }
-        },
-        .Eof => if ui.editor.text.len() == 0 { ui.quit = true } else { ui.editor.apply(.Delete) },
-        .Tab => ui_complete(mut ui),
-        .Redraw => {
-            ui.above.push("\u{1b}[2J\u{1b}[H")
-            ui.row = 0
-        },
-        _ => ui.editor.apply(key),
     }
 }
 
@@ -1013,24 +815,115 @@ priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
     ui_blank(mut ui)
 }
 
-priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, watcher: std.sys.SignalWatcher) needs { Sys, std.sys.Signals, std.sys.Tty } {
+/// Takes the size of the screen, and gives the input box its share.
+fn ui_measure(mut ui: Ui, cols: u64, rows: u64) {
+    ui.width = cols
+    ui.height = rows
+    let taken: u64 = 3 + 2 * ui.settings.editor_padding
+    ui.editor.width = if cols > taken + 8 { cols - taken } else { 8 }
+    ui.editor.page = if rows * 3 / 10 > 5 { rows * 3 / 10 } else { 5 }
+    ui.dirty = true
+}
+
+/// Bracketed paste, and the keys that only newer terminals tell apart.
+priv const SCREEN_ON: str = "\u{1b}[?2004h\u{1b}[>1u"
+priv const SCREEN_OFF: str = "\u{1b}[<u\u{1b}[?2004l\u{1b}[?25h"
+
+/// Opens the text in the user's editor, while the sessions go on.
+priv fn ui_edit_outside(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let folder: str = match private_folder() {
+        .Some(f) => f,
+        .None => {
+            ui_say(mut ui, RED, "", "Cannot write a temporary file for the editor")
+            return
+        },
+    }
+    let file: str = std.path.join(folder, "prompt.md")
+    let command: str = editor_command(ui.settings)
+    let why: str = save_text(file, ui.editor.expanded())
+    if why.len() > 0 {
+        ui_say(mut ui, RED, "", why)
+        drop_folder(folder)
+        return
+    }
+    let code: i64 = -1
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(editor_call(command, file), std.sys.SpawnOptions.piped())?
+        loop {
+            let done: Option<std.sys.Exit> = try {
+                child.wait_within(20000000)?
+            } catch {
+                std.sys.IoError { .. } => break,
+            }
+            if done is .Some(exit) {
+                if exit is .Code { code: c } { code = c.to_i64() }
+                break
+            }
+            for e in h.step(0) { ui_event(mut ui, mut h, e) }
+        }
+        let _ = child.close()?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    match edited_text(command, file, code) {
+        .Ok(written) => ui.editor.set(written),
+        .Err(problem) => ui_say(mut ui, RED, "", problem),
+    }
+    drop_folder(folder)
+}
+
+/// Gives the terminal back for a moment: to the user's editor, or to the shell.
+priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode) needs { Sys, std.sys.Tty } {
+    let what: str = std.mem.replace(mut ui.outside, "")
+    ui_clear_live(mut ui)
+    ui_write(SCREEN_OFF)
+    try {
+        std.sys.Tty.restore(term, saved)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    if what == "editor" {
+        ui_edit_outside(mut ui, mut h)
+    } else {
+        try {
+            std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.os.SIGTSTP)?
+        } catch {
+            std.os.Errno { .. } => {},
+        }
+        // It goes on here after `fg`.
+        std.time.sleep(std.time.millis(20))
+    }
+    try {
+        let _ = std.sys.Tty.raw_mode(term)?
+    } catch {
+        std.sys.IoError { .. } => { ui.quit = true },
+    }
+    ui_write(SCREEN_ON)
+    ui.dirty = true
+}
+
+priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     loop {
-        let active: bool = !h.idle()
-        if !read_stdin(mut ui.keys.pending, if active || ui.dirty { 0 } else { idle_wait }) { break }
+        let active: bool = !h.idle() || ui.moving || ui.shell || h.listening()
+        let reading: bool = ui.listed.waiting.len() > 0
+        if !read_stdin(mut ui.keys.pending, if active || ui.dirty || reading { 0 } else { idle_wait }) { break }
         let flush: bool = false
         if ui.keys.pending.len() > 0 && ui.keys.pending.view_of()[0] == 27 && ui.keys.pending.len() < 3 {
             // Give an escape sequence a moment to arrive whole.
-            let _ = read_stdin(mut ui.keys.pending, 30000000)
+            let _ = read_stdin(mut ui.keys.pending, ui.escape_ms * 1000000)
             flush = ui.keys.pending.len() < 3
         }
         loop {
             match ui.keys.next(flush) {
-                .Some(key) => ui_key(mut ui, mut h, key),
+                .Some(press) => ui_key(mut ui, mut h, press),
                 .None => break,
             }
+            if ui.outside.len() > 0 || ui.quit { break }
         }
+        if ui.outside.len() > 0 { ui_step_out(mut ui, mut h, term, saved) }
         for e in h.step(if active && ui.keys.pending.len() == 0 { 10000000 } else { 0 }) { ui_event(mut ui, mut h, e) }
+        if reading { read_cards(mut ui, h) }
         if h.failure.len() > 0 {
             ui_say(mut ui, RED, "", h.failure)
             ui.quit = true
@@ -1040,13 +933,9 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, watcher: std.sys.Signal
         } catch {
             std.sys.IoError { .. } => .None,
         }
-        if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) {
-            ui.width = s.cols.to_u64()
-            ui.height = s.rows.to_u64()
-            ui.dirty = true
-        }
+        if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) { ui_measure(mut ui, s.cols.to_u64(), s.rows.to_u64()) }
         let now: u64 = mono_ms()
-        if !h.idle() && now >= ui.spun_at + 120 {
+        if active && now >= ui.spun_at + 120 {
             ui.spinner += 1
             ui.spun_at = now
             ui.dirty = true
@@ -1059,6 +948,14 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, watcher: std.sys.Signal
         if ui.quit || interrupted(watcher) { break }
         if ui.dirty && (now >= ui.drawn_at + 16 || h.idle()) { ui_draw(mut ui, h) }
     }
+}
+
+/// How long to wait for the rest of an escape sequence: over a network it may take longer.
+priv fn escape_wait() -> u64 needs { std.sys.Env } {
+    if env_get("PI_TUI_ESC_TIMEOUT") is .Some(text) {
+        return std.text.parse_u64(text.trim()) ?? 10
+    }
+    if env_get("SSH_CONNECTION") is .Some(_) || env_get("SSH_TTY") is .Some(_) { 100 } else { 10 }
 }
 
 pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
@@ -1079,7 +976,10 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         },
     }
     let hub: Hub = try {
-        start_hub(o, config, cwd)?
+        // `--resume` starts with nothing, until a session is chosen.
+        let start: Options = o.clone()
+        start.resume = false
+        start_hub(start, config, cwd)?
     } catch {
         SetupError { message } => {
             std.sys.Stdio.eprintln(message)
@@ -1097,12 +997,17 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             return 1
         },
     }
-    ui_write("\u{1b}[?2004h")
+    ui_write(SCREEN_ON)
     let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
-    let ui: Ui = Ui { editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills }
+    let ui: Ui = Ui {
+        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
+        bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
+    }
+    ui_measure(mut ui, 80, 24)
 
     ui_banner(mut ui, hub.config, o.verbose, cwd)
     if config.trust == "no" { ui_say(mut ui, YELLOW, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)") }
+    for problem in ui.bindings.problems { ui_say(mut ui, YELLOW, "", problem) }
     for prompt in prompts {
         let images: Vec<Block> = []
         for b in prompt.content {
@@ -1112,10 +1017,10 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     }
     if o.continue_last || o.session.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
-    if o.resume && o.session.len() == 0 { ui_resume(mut ui, mut hub, "") }
-    ui_loop(mut ui, mut hub, term, watcher)
+    if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
+    ui_loop(mut ui, mut hub, term, saved, watcher)
     ui_clear_live(mut ui)
-    ui_write("\u{1b}[?2004l\u{1b}[?25h")
+    ui_write(SCREEN_OFF)
     try {
         std.sys.Tty.restore(term, saved)?
     } catch {

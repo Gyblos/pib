@@ -36,9 +36,18 @@ pub fn read_stdin(mut into: std.bytes.Bytes, wait_ns: u64) -> bool needs { std.o
 
 /// The next complete line (without its newline), removed from `buf`.
 pub fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
+    let seen: u64 = 0
+    take_line_from(mut buf, mut seen)
+}
+
+/// The same for a line that arrives in many parts: the first `seen` bytes are known to have no end
+/// of line.
+fn take_line_from(mut buf: std.bytes.Bytes, mut seen: u64) -> Option<str> {
     let bytes: [u8] = buf.view_of()
     let n: u64 = bytes.len()
-    for i in 0..n {
+    let from: u64 = if seen < n { seen } else { n }
+    seen = 0
+    for i in from..n {
         if bytes[i] == '\n' {
             let end: u64 = if i > 0 && bytes[i - 1] == '\r' { i - 1 } else { i }
             let line: str = std.text.from_utf8_lossy(bytes[0..end])
@@ -46,6 +55,7 @@ pub fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
             return .Some(line)
         }
     }
+    seen = n
     .None
 }
 

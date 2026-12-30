@@ -103,8 +103,21 @@ pub struct Settings {
     pub skills: Vec<ResourceList> = []
     pub prompts: Vec<ResourceList> = []
     pub skill_commands: bool = true
+    /// Tokens that the summary of a branch leaves free, and whether to go without asking for one.
+    pub branch_reserve: u64 = 16384
+    pub branch_quiet: bool = false
     /// `true` hides what the interface says when it starts; `header` leaves its first line.
     pub quiet: str = ""
+    // How the interface behaves.
+    pub hide_thinking: bool = false
+    pub external_editor: str = ""
+    /// Columns left free at both sides of the input box.
+    pub editor_padding: u64 = 0
+    /// The most suggestions to show at once.
+    pub menu_rows: u64 = 5
+    /// What Escape does twice in an empty box: `tree`, `fork` or `none`.
+    pub double_escape: str = "tree"
+    pub tree_filter: str = "default"
     // The rest is read from the user's settings only, never from a project's.
     /// Dollars one run may spend, unless `--max-cost` says otherwise.
     pub max_cost: Option<f64> = .None
@@ -537,7 +550,7 @@ fn budget_list(v: std.json.Value) -> Vec<(str, u64)> {
 }
 
 /// A list of texts, or nothing when it isn't one.
-priv fn text_list(doc: std.json.Value, name: str) -> Option<Vec<str>> {
+fn text_list(doc: std.json.Value, name: str) -> Option<Vec<str>> {
     match doc.get_view(name) {
         .Some(list) => {
             if !list.encode().starts_with("[") { return .None }
@@ -611,6 +624,10 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
             }
         }
     }
+    if doc.get_view("branchSummary") is .Some(b) {
+        s.branch_reserve = j_u64_or(b, "reserveTokens", s.branch_reserve)
+        s.branch_quiet = j_bool_or(b, "skipPrompt", s.branch_quiet)
+    }
     if doc.get_view("retry") is .Some(r) {
         s.retry = j_bool_or(r, "enabled", s.retry)
         s.max_retries = j_u64_or(r, "maxRetries", s.max_retries)
@@ -643,6 +660,12 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     if j_str(doc, "shellCommandPrefix") is .Some(v) { s.shell_prefix = v }
     if j_str(doc, "sessionDir") is .Some(v) { s.session_dir = v }
     s.skill_commands = j_bool_or(doc, "enableSkillCommands", s.skill_commands)
+    s.hide_thinking = j_bool_or(doc, "hideThinkingBlock", s.hide_thinking)
+    if j_str(doc, "externalEditor") is .Some(v) { s.external_editor = v }
+    if j_u64(doc, "editorPaddingX") is .Some(v) { s.editor_padding = if v < 3 { v } else { 3 } }
+    if j_u64(doc, "autocompleteMaxVisible") is .Some(v) { s.menu_rows = if v < 3 { 3 } else if v > 20 { 20 } else { v } }
+    if j_str(doc, "doubleEscapeAction") is .Some(v) { s.double_escape = v }
+    if j_str(doc, "treeFilterMode") is .Some(v) { s.tree_filter = v }
     if doc.get_view("quietStartup") is .Some(v) { s.quiet = if v.as_str() is .Some(t) && t == "header" { "header" } else if v.encode() == "true" { "true" } else { "" } }
     let base: str = parent_dir(path)
     let skills: Option<Vec<str>> = text_list(doc, "skills")

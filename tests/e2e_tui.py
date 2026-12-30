@@ -1,0 +1,574 @@
+"""The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
+import json, os, re, stat, time
+
+from e2e import call, say, scn, settings, thinking_models
+
+# What the terminal sends for each of pi's actions, with pi's keys.
+KEY = {
+    "app.clipboard.pasteImage": "\x16",
+    "app.editor.external": "\x07",
+    "app.message.copy": "\x18",
+    "app.message.dequeue": "\x1b[1;3A",
+    "app.model.cycleBackward": "\x1b[112;6u",
+    "app.model.cycleForward": "\x10",
+    "app.model.select": "\x0c",
+    "app.models.clearAll": "\x18",
+    "app.models.enableAll": "\x01",
+    "app.models.reorderDown": "\x1b[1;3B",
+    "app.models.reorderUp": "\x1b[1;3A",
+    "app.models.save": "\x13",
+    "app.models.toggleProvider": "\x10",
+    "app.session.delete": "\x04",
+    "app.session.deleteNoninvasive": "\x1b[127;5u",
+    "app.session.rename": "\x12",
+    "app.session.toggleNamedFilter": "\x0e",
+    "app.session.togglePath": "\x10",
+    "app.session.toggleSort": "\x13",
+    "app.suspend": "\x1a",
+    "app.thinking.cycle": "\x1b[Z",
+    "app.thinking.save": "\x13",
+    "app.thinking.toggle": "\x14",
+    "app.tools.expand": "\x0f",
+    "app.tree.editLabel": "\x1b[76;2u",
+    "app.tree.filter.all": "\x01",
+    "app.tree.filter.cycleBackward": "\x1b[111;6u",
+    "app.tree.filter.cycleForward": "\x0f",
+    "app.tree.filter.default": "\x04",
+    "app.tree.filter.labeledOnly": "\x0c",
+    "app.tree.filter.noTools": "\x14",
+    "app.tree.filter.userOnly": "\x15",
+    "app.tree.foldOrUp": "\x1b[1;3D",
+    "app.tree.toggleLabelTimestamp": "\x1b[84;2u",
+    "app.tree.unfoldOrDown": "\x1b[1;3C",
+    "tui.select.pageDown": "\x1b[6~",
+    "tui.select.pageUp": "\x1b[5~",
+}
+KEY |= {"app.interrupt": "\x1b", "app.clear": "\x03", "app.exit": "\x04", "tui.input.tab": "\t"}
+KEY |= {"tui.select.confirm": "\r", "tui.select.cancel": "\x1b", "tui.select.up": "\x1b[A", "tui.select.down": "\x1b[B"}
+ESC, CTRL_C, CTRL_D = KEY["app.interrupt"], KEY["app.clear"], KEY["app.exit"]
+ENTER, UP, DOWN, TAB = KEY["tui.select.confirm"], KEY["tui.select.up"], KEY["tui.select.down"], KEY["tui.input.tab"]
+
+# Stand-ins for the programs that reach the user's desk: no test touches the real ones.
+FAKES = {
+    "uname": "echo ${FAKE_SYSTEM:-Darwin}",
+    "pbcopy": 'cat >"$DESK/copied"',
+    "xclip": 'case "$*" in *TARGETS*) echo UTF8_STRING;; *-o*) cat "$DESK/text";; *) cat >"$DESK/copied-x";; esac',
+    "osascript": 'cat "$DESK/board" 2>/dev/null',
+    "pbpaste": 'cat "$DESK/text"',
+    "trash": 'mv "$1" "$DESK/bin/"',
+    "gh": 'echo "$*" >>"$DESK/gh"; [ "$1" = auth ] && exit ${GH_SIGNED_OUT:-0}; cp "$4" "$DESK/shared.html"; echo https://gist.github.com/someone/abc123',
+}
+
+
+def desk(box):
+    folder = os.path.join(box.root, "desk")
+    os.makedirs(os.path.join(folder, "bin"), exist_ok=True)
+    for name, script in FAKES.items():
+        path = box.write(name, f"#!/bin/sh\n{script}\n", os.path.join(box.root, "fakes"))
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+    box.env.update(DESK=folder, PATH=os.path.join(box.root, "fakes") + ":" + box.env["PATH"])
+    for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "WAYLAND_DISPLAY", "TERMUX_VERSION", "VISUAL", "EDITOR"):
+        box.env.pop(name, None)
+    return folder
+
+
+def read(*path):
+    with open(os.path.join(*path)) as f:
+        return f.read()
+
+
+class Ui:
+    """pib in a terminal, and what to expect on it."""
+
+    def __init__(self, box, *args, **size):
+        self.t = box.term("--no-threads", *args, **size)
+        # The list of `--resume` takes the place of the line that names the model.
+        self.see(r"/help" if "--resume" in args else r"mock\w*/\S+ .*- /help")
+
+    def see(self, pattern, timeout=8, last=None):
+        assert self.t.wait_for(pattern, timeout, last), f"no {pattern!r} in:\n{self.t.screen.text(35)}"
+
+    def do(self, keys, pattern=None, last=None):
+        # Escape alone needs a moment, or it is the start of another key.
+        self.t.send(keys, 0.15)
+        if pattern:
+            self.see(pattern, last=last)
+
+    def ask(self, text):
+        """Sends a message and waits for the reply that repeats it."""
+        self.do(text + ENTER, rf"noted:\s*{re.escape(text)}")
+
+    def leave(self):
+        self.do(CTRL_C)
+        self.do(CTRL_D)
+        assert self.t.close() == 0, self.t.status
+
+
+def entries(box, kind):
+    return [e for e in box.sessions() if e["type"] == kind]
+
+
+def last_messages(box):
+    """The texts that the last request carried, without the system prompt."""
+    def text(m):
+        c = m["content"]
+        return c if isinstance(c, str) else "".join(p.get("text", "") for p in c or [])
+    return [text(m) for m in box.mock.body()["messages"] if m["role"] != "system"]
+
+
+def test_tui_tree(box):
+    ui = Ui(box)
+    ui.ask("plant beans")
+    ui.ask("plant corn")
+    # Back to before the second message, which returns to the box.
+    ui.do("/tree\r", r"Session tree[\s\S]*user: plant beans[\s\S]*user: plant corn")
+    ui.do(UP, r"> .*user: plant corn")
+    ui.do(ENTER, r"Summarize the branch[\s\S]*> No summary")
+    ui.do(ESC, r"Session tree")
+    ui.do(ENTER, r"No summary")
+    ui.do(ENTER, r"Went on from the selected point[\s\S]*> plant corn")
+    assert not entries(box, "branch_summary")
+    ui.do(CTRL_C)
+    ui.ask("plant peas")
+    assert last_messages(box)[0::2] == ["plant beans", "plant peas"], last_messages(box)
+    # The other branch, with a summary of this one, by pressing Escape twice.
+    ui.do(ESC)
+    ui.do(ESC, r"Session tree")
+    ui.do("corn", r"\(2/2\)")
+    ui.do(UP + ENTER, r"No summary")
+    ui.do(DOWN + ENTER, r"Went on from the selected point")
+    summary = entries(box, "branch_summary")
+    assert len(summary) == 1, summary
+    asked = last_messages(box)[-1]
+    assert "plant peas" in asked and "plant beans" not in asked, asked
+    # What to summarize can be told, and the text in the box is not lost.
+    ui.do(CTRL_C)
+    ui.ask("water it")
+    ui.do("half a thought")
+    ui.do(CTRL_C + "/tree\r", r"Session tree")
+    ui.do("beans", r"\(2/2\)")
+    ui.do(UP + ENTER, r"No summary")
+    ui.do(UP + ENTER, r"What should the summary keep")
+    ui.do("only the water" + ENTER, r"Went on from")
+    assert "only the water" in last_messages(box)[-1]
+    assert len(entries(box, "branch_summary")) == 2
+    ui.leave()
+
+
+def test_tui_tree_view(box):
+    folder = desk(box)
+    ui = Ui(box)
+    ui.do(scn(call("bash", command="echo from-a-tool"), say("one is done")) + ENTER, r"one is done\s*\n")
+    ui.ask("second")
+    ui.do("/tree\r", r"Session tree")
+    ui.do(KEY["app.tree.filter.noTools"], r"\[no-tools\]")
+    ui.do(KEY["app.tree.filter.userOnly"], r"\[user-only\]")
+    ui.do(UP + KEY["app.tree.editLabel"], r"The label of this entry")
+    ui.do("start here" + ENTER, r"\[start here\]")
+    ui.do(KEY["app.tree.toggleLabelTimestamp"], r"\[start here\] \d{4}-\d\d-\d\d \d\d:\d\d")
+    ui.do(KEY["app.tree.filter.labeledOnly"], r"\[labeled-only\][\s\S]*\(1/1\)")
+    ui.do(KEY["app.tree.filter.all"], r"\[all\][\s\S]*label")
+    ui.do(KEY["app.tree.filter.cycleForward"], r"Session tree\n")
+    ui.do(KEY["app.tree.filter.cycleBackward"], r"\[all\]")
+    ui.do(KEY["app.tree.filter.default"], r"Session tree\n")
+    ui.do("second", r"\(2/2\)")
+    ui.do(KEY["app.message.copy"], r"Copied the text")
+    assert "second" in read(folder, "copied")
+    ui.do(ESC, r"\[start here\]")
+    # The branch folds at its start and unfolds again.
+    ui.do(KEY["app.tree.foldOrUp"])
+    ui.do(KEY["app.tree.foldOrUp"], r"\(1/1\)")
+    ui.do(KEY["app.tree.unfoldOrDown"], r"\(1/\d\d?\)")
+    ui.do(ESC)
+    assert [e["label"] for e in entries(box, "label")] == ["start here"]
+    ui.leave()
+
+
+def test_tui_tree_without_asking(box):
+    settings(box, branchSummary={"skipPrompt": True})
+    ui = Ui(box)
+    ui.ask("one")
+    ui.ask("two")
+    ui.do("/tree\r", r"Session tree")
+    ui.do(UP + ENTER, r"Went on from the selected point")
+    assert not entries(box, "branch_summary") and "Summarize" not in ui.t.screen.text()
+    ui.leave()
+
+
+def test_tui_fork(box):
+    ui = Ui(box)
+    ui.do("/fork\r", r"No messages to fork from")
+    ui.ask("first")
+    ui.ask("second")
+    ui.do("/fork\r", r"  first[\s\S]*> second")
+    ui.do(ENTER, r"Branched into a new session[\s\S]*> second")
+    ui.do(CTRL_C)
+    ui.ask("third")
+    assert last_messages(box)[0::2] == ["first", "third"]
+    settings(box, doubleEscapeAction="fork")
+    ui.do("/reload\r", r"Read the settings")
+    ui.do(ESC)
+    ui.do(ESC, r"A new session from before")
+    ui.do(ESC)
+    ui.leave()
+
+
+def saved(box, name, cwd, *texts, title=None, parent=None):
+    """A session file as pi leaves it."""
+    folder = os.path.join(box.agent, "sessions", "--" + cwd.strip("/").replace("/", "-") + "--")
+    head = {"type": "session", "version": 3, "id": name, "timestamp": "2026-01-01T00:00:00.000Z", "cwd": cwd}
+    lines = [{**head, **({"parentSession": parent} if parent else {})}]
+    for n, text in enumerate(texts):
+        role = "assistant" if n % 2 else "user"
+        lines.append({"type": "message", "id": f"m{n}", "parentId": f"m{n - 1}" if n else None, "timestamp": head["timestamp"],
+                      "message": {"role": role, "content": [{"type": "text", "text": text}], "timestamp": 1}})
+    if title:
+        lines.append({"type": "session_info", "id": "name", "parentId": lines[-1]["id"], "timestamp": head["timestamp"], "name": title})
+    return box.write(f"2026-01-01T00-00-00-000Z_{name}.jsonl", "".join(json.dumps(x) + "\n" for x in lines), folder)
+
+
+def test_long_session(box):
+    """The tree of a long session is as deep as its messages, and its answers arrive in many parts."""
+    path = saved(box, "long", box.work, *[f"message {i} " + "word " * 60 for i in range(3000)])
+    lines = box.pib("--mode", "rpc", "--session", path, stdin='{"type":"get_tree"}\n').stdout.splitlines()
+    assert lines[0].count('"children":[') >= 3000 and re.search(r'\],"leafId":"\w+"\}\}$', lines[0]), lines[0][-200:]
+    ui = Ui(box, "--session", path)
+    start = time.time()
+    ui.do("/tree\r", r"Session tree[\s\S]*\(3000/3000\)")
+    assert time.time() - start < 3, "the tree took too long"
+    ui.do(ESC)
+    ui.leave()
+
+
+def test_tui_resume(box):
+    folder = desk(box)
+    other = os.path.join(box.root, "other")
+    os.makedirs(other)
+    beans = saved(box, "beans", box.work, "plant beans", "They need a warm soil.")
+    os.utime(beans, (1_700_000_000, 1_700_000_000))
+    corn = saved(box, "corn", box.work, "plant corn", "Rows of four.", title="Maize", parent=beans)
+    os.utime(corn, (1_700_000_100, 1_700_000_100))
+    saved(box, "away", other, "far away", "Quite far.")
+    ui = Ui(box, "--resume")
+    ui.see(r"Sessions of this folder, by origin[\s\S]*plant beans[\s\S]*└─ Maize")
+    assert "far away" not in ui.t.screen.text()
+    ui.do(KEY["app.session.toggleSort"], r"the last used first[\s\S]*Maize[\s\S]*plant beans")
+    ui.do(KEY["app.session.toggleSort"], r"the closest first")
+    ui.do(KEY["app.session.toggleNamedFilter"], r"only with a name[\s\S]*\(1/1\)")
+    ui.do(KEY["app.session.toggleNamedFilter"], r"\(1/2\)")
+    ui.do(KEY["app.session.togglePath"], r"jsonl")
+    ui.do(KEY["app.session.togglePath"])
+    ui.do('"warm soil"', r"plant beans[\s\S]*\(1/1\)")
+    ui.do("\x15re:x", r"Regular expressions are not supported")
+    ui.do("\x15beans", r"\(1/1\)")
+    ui.do(KEY["app.session.rename"], r"The new name of the session")
+    ui.do("Garden" + ENTER, r"> Garden")
+    assert json.loads(read(beans).splitlines()[-1])["name"] == "Garden"
+    ui.do("\x15maize", r"\(1/1\)")
+    ui.do(KEY["app.session.delete"], r'Delete "Maize"\?')
+    ui.do(ESC, r"> Maize")
+    ui.do(KEY["app.session.delete"], r"Delete")
+    ui.do(ENTER, r"Nothing fits|Nothing here")
+    assert not os.path.exists(corn) and os.listdir(os.path.join(folder, "bin")) == [os.path.basename(corn)]
+    ui.do("\x15", r"Garden")
+    gone = saved(box, "gone", box.work, "soon gone")
+    ui.do(TAB + TAB, r"soon gone")
+    ui.do(KEY["app.session.deleteNoninvasive"], r'Delete "soon gone"')
+    ui.do(ENTER)
+    assert not os.path.exists(gone)
+    ui.do("gard", r"> Garden")
+    ui.do(ENTER, r"Session reopened[\s\S]*They need a warm soil")
+    ui.ask("and water?")
+    assert last_messages(box)[0] == "plant beans"
+    # The one in use stays; one of another folder is opened as a copy.
+    ui.do("/resume\r", r"\(current\)")
+    ui.do(KEY["app.session.delete"], r"can't be deleted")
+    ui.do(TAB, r"all folders[\s\S]*far away")
+    ui.do("far", r"\(1/1\)")
+    ui.do(ENTER, r"this is a copy of it in this folder[\s\S]*Quite far")
+    ui.ask("go on")
+    assert last_messages(box)[0] == "far away"
+    assert len(read(box.agent, "sessions", "--" + other.strip("/").replace("/", "-") + "--", "2026-01-01T00-00-00-000Z_away.jsonl").splitlines()) == 3
+    ui.leave()
+
+
+def test_tui_models(box):
+    thinking_models(box)
+    ui = Ui(box, "--model", "think-one")
+    ui.do(KEY["app.model.select"], r"Model\n[\s\S]*> ✓ think-one")
+    ui.do("two", r"> think-two")
+    ui.do(ENTER, r"Model: mock/think-two")
+    ui.do("/model one\r", r"\(1/1\)|\(1/\d\)")
+    ui.do(KEY["app.models.save"], r"New sessions will start with it[\s\S]*Model: mock/think-one")
+    assert json.loads(read(box.agent, "settings.json"))["defaultModel"] == "think-one"
+    ui.do(KEY["app.model.cycleForward"], r"Model: mock/think-two\s*\n[^/]*--")
+    ui.do("/model THINK-ONE\r", r"Model: mock/think-one\s*\n[^/]*--")
+    # A level: from the list, by name, and with the key.
+    ui.do("/thinking\r", r"medium  default")
+    ui.do("low", r"> low")
+    ui.do(KEY["app.thinking.save"], r"Thinking: low")
+    assert json.loads(read(box.agent, "settings.json"))["defaultThinkingLevel"] == "low"
+    ui.do("/thinking lots\r", r'Unknown thinking level "lots"\. Available levels: off, minimal')
+    ui.do("/thinking high\r", r"Thinking: high")
+    ui.do(KEY["app.thinking.cycle"], r"Thinking: off")
+    ui.leave()
+
+
+def test_tui_scoped_models(box):
+    thinking_models(box)
+    ui = Ui(box, "--model", "think-one")
+    ui.do("/scoped-models\r", r"\[x\] think-one[\s\S]*\[x\] think-two")
+    ui.do(KEY["app.models.clearAll"], r"\[ \] think-one[\s\S]*\[ \] think-two")
+    ui.do("mock/think", r"\(1/2\)")
+    ui.do(KEY["app.models.toggleProvider"], r"\[x\] think-one[\s\S]*\[x\] think-two")
+    ui.do("\x15" + KEY["app.models.reorderDown"], r"\[x\] think-two[\s\S]*\[x\] think-one")
+    ui.do(KEY["app.models.reorderUp"], r"\[x\] think-one[\s\S]*\[x\] think-two")
+    ui.do(KEY["app.models.reorderDown"], r"\[x\] think-two[\s\S]*\[x\] think-one")
+    ui.do(KEY["app.models.save"], r"Model selection saved")
+    assert json.loads(read(box.agent, "settings.json"))["enabledModels"] == ["mock/think-two", "mock/think-one"]
+    ui.do(ESC, r"Switching among 2 model")
+    ui.do(KEY["app.model.cycleForward"], r"Model: mock/think-two")
+    ui.do(KEY["app.model.cycleForward"], r"Model: mock/think-one")
+    ui.do(KEY["app.model.cycleBackward"], r"think-one[\s\S]*Model: mock/think-two")
+    # The list of models starts with the chosen ones.
+    ui.do("/model\r", r"among the chosen ones[\s\S]*\(1/2\)")
+    ui.do(TAB, r"Model\n[\s\S]*\(\d/[3-9]\)")
+    ui.do(ESC)
+    ui.do("/scoped-models\r", r"\[x\]")
+    ui.do(KEY["app.models.enableAll"])
+    ui.do(ESC, r"Switching among all the models")
+    ui.leave()
+
+
+def test_tui_settings(box):
+    ui = Ui(box)
+
+    def change(name, times=1):
+        ui.do("\x15" + name, r"\(1/\d+\)")
+        for _ in range(times):
+            ui.do(ENTER)
+
+    ui.do("/settings\r", r"Settings\n")
+    ui.do(" ", r"conversations by themselves +false")
+    change("while it works")
+    change("Hide what")
+    change("silent")
+    change("Never send")
+    change("Quiet start")
+    change("nobody decided")
+    change("Escape twice", 2)
+    change("shows first", 2)
+    change("sides of the box", 2)
+    change("Suggestions", 1)
+    ui.do(ESC)
+    ui.do("x", r"\n  > x\n")
+    now = json.loads(read(box.agent, "settings.json"))
+    expected = {
+        "compaction": {"enabled": False}, "steeringMode": "all", "hideThinkingBlock": True, "httpIdleTimeoutMs": 0,
+        "images": {"blockImages": True}, "quietStartup": "header", "defaultProjectTrust": "always", "doubleEscapeAction": "none",
+        "treeFilterMode": "user-only", "editorPaddingX": 2, "autocompleteMaxVisible": 7,
+    }
+    assert {k: now.get(k) for k in expected} == expected, now
+    ui.leave()
+
+
+def test_tui_files(box):
+    """`/export`, `/import`, `/copy`, `/share`, `/name` and `/reload`."""
+    folder = desk(box)
+    box.env["PI_SHARE_VIEWER_URL"] = "https://see.example/"
+    ui = Ui(box)
+    ui.do("/copy\r", r"No agent messages to copy yet")
+    ui.do("/export x.jsonl\r", r"Nothing to export yet")
+    ui.ask("plant beans")
+    ui.do("/copy\r", r"Copied last agent message")
+    assert read(folder, "copied") == "noted: plant beans"
+    ui.do("/name\r", r"This session has no name")
+    ui.do("/name Garden\r", r"Session named")
+    ui.do("/name\r", r"Session name: Garden")
+    ui.do('/export "my page.html"\r', r"Session exported to: my page\.html")
+    assert "plant beans" in box.read("my page.html")
+    ui.do("/export out/copy.jsonl\r", r"Session exported to: out/copy\.jsonl")
+    assert "plant beans" in box.read("out/copy.jsonl")
+    ui.do("/import\r", r"Usage: /import <path\.jsonl>")
+    ui.do("/import nothing.jsonl\r", r"Failed to import session: File not found")
+    ui.do("/new\r", r"New session")
+    ui.do("/import out/copy.jsonl\r", r"Session imported from: out/copy\.jsonl[\s\S]*Session reopened[\s\S]*noted: plant beans")
+    # Nothing is uploaded without a yes.
+    ui.do("/share\r", r"Upload this whole session")
+    ui.do(ESC)
+    ui.do("/share\r", r"Upload this whole session")
+    ui.do(DOWN + ENTER)
+    assert not os.path.exists(os.path.join(folder, "gh"))
+    ui.do("/share\r", r"Upload this whole session")
+    ui.do(ENTER, r"Share URL: https://see\.example/#abc123\n\s+Gist: https://gist\.github\.com/someone/abc123")
+    assert "plant beans" in read(folder, "shared.html") and "--public=false" in read(folder, "gh")
+    # New files count after /reload.
+    box.write("prompts/hoe.md", "Hoe the $1", box.agent)
+    ui.do("/reload\r", r"Read the settings, models, keys")
+    ui.do("/hoe field\r", r"noted:\s*Hoe the field")
+    ui.leave()
+
+
+def test_tui_clipboard_elsewhere(box):
+    """Copying on Linux, over SSH, and `gh` without an account."""
+    folder = desk(box)
+    box.env.update(FAKE_SYSTEM="Linux", DISPLAY=":0", GH_SIGNED_OUT="1")
+    ui = Ui(box)
+    ui.ask("hello")
+    ui.do("/copy\r", r"Copied last agent message")
+    assert read(folder, "copied-x") == "noted: hello"
+    box.write("text", "pasted\nlines", folder)
+    ui.do(KEY["app.clipboard.pasteImage"], r"> pasted\n  lines")
+    ui.do(CTRL_C)
+    ui.do("/share\r", r"Upload")
+    ui.do(ENTER, r"not signed in")
+    ui.leave()
+    box.env.update(SSH_CONNECTION="a b c d")
+    ui = Ui(box, "-c")
+    ui.do("/copy\r", r"Copied last agent message")
+    assert b"\x1b]52;c;bm90ZWQ6IGhlbGxv\x07" in ui.t.raw
+    ui.leave()
+    # Without SSH a variable asks for the same.
+    del box.env["SSH_CONNECTION"]
+    box.env.update(PI_CLIPBOARD_OSC52="1", PI_TUI_ESC_TIMEOUT="400")
+    ui = Ui(box, "-c")
+    ui.do("/copy\r", r"Copied last agent message")
+    assert b"\x1b]52;" in ui.t.raw
+    # The rest of a key may take as long as the variable says.
+    ui.do("ab")
+    ui.do(ESC)
+    ui.do("[Dc", r"> acb\n")
+    ui.leave()
+
+
+def test_tui_menu(box):
+    box.write("docs/guide.md", "x")
+    box.write("docs/other file.md", "x")
+    box.write("src/guard.c", "x")
+    ui = Ui(box)
+    ui.do("/mo", r"> /model +choose the model")
+    ui.do(TAB, r"> /model\n[\s\S]*mock/mock-model")
+    ui.do(CTRL_C)
+    ui.do("/se", r"> /se\n> /session|> /settings")
+    ui.do(ESC)
+    assert "tokens and cost" not in ui.t.screen.text(12)
+    ui.do("\x15/", r"\(1/2\d\)")
+    ui.do(DOWN + DOWN + UP, r"> /go")
+    ui.do(KEY["tui.select.pageDown"], r"\(7/2\d\)")
+    ui.do(KEY["tui.select.pageUp"], r"> /go")
+    # Enter runs what is selected.
+    ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")
+    ui.do("/hotkeys\r", r"In /tree[\s\S]*In lists[\s\S]*In /tree")
+    # Files, by their name.
+    ui.do("see @gui", r"> guide\.md +docs/guide\.md")
+    ui.do(ENTER, r"> see @docs/guide\.md\n")
+    ui.do("and @other" + TAB, r'and @"docs/other file\.md"\n')
+    ui.do(CTRL_C)
+    ui.do("look docs/gu" + TAB, r"> look docs/guide\.md")
+    ui.do(CTRL_C)
+    ui.do("look do" + TAB, r"> look docs/\n[\s\S]*guide\.md[\s\S]*other file\.md")
+    ui.do(ESC)
+    ui.do(CTRL_C)
+    ui.do("/trust y" + DOWN + ENTER, r"> /trust yes\n")
+    ui.do(CTRL_C)
+    # Words after the name of a command that isn't one are for nobody.
+    ui.do("/nothing\r", r"Unknown command /nothing")
+    ui.leave()
+
+
+def test_tui_more_keys(box):
+    """The keys that act on the session and on the screen."""
+    folder = desk(box)
+    ui = Ui(box)
+    tool = call("bash", command="for i in 1 2 3 4 5 6 7 8 9; do echo line-$i; done")
+    ui.do(scn(tool, say("counted")) + ENTER, r"counted\s*\n")
+    assert "line-1\n" not in ui.t.screen.text()
+    ui.do(KEY["app.tools.expand"], r"Tool output: expanded\n\s+line-1\n")
+    ui.do(KEY["app.tools.expand"], r"Tool output: collapsed")
+    ui.do(KEY["app.thinking.toggle"], r"Thinking blocks: hidden")
+    ui.do(KEY["app.thinking.toggle"], r"Thinking blocks: visible")
+    ui.do(KEY["app.message.copy"], r"Copied last agent message")
+    assert read(folder, "copied") == "counted"
+    # What waits comes back to the box, by a key or by stopping.
+    ui.do(scn(call("bash", command="sleep 20"), say("never")) + ENTER, r"\* bash sleep 20")
+    ui.do("more of this" + ENTER, r"queued: more of this")
+    ui.do(KEY["app.message.dequeue"], r"Restored 1 queued message to editor[\s\S]*> more of this")
+    ui.do(ENTER, r"queued: more of this")
+    ui.do("typing")
+    ui.do(ESC, r"> more of this\n\s*\n  typing")
+    ui.see(r"Command aborted")
+    ui.do(CTRL_C)
+    ui.do(KEY["app.message.dequeue"], r"No queued messages to restore")
+    # A command of the user's stops too.
+    ui.do("!echo began; sleep 20" + ENTER)
+    ui.do(ESC, r"(?i)began|cancel|exit code")
+    ui.do("!half")
+    ui.do(ESC, r"\n>\n")
+    # The clipboard: files, an image, a text.
+    box.write("board", "files\n/tmp/a b.txt\n/tmp/c.txt", folder)
+    ui.do(KEY["app.clipboard.pasteImage"], r"> /tmp/a b\.txt\n  /tmp/c\.txt")
+    ui.do(CTRL_C + "!cat ")
+    ui.do(KEY["app.clipboard.pasteImage"], r"> !cat '/tmp/a b\.txt' '/tmp/c\.txt'")
+    ui.do(CTRL_C)
+    box.write("board", "image", folder)
+    ui.do(KEY["app.clipboard.pasteImage"], r"pib-clipboard-\w+\.png")
+    ui.do(CTRL_C)
+    # An editor of the user's own.
+    editor = box.write("edit.sh", '#!/bin/sh\ntr a-z A-Z <"$2" >"$2.new" && mv "$2.new" "$2"; exit $1\n')
+    os.chmod(editor, 0o755)
+    settings(box, externalEditor=f"{editor} 0")
+    ui.do("/reload\r", r"Read the settings")
+    ui.do("make it loud" + KEY["app.editor.external"], r"> MAKE IT LOUD")
+    settings(box, externalEditor=f"{editor} 3")
+    ui.do(CTRL_C + "/reload\r", r"Read the settings[\s\S]*Read the settings")
+    ui.do("stay" + KEY["app.editor.external"], r"ended with an error \(3\)[\s\S]*> stay\n")
+    ui.do(CTRL_C)
+    # A backslash before Enter is a new line, wherever the cursor is.
+    ui.do("one\\\rtwo", r"> one\n  two")
+    ui.leave()
+
+
+def test_tui_bindings(box):
+    """`keybindings.json` changes keys and says what is wrong in it."""
+    box.write("keybindings.json", {"app.session.tree": "ctrl+y", "app.session.fork": "f1", "app.session.new": "f2", "app.session.resume": "f3",
+                                   "tui.editor.historyPrevious": "f4", "tui.editor.historyNext": "f5", "tui.input.submit": ["ctrl+q"], "tui.input.newLine": "enter",
+                                   "app.model.select": [], "app.nothing": "x"}, box.agent)
+    ui = Ui(box)
+    ui.see(r'there is no action "app\.nothing"')
+    ui.do("one" + ENTER + "two\x11", r"noted:\s*one\s+two")
+    assert last_messages(box) == ["one\ntwo"]
+    ui.do("\x0c")
+    assert "Model\n" not in ui.t.screen.text(12)
+    ui.do("\x19", r"Session tree")
+    ui.do(ESC)
+    ui.do("\x1bOP", r"before one of your messages")
+    ui.do(ESC)
+    ui.do("draft\x1bOS", r"> one\n  two\n")
+    ui.do("\x1b[15~", r"> draft\n")
+    ui.do(CTRL_C + "\x1bOR", r"Sessions of this folder")
+    ui.do(ESC)
+    ui.do("\x1bOQ", r"New session")
+    ui.leave()
+
+
+def test_tui_suspend(box):
+    """Ctrl+Z gives the terminal back, and `fg` brings pib to the screen again."""
+    from vt import Term
+    import e2e
+    box.env.update(PS1="shell$ ", BASH_SILENCE_DEPRECATION_WARNING="1", TERM="xterm")
+    t = Term(["/bin/bash", "--norc", "--noprofile", "-i"], env=box.env, cwd=box.work, rows=40, cols=110)
+    assert t.wait_for(r"shell\$", 10), t.screen.text()
+    t.send(f"'{e2e.PIB}' --no-threads\r")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("half a thought")
+    t.send(KEY["app.suspend"], 0.3)
+    assert t.wait_for(r"(?i)stopped[\s\S]*shell\$", 10), t.screen.text()
+    t.send("echo in-$((1+1))-between\r")
+    assert t.wait_for(r"in-2-between", 5), t.screen.text()
+    t.send("fg\r", 0.3)
+    assert t.wait_for(r"> half a thought", 5), t.screen.text()
+    t.send(" and more\r")
+    assert t.wait_for(r"noted:\s*half a thought and more", 8), t.screen.text()
+    t.send(CTRL_D)
+    t.send("exit\r")
+    assert t.close() == 0, t.status

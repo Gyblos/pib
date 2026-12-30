@@ -87,5 +87,8 @@ jobs:
       - name: Same searches as pi
         run: node tests/search.mjs "$RUNNER_TEMP/pi/node_modules"
 
+      - name: Same keys, tree and search in lists as pi
+        run: node tests/keyboard.mjs "$RUNNER_TEMP/pi/node_modules"
+
       - name: Nothing of pi is missing without a note
         run: node tests/inventory.mjs "$RUNNER_TEMP/pi/node_modules"

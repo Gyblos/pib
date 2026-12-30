@@ -1,0 +1,605 @@
+/// The commands of the interface and its keys.
+namespace pib;
+
+/// `name|argument|what it does`.
+priv const COMMAND_LIST: str = "threads||list the threads
+go|<id or name>|watch and talk to a thread
+main||go back to the main session
+stop|<id or name>|stop a thread and the ones under it
+model|[search]|choose the model
+scoped-models||choose the models to switch among
+thinking|[level]|choose how much it thinks
+settings||change the settings
+new||start a new session
+resume|[search]|go on with an earlier session
+tree||see the whole session, go on from any point of it
+fork||a new session from before one of your messages
+clone||a new session with everything in this one
+name|[name]|name the session
+session||tokens and cost
+compact|[notes]|summarize the older part now
+export|[path]|save the session as a page, or as .jsonl
+import|<path.jsonl>|go on with a session file from elsewhere
+copy||copy the last reply
+share||upload the session as a secret gist
+max-cost|[dollars or none]|what this run may spend
+trust|[yes or no]|whether this folder is trusted
+reload||read the settings, keys, skills and prompts again
+hotkeys||the keys
+abort||stop what the session is doing
+help||this list
+quit||exit"
+
+priv const HELP_END: str = "!command runs in the shell; !!command keeps it out of the conversation. @ names a file.
+Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.
+Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits. /hotkeys lists the rest."
+
+priv fn help_text(ui: Ui) -> str {
+    let out: Vec<str> = []
+    for line in std.text.split(COMMAND_LIST, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        let start: str = if f[1].len() > 0 { "/${f[0]} ${f[1]}" } else { "/${f[0]}" }
+        out.push("$start${std.text.repeat(" ", if start.len() < 28 { 28 - start.len() } else { 1 })}${f[2]}")
+    }
+    for t in ui.templates { out.push("/${t.name}  ${t.description}") }
+    for s in ui.skills { out.push("/skill:${s.name}  ${s.description}") }
+    out.push(HELP_END.clone())
+    std.text.join(out, "\n")
+}
+
+/// What Tab and the arrows offer after `/`.
+priv fn offered_commands(ui: Ui) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in std.text.split(COMMAND_LIST, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push((f[0].clone(), f[2].clone()))
+    }
+    for t in ui.templates { out.push((t.name.clone(), t.description.clone())) }
+    for s in ui.skills { out.push(("skill:${s.name}", s.description.clone())) }
+    out
+}
+
+/// What can follow a command.
+priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if command == "/model" {
+        for m in h.config.models { out.push(("${m.provider}/${m.id}", m.name.clone())) }
+    } else if command == "/thinking" {
+        let i: u64 = h.find(ui.focus) ?? 0
+        for m in h.config.models {
+            if "${m.provider}/${m.id}" != h.threads[i].model { continue }
+            for l in thinking_levels(m) { out.push((l.clone(), "")) }
+        }
+    } else if command == "/go" || command == "/stop" {
+        for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status}")) }
+    } else if command == "/trust" {
+        out.push(("yes", ""))
+        out.push(("no", ""))
+    }
+    out
+}
+
+/// Works out what to offer for the text as it is.
+fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
+    ui.menu = .None
+    let text: str = ui.editor.text.clone()
+    let cursor: u64 = ui.editor.cursor
+    if text.starts_with("/") {
+        ui.menu = command_menu(text, cursor, offered_commands(ui))
+        if ui.menu is .None {
+            let space: u64 = find_at(text, " ", 0) ?? text.len()
+            ui.menu = argument_menu(text, cursor, offered_arguments(ui, h, text[0..space]))
+        }
+    }
+    if ui.menu is .None && names_file(text, cursor) {
+        let now: u64 = mono_ms()
+        if ui.files_at == 0 || now > ui.files_at + 10000 {
+            ui.files = project_files(ui.cwd, std.path.join(h.config.dir, "bin"))
+            ui.files_at = mono_ms()
+        }
+        ui.menu = file_menu(text, cursor, ui.files, ui.cwd, h.config.home)
+    }
+}
+
+/// Puts the selected item in the text. What comes after a folder or a command is offered next.
+priv fn ui_apply(mut ui: Ui, h: Hub, m: Menu) needs { Sys } {
+    let item: view MenuItem = m.items[m.at]
+    ui.editor.complete(m.from, one_line(item.insert))
+    ui.menu = .None
+    if item.open {
+        if m.kind == "path" { ui.menu = path_menu(ui.editor.text, ui.editor.cursor, ui.cwd, h.config.home) } else { ui_offer(mut ui, h) }
+    } else if m.kind == "command" {
+        ui_offer(mut ui, h)
+    }
+}
+
+/// A key while something is offered. False when it is for the box.
+priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
+    let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return false
+    let b: view Bindings = ui.bindings
+    let step: u64 = if b.has("tui.select.up", key) || b.has("tui.select.down", key) { 1 } else if b.has("tui.select.pageUp", key) || b.has("tui.select.pageDown", key) { ui.settings.menu_rows } else { 0 }
+    if step > 0 {
+        m.step(b.has("tui.select.up", key) || b.has("tui.select.pageUp", key), step)
+        ui.menu = .Some(m)
+        return true
+    }
+    if b.has("tui.select.cancel", key) && !b.has("app.clear", key) { return true }
+    if b.has("tui.input.tab", key) {
+        ui_apply(mut ui, h, m)
+        return true
+    }
+    if b.has("tui.select.confirm", key) {
+        if m.kind == "command" {
+            ui.editor.complete(m.from, m.items[m.at].insert)
+            return false
+        }
+        if (m.kind == "argument" && !m.moved) || m.complete(ui.editor.text, ui.editor.cursor) { return false }
+        ui_apply(mut ui, h, m)
+        return true
+    }
+    ui.menu = .Some(m)
+    false
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands
+
+fn ui_copy(mut ui: Ui, text: str, done: str) needs { Sys } {
+    let (why, sequence) = copy_text(text)
+    if sequence.len() > 0 { ui_write(sequence) }
+    if why.len() > 0 { ui_say(mut ui, RED, "", why) } else { ui_say(mut ui, DIM, "  ", done) }
+}
+
+/// A path as people write it after a command: maybe in quotes.
+priv fn path_argument(text: str) -> str {
+    for quote in ["\"", "'"] {
+        if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) { return text[1..text.len() - 1].clone() }
+    }
+    text.clone()
+}
+
+priv fn ui_export(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    let focus: str = ui.focus.clone()
+    let path: str = path_argument(wanted)
+    if !path.ends_with(".jsonl") {
+        ui_ask(mut h, focus, "u-export", "export_html", if path.len() > 0 { [("outputPath", j_quote(path))] } else { [] })
+        return
+    }
+    let i: u64 = h.find(focus) ?? return
+    if h.threads[i].session_file.len() == 0 || !path_exists(h.threads[i].session_file) {
+        ui_say(mut ui, RED, "", "Nothing to export yet - start a conversation first")
+        return
+    }
+    let why: str = try {
+        write_branch(open_session(h.threads[i].session_file)?, resolve_tool_path(path, ui.cwd, h.config.home))
+    } catch {
+        SessionError { message } => message,
+    }
+    if why.len() > 0 { ui_say(mut ui, RED, "", why) } else { ui_say(mut ui, DIM, "  ", "Session exported to: $path") }
+}
+
+priv fn ui_import(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    let path: str = path_argument(wanted)
+    if path.len() == 0 {
+        ui_say(mut ui, RED, "", "Usage: /import <path.jsonl>")
+        return
+    }
+    if h.folder.len() == 0 {
+        ui_say(mut ui, RED, "", "This run keeps no sessions (--no-session)")
+        return
+    }
+    match import_session(resolve_tool_path(path, ui.cwd, h.config.home), h.folder) {
+        .Ok(file) => {
+            h.forget_threads()
+            ui.focus = "main"
+            ui_say(mut ui, DIM, "  ", "Session imported from: $path")
+            ui_ask(mut h, "main", "u-open", "switch_session", [("sessionPath", j_quote(file))])
+        },
+        .Err(why) => ui_say(mut ui, RED, "", "Failed to import session: $why"),
+    }
+}
+
+/// Asks before anything leaves this computer.
+priv fn ask_share(mut ui: Ui) {
+    let p: Picker = new_picker("share", "Upload this whole session, with what the tools gave, as a secret gist?", [
+        Choice { id: "yes", text: "Upload it", note: "whoever has the link can read it" },
+        Choice { id: "no", text: "Keep it here" },
+    ], "yes")
+    p.help = "Enter to choose"
+    ui.picker = .Some(p)
+}
+
+fn start_share(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let problem: str = gist_problem()
+    if problem.len() > 0 {
+        ui_say(mut ui, RED, "", problem)
+        return
+    }
+    let folder: str = match private_folder() {
+        .Some(f) => f,
+        .None => {
+            ui_say(mut ui, RED, "", "Cannot write a temporary file")
+            return
+        },
+    }
+    ui.sharing = folder.clone()
+    let focus: str = ui.focus.clone()
+    ui_ask(mut h, focus, "u-share", "export_html", [("outputPath", j_quote(std.path.join(folder, "session.html")))])
+}
+
+/// The page is ready, or could not be made: `ready` tells.
+fn ui_share(mut ui: Ui, h: Hub, ready: bool) needs { Sys } {
+    let folder: str = std.mem.replace(mut ui.sharing, "")
+    if folder.len() == 0 { return }
+    if ready {
+        ui_say(mut ui, DIM, "  ", "Creating the gist...")
+        ui_draw(mut ui, h)
+        match upload_gist(std.path.join(folder, "session.html")) {
+            .Ok(url) => {
+                if env_get("PI_SHARE_VIEWER_URL") is .Some(viewer) { ui_say(mut ui, "", "  ", "Share URL: $viewer#${last_part(url)}") }
+                ui_say(mut ui, "", "  ", "Gist: $url")
+            },
+            .Err(why) => ui_say(mut ui, RED, "", why),
+        }
+    }
+    drop_folder(folder)
+}
+
+/// The session has read its files again; now the interface does.
+fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let fresh: Config = load_config()
+    fresh.use_project(ui.cwd, h.config.trust)
+    fresh.use_key(h.options, find_provider(h.threads[0].model))
+    let _ = fresh.choose_scope(h.options)
+    h.config = fresh
+    ui.settings = h.config.settings.clone()
+    ui.bindings = load_bindings(std.path.join(h.config.dir, "keybindings.json"))
+    ui.templates = session_templates(h.options, h.config, ui.cwd)
+    ui.skills = if ui.settings.skill_commands { session_skills(h.options, h.config, ui.cwd) } else { [] }
+    let (width, height) = (ui.width, ui.height)
+    ui_measure(mut ui, width, height)
+    for problem in ui.bindings.problems.clone() { ui_say(mut ui, YELLOW, "", problem) }
+    if !std.mem.replace(mut ui.changed, false) { ui_say(mut ui, DIM, "  ", "Read the settings, models, keys, skills and prompts again") }
+}
+
+priv fn find_provider(model: str) -> str {
+    let at: u64 = find_at(model, "/", 0) ?? return ""
+    model[0..at].clone()
+}
+
+/// Runs a `/command`. False when it is not one.
+priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
+    let at: u64 = find_at(line, " ", 0) ?? line.len()
+    let command: str = line[0..at].clone()
+    let rest: str = line[at..].trim().clone()
+    let focus: str = ui.focus.clone()
+    if command == "/help" {
+        let text: str = help_text(ui)
+        ui_say(mut ui, DIM, "  ", text)
+    } else if command == "/hotkeys" {
+        let text: str = ui.bindings.describe()
+        ui_say(mut ui, DIM, "  ", text)
+    } else if command == "/quit" || command == "/exit" {
+        ui.quit = true
+    } else if command == "/threads" {
+        ui_say(mut ui, DIM, "  ", h.describe_threads())
+    } else if command == "/go" {
+        match h.find(rest) {
+            .Some(i) => ui_focus(mut ui, mut h, i),
+            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+        }
+    } else if command == "/main" {
+        ui_focus(mut ui, mut h, 0)
+    } else if command == "/stop" {
+        match h.find(rest) {
+            .Some(i) => if i == 0 {
+                ui_say(mut ui, RED, "", "Esc interrupts the main session")
+            } else {
+                let id: str = h.threads[i].id.clone()
+                let count: u64 = h.stop(id)
+                ui_say(mut ui, DIM, "  ", "Stopped $count working thread(s)")
+            },
+            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+        }
+    } else if command == "/abort" {
+        h.abort(focus)
+    } else if command == "/model" {
+        let exact: Option<str> = .None
+        for m in h.config.models {
+            if std.text.lower(m.id) == std.text.lower(rest) && exact is .None { exact = .Some("${m.provider}/${m.id}") }
+            if std.text.lower("${m.provider}/${m.id}") == std.text.lower(rest) { exact = .Some("${m.provider}/${m.id}") }
+        }
+        if exact is .None && runs_pi(h.options) && rest.contains("/") { exact = .Some(rest.clone()) }
+        if exact is .Some(name) { use_model(ui, mut h, name) } else { open_model(mut ui, h, rest) }
+    } else if command == "/scoped-models" {
+        if runs_pi(h.options) { ui_say(mut ui, RED, "", "pi can't be told which models to switch among: start with --models") } else { open_scope(mut ui, h) }
+    } else if command == "/thinking" {
+        ui.wanted_level = rest.clone()
+        ui_ask(mut h, focus, "u-levels", "get_available_thinking_levels", [])
+    } else if command == "/settings" {
+        open_settings(mut ui)
+    } else if command == "/new" {
+        h.forget_threads()
+        ui.focus = "main"
+        ui_send(mut h, "main", "new_session", "", "")
+    } else if command == "/resume" {
+        open_resume(mut ui, h, rest, false)
+    } else if command == "/tree" {
+        ui_ask(mut h, focus, "u-tree", "get_entries", [])
+    } else if command == "/fork" {
+        ui_ask(mut h, focus, "u-forks", "get_fork_messages", [])
+    } else if command == "/clone" {
+        ui_send(mut h, focus, "clone", "", "")
+    } else if command == "/compact" {
+        ui_send(mut h, focus, "compact", "customInstructions", rest)
+    } else if command == "/name" {
+        let i: u64 = h.find(focus) ?? 0
+        let name: str = h.threads[i].title.clone()
+        if rest.len() > 0 {
+            ui_send(mut h, focus, "set_session_name", "name", rest)
+            h.threads[i].title = rest.clone()
+        } else { ui_say(mut ui, DIM, "  ", if name.len() > 0 { "Session name: $name" } else { "This session has no name: /name <name>" })
+        }
+    } else if command == "/export" {
+        ui_export(mut ui, mut h, rest)
+    } else if command == "/import" {
+        ui_import(mut ui, mut h, rest)
+    } else if command == "/copy" {
+        ui_ask(mut h, focus, "u-copy", "get_last_assistant_text", [])
+    } else if command == "/share" {
+        ask_share(mut ui)
+    } else if command == "/reload" {
+        if runs_pi(h.options) {
+            ui_say(mut ui, YELLOW, "", "pi can't be asked to read them again: its sessions keep the ones they have")
+            ui_reload(mut ui, mut h)
+        } else if ui_busy(ui, h) {
+            ui_say(mut ui, YELLOW, "", "Wait for the current response to finish before reloading.")
+        } else {
+            ui_ask(mut h, "main", "u-reload", "reload", [])
+            if focus != "main" { ui_ask(mut h, focus, "u-reload-too", "reload", []) }
+        }
+    } else if command == "/max-cost" {
+        ui_max_cost(mut ui, mut h, rest)
+    } else if command == "/trust" {
+        ui_trust(mut ui, mut h, rest)
+    } else if command == "/session" {
+        ui_send(mut h, focus, "get_session_stats", "", "")
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
+    ui.menu = .None
+    if ui.editor.text.trim().len() == 0 { return }
+    let text: str = ui.editor.take()
+    // A template is sent as typed; the session expands it.
+    if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
+        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, RED, "", "Unknown command ${brief(text, 40)} (see /help)") }
+        return
+    }
+    let focus: str = ui.focus.clone()
+    if text.starts_with("!") {
+        let keep_out: bool = text.starts_with("!!")
+        let script: str = text[if keep_out { 2 } else { 1 }..].clone()
+        ui_blank(mut ui)
+        ui_say(mut ui, BOLD, "$ ", script)
+        ui.shell = true
+        ui_ask(mut h, focus, "u-shell", "bash", [("command", j_quote(script)), ("excludeFromContext", "$keep_out")])
+        return
+    }
+    if h.capped.len() > 0 {
+        ui_say(mut ui, YELLOW, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui.editor.set(text)
+        return
+    }
+    let none: Vec<Block> = []
+    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, RED, "", "That thread is gone (/main to return)") }
+    if ui.busy_since == 0 { ui.busy_since = mono_ms() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys
+
+/// What pi starts from anywhere. Its other `app.` actions belong to a list.
+priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
+
+/// Whether a queued message is a thread's rather than the user's.
+priv fn from_thread(text: str) -> bool {
+    text.starts_with("Report from thread") || text.starts_with("[Message from")
+}
+
+/// Puts messages that were waiting back in the box, before what is there.
+priv fn ui_restore(mut ui: Ui, texts: Vec<str>) {
+    let all: Vec<str> = texts.clone()
+    let written: str = ui.editor.expanded()
+    if written.trim().len() > 0 { all.push(written) }
+    ui.editor.set(std.text.join(all, "\n\n"))
+}
+
+/// The messages that were waiting, for `app.message.dequeue`.
+fn ui_dequeued(mut ui: Ui, mut h: Hub, id: str, data: std.json.Value) needs { Sys } {
+    let mine: Vec<str> = []
+    for (list, kind) in [("steering", "steer"), ("followUp", "follow_up")] {
+        for text in text_list(data, list) ?? [] {
+            // What threads say goes on waiting.
+            if from_thread(text) { ui_send(mut h, id, kind, "message", text) } else { mine.push(text.clone()) }
+        }
+    }
+    let n: u64 = mine.len()
+    if n == 0 {
+        ui_say(mut ui, DIM, "  ", "No queued messages to restore")
+        return
+    }
+    ui_restore(mut ui, mine)
+    ui_say(mut ui, DIM, "  ", "Restored $n queued message${if n > 1 { "s" } else { "" }} to editor")
+}
+
+priv fn ui_paste_clipboard(mut ui: Ui) needs { Sys } {
+    let (kind, text) = read_clipboard()
+    if kind == "files" {
+        let paths: Vec<str> = std.text.split(text, "\n")
+        let shell: bool = ui.editor.text.starts_with("!")
+        if shell {
+            for k in 0..paths.len() { paths[k] = "'${std.text.replace(paths[k], "'", "'\\''")}'" }
+        }
+        ui.editor.insert(std.text.join(paths, if shell { " " } else { "\n" }))
+    } else if kind == "image" {
+        ui.editor.insert(text)
+    } else if kind == "text" {
+        ui.editor.paste(text)
+    }
+}
+
+priv fn ui_escape(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let focus: str = ui.focus.clone()
+    let now: u64 = mono_ms()
+    let since: u64 = now - ui.escaped_at
+    ui.escaped_at = 0
+    if ui_busy(ui, h) {
+        let waiting: Vec<str> = []
+        for q in ui.queued {
+            if !from_thread(q) { waiting.push(q.clone()) }
+        }
+        if waiting.len() > 0 { ui_restore(mut ui, waiting) }
+        h.abort(focus)
+    } else if ui.moving {
+        h.abort(focus)
+    } else if ui.shell {
+        ui_ask(mut h, focus, "u-stop", "abort_bash", [])
+    } else if ui.editor.text.starts_with("!") {
+        ui.editor.set("")
+    } else if ui.editor.text.trim().len() == 0 && ui.settings.double_escape != "none" {
+        if since < 500 {
+            let _ = ui_command(mut ui, mut h, if ui.settings.double_escape == "fork" { "/fork" } else { "/tree" })
+        } else {
+            ui.escaped_at = now
+        }
+    }
+}
+
+priv fn ui_clear(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let now: u64 = mono_ms()
+    if ui.editor.text.len() > 0 {
+        ui.editor.set("")
+        return
+    }
+    if now < ui.quit_armed_until {
+        ui.quit = true
+        return
+    }
+    if ui_busy(ui, h) {
+        let focus: str = ui.focus.clone()
+        h.abort(focus)
+    }
+    ui.hint = "Press ${ui.bindings.shown("app.clear")} again to quit"
+    ui.hint_until = now + 2000
+    ui.quit_armed_until = now + 2000
+}
+
+/// Starts an action. False when now it is not for that.
+priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
+    let focus: str = ui.focus.clone()
+    if name == "clear" {
+        ui_clear(mut ui, mut h)
+    } else if name == "exit" {
+        if ui.editor.text.len() > 0 { return false }
+        ui.quit = true
+    } else if name == "interrupt" {
+        ui_escape(mut ui, mut h)
+    } else if name == "suspend" {
+        ui.outside = "suspend"
+    } else if name == "editor.external" {
+        ui.outside = "editor"
+    } else if name == "thinking.cycle" {
+        ui_send(mut h, focus, "cycle_thinking_level", "", "")
+    } else if name == "thinking.toggle" {
+        let hide: bool = !ui.settings.hide_thinking
+        if ui_saved(mut ui, h, "", "hideThinkingBlock", "$hide") {
+            ui.settings.hide_thinking = hide
+            ui_say(mut ui, DIM, "  ", "Thinking blocks: ${if hide { "hidden" } else { "visible" }}")
+        }
+    } else if name == "model.cycleForward" {
+        ui_send(mut h, focus, "cycle_model", "", "")
+    } else if name == "model.cycleBackward" {
+        ui_send(mut h, focus, "cycle_model", "direction", "backward")
+    } else if name == "model.select" {
+        open_model(mut ui, h, "")
+    } else if name == "tools.expand" {
+        ui.expanded = !ui.expanded
+        ui_say(mut ui, DIM, "  ", "Tool output: ${if ui.expanded { "expanded" } else { "collapsed" }}")
+        // What is printed stays as it is, so the last one is printed again.
+        let last: ToolSaid = ui.last_tool.clone()
+        if ui.expanded && last.name.len() > 0 { ui_tool_result(mut ui, last.name, last.text, last.failed) }
+    } else if name == "message.copy" {
+        let _ = ui_command(mut ui, mut h, "/copy")
+    } else if name == "message.followUp" {
+        ui_submit(mut ui, mut h, true)
+    } else if name == "message.dequeue" {
+        ui_ask(mut h, focus, "u-queue", "clear_queue", [])
+    } else if name == "clipboard.pasteImage" {
+        ui_paste_clipboard(mut ui)
+    } else if name.starts_with("session.") {
+        let _ = ui_command(mut ui, mut h, "/${name[8..]}")
+    }
+    true
+}
+
+fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
+    ui.dirty = true
+    if ui.picker is .Some(_) {
+        ui_pick(mut ui, mut h, key)
+        return
+    }
+    if !key.pasted && key.key.len() > 0 {
+        if ui.menu is .Some(_) && ui_menu_key(mut ui, mut h, key.key) { return }
+        for name in std.text.split(GLOBAL_ACTIONS, " ") {
+            if ui.bindings.has("app.$name", key.key) && ui_action(mut ui, mut h, name) {
+                if ui.menu is .Some(_) { ui_offer(mut ui, h) }
+                return
+            }
+        }
+        if ui.bindings.has("tui.input.submit", key.key) {
+            // A backslash before Enter continues on the next line.
+            if ui.editor.cursor > 0 && ui.editor.text[0..ui.editor.cursor].ends_with("\\") {
+                ui.editor.apply("tui.editor.deleteCharBackward")
+                ui.editor.apply("tui.input.newLine")
+            } else {
+                ui_submit(mut ui, mut h, false)
+            }
+            return
+        }
+        if ui.bindings.has("tui.input.tab", key.key) {
+            ui_tab(mut ui, h)
+            return
+        }
+    }
+    let before: str = ui.editor.text.clone()
+    let at: u64 = ui.editor.cursor
+    if key.key.len() == 0 && !key.pasted && key.text.len() < 200 {
+        // Keys that came together count one by one, so that undo goes by words.
+        for ch in key.text.chars() {
+            let one: str = ""
+            std.text.push_char(mut one, ch)
+            let _ = ui.editor.press(ui.bindings, Press { key: "", text: one })
+        }
+    } else if !ui.editor.press(ui.bindings, key) {
+        return
+    }
+    if ui.editor.text == before && ui.editor.cursor == at { return }
+    ui.menu = .None
+    // Going through the history offers nothing: the arrows are for that.
+    if ui.editor.browsing is .None && !key.pasted { ui_offer(mut ui, h) }
+}
+
+/// Tab completes what is before the cursor: at once when there is only one way.
+priv fn ui_tab(mut ui: Ui, h: Hub) needs { Sys } {
+    ui_offer(mut ui, h)
+    if ui.menu is .None { ui.menu = path_menu(ui.editor.text, ui.editor.cursor, ui.cwd, h.config.home) }
+    let only: Option<Menu> = match ui.menu {
+        .Some(m) => if m.items.len() == 1 || m.kind == "command" { .Some(m.clone()) } else { .None },
+        .None => .None,
+    }
+    if only is .Some(m) { ui_apply(mut ui, h, m) }
+}

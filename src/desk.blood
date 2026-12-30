@@ -1,0 +1,192 @@
+/// The rest of the user's desk: the clipboard, an editor of their own, and GitHub's gists.
+namespace pib;
+
+/// A folder that only the user can read, or nothing.
+fn private_folder() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let path: str = std.path.join(env_get("TMPDIR") ?? "/tmp", "pib-${random_hex(8)}")
+    try {
+        std.sys.Fs.create_dir_mode(path, 448)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(path)
+}
+
+fn drop_folder(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(path)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// `(exit code, stdout, stderr)`, or nothing when it can't be run or takes too long.
+priv fn run_quietly(program: str, args: Vec<str>, seconds: u64) -> Option<(i64, str, str)> needs { std.sys.Process } {
+    try {
+        let out: std.sys.Output = std.sys.Process.run_status(std.sys.Command {
+            program: program.clone(), args: args.clone(), cwd: "", stdout: std.sys.Stream.Capture, stderr: std.sys.Stream.Capture, timeout_ns: seconds * 1000000000,
+        })?
+        if out.timed_out { return .None }
+        let code: i64 = match out.status {
+            .Code { code } => code.to_i64(),
+            _ => -1,
+        }
+        .Some((code, out.stdout, out.stderr))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// Each of its lines is a program that takes the text to copy from its input.
+priv const COPY: str = r#"file=$1
+try() { command -v "$1" >/dev/null 2>&1 && "$@" <"$file" >/dev/null 2>&1; }
+if [ "$(uname)" = Darwin ]; then try pbcopy && exit 0
+else
+  [ -n "$TERMUX_VERSION" ] && try termux-clipboard-set && exit 0
+  [ -n "$WAYLAND_DISPLAY" ] && try wl-copy -t text/plain && exit 0
+  [ -n "$DISPLAY" ] && { try xclip -selection clipboard || try xsel --clipboard --input; } && exit 0
+  [ -z "$DISPLAY$WAYLAND_DISPLAY$TERMUX_VERSION" ] && exit 3
+fi
+exit 1"#
+
+/// Terminals take at most this much text to copy, in base64.
+priv const TERMINAL_COPY: u64 = 100000
+
+/// Copies `text`. Returns why it could not, or "", and what has to be written to the terminal so
+/// that it copies the text too: far from the user's screen, only the terminal can.
+fn copy_text(text: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let code: i64 = -1
+    if private_folder() is .Some(folder) {
+        let file: str = std.path.join(folder, "copy.txt")
+        if save_text(file, text).len() == 0 {
+            if run_quietly("sh", ["-c", COPY, "pib", file], 5) is .Some(done) { code = done.0 }
+        }
+        drop_folder(folder)
+    }
+    let remote: bool = (env_get("PI_CLIPBOARD_OSC52") ?? "") == "1"
+    for name in ["SSH_CONNECTION", "SSH_CLIENT", "MOSH_CONNECTION"] {
+        if (env_get(name) ?? "").len() > 0 { remote = true }
+    }
+    if remote || code == 3 {
+        let bytes: [u8] = text
+        let encoded: str = base64_text(bytes)
+        if encoded.len() <= TERMINAL_COPY { return ("", "\u{1b}]52;c;$encoded\u{7}") }
+        if code != 0 { return ("The text is too long for the terminal to copy it", "") }
+    }
+    if code == 0 { return ("", "") }
+    ("Cannot copy: on Linux it needs wl-clipboard, xclip or xsel", "")
+}
+
+/// Writes the image in the clipboard to `$1.png`, or says which files or what text is in it.
+priv const PASTE: str = r#"file=$1.png
+if [ "$(uname)" = Darwin ]; then
+  kind=$(osascript -l JavaScript -e "$2" "$file" 2>/dev/null)
+  case $kind in
+    files*) printf '%s' "$kind"; exit 0 ;;
+    image) printf 'image\n%s' "$file"; exit 0 ;;
+  esac
+  printf 'text\n'; exec pbpaste
+fi
+if [ -n "$TERMUX_VERSION" ]; then printf 'text\n'; exec termux-clipboard-get; fi
+if [ -n "$WAYLAND_DISPLAY" ] && command -v wl-paste >/dev/null 2>&1; then
+  case $(wl-paste --list-types 2>/dev/null) in
+    *image/png*) wl-paste --type image/png >"$file" && printf 'image\n%s' "$file" && exit 0 ;;
+  esac
+  printf 'text\n'; exec wl-paste --no-newline --type text
+fi
+[ -n "$DISPLAY" ] || exit 1
+if command -v xclip >/dev/null 2>&1; then
+  case $(xclip -selection clipboard -t TARGETS -o 2>/dev/null) in
+    *image/png*) xclip -selection clipboard -t image/png -o >"$file" && printf 'image\n%s' "$file" && exit 0 ;;
+  esac
+  printf 'text\n'; exec xclip -selection clipboard -o
+fi
+printf 'text\n'; exec xsel --clipboard --output"#
+
+priv const MAC_CLIPBOARD: str = r#"ObjC.import("AppKit");
+function run(args) {
+  const board = $.NSPasteboard.generalPasteboard;
+  const only = $.NSDictionary.dictionaryWithObjectForKey(true, "NSPasteboardURLReadingFileURLsOnlyKey");
+  const urls = board.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL.class), only);
+  if (!urls.isNil() && urls.count > 0) {
+    const names = [];
+    for (let i = 0; i < urls.count; i++) names.push(ObjC.unwrap(urls.objectAtIndex(i).path));
+    return "files\n" + names.join("\n");
+  }
+  let data = board.dataForType("public.png");
+  if (data.isNil()) {
+    const tiff = board.dataForType("public.tiff");
+    if (tiff.isNil()) return "";
+    data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties(4, $.NSDictionary.dictionary);
+  }
+  return data.writeToFileAtomically(args[0], true) ? "image" : "";
+}"#
+
+/// What the clipboard has: `(kind, text)`, where the kind is `files` (one path in each line),
+/// `image` (the path of a copy of it), `text`, or "" for nothing.
+fn read_clipboard() -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let file: str = std.path.join(env_get("TMPDIR") ?? "/tmp", "pib-clipboard-${random_hex(8)}")
+    let found: (i64, str, str) = run_quietly("sh", ["-c", PASTE, "pib", file, MAC_CLIPBOARD], 10) ?? return ("", "")
+    if found.0 != 0 { return ("", "") }
+    let cut: u64 = find_at(found.1, "\n", 0) ?? return ("", "")
+    let text: str = found.1[cut + 1..].clone()
+    if text.len() == 0 { return ("", "") }
+    (found.1[0..cut].clone(), text)
+}
+
+/// The user's editor: a setting, or the usual variables.
+fn editor_command(s: Settings) -> str needs { std.sys.Env } {
+    for name in [s.external_editor.clone(), env_get("VISUAL") ?? "", env_get("EDITOR") ?? ""] {
+        if name.trim().len() > 0 { return name.trim().clone() }
+    }
+    "nano"
+}
+
+/// Runs the editor `command` on `file`. It has the terminal, which has to be as usual.
+fn editor_call(command: str, file: str) -> std.sys.Command {
+    let out: std.sys.Command = std.sys.command("sh")
+    for a in ["-c", "set -f; exec $$0 \"$$1\" </dev/tty >/dev/tty 2>&1", command.clone(), file.clone()] { std.sys.arg(mut out, a.clone()) }
+    out
+}
+
+/// What the user wrote in `file` with the editor `command`, which ended with `code`.
+fn edited_text(command: str, file: str, code: i64) -> Result<str, str> needs { std.sys.Fs } {
+    if code == 127 || code == 126 { return .Err("Cannot start the editor: $command") }
+    if code != 0 { return .Err("The editor ended with an error ($code); the text is as it was") }
+    match read_text_file(file) {
+        .Some(t) => .Ok(if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t }),
+        .None => .Err("Cannot read what the editor wrote; the text is as it was"),
+    }
+}
+
+/// Why GitHub's program can't upload, or "".
+fn gist_problem() -> str needs { std.sys.Process } {
+    match run_quietly("gh", ["auth", "status"], 20) {
+        .None => "GitHub's program (gh) is not installed. Get it from https://cli.github.com/",
+        .Some(done) => if done.0 == 0 { "" } else { "GitHub's program is not signed in. Run \"gh auth login\" first." },
+    }
+}
+
+/// Uploads a file as a secret gist and gives its address.
+fn upload_gist(file: str) -> Result<str, str> needs { std.sys.Process } {
+    match run_quietly("gh", ["gist", "create", "--public=false", file.clone()], 120) {
+        .None => .Err("GitHub took too long"),
+        .Some(done) => {
+            let url: str = done.1.trim().clone()
+            if done.0 != 0 { return .Err("Cannot create the gist: ${brief(done.2, 300)}") }
+            if url.starts_with("https://") { .Ok(url) } else { .Err("Cannot tell where GitHub put the gist") }
+        },
+    }
+}
+
+/// Moves a file to the bin if the system has a program for it, and deletes it otherwise. Returns
+/// why it could not, or "".
+fn discard_file(path: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if run_quietly("trash", [path.clone()], 10) is .Some(done) && done.0 == 0 && !path_exists(path) { return "" }
+    try {
+        std.sys.Fs.remove(path)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot delete $path: ${errno_name(kind)}",
+    }
+}

@@ -148,8 +148,8 @@ pub fn event_json(e: Event) -> str {
         },
         .SummaryRetryStart { reason } => {
             w.field_str("type", "summarization_retry_attempt_start")
-            w.field_str("source", "compaction")
-            w.field_str("reason", reason)
+            w.field_str("source", if reason.len() > 0 { "compaction" } else { "branchSummary" })
+            if reason.len() > 0 { w.field_str("reason", reason) }
         },
         .SummaryRetryDone => w.field_str("type", "summarization_retry_finished"),
         .ThinkingChanged { level } => {
@@ -173,7 +173,7 @@ pub fn event_json(e: Event) -> str {
             w.field_u64("attempt", attempt)
             if error.len() > 0 { w.field_str("finalError", error) }
         },
-        .ExternalCall { .. } => return "",
+        .ExternalCall { .. } | .Moved { .. } => return "",
     }
     w.end_object()
     w.finish()
