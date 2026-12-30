@@ -193,6 +193,21 @@ def test_tools_anthropic(box):
     assert box.mock.requests()[0]["path"].endswith("/v1/messages")
 
 
+def test_malformed_arguments(box):
+    """Models sometimes write a raw line break or a stray backslash inside a string: it is repaired, as in pi."""
+    raw = '{"path": "re.txt", "content": "one\ntwo \\d+ \\"q\\""}'
+    for extra in ([], ["--provider", "mockant", "--model", "mock-model"]):
+        box.pib("-p", "--no-session", *extra, scn({"tool": "write", "raw": raw}, say("ok")))
+        assert box.read("re.txt") == 'one\ntwo \\d+ "q"', box.read("re.txt")
+        assert not box.mock.requests()[-1]["toolResults"][0]["isError"]
+        os.remove(os.path.join(box.work, "re.txt"))
+    # What can't be repaired goes back to the model as an error, with the text it sent.
+    box.pib("-p", "--no-session", scn({"tool": "write", "raw": '{"path": "re.txt", "content": "cut'}, say("ok")))
+    result = box.mock.requests()[-1]["toolResults"][0]
+    assert "INVALID_JSON" in result["text"] and "cut" in result["text"], result
+    assert not os.path.exists(os.path.join(box.work, "re.txt"))
+
+
 def test_retry_after_overload(box):
     assert box.pib("-p", "--no-session", scn({"status": 529})).stdout == "recovered\n"
     assert len(box.mock.requests()) == 2

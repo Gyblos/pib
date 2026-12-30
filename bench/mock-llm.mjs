@@ -6,6 +6,7 @@
 // A user message carries its script: <<SCN {"steps":[...],"delay":0} SCN>>
 //   step = {"text": "hi"} | {"n": 200, "size": 5}          (streamed text)
 //        | {"tool": "read", "args": {...}}                  (one tool call)
+//        | {"tool": "read", "raw": "{\"pa"}                 (the arguments exactly as written, valid or not)
 //        | {"parallel": [{"tool": "...", "args": {...}}]}   (several in one turn)
 //        | {"status": 529}                                  (fail this request)
 //        | {"cut": true}                                    (drop the connection mid-reply)
@@ -104,7 +105,7 @@ let serial = 0;
 
 async function reply(res, anthropic, step, delay, promptTokens) {
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-	const calls = step.parallel ?? (step.tool ? [{ tool: step.tool, args: step.args ?? {} }] : []);
+	const calls = step.parallel ?? (step.tool ? [{ tool: step.tool, args: step.args ?? {}, raw: step.raw }] : []);
 	const deltas = calls.length ? [] : words(step);
 	let buffer = "";
 	const flush = async () => {
@@ -145,7 +146,7 @@ async function reply(res, anthropic, step, delay, promptTokens) {
 			await push("content_block_start", {
 				type: "content_block_start", index, content_block: { type: "tool_use", id, name: call.tool, input: {} },
 			});
-			const json = JSON.stringify(call.args);
+			const json = call.raw ?? JSON.stringify(call.args);
 			for (let i = 0; i < json.length; i += 40) {
 				await push("content_block_delta", {
 					type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: json.slice(i, i + 40) },
@@ -170,7 +171,7 @@ async function reply(res, anthropic, step, delay, promptTokens) {
 		for (const [index, call] of calls.entries()) {
 			const id = `call_${++serial}`;
 			await push("", chunk({ tool_calls: [{ index, id, type: "function", function: { name: call.tool, arguments: "" } }] }));
-			const json = JSON.stringify(call.args);
+			const json = call.raw ?? JSON.stringify(call.args);
 			for (let i = 0; i < json.length; i += 40) {
 				await push("", chunk({ tool_calls: [{ index, function: { arguments: json.slice(i, i + 40) } }] }));
 			}

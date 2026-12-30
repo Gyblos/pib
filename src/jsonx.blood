@@ -74,6 +74,47 @@ pub fn j_parse(text: str) -> Option<std.json.Value> {
     }
 }
 
+priv fn is_hex(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// Fixes the two mistakes models make inside JSON strings, as pi does: control characters written
+/// as they are, and backslashes that start no valid escape (`"\d"`), which are doubled.
+pub fn j_repair(text: str) -> str {
+    let b: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len() + 16)
+    let in_string: bool = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if !in_string {
+            if c == '"' { in_string = true }
+            out.push_byte(c)
+        } else if c == '"' {
+            in_string = false
+            out.push_byte(c)
+        } else if c == '\\' {
+            let next: u8 = if i + 1 < b.len() { b[i + 1] } else { 0 }
+            let unicode: bool = next == 'u' && i + 5 < b.len() && is_hex(b[i + 2]) && is_hex(b[i + 3]) && is_hex(b[i + 4]) && is_hex(b[i + 5])
+            let short: bool = next == '"' || next == '\\' || next == '/' || next == 'b' || next == 'f' || next == 'n' || next == 'r' || next == 't'
+            out.push_byte('\\')
+            if unicode || short {
+                out.push_byte(next)
+                i += 1
+            } else {
+                out.push_byte('\\')
+            }
+        } else if c < 32 {
+            let quoted: str = j_quote(std.text.from_utf8_lossy(b[i..i + 1]))
+            out.push_str(quoted[1..quoted.len() - 1])
+        } else {
+            out.push_byte(c)
+        }
+        i += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
 /// `text` as a JSON string literal, quotes included.
 pub fn j_quote(text: str) -> str {
     let w: std.json.Writer = std.json.Writer.new()
@@ -101,4 +142,15 @@ test "accessors read nested values" {
 
 test "quoting escapes control characters" {
     assert j_quote("a\"b\n") == r#""a\"b\n""#
+}
+
+test "malformed strings are repaired and valid ones are left alone" {
+    let valid: str = r#"{"a":"x\n\u00e9\\d \"q\"","b":[1,"é"]}"#
+    assert j_repair(valid) == valid
+    let raw: str = "{\"a\":\"one\ntwo\t\\d+ \\u12 \\\\\"}"
+    assert j_parse(raw) is .None
+    let v = j_parse(j_repair(raw))
+    assert v is .Some(_)
+    if v is .Some(doc) { assert j_str_or(doc, "a", "") == "one\ntwo\t\\d+ \\u12 \\" }
+    assert j_parse(j_repair("{\"a\":\"cut")) is .None
 }

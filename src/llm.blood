@@ -123,6 +123,10 @@ priv fn close_block(mut a: Assembler, at: u64) {
         if a.message.content[at].kind == "toolCall" && a.message.content[at].text.len() == 0 {
             a.message.content[at].text = "{}"
         }
+        if a.message.content[at].kind == "toolCall" && j_parse(a.message.content[at].text) is .None {
+            let repaired: str = j_repair(a.message.content[at].text)
+            if j_parse(repaired) is .Some(_) { a.message.content[at].text = repaired }
+        }
         let kind: str = family(a.message.content[at].kind)
         let id: str = a.message.content[at].id.clone()
         let name: str = a.message.content[at].name.clone()
