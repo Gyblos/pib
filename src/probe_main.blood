@@ -1,0 +1,9 @@
+/// The entry of the program in `probe.blood`: `blood build pib.probe.main`.
+namespace pib.probe;
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { std.sys.Host, pib.Libcurl } {
+        pib.run_probe()
+        0
+    }
+}

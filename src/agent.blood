@@ -67,6 +67,9 @@ pub struct Agent {
     /// Dollars this process may spend; no request starts once it has.
     pub max_cost: Option<f64> = .None
     pub spent: f64 = 0.0
+    /// Whether tools may be sent as strict; off once the provider has refused that.
+    priv strict: bool = true
+    priv keys: CloudKeys = CloudKeys {}
     priv phase: Phase = .Idle
     priv events: Vec<Event> = []
     priv steering: Vec<Message> = []
@@ -167,12 +170,16 @@ pub fn Agent.clear_queue(mut a: Agent) -> (Vec<str>, Vec<str>) {
 
 pub fn Agent.set_model(mut a: Agent, model: Model) needs { Sys } {
     a.model = model.clone_model()
+    a.strict = true
     a.session.append_model_change(a.model.provider, a.model.id)
+    let level: str = clamp_level(a.model, a.thinking)
+    if level != a.thinking { a.set_thinking(level) }
 }
 
+/// Changes the thinking level, to the closest one that the model has.
 pub fn Agent.set_thinking(mut a: Agent, level: str) needs { Sys } {
-    a.thinking = level.clone()
-    a.session.append_thinking(level)
+    a.thinking = clamp_level(a.model, level)
+    a.session.append_thinking(a.thinking)
 }
 
 pub fn Agent.context_size(a: Agent) -> u64 {
@@ -228,9 +235,15 @@ priv fn finish_stream(mut a: Agent, move stream: LlmStream) -> Message needs { S
 }
 
 /// Sends `call`, over the connection of the previous request when possible.
-priv fn send_request(mut a: Agent, call: LlmRequest) needs { Sys } {
+priv fn send_request(mut a: Agent, move call: LlmRequest) needs { Sys } {
     let spare: Option<HttpStream> = move std.mem.replace(mut a.spare, .None)
-    let stream: LlmStream = start_llm(a.model, call, move spare)
+    let problem: str = authorize_request(mut a.keys, a.model, a.home, mut call)
+    let stream: LlmStream = if problem.len() > 0 {
+        close_spare(move spare)
+        failed_llm(a.model, problem)
+    } else {
+        start_llm(a.model, call, move spare)
+    }
     put_stream(mut a, move stream)
 }
 
@@ -286,9 +299,6 @@ priv fn request(mut a: Agent) needs { Sys } {
         refuse_request(mut a)
         return
     }
-    let history: Vec<Message> = []
-    for item in a.session.context() { history.push(item.message.clone_message()) }
-    let call: LlmRequest = build_request(a.model, a.system, history, a.tools, a.thinking)
     a.reply = Message {
         role: "assistant",
         api: a.model.api.clone(),
@@ -297,7 +307,15 @@ priv fn request(mut a: Agent) needs { Sys } {
         timestamp: now_ms(),
     }
     a.events.push(.MessageStart { message: a.reply.clone_message() })
-    send_request(mut a, call)
+    ask_model(mut a)
+}
+
+/// Sends the conversation to the model.
+priv fn ask_model(mut a: Agent) needs { Sys } {
+    let history: Vec<Message> = []
+    for item in a.session.context() { history.push(item.message.clone_message()) }
+    let call: LlmRequest = build_request(a.model, a.system, history, a.tools, a.thinking, a.session.id, a.strict)
+    send_request(mut a, move call)
     a.phase = .Streaming
 }
 
@@ -312,7 +330,14 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
             if stream.done {
                 let retry_after: u64 = stream.http.retry_after_ms
                 let reply: Message = finish_stream(mut a, move stream)
-                handle_reply(mut a, reply, retry_after)
+                let refused: bool = reply.stop_reason == "error" && a.strict && rejects_strict_tools(reply.error_message)
+                if refused { a.strict = false }
+                // A request that was refused outright cost nothing and said nothing.
+                if refused && reply.content.len() == 0 && reply.usage.total_tokens() == 0 {
+                    ask_model(mut a)
+                } else {
+                    handle_reply(mut a, reply, retry_after)
+                }
             } else {
                 put_stream(mut a, move stream)
             }
@@ -627,9 +652,9 @@ priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str)
     for i in 0..cut { history.push(items[i].message.clone_message()) }
     let ask: Vec<Message> = [user_message(summary_prompt(history, instructions), now_ms())]
     let none: Vec<ToolSpec> = []
-    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, "off")
+    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, "off", "", false)
     a.events.push(.CompactionStart { reason: reason.clone() })
-    send_request(mut a, call)
+    send_request(mut a, move call)
     a.pending = .Some(Pending {
         reason: reason.clone(),
         first_kept: items[cut].entry.clone(),
@@ -792,7 +817,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
+        max_turns: _, max_cost: _, spent: _, strict: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {

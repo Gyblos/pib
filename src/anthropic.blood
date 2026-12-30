@@ -1,0 +1,432 @@
+/// Anthropic's Messages API, which several other providers speak too.
+namespace pib;
+
+/// Whether requests go to Anthropic itself, which has features the others lack.
+priv fn official(model: Model) -> bool {
+    model.base_url.starts_with("https://api.anthropic.com")
+}
+
+/// The models for which the API can retry a declined request on another model.
+priv fn has_server_fallback(id: str) -> bool {
+    id.contains("opus-5") || id.contains("sonnet-5-5") || id.contains("sonnet-5-6") || id.contains("fable-5")
+}
+
+priv fn claude_effort(m: Model, level: str) -> str {
+    let name: str = m.level_name(level)
+    if name.len() > 0 { return name }
+    if level == "minimal" { "low" } else if level == "low" || level == "medium" { level.clone() } else { "high" }
+}
+
+priv fn write_cache_mark(mut w: std.json.Writer) {
+    w.key("cache_control")
+    w.begin_object()
+    w.field_str("type", "ephemeral")
+    w.end_object()
+}
+
+priv fn write_input(mut w: std.json.Writer, b: Block, mark: bool) {
+    w.begin_object()
+    if b.kind == "image" {
+        w.field_str("type", "image")
+        w.key("source")
+        w.begin_object()
+        w.field_str("type", "base64")
+        w.field_str("media_type", b.mime)
+        w.field_str("data", b.text)
+        w.end_object()
+    } else {
+        w.field_str("type", "text")
+        w.field_str("text", b.text)
+    }
+    if mark { write_cache_mark(mut w) }
+    w.end_object()
+}
+
+priv fn worth_sending(b: Block) -> bool {
+    b.kind == "image" || (b.kind == "text" && b.text.trim().len() > 0)
+}
+
+priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<Block>, mark: bool) {
+    w.begin_object()
+    w.field_str("type", "tool_result")
+    w.field_str("tool_use_id", m.tool_call_id)
+    w.key("content")
+    if has_images(content) {
+        w.begin_array()
+        let texts: bool = false
+        for b in content {
+            if b.kind == "text" { texts = true }
+        }
+        if !texts { write_input(mut w, text_block("(see attached image)"), false) }
+        for b in content { write_input(mut w, b, false) }
+        w.end_array()
+    } else {
+        let parts: Vec<str> = []
+        for b in content { parts.push(b.text.clone()) }
+        w.str(std.text.join(parts, "\n"))
+    }
+    w.field_bool("is_error", m.is_error)
+    if mark { write_cache_mark(mut w) }
+    w.end_object()
+}
+
+/// Writes the results from `from` on as one user message, as the API wants them. Returns the
+/// index after the last one. `last` is the message that gets the cache mark.
+priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, from: u64, last: u64) -> u64 {
+    let end: u64 = from
+    while end < history.len() && history[end].role == "toolResult" { end += 1 }
+    let mark: bool = last < end
+    let images: Vec<Block> = []
+    for i in from..end {
+        let (_, after) = split_error_images(history[i])
+        for b in after { images.push(b.clone()) }
+    }
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_array()
+    for i in from..end {
+        let (content, _) = split_error_images(history[i])
+        write_anthropic_result(mut w, history[i], content, mark && i + 1 == end && images.len() == 0)
+    }
+    for i in 0..images.len() { write_input(mut w, images[i], mark && i + 1 == images.len()) }
+    w.end_array()
+    w.end_object()
+    end
+}
+
+priv fn write_anthropic_user(mut w: std.json.Writer, m: Message, mark: bool) {
+    let last: u64 = 0
+    for i in 0..m.content.len() {
+        if worth_sending(m.content[i]) { last = i }
+    }
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_array()
+    for i in 0..m.content.len() {
+        if worth_sending(m.content[i]) { write_input(mut w, m.content[i], mark && i == last) }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+/// Whether the message has anything the API would take.
+priv fn says_something(m: Message) -> bool {
+    if m.role == "toolResult" { return true }
+    for b in m.content {
+        if worth_sending(b) || b.kind == "toolCall" || b.kind == "fallback" { return true }
+        if b.kind == "thinking" && (b.signature.trim().len() > 0 || b.text.trim().len() > 0) { return true }
+    }
+    false
+}
+
+priv fn write_anthropic_thinking(mut w: std.json.Writer, b: Block, unsigned: bool) {
+    let signed: bool = b.signature.trim().len() > 0
+    if !signed && b.text.trim().len() == 0 { return }
+    w.begin_object()
+    if b.name == "redacted" {
+        w.field_str("type", "redacted_thinking")
+        w.field_str("data", b.signature)
+    } else if signed || unsigned {
+        w.field_str("type", "thinking")
+        w.field_str("thinking", b.text)
+        w.field_str("signature", if signed { b.signature } else { "" })
+    } else {
+        w.field_str("type", "text")
+        w.field_str("text", b.text)
+    }
+    w.end_object()
+}
+
+/// The arguments of a call as an object, whatever the model wrote.
+fn write_arguments(mut w: std.json.Writer, text: str) {
+    let object: bool = match j_parse(text) {
+        .Some(v) => v.is_object(),
+        .None => false,
+    }
+    write_raw_object(mut w, if object { text } else { "{}" })
+}
+
+priv fn write_anthropic_reply(mut w: std.json.Writer, m: Message, unsigned: bool) {
+    w.begin_object()
+    w.field_str("role", "assistant")
+    w.key("content")
+    w.begin_array()
+    for b in m.content {
+        if b.kind == "text" {
+            if worth_sending(b) { write_input(mut w, b, false) }
+        } else if b.kind == "thinking" {
+            write_anthropic_thinking(mut w, b, unsigned)
+        } else if b.kind == "toolCall" {
+            w.begin_object()
+            w.field_str("type", "tool_use")
+            w.field_str("id", b.id)
+            w.field_str("name", b.name)
+            w.key("input")
+            write_arguments(mut w, b.text)
+            w.end_object()
+        } else if b.kind == "fallback" {
+            write_raw_value(mut w, b.text)
+        }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+/// Changing the effort this way, instead of in the request, keeps the cached history valid.
+priv fn write_anthropic_effort_change(mut w: std.json.Writer, effort: str) {
+    w.begin_object()
+    w.field_str("role", "system")
+    w.key("content")
+    w.begin_array()
+    w.end_array()
+    write_anthropic_effort(mut w, effort)
+    w.end_object()
+}
+
+priv fn write_anthropic_effort(mut w: std.json.Writer, effort: str) {
+    w.key("output_config")
+    w.begin_object()
+    w.field_str("effort", effort)
+    w.end_object()
+}
+
+priv fn write_anthropic_messages(mut w: std.json.Writer, model: Model, ask: Ask, effort: str) {
+    let unsigned: bool = compat_of(model).flag("allowEmptySignature", false)
+    let history: view Vec<Message> = ask.history
+    // The cache mark goes at the end of the last message, unless that is a reply.
+    let last: u64 = history.len()
+    for i in 0..history.len() {
+        if says_something(history[i]) { last = i }
+    }
+    w.begin_array()
+    let i: u64 = 0
+    while i < history.len() {
+        let m: view Message = history[i]
+        if m.role == "toolResult" {
+            i = write_anthropic_results(mut w, history, i, last)
+            continue
+        }
+        if says_something(m) {
+            if m.role == "assistant" {
+                if effort.len() > 0 && m.effort.len() > 0 && m.api == model.api && m.provider == model.provider { write_anthropic_effort_change(mut w, m.effort) }
+                write_anthropic_reply(mut w, m, unsigned)
+            } else {
+                write_anthropic_user(mut w, m, i == last)
+            }
+        }
+        i += 1
+    }
+    if effort.len() > 0 { write_anthropic_effort_change(mut w, effort) }
+    w.end_array()
+}
+
+priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
+    let c: Compat = compat_of(model)
+    let strict: bool = ask.strict && c.flag("supportsStrictTools", false)
+    w.key("tools")
+    w.begin_array()
+    for i in 0..ask.tools.len() {
+        let t: view ToolSpec = ask.tools[i]
+        let tight: str = if strict { strict_schema(t.schema, true) ?? "" } else { "" }
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        if c.flag("supportsEagerToolInputStreaming", true) { w.field_bool("eager_input_streaming", true) }
+        if tight.len() > 0 { w.field_bool("strict", true) }
+        w.key("input_schema")
+        write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+        if i + 1 == ask.tools.len() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// How the request makes the model think.
+priv struct Thought {
+    /// `disabled`, `adaptive`, `enabled` (with a budget), or nothing.
+    kind: str
+    effort: str = ""
+    /// The effort goes in the conversation instead of the request.
+    inline: bool = false
+    budget: u64 = 0
+}
+
+priv fn thought_of(model: Model, ask: Ask) -> Thought {
+    let c: Compat = compat_of(model)
+    if model.reasoning && !ask.thinks() && !model.lacks_level("off") { return Thought { kind: "disabled" } }
+    let effort: str = if ask.thinks() { claude_effort(model, ask.level) } else { "high" }
+    if c.flag("supportsMidConvoEffort", false) { return Thought { kind: "adaptive", effort, inline: true } }
+    if !model.reasoning || !ask.thinks() { return Thought { kind: "" } }
+    if c.flag("forceAdaptiveThinking", false) { return Thought { kind: "adaptive", effort } }
+    let budget: u64 = thinking_budget(ask.level, ask.limit)
+    Thought { kind: "enabled", budget: if budget > 0 { budget } else { 1024 } }
+}
+
+priv fn anthropic_body(model: Model, ask: Ask, thought: Thought) -> str {
+    let c: Compat = compat_of(model)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.id)
+    w.field_u64("max_tokens", ask.limit)
+    w.field_bool("stream", true)
+    if ask.system.len() > 0 {
+        w.key("system")
+        w.begin_array()
+        write_input(mut w, text_block(ask.system), true)
+        w.end_array()
+    }
+    w.key("messages")
+    write_anthropic_messages(mut w, model, ask, if thought.inline { thought.effort } else { "" })
+    if ask.tools.len() > 0 { write_anthropic_tools(mut w, model, ask) }
+    if thought.kind.len() > 0 {
+        w.key("thinking")
+        w.begin_object()
+        w.field_str("type", thought.kind)
+        if thought.kind == "enabled" { w.field_u64("budget_tokens", thought.budget) }
+        if thought.kind != "disabled" { w.field_str("display", "summarized") }
+        if thought.inline {
+            // Without this, a history that the API finds changed is an error.
+            w.key("block_binding")
+            w.begin_object()
+            w.field_str("prefix_mismatch_behavior", "drop_block")
+            w.end_object()
+        }
+        w.end_object()
+        if thought.kind == "adaptive" { write_anthropic_effort(mut w, if thought.inline { "low" } else { thought.effort }) }
+    }
+    if official(model) && has_server_fallback(model.id) {
+        w.field_str("fallbacks", "default")
+    } else if c.v.get_view("allowedFallbackModels") is .Some(list) && j_len(list) > 0 {
+        w.key("fallbacks")
+        w.begin_array()
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(f) {
+                w.begin_object()
+                w.field_str("model", j_str_or(f, "model", ""))
+                w.end_object()
+            }
+        }
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+fn anthropic_request(model: Model, ask: Ask) -> LlmRequest {
+    let c: Compat = compat_of(model)
+    let thought: Thought = thought_of(model, ask)
+    let headers: Vec<(str, str)> = common_headers(model, "x-api-key", model.api_key)
+    // The dated version is the API's own; the others follow the first one.
+    set_header(mut headers, "anthropic-version", if official(model) { "2026-10-21" } else { "2023-06-01" })
+    let router: bool = model.provider == "openrouter" || model.base_url.contains("openrouter.ai")
+    if ask.session.len() > 0 && c.flag("sendSessionAffinityHeaders", router) {
+        let format: str = c.text("sessionAffinityFormat", if router { "openrouter" } else { "" })
+        set_header(mut headers, if format == "openrouter" { "x-session-id" } else { "x-session-affinity" }, ask.session)
+    }
+    let betas: Vec<str> = []
+    if ask.tools.len() > 0 && !c.flag("supportsEagerToolInputStreaming", true) { betas.push("fine-grained-tool-streaming-2025-05-14") }
+    if thought.kind == "enabled" { betas.push("interleaved-thinking-2025-05-14") }
+    if (official(model) && has_server_fallback(model.id)) || c.v.get_view("allowedFallbackModels") is .Some(_) { betas.push("server-side-fallback-2026-07-01") }
+    if c.flag("supportsMidConvoEffort", false) {
+        betas.push("mid-conversation-output-config-2026-07-01")
+        betas.push("thinking-binding-controls-2026-08-01")
+    }
+    if betas.len() > 0 { set_header(mut headers, "anthropic-beta", std.text.join(betas, ",")) }
+    add_headers(mut headers, model.headers)
+    LlmRequest {
+        url: join_url(model.base_url, if model.base_url.ends_with("/v1") { "/messages" } else { "/v1/messages" }),
+        headers,
+        body: anthropic_body(model, ask, thought),
+        effort: if thought.inline { thought.effort } else { "" },
+    }
+}
+
+priv fn anthropic_usage(mut u: Usage, v: std.json.Value) {
+    if j_u64(v, "input_tokens") is .Some(n) { u.input = n }
+    if j_u64(v, "output_tokens") is .Some(n) { u.output = n }
+    if j_u64(v, "cache_read_input_tokens") is .Some(n) { u.cache_read = n }
+    if j_u64(v, "cache_creation_input_tokens") is .Some(n) { u.cache_write = n }
+}
+
+fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
+    let kind: str = j_str_or(doc, "type", "")
+    let index: u64 = j_u64_or(doc, "index", 0)
+    if kind == "message_start" {
+        if doc.get_view("message") is .Some(m) {
+            if m.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+            if j_str(m, "model") is .Some(id) && id != a.message.model { a.message.response_model = id }
+        }
+    } else if kind == "content_block_start" {
+        let block: view std.json.Value = match doc.get_view("content_block") {
+            .Some(b) => b,
+            .None => return,
+        }
+        let block_type: str = j_str_or(block, "type", "")
+        if block_type == "text" {
+            let at: u64 = open_block(mut a, index, Block { kind: "text" })
+            append_to(mut a, at, j_str_or(block, "text", ""))
+        } else if block_type == "thinking" {
+            let at: u64 = open_block(mut a, index, Block { kind: "thinking", signature: j_str_or(block, "signature", "") })
+            append_to(mut a, at, j_str_or(block, "thinking", ""))
+        } else if block_type == "redacted_thinking" {
+            let _ = open_block(mut a, index, Block { kind: "thinking", name: "redacted", text: "[Reasoning redacted]", signature: j_str_or(block, "data", "") })
+        } else if block_type == "tool_use" {
+            let _ = open_block(mut a, index, Block { kind: "toolCall", id: j_str_or(block, "id", ""), name: j_str_or(block, "name", "") })
+        } else if block_type == "fallback" {
+            let _ = open_block(mut a, index, Block { kind: "fallback", text: block.encode() })
+        }
+    } else if kind == "content_block_delta" {
+        let delta: view std.json.Value = match doc.get_view("delta") {
+            .Some(d) => d,
+            .None => return,
+        }
+        let at: u64 = match find_slot(a, index) {
+            .Some(i) => i,
+            .None => return,
+        }
+        let delta_type: str = j_str_or(delta, "type", "")
+        if delta_type == "text_delta" {
+            append_to(mut a, at, j_str_or(delta, "text", ""))
+        } else if delta_type == "thinking_delta" {
+            append_to(mut a, at, j_str_or(delta, "thinking", ""))
+        } else if delta_type == "signature_delta" {
+            a.message.content[at].signature.push(j_str_or(delta, "signature", ""))
+        } else if delta_type == "input_json_delta" {
+            append_to(mut a, at, j_str_or(delta, "partial_json", ""))
+        }
+    } else if kind == "content_block_stop" {
+        if find_slot(a, index) is .Some(at) { close_block(mut a, at) }
+    } else if kind == "message_delta" {
+        if doc.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+        if doc.get_view("delta") is .Some(d) {
+            if j_str(d, "stop_reason") is .Some(reason) {
+                if reason == "end_turn" || reason == "stop_sequence" || reason == "pause_turn" {
+                    set_stop(mut a, "stop", "")
+                } else if reason == "tool_use" {
+                    set_stop(mut a, "toolUse", "")
+                } else if reason == "max_tokens" || reason == "model_context_window_exceeded" {
+                    set_stop(mut a, "length", "")
+                } else if reason == "refusal" {
+                    let why: str = match d.get_view("stop_details") {
+                        .Some(details) => j_str_or(details, "explanation", ""),
+                        .None => "",
+                    }
+                    set_stop(mut a, "error", if why.len() > 0 { why } else { "The model declined this request (stop_reason: refusal)" })
+                } else {
+                    set_stop(mut a, "error", "The response stopped with stop_reason: $reason")
+                }
+            }
+        }
+    } else if kind == "message_stop" {
+        a.finished = true
+    } else if kind == "error" {
+        let message: str = "Provider error"
+        if doc.get_view("error") is .Some(e) {
+            message = "${j_str_or(e, "type", "error")}: ${j_str_or(e, "message", "")}"
+        }
+        set_stop(mut a, "error", message)
+        a.finished = true
+    }
+}

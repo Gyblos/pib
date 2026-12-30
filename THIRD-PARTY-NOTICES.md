@@ -2,7 +2,7 @@
 
 ## pi
 
-pib is a rewrite of [pi](https://github.com/earendil-works/pi) in another language. It follows pi's design, formats and command line, and parts of it, such as tool descriptions, prompts and messages, are taken or adapted from pi. pib is not affiliated with pi or its authors.
+pib is a rewrite of [pi](https://github.com/earendil-works/pi) in another language. It follows pi's design, formats and command line, and parts of it, such as tool descriptions, prompts and messages, are taken or adapted from pi. The catalog of models in `src/catalog_data.blood` is generated from the one in pi's `pi-ai` package. pib is not affiliated with pi or its authors.
 
 pi is distributed under this license:
 

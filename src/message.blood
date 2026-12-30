@@ -10,6 +10,8 @@ pub struct Usage {
     pub cost_output: f64 = 0.0
     pub cost_cache_read: f64 = 0.0
     pub cost_cache_write: f64 = 0.0
+    /// What the provider said it charged, which counts more than the sum of the prices.
+    pub billed: Option<f64> = .None
 }
 
 pub fn Usage.total_tokens(u: Usage) -> u64 {
@@ -17,10 +19,12 @@ pub fn Usage.total_tokens(u: Usage) -> u64 {
 }
 
 pub fn Usage.cost_total(u: Usage) -> f64 {
-    u.cost_input + u.cost_output + u.cost_cache_read + u.cost_cache_write
+    u.billed ?? u.cost_input + u.cost_output + u.cost_cache_read + u.cost_cache_write
 }
 
 pub fn Usage.add(mut u: Usage, v: Usage) {
+    let total: f64 = u.cost_total() + v.cost_total()
+    if u.billed is .Some(_) || v.billed is .Some(_) { u.billed = .Some(total) }
     u.input += v.input
     u.output += v.output
     u.cache_read += v.cache_read
@@ -36,6 +40,7 @@ pub struct Block {
     pub kind: str
     /// Text, thinking text, or the tool call's arguments as JSON text.
     pub text: str = ""
+    /// What its provider wants back with the block; only the model that wrote it understands it.
     pub signature: str = ""
     pub id: str = ""
     pub name: str = ""
@@ -59,6 +64,10 @@ pub struct Message {
     pub api: str = ""
     pub provider: str = ""
     pub model: str = ""
+    /// The model that answered, when it isn't the one asked.
+    pub response_model: str = ""
+    /// The effort this reply was asked for, in the provider's words, when the history needs it.
+    pub effort: str = ""
     pub usage: Usage = Usage {}
     pub stop_reason: str = ""
     pub error_message: str = ""
@@ -97,6 +106,8 @@ pub fn Message.clone_message(m: Message) -> Message {
         api: m.api.clone(),
         provider: m.provider.clone(),
         model: m.model.clone(),
+        response_model: m.response_model.clone(),
+        effort: m.effort.clone(),
         usage: m.usage.clone(),
         stop_reason: m.stop_reason.clone(),
         error_message: m.error_message.clone(),
@@ -104,6 +115,15 @@ pub fn Message.clone_message(m: Message) -> Message {
         tool_name: m.tool_name.clone(),
         is_error: m.is_error,
         details: m.details.clone(),
+    }
+}
+
+/// Writes `text`, which is JSON, as it is.
+fn write_raw_value(mut w: std.json.Writer, text: str) {
+    try {
+        w.raw(text)?
+    } catch {
+        std.json.Bad { .. } => w.null(),
     }
 }
 
@@ -136,6 +156,7 @@ pub fn write_usage(mut w: std.json.Writer, u: Usage) {
     w.field_f64("cacheRead", u.cost_cache_read)
     w.field_f64("cacheWrite", u.cost_cache_write)
     w.field_f64("total", u.cost_total())
+    if u.billed is .Some(_) { w.field_bool("totalFromProvider", true) }
     w.end_object()
     w.end_object()
 }
@@ -145,6 +166,7 @@ pub fn write_block(mut w: std.json.Writer, b: Block) {
     w.field_str("type", b.kind)
     if b.kind == "text" {
         w.field_str("text", b.text)
+        if b.signature.len() > 0 { w.field_str("textSignature", b.signature) }
     } else if b.kind == "thinking" {
         w.field_str("thinking", b.text)
         if b.signature.len() > 0 { w.field_str("thinkingSignature", b.signature) }
@@ -155,6 +177,7 @@ pub fn write_block(mut w: std.json.Writer, b: Block) {
         w.field_str("name", b.name)
         w.key("arguments")
         write_raw_object(mut w, b.text)
+        if b.signature.len() > 0 { w.field_str("thoughtSignature", b.signature) }
     } else if b.kind == "image" {
         w.field_str("data", b.text)
         w.field_str("mimeType", b.mime)
@@ -181,6 +204,8 @@ pub fn write_message(mut w: std.json.Writer, m: Message) {
         w.field_str("api", m.api)
         w.field_str("provider", m.provider)
         w.field_str("model", m.model)
+        if m.response_model.len() > 0 { w.field_str("responseModel", m.response_model) }
+        if m.effort.len() > 0 { w.field_str("providerThinkingLevel", m.effort) }
         w.key("usage")
         write_usage(mut w, m.usage)
         w.field_str("stopReason", m.stop_reason)
@@ -206,7 +231,7 @@ pub fn message_json(m: Message) -> str {
 priv fn parse_block(v: std.json.Value) -> Block {
     let kind: str = j_str_or(v, "type", "text")
     if kind == "text" {
-        text_block(j_str_or(v, "text", ""))
+        Block { kind: "text", text: j_str_or(v, "text", ""), signature: j_str_or(v, "textSignature", "") }
     } else if kind == "thinking" {
         let name: str = if j_bool_or(v, "redacted", false) { "redacted" } else { "" }
         Block { kind: "thinking", text: j_str_or(v, "thinking", ""), signature: j_str_or(v, "thinkingSignature", ""), name }
@@ -215,7 +240,7 @@ priv fn parse_block(v: std.json.Value) -> Block {
             .Some(a) => a.encode(),
             .None => "{}",
         }
-        Block { kind: "toolCall", id: j_str_or(v, "id", ""), name: j_str_or(v, "name", ""), text: arguments }
+        Block { kind: "toolCall", id: j_str_or(v, "id", ""), name: j_str_or(v, "name", ""), text: arguments, signature: j_str_or(v, "thoughtSignature", "") }
     } else if kind == "image" {
         image_block(j_str_or(v, "data", ""), j_str_or(v, "mimeType", ""))
     } else {
@@ -236,7 +261,7 @@ pub fn parse_content(v: std.json.Value) -> Vec<Block> {
     out
 }
 
-priv fn parse_usage(v: std.json.Value) -> Usage {
+fn parse_usage(v: std.json.Value) -> Usage {
     let u: Usage = Usage {
         input: j_u64_or(v, "input", 0),
         output: j_u64_or(v, "output", 0),
@@ -248,6 +273,7 @@ priv fn parse_usage(v: std.json.Value) -> Usage {
         u.cost_output = j_f64(c, "output") ?? 0.0
         u.cost_cache_read = j_f64(c, "cacheRead") ?? 0.0
         u.cost_cache_write = j_f64(c, "cacheWrite") ?? 0.0
+        if j_bool_or(c, "totalFromProvider", false) { u.billed = j_f64(c, "total") }
     }
     u
 }
@@ -259,6 +285,8 @@ pub fn parse_message(v: std.json.Value) -> Message {
     m.api = j_str_or(v, "api", "")
     m.provider = j_str_or(v, "provider", "")
     m.model = j_str_or(v, "model", "")
+    m.response_model = j_str_or(v, "responseModel", "")
+    m.effort = j_str_or(v, "providerThinkingLevel", "")
     if v.get_view("usage") is .Some(u) { m.usage = parse_usage(u) }
     m.stop_reason = j_str_or(v, "stopReason", "")
     m.error_message = j_str_or(v, "errorMessage", "")

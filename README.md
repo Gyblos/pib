@@ -11,12 +11,13 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 <sub>The real interface, driven by a scripted model.</sub>
 
 > [!WARNING]
-> **pib is a prototype.** It has passed a short trial with real Claude models, but long sessions, large projects and other providers are untested. On Linux it passes all the tests, and nobody has used it day to day yet. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
+> **pib is a prototype.** It has passed a short trial with real Claude models, but long sessions and large projects are untested, and the other providers have only been checked against the requests that pi makes. On Linux it passes all the tests, and nobody has used it day to day yet. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
 
 ## Why pib
 
 - **Threads.** Up to four sessions work at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
-- **Light.** One 1.5 MB binary. Eight sessions at once take 80 MB, against 1.3 GB for pi ([measurements](docs/performance.md)).
+- **Light.** One 2 MB binary. Eight sessions at once take 80 MB, against 1.3 GB for pi ([measurements](docs/performance.md)).
+- **Your choice of model.** Claude, GPT, Gemini, and over a thousand more from [40 providers](docs/providers.md), or your own server.
 - **Careful with your money.** `--max-cost 2` stops everything, threads included, once a run has spent about 2 dollars.
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
 - **At home with pi.** Same session files, settings, skills, prompt templates and JSON modes. It can also run your installed pi in every thread.
@@ -49,7 +50,7 @@ You need one of these:
 
    ```sh
    export PATH="$PWD/bin:$PATH"
-   export ANTHROPIC_API_KEY=...      # or OPENAI_API_KEY, OPENROUTER_API_KEY
+   export ANTHROPIC_API_KEY=...      # or OPENAI_API_KEY, GEMINI_API_KEY...
    cd ~/my-project
    pib --max-cost 2
    ```

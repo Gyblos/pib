@@ -1,0 +1,82 @@
+/// A second program, for `tests/providers.mjs` only: shows the request pib would send for a
+/// conversation and the message it makes of a reply, without a network.
+namespace pib;
+
+priv fn probe_tools(v: std.json.Value) -> Vec<ToolSpec> {
+    let out: Vec<ToolSpec> = []
+    for i in 0..j_len(v) {
+        if v.at_view(i) is .Some(t) {
+            let schema: str = match t.get_view("parameters") {
+                .Some(p) => p.encode(),
+                .None => "{}",
+            }
+            out.push(ToolSpec { name: j_str_or(t, "name", ""), description: j_str_or(t, "description", ""), schema, snippet: "" })
+        }
+    }
+    out
+}
+
+priv fn probe_one(config: Config, doc: std.json.Value) -> str needs { Sys } {
+    let provider: str = j_str_or(doc, "provider", "")
+    let id: str = j_str_or(doc, "model", "")
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    for model in config.models {
+        if model.provider != provider || model.id != id { continue }
+        let messages: Vec<Message> = []
+        if doc.get_view("messages") is .Some(list) {
+            for i in 0..j_len(list) {
+                if list.at_view(i) is .Some(m) { messages.push(parse_message(m)) }
+            }
+        }
+        let tools: Vec<ToolSpec> = match doc.get_view("tools") {
+            .Some(list) => probe_tools(list),
+            .None => [],
+        }
+        let request: LlmRequest = build_request(model, j_str_or(doc, "system", ""), messages, tools, j_str_or(doc, "level", "off"), j_str_or(doc, "session", ""), true)
+        let keys: CloudKeys = CloudKeys {}
+        w.field_str("problem", authorize_request(mut keys, model, config.home, mut request))
+        w.field_str("url", request.url)
+        w.key("headers")
+        w.begin_object()
+        for h in request.headers { w.field_str(h.0, h.1) }
+        w.end_object()
+        w.field_str("body", request.body)
+        w.key("levels")
+        w.begin_array()
+        for level in thinking_levels(model) { w.str(level) }
+        w.end_array()
+        if j_str(doc, "reply") is .Some(reply) {
+            let asm: Assembler = new_assembler(model)
+            asm.message.effort = request.effort.clone()
+            // In small pieces, as a network may bring it.
+            let bytes: Vec<u8> = std.enc.base64_decode_vec(reply, .Standard) ?? []
+            let at: u64 = 0
+            while at < bytes.len() {
+                let end: u64 = if at + 7 < bytes.len() { at + 7 } else { bytes.len() }
+                asm.feed(bytes[at..end])
+                at = end
+            }
+            asm.complete(model)
+            if !asm.priced { price_reply(model, mut asm.message) }
+            w.key("message")
+            write_message(mut w, asm.message)
+        }
+        break
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub fn run_probe() needs { Sys } {
+    let config: Config = load_config()
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        match take_line(mut input) {
+            .Some(line) => {
+                let _ = out_line(probe_one(config, j_parse(line) ?? .Null))
+            },
+            .None => if !read_stdin(mut input, 1_000_000_000) { return },
+        }
+    }
+}

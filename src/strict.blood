@@ -1,0 +1,188 @@
+/// Strict tool schemas: the providers that offer them make the model's arguments always fit the
+/// schema, but accept only a part of JSON Schema and want every property listed as required.
+namespace pib;
+
+priv const UNSUPPORTED: str = "$$ref $$defs definitions allOf oneOf patternProperties dependentSchemas dependencies unevaluatedProperties propertyNames contains prefixItems not if then else"
+priv const CLAUDE_UNSUPPORTED: str = "minimum maximum exclusiveMinimum exclusiveMaximum multipleOf maxItems uniqueItems minContains maxContains minProperties maxProperties"
+priv const CLAUDE_FORMATS: str = "date-time time date duration email hostname uri ipv4 ipv6 uuid"
+
+priv fn in_words(words: str, word: str) -> bool {
+    for w in std.text.split(words, " ") {
+        if w == word { return true }
+    }
+    false
+}
+
+priv fn has_type(v: std.json.Value, name: str) -> bool {
+    let t: view std.json.Value = match v.get_view("type") {
+        .Some(t) => t,
+        .None => return false,
+    }
+    if t.as_str() is .Some(s) { return s == name }
+    for i in 0..j_len(t) {
+        if t.at_view(i) is .Some(item) && item.as_str() is .Some(s) && s == name { return true }
+    }
+    false
+}
+
+priv fn structured(v: std.json.Value) -> bool {
+    has_type(v, "object") || has_type(v, "array") || v.get_view("properties") is .Some(_) || v.get_view("items") is .Some(_)
+}
+
+priv fn allows_null(v: std.json.Value) -> bool {
+    if has_type(v, "null") { return true }
+    if v.get_view("const") is .Some(c) && c.is_null() { return true }
+    if v.get_view("enum") is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(item) && item.is_null() { return true }
+        }
+    }
+    if v.get_view("anyOf") is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(item) && allows_null(item) { return true }
+        }
+    }
+    false
+}
+
+/// Whether strict mode takes the keywords of `v` itself.
+priv fn keywords_fit(v: std.json.Value, claude: bool) -> bool {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key: str = keys.get(i).clone()
+            if in_words(UNSUPPORTED, key) { return false }
+            if !claude { continue }
+            if in_words(CLAUDE_UNSUPPORTED, key) { return false }
+            if key == "minItems" && !(value_u64(values.get(i)) is .Some(n) && n < 2) { return false }
+            if key == "format" && !(values.get(i).as_str() is .Some(f) && in_words(CLAUDE_FORMATS, f)) { return false }
+        }
+        return v.get_view("type") is .Some(_) || v.get_view("anyOf") is .Some(_) || v.get_view("enum") is .Some(_)
+    }
+    false
+}
+
+priv fn required_by(v: std.json.Value, name: str) -> bool {
+    if v.get_view("required") is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(item) && item.as_str() is .Some(s) && s == name { return true }
+        }
+    }
+    false
+}
+
+/// Whether everything that `v` requires is among its properties.
+priv fn knows_required(v: std.json.Value) -> bool {
+    let list: view std.json.Value = match v.get_view("required") {
+        .Some(l) => l,
+        .None => return true,
+    }
+    for i in 0..j_len(list) {
+        let name: str = match list.at_view(i) {
+            .Some(item) => item.as_str() ?? "",
+            .None => "",
+        }
+        let known: bool = match v.get_view("properties") {
+            .Some(p) => p.get_view(name) is .Some(_),
+            .None => false,
+        }
+        if !known { return false }
+    }
+    true
+}
+
+/// Writes the strict form of `v`. Returns false when it has none, with `w` left halfway.
+priv fn write_strict(mut w: std.json.Writer, v: std.json.Value, claude: bool) -> bool {
+    if !keywords_fit(v, claude) { return false }
+    let object: bool = has_type(v, "object") && v.get_view("type") is .Some(t) && t.as_str() is .Some(_)
+    if object && !knows_required(v) { return false }
+    w.begin_object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key: str = keys.get(i).clone()
+            let value: view std.json.Value = values.get(i)
+            if key == "required" && object { continue }
+            if key == "additionalProperties" && object {
+                if !(value.as_bool() is .Some(b) && !b) { return false }
+                continue
+            }
+            w.key(key)
+            if key == "anyOf" {
+                if j_len(value) == 0 { return false }
+                w.begin_array()
+                for j in 0..j_len(value) {
+                    if value.at_view(j) is .Some(item) {
+                        if structured(item) || !write_strict(mut w, item, claude) { return false }
+                    }
+                }
+                w.end_array()
+            } else if key == "items" {
+                if !write_strict(mut w, value, claude) { return false }
+            } else if key == "properties" {
+                if !object { return false }
+                w.begin_object()
+                if value is .Object { keys: names, values: schemas } {
+                    for j in 0..names.len() {
+                        let optional: bool = !required_by(v, names.get(j)) && !allows_null(schemas.get(j))
+                        w.key(names.get(j))
+                        if optional {
+                            w.begin_object()
+                            w.key("anyOf")
+                            w.begin_array()
+                        }
+                        if !write_strict(mut w, schemas.get(j), claude) { return false }
+                        if optional {
+                            w.begin_object()
+                            w.field_str("type", "null")
+                            w.end_object()
+                            w.end_array()
+                            w.end_object()
+                        }
+                    }
+                }
+                w.end_object()
+            } else {
+                write_raw_value(mut w, value.encode())
+            }
+        }
+    }
+    if object {
+        w.key("required")
+        w.begin_array()
+        if v.get_view("properties") is .Some(p) && p is .Object { keys: names, values: _ } {
+            for j in 0..names.len() { w.str(names.get(j)) }
+        }
+        w.end_array()
+        w.field_bool("additionalProperties", false)
+    }
+    w.end_object()
+    true
+}
+
+/// The strict form of a tool's schema, or `.None` when strict mode cannot express it. `claude`
+/// applies the narrower rules of Anthropic's API.
+pub fn strict_schema(schema: str, claude: bool) -> Option<str> {
+    let v: std.json.Value = j_parse(schema) ?? return .None
+    if !has_type(v, "object") { return .None }
+    let w: std.json.Writer = std.json.Writer.new()
+    if !write_strict(mut w, v, claude) { return .None }
+    .Some(w.finish())
+}
+
+test "optional properties become nullable and everything is required" {
+    let plain: str = r#"{"type":"object","properties":{"a":{"type":"string"},"n":{"type":"number","description":"d"},"l":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]}}},"required":["a","l"]}"#
+    assert (strict_schema(plain, true) ?? "") == r#"{"type":"object","properties":{"a":{"type":"string"},"n":{"anyOf":[{"type":"number","description":"d"},{"type":"null"}]},"l":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"],"additionalProperties":false}}},"required":["a","n","l"],"additionalProperties":false}"#
+    assert (strict_schema(r#"{"type":"object","properties":{}}"#, false) ?? "") == r#"{"type":"object","properties":{},"required":[],"additionalProperties":false}"#
+}
+
+test "schemas that strict mode cannot express are left alone" {
+    for part in [r#"{"oneOf":[]}"#, r#"{"type":"object","additionalProperties":true}"#, r#"{"description":"no type"}"#, r#"{"anyOf":[{"type":"object"}]}"#] {
+        let got: str = strict_schema("{\"type\":\"object\",\"properties\":{\"p\":$part}}", false) ?? "none"
+        assert got == "none"
+    }
+    let bounded: str = r#"{"type":"object","properties":{"n":{"type":"integer","minimum":1}},"required":["n"]}"#
+    assert strict_schema(bounded, true) is .None && strict_schema(bounded, false) is .Some(_)
+}
+
+test "every built-in tool has a strict form" {
+    for t in [read_spec(), bash_spec(), edit_spec(), write_spec()] { assert strict_schema(t.schema, true) is .Some(_) }
+}

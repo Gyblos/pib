@@ -1,0 +1,522 @@
+/// Amazon Bedrock's Converse API. Its replies come in AWS's binary event stream.
+namespace pib;
+
+priv const EMPTY: str = "<empty>"
+
+/// The id and the name in the forms to search for a model's name in: an inference profile has it
+/// only in the name.
+priv fn called(m: Model, part: str) -> bool {
+    for text in [std.text.lower(m.id), std.text.lower(m.name)] {
+        if text.contains(part) { return true }
+        let b: [u8] = text
+        let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+        for c in b {
+            let gap: bool = c == ' ' || c == '_' || c == '.' || c == ':'
+            if !gap { plain.push_byte(c) } else if plain.len() == 0 || plain.byte(plain.len() - 1) != '-' { plain.push_byte('-') }
+        }
+        if (plain.to_str() ?? "").contains(part) { return true }
+    }
+    false
+}
+
+priv fn called_any(m: Model, parts: str) -> bool {
+    for part in std.text.split(parts, " ") {
+        if called(m, part) { return true }
+    }
+    false
+}
+
+priv fn is_claude(m: Model) -> bool {
+    let id: str = std.text.lower(m.id)
+    id.contains("anthropic.claude") || id.contains("anthropic/claude") || std.text.lower(m.name).contains("claude")
+}
+
+priv const FROM_4_7: str = "opus-4-7 opus-4-8 opus-5 sonnet-5 haiku-5 fable-5"
+
+priv fn adapts_thinking(m: Model) -> bool {
+    called_any(m, "opus-4-6 sonnet-4-6 $FROM_4_7")
+}
+
+priv fn caches(m: Model) -> bool {
+    called(m, "claude") && called_any(m, "fable-5 opus-5 sonnet-5 haiku-5 -4- claude-3-7-sonnet claude-3-5-haiku")
+}
+
+priv fn write_cache_point(mut w: std.json.Writer) {
+    w.begin_object()
+    w.key("cachePoint")
+    w.begin_object()
+    w.field_str("type", "default")
+    w.end_object()
+    w.end_object()
+}
+
+priv fn write_bedrock_text(mut w: std.json.Writer, text: str) {
+    w.begin_object()
+    w.field_str("text", text)
+    w.end_object()
+}
+
+/// Writes the blocks that Bedrock takes: no blank text, but never nothing.
+priv fn write_blocks(mut w: std.json.Writer, content: Vec<Block>) {
+    let any: bool = false
+    for b in content {
+        if b.kind == "image" {
+            w.begin_object()
+            w.key("image")
+            w.begin_object()
+            w.key("source")
+            w.begin_object()
+            w.field_str("bytes", b.text)
+            w.end_object()
+            w.field_str("format", if b.mime == "image/jpg" { "jpeg" } else { std.text.replace(b.mime, "image/", "") })
+            w.end_object()
+            w.end_object()
+            any = true
+        } else if b.text.trim().len() > 0 {
+            write_bedrock_text(mut w, b.text)
+            any = true
+        }
+    }
+    if !any { write_bedrock_text(mut w, EMPTY) }
+}
+
+priv fn begin_message(mut w: std.json.Writer, role: str) {
+    w.begin_object()
+    w.field_str("role", role)
+    w.key("content")
+    w.begin_array()
+}
+
+priv fn end_message(mut w: std.json.Writer) {
+    w.end_array()
+    w.end_object()
+}
+
+/// Writes the results from `from` on as one message. Returns the index after the last one.
+priv fn write_bedrock_results(mut w: std.json.Writer, model: Model, history: Vec<Message>, from: u64, mark: bool) -> u64 {
+    begin_message(mut w, "user")
+    let after: Vec<Block> = []
+    let i: u64 = from
+    while i < history.len() && history[i].role == "toolResult" {
+        let m: view Message = history[i]
+        let content: Vec<Block> = clone_blocks(m.content)
+        if is_claude(model) {
+            let (kept, moved) = split_error_images(m)
+            content = kept
+            for b in moved { after.push(b.clone()) }
+        }
+        w.begin_object()
+        w.key("toolResult")
+        w.begin_object()
+        w.field_str("toolUseId", m.tool_call_id)
+        w.key("content")
+        w.begin_array()
+        write_blocks(mut w, content)
+        w.end_array()
+        w.field_str("status", if m.is_error { "error" } else { "success" })
+        w.end_object()
+        w.end_object()
+        i += 1
+    }
+    if after.len() > 0 { write_blocks(mut w, after) }
+    if mark && i == history.len() { write_cache_point(mut w) }
+    end_message(mut w)
+    i
+}
+
+/// The keys of `v` without the empty ones, which Bedrock rejects.
+priv fn named_only(v: std.json.Value) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    if v is .Object { keys, values } {
+        w.begin_object()
+        for i in 0..keys.len() {
+            if keys.get(i).len() == 0 { continue }
+            w.key(keys.get(i))
+            write_raw_value(mut w, named_only(values.get(i)))
+        }
+        w.end_object()
+    } else if v.is_array() {
+        w.begin_array()
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(item) { write_raw_value(mut w, named_only(item)) }
+        }
+        w.end_array()
+    } else {
+        return v.encode()
+    }
+    w.finish()
+}
+
+priv fn write_thought(mut w: std.json.Writer, b: Block, claude: bool) {
+    if b.name != "redacted" && claude && b.signature.trim().len() == 0 {
+        write_bedrock_text(mut w, b.text)
+        return
+    }
+    w.begin_object()
+    w.key("reasoningContent")
+    w.begin_object()
+    if b.name == "redacted" {
+        w.field_str("redactedContent", b.signature)
+    } else {
+        w.key("reasoningText")
+        w.begin_object()
+        w.field_str("text", b.text)
+        if claude { w.field_str("signature", b.signature) }
+        w.end_object()
+    }
+    w.end_object()
+    w.end_object()
+}
+
+/// Whether the block says something that this model takes back.
+priv fn replayed(b: Block, thoughts: bool) -> bool {
+    if b.kind == "toolCall" { return true }
+    if b.kind == "thinking" {
+        if !thoughts { return false }
+        if b.name == "redacted" { return b.signature.len() > 0 }
+    }
+    b.text.trim().len() > 0
+}
+
+priv fn write_bedrock_reply(mut w: std.json.Writer, m: Message, model: Model) {
+    let thoughts: bool = compat_of(model).flag("supportsReasoningReplay", true)
+    let any: bool = false
+    for b in m.content {
+        if replayed(b, thoughts) { any = true }
+    }
+    if !any { return }
+    begin_message(mut w, "assistant")
+    for b in m.content {
+        if !replayed(b, thoughts) { continue }
+        if b.kind == "text" {
+            write_bedrock_text(mut w, b.text)
+        } else if b.kind == "thinking" {
+            write_thought(mut w, b, is_claude(model))
+        } else {
+            w.begin_object()
+            w.key("toolUse")
+            w.begin_object()
+            w.field_str("toolUseId", b.id)
+            w.field_str("name", b.name)
+            w.key("input")
+            let input: std.json.Value = j_parse(b.text) ?? .Null
+            write_raw_value(mut w, if input.is_object() { named_only(input) } else { "{}" })
+            w.end_object()
+            w.end_object()
+        }
+    }
+    end_message(mut w)
+}
+
+priv fn write_bedrock_effort(mut w: std.json.Writer, key: str, effort: str) {
+    w.key(key)
+    w.begin_object()
+    w.field_str("effort", effort)
+    w.end_object()
+}
+
+priv fn write_bedrock_strings(mut w: std.json.Writer, key: str, value: str) {
+    w.key(key)
+    w.begin_array()
+    w.str(value)
+    w.end_array()
+}
+
+priv fn bedrock_effort(m: Model, level: str) -> str {
+    if level == "xhigh" && called_any(m, FROM_4_7) { return "xhigh" }
+    let name: str = m.level_name(level)
+    if name.len() > 0 { return name }
+    if level == "minimal" || level == "low" { "low" } else if level == "medium" { "medium" } else { "high" }
+}
+
+/// Thinking, in the words of the model's maker: Converse passes them on.
+priv fn write_model_fields(mut w: std.json.Writer, model: Model, ask: Ask) {
+    if !model.reasoning { return }
+    let claude: bool = is_claude(model)
+    let gpt: bool = called(model, "gpt-")
+    let name: str = model.level_name(ask.level)
+    if !claude && !gpt && name.len() == 0 { return }
+    if (claude || gpt) && !ask.thinks() { return }
+    w.key("additionalModelRequestFields")
+    w.begin_object()
+    if claude {
+        // The government regions are behind on these options.
+        let gov: bool = model.aws_region.starts_with("us-gov-") || model.id.starts_with("us-gov.")
+        let adapts: bool = adapts_thinking(model)
+        let bind: bool = adapts && !gov && called_any(model, FROM_4_7)
+        w.key("thinking")
+        w.begin_object()
+        w.field_str("type", if adapts { "adaptive" } else { "enabled" })
+        if !adapts { w.field_u64("budget_tokens", thinking_budget(ask.level, ask.limit)) }
+        if !gov { w.field_str("display", "summarized") }
+        if bind {
+            w.key("block_binding")
+            w.begin_object()
+            w.field_str("prefix_mismatch_behavior", "drop_block")
+            w.end_object()
+        }
+        w.end_object()
+        if adapts { write_bedrock_effort(mut w, "output_config", bedrock_effort(model, ask.level)) }
+        if bind { write_bedrock_strings(mut w, "anthropic_beta", "thinking-binding-controls-2026-08-01") }
+        if !adapts { write_bedrock_strings(mut w, "anthropic_beta", "interleaved-thinking-2025-05-14") }
+    } else if gpt {
+        let effort: str = if ask.level == "minimal" { "low" } else { ask.level.clone() }
+        if called(model, "gpt-oss") {
+            w.field_str("reasoning_effort", if effort == "xhigh" || effort == "max" { "high" } else { effort })
+        } else {
+            write_bedrock_effort(mut w, "reasoning", if name.len() > 0 { name } else { effort })
+        }
+    } else {
+        w.field_str("reasoning_effort", name)
+    }
+    w.end_object()
+}
+
+priv fn write_bedrock_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
+    let strict_mode: bool = ask.strict && compat_of(model).flag("supportsStrictMode", false)
+    w.key("toolConfig")
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for t in ask.tools {
+        let tight: str = if strict_mode { strict_schema(t.schema, false) ?? "" } else { "" }
+        w.begin_object()
+        w.key("toolSpec")
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        w.key("inputSchema")
+        w.begin_object()
+        w.key("json")
+        write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+        w.end_object()
+        if tight.len() > 0 { w.field_bool("strict", true) }
+        w.end_object()
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn bedrock_body(model: Model, ask: Ask) -> str {
+    let mark: bool = caches(model)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("messages")
+    w.begin_array()
+    let i: u64 = 0
+    while i < ask.history.len() {
+        let m: view Message = ask.history[i]
+        if m.role == "toolResult" {
+            i = write_bedrock_results(mut w, model, ask.history, i, mark)
+            continue
+        }
+        i += 1
+        if m.role == "assistant" {
+            write_bedrock_reply(mut w, m, model)
+        } else {
+            begin_message(mut w, "user")
+            write_blocks(mut w, m.content)
+            if mark && i == ask.history.len() { write_cache_point(mut w) }
+            end_message(mut w)
+        }
+    }
+    w.end_array()
+    if ask.system.len() > 0 {
+        w.key("system")
+        w.begin_array()
+        write_bedrock_text(mut w, ask.system)
+        if mark { write_cache_point(mut w) }
+        w.end_array()
+    }
+    w.key("inferenceConfig")
+    w.begin_object()
+    w.field_u64("maxTokens", ask.limit)
+    w.end_object()
+    if ask.tools.len() > 0 { write_bedrock_tools(mut w, model, ask) }
+    write_model_fields(mut w, model, ask)
+    w.end_object()
+    w.finish()
+}
+
+/// Without a key, `authorize_request` signs the request later.
+fn bedrock_request(model: Model, ask: Ask) -> LlmRequest {
+    let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
+    set_header(mut headers, "accept", "application/vnd.amazon.eventstream")
+    for h in model.headers {
+        // The signature covers these.
+        let name: str = std.text.lower(h.0)
+        if name != "authorization" && name != "host" && !name.starts_with("x-amz-") { set_header(mut headers, name, h.1) }
+    }
+    let id: str = ""
+    std.enc.push_percent(mut id, model.id, .Component)
+    LlmRequest { url: join_url(model.base_url, "/model/$id/converse-stream"), headers, body: bedrock_body(model, ask) }
+}
+
+priv fn number_at(bytes: [u8], at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in at..at + size { n = n * 256 + bytes[i].to_u64() }
+    n
+}
+
+/// A header of a frame. All those that Bedrock sends are strings.
+priv fn frame_header(bytes: [u8], from: u64, end: u64, wanted: str) -> str {
+    let at: u64 = from
+    while at < end {
+        let size: u64 = bytes[at].to_u64()
+        if at + size + 4 > end || bytes[at + 1 + size] != 7 { return "" }
+        let name: str = std.text.from_utf8_lossy(bytes[at + 1..at + 1 + size])
+        let length: u64 = number_at(bytes, at + size + 2, 2)
+        let start: u64 = at + size + 4
+        if start + length > end { return "" }
+        if name == wanted { return std.text.from_utf8_lossy(bytes[start..start + length]) }
+        at = start + length
+    }
+    ""
+}
+
+/// Takes one whole frame from the front of `line` and handles its event. Returns whether there was
+/// one. A frame is: total length, headers' length and a checksum; the headers; the payload; and
+/// another checksum. TLS has already vouched for the bytes.
+fn bedrock_frame(mut a: Assembler) -> bool {
+    if a.finished || a.line.len() < 16 { return false }
+    let head: str = ""
+    let error: str = ""
+    let text: str = ""
+    let total: u64 = 0
+    {
+        let bytes: [u8] = a.line.view_of()
+        total = number_at(bytes, 0, 4)
+        let headers: u64 = number_at(bytes, 4, 4)
+        if total < 16 || headers > total - 16 || total > 100000000 {
+            set_stop(mut a, "error", "Bedrock sent a broken event stream")
+            a.finished = true
+            return false
+        }
+        if bytes.len() < total { return false }
+        head = frame_header(bytes, 12, 12 + headers, ":event-type")
+        error = frame_header(bytes, 12, 12 + headers, ":exception-type")
+        if error.len() == 0 { error = frame_header(bytes, 12, 12 + headers, ":error-code") }
+        text = std.text.from_utf8_lossy(bytes[12 + headers..total - 4])
+    }
+    a.line.consume(total)
+    let doc: std.json.Value = j_parse(text) ?? .Null
+    if error.len() > 0 {
+        set_stop(mut a, "error", bedrock_error(error, j_str_or(doc, "message", j_str_or(doc, "Message", text))))
+        a.finished = true
+    } else {
+        bedrock_event(mut a, head, doc)
+    }
+    true
+}
+
+/// An error in the words that pi uses, by which it also knows what to try again.
+fn bedrock_error(kind: str, message: str) -> str {
+    let name: str = std.text.lower(kind)
+    let label: str = if name.starts_with("internalserver") {
+        "Internal server error"
+    } else if name.starts_with("modelstreamerror") {
+        "Model stream error"
+    } else if name.starts_with("validation") {
+        "Validation error"
+    } else if name.starts_with("throttling") {
+        "Throttling error"
+    } else if name.starts_with("serviceunavailable") {
+        "Service unavailable"
+    } else {
+        kind.clone()
+    }
+    let hint: str = if std.text.lower(message).contains("data retention mode") { " See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes." } else { "" }
+    "$label: $message$hint"
+}
+
+priv fn reasoning_piece(mut a: Assembler, key: u64, piece: std.json.Value) {
+    let at: u64 = match find_slot(a, key) {
+        .Some(i) => i,
+        .None => open_block(mut a, key, Block { kind: "thinking" }),
+    }
+    append_to(mut a, at, j_str_or(piece, "text", ""))
+    let sealed: str = j_str_or(piece, "redactedContent", "")
+    if sealed.len() > 0 {
+        if a.message.content[at].name != "redacted" {
+            a.message.content[at].name = "redacted"
+            a.message.content[at].signature = ""
+            append_to(mut a, at, "[Reasoning redacted]")
+        }
+        a.message.content[at].signature = joined_base64(a.message.content[at].signature, sealed)
+    } else if a.message.content[at].name != "redacted" {
+        a.message.content[at].signature.push(j_str_or(piece, "signature", ""))
+    }
+}
+
+/// The base64 of what `a` and `b` encode, one after the other.
+priv fn joined_base64(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    if !a.ends_with("=") { return "$a$b" }
+    let bytes: Vec<u8> = []
+    for part in [a.clone(), b.clone()] {
+        let decoded: Vec<u8> = std.enc.base64_decode_vec(part, .Standard) ?? []
+        for x in decoded { bytes.push(x) }
+    }
+    base64_text(bytes)
+}
+
+fn bedrock_event(mut a: Assembler, kind: str, doc: std.json.Value) {
+    let key: u64 = j_u64_or(doc, "contentBlockIndex", 0)
+    if kind == "contentBlockStart" {
+        if doc.get_view("start") is .Some(start) && start.get_view("toolUse") is .Some(call) {
+            let _ = open_block(mut a, key, Block { kind: "toolCall", id: j_str_or(call, "toolUseId", ""), name: j_str_or(call, "name", "") })
+        }
+    } else if kind == "contentBlockDelta" {
+        let delta: view std.json.Value = match doc.get_view("delta") {
+            .Some(d) => d,
+            .None => return,
+        }
+        if j_str(delta, "text") is .Some(text) {
+            let at: u64 = match find_slot(a, key) {
+                .Some(i) => i,
+                .None => open_block(mut a, key, Block { kind: "text" }),
+            }
+            append_to(mut a, at, text)
+        } else if delta.get_view("toolUse") is .Some(call) {
+            if find_slot(a, key) is .Some(at) { append_to(mut a, at, j_str_or(call, "input", "")) }
+        } else if delta.get_view("reasoningContent") is .Some(piece) {
+            reasoning_piece(mut a, key, piece)
+        }
+    } else if kind == "contentBlockStop" {
+        if find_slot(a, key) is .Some(at) { close_block(mut a, at) }
+    } else if kind == "messageStop" {
+        let reason: str = j_str_or(doc, "stopReason", "")
+        if reason == "end_turn" || reason == "stop_sequence" {
+            set_stop(mut a, "stop", "")
+        } else if reason == "max_tokens" || reason == "model_context_window_exceeded" {
+            set_stop(mut a, "length", "")
+        } else if reason == "tool_use" {
+            set_stop(mut a, "toolUse", "")
+        } else {
+            set_stop(mut a, "error", "Provider stopped with: $reason")
+        }
+    } else if kind == "metadata" {
+        // The last event of a reply.
+        a.finished = true
+        if doc.get_view("usage") is .Some(u) {
+            a.message.usage.input = j_u64_or(u, "inputTokens", 0)
+            a.message.usage.output = j_u64_or(u, "outputTokens", 0)
+            a.message.usage.cache_read = j_u64_or(u, "cacheReadInputTokens", 0)
+            a.message.usage.cache_write = j_u64_or(u, "cacheWriteInputTokens", 0)
+        }
+    }
+}
+
+test "sealed reasoning that comes in pieces is joined" {
+    assert joined_base64("", "aGk=") == "aGk="
+    assert joined_base64("aGk=", "aGk=") == "aGloaQ=="
+    assert joined_base64("aGlo", "aGk=") == "aGloaGk="
+}
+
+test "model names are found in ids and in names" {
+    let m: Model = Model { provider: "p", id: "arn:aws:bedrock:us-east-1:1:application-inference-profile/x", name: "Claude Opus 4.7", api: "a", base_url: "" }
+    assert is_claude(m) && adapts_thinking(m) && caches(m) && bedrock_effort(m, "xhigh") == "xhigh"
+    m.name = "Nova Lite"
+    assert !is_claude(m) && !caches(m)
+}

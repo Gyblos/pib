@@ -199,11 +199,11 @@ Modes
   --mode rpc                drive the agent over JSON lines on stdin/stdout
 
 Model
-  --provider <name>         anthropic, openai, openrouter or one from models.json
+  --provider <name>         anthropic, openai, google... (docs/usage.md) or one from models.json
   --model <pattern>         model id, part of it, or provider/id
   --api-key <key>           key for the chosen provider
   --thinking <level>        off, minimal, low, medium, high, xhigh, max
-  --list-models [search]    list the configured models
+  --list-models [search]    list the models you have a key for
 
 Limits
   --max-cost <dollars>      stop once this run, threads included, has spent this (or none)

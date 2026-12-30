@@ -33,7 +33,7 @@ So pib is not better than pi in general. It is lighter, and in small tasks it wo
 | A session with eight threads | time | — | 1.4 s | |
 | | memory | — | 99 MB | |
 
-The binary is 1.5 MB; pi is 165 MB of `node_modules` plus 122 MB of Node. With `--engine pi`, eight threads take 4.4 s and 1.5 GB (a single, earlier measurement).
+The binary is 2.2 MB (1.5 MB when we measured, before the other model providers); pi is 165 MB of `node_modules` plus 122 MB of Node. With `--engine pi`, eight threads take 4.4 s and 1.5 GB (a single, earlier measurement).
 
 ### Where the difference comes from
 
@@ -74,7 +74,7 @@ By the rule set before the first run, pib is **as good as pi, within 10 points**
 
 ### What pi does better
 
-pi asks the API for *strict* tools, and pib does not yet. In that mode the model can't write malformed tool arguments, and it has to state every option of a tool, even if only to leave it empty. The results show both effects:
+pi asks the API for *strict* tools, and when we measured this pib did not. It does now, but we have not repeated the benchmark, so the numbers here are from before. In that mode the model can't write malformed tool arguments, and it has to state every option of a tool, even if only to leave it empty. The results show both effects:
 
 - **Malformed tool calls**: 31 with pib and none with pi. pib repairs the simple ones and returns the rest to the model as an error.
 - **Commands without a time limit**: 5 runs of pib ran out of time, against 1 of pi, and they were stuck in a slow command that the model had started. In the sessions we kept, those of unsolved tasks, the model stated the time limit option in all 338 commands with pi and in none of 326 with pib.

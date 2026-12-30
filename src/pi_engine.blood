@@ -68,11 +68,10 @@ pub fn write_pi_extension(dir: str) -> str needs { std.sys.Fs } fails { SetupErr
 
 /// The variable the provider's SDK reads its key from, or "" when it has no usual one.
 pub fn key_variable(provider: str) -> str {
-    if provider == "anthropic" { "ANTHROPIC_API_KEY" }
-    else if provider == "openai" { "OPENAI_API_KEY" }
-    else if provider == "openrouter" { "OPENROUTER_API_KEY" }
-    else if provider == "google" { "GEMINI_API_KEY" }
-    else { "" }
+    match known_provider(provider) {
+        .Some(p) => p.variables[p.variables.len() - 1].clone(),
+        .None => "",
+    }
 }
 
 test "the pi extension declares every thread tool as data" {

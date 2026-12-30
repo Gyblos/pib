@@ -1,0 +1,98 @@
+/// pi's own protocol, which the Radius gateway speaks: pi's messages go in, and the events of
+/// pi's stream come out.
+namespace pib;
+
+/// The prompt and the tools, as pi puts them at the head of the conversation.
+priv fn write_head(mut w: std.json.Writer, ask: Ask) {
+    w.begin_object()
+    w.field_str("role", "system")
+    w.field_str("content", ask.system)
+    if ask.tools.len() > 0 {
+        w.key("toolsAdded")
+        w.begin_array()
+        for t in ask.tools {
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.description)
+            w.key("parameters")
+            write_raw_value(mut w, t.schema)
+            if ask.strict {
+                w.key("constrainedSampling")
+                w.begin_object()
+                w.field_str("type", "json_schema")
+                w.field_str("strict", "prefer")
+                w.end_object()
+            }
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.field_u64("timestamp", 0)
+    w.end_object()
+}
+
+/// The gateway adapts the history to the model itself, so it gets `messages` as they are.
+fn pi_messages_request(model: Model, ask: Ask, messages: Vec<Message>) -> LlmRequest {
+    let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
+    add_headers(mut headers, model.headers)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.id)
+    w.key("context")
+    w.begin_object()
+    w.key("messages")
+    w.begin_array()
+    if ask.system.len() > 0 || ask.tools.len() > 0 { write_head(mut w, ask) }
+    for m in messages { write_message(mut w, m) }
+    w.end_array()
+    w.end_object()
+    w.key("options")
+    w.begin_object()
+    if ask.thinks() { w.field_str("reasoning", ask.level) }
+    if ask.session.len() > 0 { w.field_str("sessionId", ask.session) }
+    w.end_object()
+    w.end_object()
+    LlmRequest { url: join_url(model.base_url, "/messages"), headers, body: w.finish() }
+}
+
+/// Sets what a block ends as, which is what counts.
+priv fn end_piece(mut a: Assembler, at: u64, doc: std.json.Value) {
+    if a.message.content[at].kind == "toolCall" {
+        if doc.get_view("toolCall") is .Some(call) {
+            a.message.content[at].id = j_str_or(call, "id", a.message.content[at].id)
+            a.message.content[at].name = j_str_or(call, "name", a.message.content[at].name)
+            a.message.content[at].signature = j_str_or(call, "thoughtSignature", "")
+            if call.get_view("arguments") is .Some(v) { a.message.content[at].text = v.encode() }
+        }
+    } else {
+        a.message.content[at].text = j_str_or(doc, "content", a.message.content[at].text)
+        a.message.content[at].signature = j_str_or(doc, "contentSignature", "")
+        if j_bool_or(doc, "redacted", false) { a.message.content[at].name = "redacted" }
+    }
+    close_block(mut a, at)
+}
+
+fn pi_messages_event(mut a: Assembler, doc: std.json.Value) {
+    let kind: str = j_str_or(doc, "type", "")
+    let key: u64 = j_u64_or(doc, "contentIndex", 0)
+    if kind == "text_start" {
+        let _ = open_block(mut a, key, Block { kind: "text" })
+    } else if kind == "thinking_start" {
+        let _ = open_block(mut a, key, Block { kind: "thinking" })
+    } else if kind == "toolcall_start" {
+        let _ = open_block(mut a, key, Block { kind: "toolCall", id: j_str_or(doc, "id", ""), name: j_str_or(doc, "toolName", "") })
+    } else if kind == "done" || kind == "error" {
+        a.finished = true
+        if doc.get_view("usage") is .Some(u) { a.message.usage = parse_usage(u) }
+        a.priced = true
+        a.message.response_model = j_str_or(doc, "responseModel", "")
+        a.message.effort = j_str_or(doc, "providerThinkingLevel", a.message.effort)
+        set_stop(mut a, j_str_or(doc, "reason", if kind == "done" { "stop" } else { "error" }), j_str_or(doc, "errorMessage", ""))
+    } else if find_slot(a, key) is .Some(at) {
+        if kind.ends_with("_delta") {
+            append_to(mut a, at, j_str_or(doc, "delta", ""))
+        } else if kind.ends_with("_end") {
+            end_piece(mut a, at, doc)
+        }
+    }
+}

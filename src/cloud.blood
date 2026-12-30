@@ -1,0 +1,346 @@
+/// Accounts that take more than a key: AWS, whose requests are signed, and Google Cloud, whose
+/// tokens last an hour.
+namespace pib;
+
+/// Access already obtained, kept for the next requests.
+pub struct CloudKeys {
+    /// Which account the rest belongs to.
+    priv owner: str = ""
+    priv id: str = ""
+    priv secret: str = ""
+    priv token: str = ""
+    priv until_ms: u64 = 0
+}
+
+// --- AWS -------------------------------------------------------------------------------------
+
+/// The value of `key` in section `name` of an AWS configuration file.
+priv fn ini_value(text: str, name: str, key: str) -> str {
+    let inside: bool = false
+    for raw in std.text.split(text, "\n") {
+        let line: str = raw.trim()
+        if line.starts_with("[") {
+            inside = line == "[$name]" || line == "[profile $name]"
+        } else if inside && halves(line, "=") is .Some(pair) && pair.0 == key {
+            return pair.1.clone()
+        }
+    }
+    ""
+}
+
+priv fn aws_file(m: Model, home: str, variable: str, name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let path: str = m.variable(variable)
+    if path.len() == 0 { path = std.path.join(home, ".aws/$name") }
+    read_text_file(expand_home(path, home)) ?? ""
+}
+
+fn has_aws_credentials(m: Model) -> bool needs { std.sys.Env } {
+    if m.variable("AWS_ACCESS_KEY_ID").len() > 0 && m.variable("AWS_SECRET_ACCESS_KEY").len() > 0 { return true }
+    for name in ["AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_WEB_IDENTITY_TOKEN_FILE"] {
+        if m.variable(name).len() > 0 { return true }
+    }
+    m.variable("AWS_BEDROCK_SKIP_AUTH") == "1"
+}
+
+/// The region in the address of one of Bedrock's own servers.
+priv fn host_region(url: str) -> str {
+    let host: str = std.text.lower(url)
+    for start in ["https://bedrock-runtime.", "https://bedrock-runtime-fips."] {
+        if !host.starts_with(start) { continue }
+        let rest: str = host[start.len()..].clone()
+        let dot: u64 = find_at(rest, ".amazonaws.com", 0) ?? continue
+        if !rest[0..dot].contains(".") { return rest[0..dot].clone() }
+    }
+    ""
+}
+
+/// Chooses the region, and the server there. The model's own region wins, then the
+/// configured one.
+fn connect_bedrock(mut m: Model, home: str) needs { std.sys.Env, std.sys.Fs } {
+    let listed: str = host_region(m.base_url)
+    let place: str = ""
+    if m.id.starts_with("arn:aws") {
+        let f: Vec<str> = std.text.split(m.id, ":")
+        if f.len() > 3 && f[2] == "bedrock" { place = f[3].clone() }
+    }
+    if place.len() == 0 { place = m.variable("AWS_REGION") }
+    if place.len() == 0 { place = m.variable("AWS_DEFAULT_REGION") }
+    let profile: str = m.variable("AWS_PROFILE")
+    if place.len() == 0 && profile.len() > 0 { place = ini_value(aws_file(m, home, "AWS_CONFIG_FILE", "config"), profile, "region") }
+    if place.len() == 0 { place = if listed.len() > 0 { listed.clone() } else { "us-east-1" } }
+    m.aws_region = place.clone()
+    if listed.len() > 0 && listed != place {
+        let end: str = if place.starts_with("cn-") { ".cn" } else { "" }
+        m.base_url = "https://bedrock-runtime.$place.amazonaws.com$end"
+    }
+}
+
+/// Asks the `aws` command, which knows every way to sign in, for keys.
+priv fn ask_aws(mut keys: CloudKeys, profile: str) -> str needs { std.sys.Process, std.sys.Clock } {
+    let cmd: std.sys.Command = std.sys.command("aws")
+    for arg in ["configure", "export-credentials", "--format", "process"] { std.sys.arg(mut cmd, arg.clone()) }
+    if profile.len() > 0 {
+        std.sys.arg(mut cmd, "--profile")
+        std.sys.arg(mut cmd, profile.clone())
+    }
+    cmd.timeout_ns = 60_000_000_000
+    let text: str = try {
+        std.sys.Process.run(cmd)?.stdout
+    } catch {
+        std.sys.Nonzero { output } => return "AWS did not give credentials: ${output.stderr.trim()}",
+        std.sys.IoError { .. } => return "These AWS credentials need the `aws` command, which could not be run",
+    }
+    let doc: std.json.Value = j_parse(text) ?? .Null
+    keys.id = j_str_or(doc, "AccessKeyId", "")
+    keys.secret = j_str_or(doc, "SecretAccessKey", "")
+    keys.token = j_str_or(doc, "SessionToken", "")
+    // Asking again is cheap, and temporary keys expire.
+    keys.until_ms = now_ms() + 300000
+    if keys.id.len() == 0 { "AWS did not give credentials" } else { "" }
+}
+
+priv fn find_aws_keys(mut keys: CloudKeys, m: Model, home: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    keys.until_ms = now_ms() + 60000
+    if m.variable("AWS_BEDROCK_SKIP_AUTH") == "1" {
+        // For a proxy that signs the requests itself.
+        keys.id = "dummy-access-key"
+        keys.secret = "dummy-secret-key"
+        keys.token = ""
+        return ""
+    }
+    // A profile stored with the provider was chosen for it; one in the environment was not.
+    let chosen: bool = false
+    for pair in m.env {
+        if pair.0 == "AWS_PROFILE" && pair.1.len() > 0 { chosen = true }
+    }
+    keys.id = m.variable("AWS_ACCESS_KEY_ID")
+    keys.secret = m.variable("AWS_SECRET_ACCESS_KEY")
+    keys.token = m.variable("AWS_SESSION_TOKEN")
+    if !chosen && keys.id.len() > 0 && keys.secret.len() > 0 { return "" }
+    let profile: str = m.variable("AWS_PROFILE")
+    if profile.len() > 0 {
+        let stored: str = aws_file(m, home, "AWS_SHARED_CREDENTIALS_FILE", "credentials")
+        keys.id = ini_value(stored, profile, "aws_access_key_id")
+        keys.secret = ini_value(stored, profile, "aws_secret_access_key")
+        keys.token = ini_value(stored, profile, "aws_session_token")
+        if keys.id.len() > 0 && keys.secret.len() > 0 { return "" }
+    }
+    ask_aws(mut keys, profile)
+}
+
+priv fn hmac(key: [u8], text: str) -> Vec<u8> {
+    let h: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(key)
+    h.update(text)
+    let sum: [u8; 32] = h.finish()
+    let out: Vec<u8> = []
+    for b in sum { out.push(b) }
+    out
+}
+
+/// Signs a request with AWS Signature Version 4. `stamp` is the time as `20260102T030405Z`.
+priv fn sign_aws(mut r: LlmRequest, keys: CloudKeys, place: str, stamp: str) {
+    let start: u64 = (find_at(r.url, "://", 0) ?? return) + 3
+    let slash: u64 = find_at(r.url, "/", start) ?? r.url.len()
+    set_header(mut r.headers, "x-amz-date", stamp)
+    set_header(mut r.headers, "x-amz-security-token", keys.token)
+    let body_hash: str = std.enc.hex_str(std.crypto.sha256(r.body))
+    set_header(mut r.headers, "x-amz-content-sha256", body_hash)
+    // Proxies may change the other headers, so the signature leaves them out.
+    let covered: Vec<(str, str)> = [("content-type", ""), ("host", r.url[start..slash].clone()), ("x-amz-content-sha256", ""), ("x-amz-date", "")]
+    if keys.token.len() > 0 { covered.push(("x-amz-security-token", "")) }
+    let lines: str = ""
+    let names: Vec<str> = []
+    for c in covered {
+        let value: str = c.1.clone()
+        for h in r.headers {
+            if h.0 == c.0 { value = h.1.trim() }
+        }
+        lines.push("${c.0}:$value\n")
+        names.push(c.0.clone())
+    }
+    let signed: str = std.text.join(names, ";")
+    // The path is encoded once more than it is sent.
+    let path: str = std.text.replace(r.url[slash..].clone(), "%", "%25")
+    let canonical: str = "POST\n$path\n\n$lines\n$signed\n$body_hash"
+    let day: str = stamp[0..8].clone()
+    let scope: str = "$day/$place/bedrock/aws4_request"
+    let subject: str = "AWS4-HMAC-SHA256\n$stamp\n$scope\n${std.enc.hex_str(std.crypto.sha256(canonical))}"
+    let key: Vec<u8> = hmac("AWS4${keys.secret}", day)
+    for part in [place.clone(), "bedrock", "aws4_request"] { key = hmac(key, part) }
+    let signature: str = std.enc.hex_str(hmac(key, subject))
+    set_header(mut r.headers, "authorization", "AWS4-HMAC-SHA256 Credential=${keys.id}/$scope, SignedHeaders=$signed, Signature=$signature")
+}
+
+// --- Google Cloud ----------------------------------------------------------------------------
+
+priv fn google_file(m: Model, home: str) -> str needs { std.sys.Env } {
+    let path: str = m.variable("GOOGLE_APPLICATION_CREDENTIALS")
+    if path.len() > 0 { expand_home(path, home) } else { std.path.join(home, ".config/gcloud/application_default_credentials.json") }
+}
+
+priv fn google_project(m: Model) -> str needs { std.sys.Env } {
+    let project: str = m.variable("GOOGLE_CLOUD_PROJECT")
+    if project.len() > 0 { project } else { m.variable("GCLOUD_PROJECT") }
+}
+
+fn has_google_credentials(m: Model, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    path_exists(google_file(m, home)) && google_project(m).len() > 0 && m.variable("GOOGLE_CLOUD_LOCATION").len() > 0
+}
+
+/// Whether the path of an address already names a version, such as `/v1`.
+priv fn has_version(url: str) -> bool {
+    for part in std.text.split(url, "/") {
+        let b: [u8] = part
+        if b.len() > 1 && b[0] == 'v' && b[1] >= '0' && b[1] <= '9' { return true }
+    }
+    false
+}
+
+/// Completes the address of a Vertex model: everything before `/publishers`.
+fn connect_vertex(mut m: Model) needs { std.sys.Env } {
+    if m.api_key.starts_with("<") || m.api_key == "gcp-vertex-credentials" { m.api_key = "" }
+    if !m.base_url.contains("{location}") {
+        if !has_version(m.base_url) { m.base_url = join_url(m.base_url, "/v1") }
+        return
+    }
+    if m.api_key.len() > 0 {
+        m.base_url = "https://aiplatform.googleapis.com/v1"
+        return
+    }
+    let place: str = m.variable("GOOGLE_CLOUD_LOCATION")
+    let host: str = if place == "global" {
+        "aiplatform.googleapis.com"
+    } else if place == "us" || place == "eu" {
+        "aiplatform.$place.rep.googleapis.com"
+    } else {
+        "$place-aiplatform.googleapis.com"
+    }
+    m.base_url = "https://$host/v1/projects/${google_project(m)}/locations/$place"
+}
+
+priv fn url_base64(bytes: [u8]) -> str {
+    let text: str = std.text.replace(std.text.replace(base64_text(bytes), "+", "-"), "/", "_")
+    std.text.replace(text, "=", "")
+}
+
+/// A service account proves who it is with a statement signed by its key. Blood has no RSA, so
+/// the `openssl` command signs. The key goes to it through a pipe, never as an argument.
+priv fn signed_claim(account: std.json.Value) -> Option<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let now: u64 = now_ms() / 1000
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("iss", j_str_or(account, "client_email", ""))
+    w.field_str("scope", "https://www.googleapis.com/auth/cloud-platform")
+    w.field_str("aud", j_str_or(account, "token_uri", GOOGLE_TOKENS))
+    w.field_u64("iat", now)
+    w.field_u64("exp", now + 3600)
+    w.end_object()
+    let claim: str = "${url_base64(r#"{"alg":"RS256","typ":"JWT"}"#)}.${url_base64(w.finish())}"
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, SIGN_COMMAND)
+    cmd.env = .Some(["PATH=${env_get("PATH") ?? "/usr/bin:/bin"}", "CLAIM=$claim", "KEY=${j_str_or(account, "private_key", "")}"])
+    cmd.timeout_ns = 20_000_000_000
+    let signature: str = try {
+        std.sys.Process.run(cmd)?.stdout.trim()
+    } catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => return .None,
+    }
+    if signature.len() == 0 { return .None }
+    let plain: str = std.text.replace(std.text.replace(std.text.replace(signature, "+", "-"), "/", "_"), "=", "")
+    .Some("$claim.$plain")
+}
+
+priv const GOOGLE_TOKENS: str = "https://oauth2.googleapis.com/token"
+priv const SIGN_COMMAND: str = r#"printf '%s\n' "$KEY" | { exec 3<&0; printf '%s' "$CLAIM" | openssl dgst -sha256 -sign /dev/fd/3 | openssl base64 -A; }"#
+
+priv fn form(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for p in pairs {
+        if out.len() > 0 { out.push("&") }
+        out.push("${p.0}=")
+        std.enc.push_percent(mut out, p.1, .Component)
+    }
+    out
+}
+
+/// Trades what the credentials file has for a token.
+priv fn find_google_token(mut keys: CloudKeys, m: Model, home: str) -> str needs { Sys } {
+    let path: str = google_file(m, home)
+    let account: std.json.Value = j_parse(read_text_file(path) ?? "") ?? .Null
+    let kind: str = j_str_or(account, "type", "")
+    let url: str = GOOGLE_TOKENS
+    let fields: Vec<(str, str)> = []
+    if kind == "authorized_user" {
+        fields = [
+            ("grant_type", "refresh_token"),
+            ("client_id", j_str_or(account, "client_id", "")),
+            ("client_secret", j_str_or(account, "client_secret", "")),
+            ("refresh_token", j_str_or(account, "refresh_token", "")),
+        ]
+    } else if kind == "service_account" {
+        url = j_str_or(account, "token_uri", GOOGLE_TOKENS)
+        let claim: str = signed_claim(account) ?? return "Could not sign in with the service account in $path (the `openssl` command is needed)"
+        fields = [("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", claim)]
+    } else {
+        return "Google credentials of type \"$kind\" are not supported: use a user's or a service account's ($path)"
+    }
+    let stream: HttpStream = http_post(url, [("content-type", "application/x-www-form-urlencoded"), ("accept", "application/json")], form(fields), .None)
+    let deadline: u64 = mono_ms() + 30000
+    while !stream.done && mono_ms() < deadline { let _ = stream.poll(100_000_000) }
+    let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(stream.body.view_of())) ?? .Null
+    let why: str = j_str_or(doc, "error_description", j_str_or(doc, "error", if stream.error.len() > 0 { stream.error.clone() } else { "no answer" }))
+    stream.close()
+    keys.token = j_str_or(doc, "access_token", "")
+    if keys.token.len() == 0 { return "Google did not give access: $why" }
+    let life: u64 = j_u64_or(doc, "expires_in", 3600)
+    keys.until_ms = now_ms() + (if life > 300 { life - 300 } else { 0 }) * 1000
+    keys.id = if kind == "authorized_user" { j_str_or(account, "quota_project_id", "") } else { "" }
+    ""
+}
+
+/// Completes a request to a provider that takes no plain key. Returns what went wrong, if
+/// anything did.
+pub fn authorize_request(mut keys: CloudKeys, m: Model, home: str, mut r: LlmRequest) -> str needs { Sys } {
+    if m.api_key.len() > 0 { return "" }
+    let aws: bool = m.api == "bedrock-converse-stream"
+    if !aws && (m.api != "google-vertex" || !has_google_credentials(m, home)) { return "" }
+    let owner: str = "${m.provider} ${m.variable("AWS_PROFILE")} ${m.variable("GOOGLE_APPLICATION_CREDENTIALS")}"
+    if keys.owner != owner || now_ms() >= keys.until_ms {
+        keys.owner = ""
+        let problem: str = if aws { find_aws_keys(mut keys, m, home) } else { find_google_token(mut keys, m, home) }
+        if problem.len() > 0 { return problem }
+        keys.owner = owner
+    }
+    if aws {
+        let time: str = iso_ms(now_ms())
+        let stamp: str = std.text.replace(std.text.replace(time[0..19].clone(), "-", ""), ":", "")
+        sign_aws(mut r, keys, m.aws_region, "${stamp}Z")
+    } else {
+        set_header(mut r.headers, "authorization", "Bearer ${keys.token}")
+        if keys.id.len() > 0 { set_header(mut r.headers, "x-goog-user-project", keys.id) }
+    }
+    ""
+}
+
+test "aws profiles are read from its files" {
+    let text: str = "[default]\naws_access_key_id = A\n\n[profile work]\nregion = eu-west-1\n"
+    assert ini_value(text, "default", "aws_access_key_id") == "A" && ini_value(text, "work", "region") == "eu-west-1"
+    assert ini_value(text, "work", "aws_access_key_id") == ""
+    assert host_region("https://bedrock-runtime.eu-central-1.amazonaws.com") == "eu-central-1" && host_region("https://proxy.example") == ""
+}
+
+test "a service account's claim is signed with its key" {
+    provide { std.sys.Host } {
+        let made: std.sys.Command = std.sys.command("openssl")
+        for arg in ["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"] { std.sys.arg(mut made, arg.clone()) }
+        let key: str = std.sys.Process.run(made)?.stdout
+        let account: std.json.Value = j_parse("{\"client_email\":\"a@b\",\"private_key\":${j_quote(key)}}") ?? .Null
+        let claim: str = signed_claim(account) ?? ""
+        let parts: Vec<str> = std.text.split(claim, ".")
+        // 256 bytes of signature.
+        assert parts.len() == 3 && parts[2].len() == 342
+    } catch {
+        _ => assert false,
+    }
+}

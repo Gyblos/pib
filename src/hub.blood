@@ -1212,15 +1212,6 @@ pub fn Hub.window_of(h: Hub, model: str) -> u64 {
     0
 }
 
-/// The models that can be used: those with a key, and local ones.
-pub fn Hub.models(h: Hub) -> Vec<Model> {
-    let out: Vec<Model> = []
-    for m in h.config.models {
-        if usable(m) { out.push(m.clone_model()) }
-    }
-    out
-}
-
 pub fn Hub.pick_model(h: Hub, pattern: str) -> Option<Model> {
     select_model(h.config, "", pattern)
 }
@@ -1385,7 +1376,7 @@ priv fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs
                 if runs_pi(h.options) {
                     model = wanted.clone()
                 } else {
-                    answer(mut h, i, call_id, "No model matches \"$wanted\"", true)
+                    answer(mut h, i, call_id, missing_model(h.config, "", wanted), true)
                     return
                 }
             },

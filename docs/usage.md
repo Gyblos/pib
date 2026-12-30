@@ -33,7 +33,7 @@ Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.
 
 ## Keys and configuration
 
-The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_key` entries only), `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and so on. pib does not read `.env` files.
+The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_key` entries only), `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and so on. [Model providers](providers.md) lists the 40 there are and what each one needs. pib does not read `.env` files.
 
 pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
 
@@ -57,14 +57,15 @@ The first time you start pib in a folder that has files for the agent, it lists 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
-- Costs come from list prices, not from your bill. The model needs a known price: the Claude models listed by `--list-models` have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
+- Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
 
 ## Good to know
 
 - With an Anthropic key the default model is Claude Opus 5.6, which requires 30-day data retention. Under zero data retention, use `--provider anthropic --model claude-opus-5-5`.
+- Tools are sent as *strict* to the models that allow it, so that they can't write malformed calls. If the provider refuses, pib sends them again without that.
 - As in pi, there are no permissions and no sandbox: `bash` runs whatever the model asks for. A key written as `!command` in `models.json` or `auth.json` is also executed.
 - Commands don't get the provider keys in their environment: neither the usual variables (`ANTHROPIC_API_KEY`...) nor the ones named in `models.json`. `"bashApiKeys": true` in your `settings.json` passes them on. This avoids accidental leaks; a command that goes looking for a key can still find it. It does not apply to `--engine pi`.
 - `https` honors `https_proxy`, `all_proxy`, `no_proxy`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. It does not read `~/.curlrc`.
 - An idle `https` connection is reused for up to 60 seconds. If the server closed it meanwhile, pib reconnects and sends the request again.
-- With the official Anthropic API, pib enables server-side fallbacks by default (`fallbacks: "default"`): if the model declines a request, the API may retry it on another one. It also asks for `eager_input_streaming` on tools, and for thinking blocks that don't match the conversation to be dropped instead of failing the request.
-- `--thinking off` does not ask for any thinking level: each model applies its own default. Recent Claude models may still think.
+- With the official Anthropic API, pib enables server-side fallbacks by default (`fallbacks: "default"`): if the model declines a request, the API may retry it on another one. It also asks for thinking blocks that don't match the conversation to be dropped instead of failing the request.
+- The thinking level is `medium` unless you or your settings say otherwise, as in pi. A model that lacks the level you ask for gets the closest one: recent Claude models can't turn thinking off, so `--thinking off` means `low` for them.

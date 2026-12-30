@@ -1,0 +1,259 @@
+/// The model providers: where their keys are found, their models in the catalog, and the ones
+/// that take more than a key.
+namespace pib;
+
+/// Per line: provider, name, the variables that may hold its key, and the model it starts with.
+const PROVIDERS: str = r#"anthropic|Anthropic|ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY|claude-opus-5-6
+openai|OpenAI|OPENAI_API_KEY|gpt-6.2-sol
+google|Google|GEMINI_API_KEY|gemini-4-argon
+openrouter|OpenRouter|OPENROUTER_API_KEY|moonshotai/kimi-k2.7-code
+amazon-bedrock|Amazon Bedrock|AWS_BEARER_TOKEN_BEDROCK|us.anthropic.claude-opus-5-5
+google-vertex|Google Vertex AI|GOOGLE_CLOUD_API_KEY|gemini-4-argon
+azure|Azure|AZURE_OPENAI_API_KEY|gpt-6.2-sol
+mistral|Mistral|MISTRAL_API_KEY|mistral-medium-latest
+xai|xAI|XAI_API_KEY|grok-4.7
+deepseek|DeepSeek|DEEPSEEK_API_KEY|deepseek-v4-pro
+groq|Groq|GROQ_API_KEY|openai/gpt-oss-120b
+cerebras|Cerebras|CEREBRAS_API_KEY|gpt-oss-120b
+moonshotai|Moonshot AI|MOONSHOT_API_KEY|kimi-k2.7-code
+moonshotai-cn|Moonshot AI CN|MOONSHOT_API_KEY|kimi-k2.7-code
+kimi-coding|Kimi For Coding|KIMI_API_KEY|kimi-for-coding
+zai|Z.AI|ZAI_API_KEY|glm-5.3
+zai-coding-cn|Z.AI Coding CN|ZAI_CODING_CN_API_KEY|glm-5.3
+minimax|MiniMax|MINIMAX_API_KEY|MiniMax-M3
+minimax-cn|MiniMax CN|MINIMAX_CN_API_KEY|MiniMax-M3
+meta|Meta|META_API_KEY|muse-spark-1.3
+radius|Radius|RADIUS_API_KEY|deepseek-v4.1-flash
+vercel-ai-gateway|Vercel AI Gateway|AI_GATEWAY_API_KEY|zai/glm-5.3
+cloudflare-ai-gateway|Cloudflare AI Gateway|CLOUDFLARE_API_KEY|workers-ai/@cf/zai-org/glm-5.3
+cloudflare-workers-ai|Cloudflare Workers AI|CLOUDFLARE_API_KEY|@cf/zai-org/glm-5.3
+huggingface|Hugging Face|HF_TOKEN|moonshotai/Kimi-K2.7-Code
+fireworks|Fireworks|FIREWORKS_API_KEY|accounts/fireworks/models/kimi-k3
+together|Together|TOGETHER_API_KEY|moonshotai/Kimi-K3
+baseten|Baseten|BASETEN_API_KEY|zai-org/GLM-5.3
+nvidia|NVIDIA|NVIDIA_API_KEY|nvidia/nemotron-3.5-super-vl-120b-a12b
+opencode|OpenCode Zen|OPENCODE_API_KEY|kimi-k3.1-pro
+opencode-go|OpenCode Go|OPENCODE_API_KEY|kimi-k3.1-pro
+ant-ling|Ant Ling|ANT_LING_API_KEY|Ling-3.1-flash
+qwen-token-plan|Qwen Token Plan Team|QWEN_TOKEN_PLAN_TEAM_API_KEY QWEN_TOKEN_PLAN_API_KEY|qwen3.8-max
+qwen-token-plan-cn|Qwen Token Plan Team CN|QWEN_TOKEN_PLAN_TEAM_CN_API_KEY QWEN_TOKEN_PLAN_CN_API_KEY|qwen3.8-max
+qwen-token-plan-individual|Qwen Token Plan Individual|QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY QWEN_TOKEN_PLAN_API_KEY|qwen3.8-max
+qwen-token-plan-individual-cn|Qwen Token Plan Individual CN|QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY QWEN_TOKEN_PLAN_CN_API_KEY|qwen3.8-max
+xiaomi|Xiaomi|XIAOMI_API_KEY|mimo-v2.6-pro
+xiaomi-token-plan-cn|Xiaomi Token Plan CN|XIAOMI_TOKEN_PLAN_CN_API_KEY|mimo-v2.6-pro
+xiaomi-token-plan-ams|Xiaomi Token Plan AMS|XIAOMI_TOKEN_PLAN_AMS_API_KEY|mimo-v2.6-pro
+xiaomi-token-plan-sgp|Xiaomi Token Plan SGP|XIAOMI_TOKEN_PLAN_SGP_API_KEY|mimo-v2.6-pro"#
+
+/// Secrets that are not a provider's key but let commands act as the user there.
+priv const OTHER_SECRETS: str = "ANTHROPIC_OAUTH_TOKEN COPILOT_GITHUB_TOKEN AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
+
+pub struct Provider {
+    pub id: str
+    pub name: str
+    /// In order of preference.
+    pub variables: Vec<str>
+    pub default_model: str
+}
+
+pub fn known_providers() -> Vec<Provider> {
+    let out: Vec<Provider> = []
+    for line in std.text.split(PROVIDERS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push(Provider { id: f[0].clone(), name: f[1].clone(), variables: std.text.split(f[2], " "), default_model: f[3].clone() })
+    }
+    out
+}
+
+pub fn known_provider(id: str) -> Option<Provider> {
+    for p in known_providers() {
+        if p.id == id { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The variables that hold the built-in providers' keys, as commands must not see them.
+pub fn provider_secrets() -> Vec<str> {
+    let out: Vec<str> = std.text.split(OTHER_SECRETS, " ")
+    for p in known_providers() {
+        for name in p.variables { out.push(name.clone()) }
+    }
+    out
+}
+
+priv fn table_line(table: str, wanted: u64) -> str {
+    let from: u64 = 0
+    for _ in 0..wanted { from = (find_at(table, "\n", from) ?? return "") + 1 }
+    table[from..find_at(table, "\n", from) ?? table.len()].clone()
+}
+
+priv fn number_of(text: str) -> u64 {
+    std.text.parse_u64(text) ?? 0
+}
+
+priv fn price_of(text: str) -> f64 {
+    std.num.parse_f64(text) ?? 0.0
+}
+
+priv fn catalog_model(line: str) -> Model {
+    let f: Vec<str> = std.text.split(line, "\t")
+    let prices: Vec<str> = std.text.split(f[9], ",")
+    let model: Model = Model {
+        provider: f[0].clone(),
+        id: f[1].clone(),
+        name: f[2].clone(),
+        api: f[3].clone(),
+        base_url: table_line(CATALOG_URLS, number_of(f[4])),
+        context_window: number_of(f[6]),
+        max_tokens: number_of(f[7]),
+        reasoning: f[8].contains("r"),
+        images: f[8].contains("i"),
+        cost_input: price_of(prices[0]),
+        cost_output: price_of(prices[1]),
+        cost_cache_read: price_of(prices[2]),
+        cost_cache_write: price_of(prices[3]),
+        tiers: f[10].clone(),
+        priced: true,
+        known: true,
+    }
+    let traits: std.json.Value = j_parse(table_line(CATALOG_TRAITS, number_of(f[5]))) ?? .Null
+    if traits.get_view("compat") is .Some(c) { model.compat = c.encode() }
+    if traits.get_view("thinkingLevelMap") is .Some(l) { model.levels = l.encode() }
+    if traits.get_view("headers") is .Some(h) && h is .Object { keys, values } {
+        for i in 0..keys.len() { model.headers.push((keys.get(i).clone(), values.get(i).as_str() ?? "")) }
+    }
+    model
+}
+
+/// The catalog's models of `provider`, or of every provider when it is empty.
+pub fn catalog_models(provider: str) -> Vec<Model> {
+    let out: Vec<Model> = []
+    let table: str = CATALOG_MODELS
+    let mark: str = "\n$provider\t"
+    let at: u64 = 0
+    if provider.len() > 0 && !table.starts_with("$provider\t") { at = (find_at(table, mark, 0) ?? return out) + 1 }
+    while at < table.len() {
+        let end: u64 = find_at(table, "\n", at) ?? table.len()
+        let line: str = table[at..end].clone()
+        if provider.len() > 0 && !line.starts_with("$provider\t") { break }
+        out.push(catalog_model(line))
+        at = end + 1
+    }
+    out
+}
+
+/// The trimmed texts before and after the first `mark`.
+fn halves(text: str, mark: str) -> Option<(str, str)> {
+    match find_at(text, mark, 0) {
+        .Some(at) => .Some((text[0..at].trim(), text[at + mark.len()..].trim())),
+        .None => .None,
+    }
+}
+
+/// The value of `name` for this model: from the stored credential, else from the environment.
+pub fn Model.variable(m: Model, name: str) -> str needs { std.sys.Env } {
+    for (key, value) in m.env {
+        if key == name && value.len() > 0 { return value.clone() }
+    }
+    env_get(name) ?? ""
+}
+
+/// What a provider's user has to identify with.
+pub struct Account {
+    pub key: str = ""
+    /// The key goes as `Authorization: Bearer`, whatever the API's own header is.
+    pub bearer: bool = false
+    /// Settings stored with the key, such as the account number.
+    pub env: Vec<(str, str)> = []
+}
+
+/// Takes the provider's key from the environment when `a` has none.
+pub fn Account.look_up(mut a: Account, p: Provider) needs { std.sys.Env } {
+    for name in p.variables {
+        if a.key.len() > 0 { return }
+        a.key = env_get(name) ?? ""
+        if name == "ANTHROPIC_AUTH_TOKEN" && a.key.len() > 0 { a.bearer = true }
+    }
+}
+
+/// Fills in what depends on the account: the key and the address. Returns whether the model can
+/// then be used.
+pub fn connect_model(mut m: Model, a: Account, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if a.key.len() > 0 { m.api_key = a.key.clone() }
+    if a.bearer { m.auth_header = true }
+    for pair in a.env { m.env.push(pair.clone()) }
+    if m.base_url.contains("{CLOUDFLARE_") {
+        for name in ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"] {
+            let value: str = m.variable(name)
+            if value.len() > 0 { m.base_url = std.text.replace(m.base_url, "{$name}", value) }
+        }
+        if m.base_url.contains("{CLOUDFLARE_") { return false }
+    }
+    if m.provider == "azure" && !connect_azure(mut m) { return false }
+    if m.api == "google-vertex" { connect_vertex(mut m) }
+    if m.api == "bedrock-converse-stream" { connect_bedrock(mut m, home) }
+    if m.api_key.len() > 0 { return true }
+    if m.api == "bedrock-converse-stream" { return has_aws_credentials(m) }
+    if m.api == "google-vertex" { return has_google_credentials(m, home) }
+    !m.known
+}
+
+/// Azure models live at the user's own resource, under names the user may have chosen.
+priv fn connect_azure(mut m: Model) -> bool needs { std.sys.Env } {
+    let base: str = m.variable("AZURE_OPENAI_BASE_URL").trim()
+    if base.len() == 0 {
+        let resource: str = m.variable("AZURE_OPENAI_RESOURCE_NAME")
+        if resource.len() > 0 { base = "https://$resource.openai.azure.com/openai/v1" }
+    }
+    if base.len() == 0 { base = m.base_url.clone() }
+    if base.len() == 0 { return false }
+    m.base_url = azure_url(base)
+    for pair in std.text.split(m.variable("AZURE_OPENAI_DEPLOYMENT_NAME_MAP"), ",") {
+        if halves(pair, "=") is .Some(entry) && entry.0 == m.id && entry.1.len() > 0 { m.sent_id = entry.1.clone() }
+    }
+    let version: str = m.variable("AZURE_OPENAI_API_VERSION")
+    m.api_version = if version.len() > 0 { version } else { "v1" }
+    true
+}
+
+/// Azure's own hosts serve the API under `/openai/v1`, whatever path was pasted.
+priv fn azure_url(base: str) -> str {
+    let url: str = base.clone()
+    if find_at(url, "?", 0) is .Some(q) { url = url[0..q].clone() }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    let start: u64 = (find_at(url, "://", 0) ?? return url) + 3
+    let slash: u64 = find_at(url, "/", start) ?? url.len()
+    let host: str = url[start..slash].clone()
+    let path: str = url[slash..].clone()
+    let azure: bool = host.ends_with(".openai.azure.com") || host.ends_with(".cognitiveservices.azure.com") || host.ends_with(".ai.azure.com")
+    if azure && (path == "" || path == "/openai" || path == "/openai/v1/responses") { "${url[0..slash]}/openai/v1" } else { url }
+}
+
+test "every provider in the table has its starting model in the catalog" {
+    for p in known_providers() {
+        let found: bool = false
+        for m in catalog_models(p.id) {
+            assert m.provider == p.id && m.context_window > 0
+            if m.id == p.default_model { found = true }
+        }
+        assert found
+    }
+}
+
+test "the catalog knows each model's price, limits and options" {
+    let seen: bool = false
+    for m in catalog_models("anthropic") {
+        if m.id != "claude-haiku-5-5" { continue }
+        seen = true
+        assert m.api == "anthropic-messages" && m.base_url == "https://api.anthropic.com"
+        assert m.reasoning && m.images && m.priced && m.cost_input > 0.0 && m.tiers.starts_with("100000:")
+        assert m.compat.contains("supportsStrictTools") && m.levels.contains("xhigh")
+    }
+    assert seen && catalog_models("nobody").len() == 0
+}
+
+test "azure addresses get the path of the API" {
+    assert azure_url("https://me.openai.azure.com") == "https://me.openai.azure.com/openai/v1"
+    assert azure_url("https://me.openai.azure.com/openai/") == "https://me.openai.azure.com/openai/v1"
+    assert azure_url("https://me.openai.azure.com/openai/v1/?x=1") == "https://me.openai.azure.com/openai/v1"
+    assert azure_url("https://proxy.example/azure") == "https://proxy.example/azure"
+}

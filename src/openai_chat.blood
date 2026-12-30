@@ -1,0 +1,708 @@
+/// OpenAI's Chat Completions API, which most providers speak, each with its own departures. What
+/// a server does differently is known from its address and from the model's `compat`.
+namespace pib;
+
+/// How a server speaks the API.
+priv struct Dialect {
+    c: Compat
+    provider: str
+    /// `openai`, `openrouter`, `zai`, `qwen`, `deepseek` and so on: how thinking is asked for.
+    thinking: str
+    effort: bool
+    developer: bool
+    store: bool
+    limit_name: str
+    /// Requests carry the marks of Anthropic's cache.
+    marks: bool
+    /// Replies must be followed by one of the assistant's, before the user speaks.
+    needs_reply: bool
+    router: bool
+    deepseek: bool
+}
+
+priv fn dialect_of(m: Model) -> Dialect {
+    let c: Compat = compat_of(m)
+    let url: str = std.text.lower(m.base_url)
+    let p: str = m.provider.clone()
+    let zai: bool = p == "zai" || p == "zai-coding-cn" || url.contains("api.z.ai") || url.contains("open.bigmodel.cn")
+    let together: bool = p == "together" || url.contains("api.together.ai") || url.contains("api.together.xyz")
+    let moonshot: bool = p == "moonshotai" || p == "moonshotai-cn" || url.contains("api.moonshot.")
+    let router: bool = p == "openrouter" || url.contains("openrouter.ai")
+    let workers: bool = p == "cloudflare-workers-ai" || url.contains("api.cloudflare.com")
+    let gateway: bool = p == "cloudflare-ai-gateway" || url.contains("gateway.ai.cloudflare.com")
+    let nvidia: bool = p == "nvidia" || url.contains("integrate.api.nvidia.com")
+    let ling: bool = p == "ant-ling" || url.contains("api.ant-ling.com")
+    let cerebras: bool = p == "cerebras" || url.contains("cerebras.ai")
+    let deepseek: bool = p == "deepseek" || url.contains("deepseek.com")
+    let grok: bool = p == "xai" || url.contains("api.x.ai")
+    let chutes: bool = url.contains("chutes.ai")
+    let opencode: bool = p == "opencode" || url.contains("opencode.ai")
+    let other: bool = nvidia || cerebras || grok || together || chutes || deepseek || zai || moonshot || opencode || workers || gateway || ling
+    let old_limit: bool = chutes || deepseek || moonshot || gateway || together || nvidia || ling || zai
+    let usual: str = if deepseek || ling { "deepseek" } else if zai { "zai" } else if together { "together" } else if router { "openrouter" } else { "openai" }
+    let thinking: str = c.text("thinkingFormat", usual)
+    let marks: bool = c.text("cacheControlFormat", if p == "openrouter" && m.id.starts_with("anthropic/") { "anthropic" } else { "" }) == "anthropic"
+    Dialect {
+        thinking: if thinking == "ant-ling" { "deepseek" } else { thinking },
+        effort: c.flag("supportsReasoningEffort", !(grok || zai || moonshot || together || gateway || nvidia || ling)),
+        developer: c.flag("supportsDeveloperRole", p == "openai" || url.contains("api.openai.com")),
+        store: c.flag("supportsStore", !other),
+        limit_name: c.text("maxTokensField", if old_limit { "max_tokens" } else { "max_completion_tokens" }),
+        marks,
+        needs_reply: c.flag("requiresAssistantAfterToolResult", false),
+        router,
+        deepseek,
+        provider: p,
+        c,
+    }
+}
+
+/// What a reply's thinking goes back as: a field with its text, OpenRouter's list of details, or
+/// an opaque value.
+priv struct Replay {
+    field: str = ""
+    details: str = ""
+    opaque: str = ""
+}
+
+priv fn reasoning_field(name: str) -> bool {
+    name == "reasoning_content" || name == "reasoning" || name == "reasoning_text"
+}
+
+priv fn replay_of(m: Message) -> Replay {
+    let r: Replay = Replay {}
+    let texts: bool = false
+    for b in m.content {
+        if b.kind != "thinking" { continue }
+        if b.signature.starts_with("[") {
+            if r.details.len() == 0 && j_parse(b.signature) is .Some(v) && j_len(v) > 0 { r.details = b.signature.clone() }
+        } else if b.signature.starts_with("{") {
+            let v: std.json.Value = j_parse(b.signature) ?? .Null
+            if j_str(v, "reasoning_opaque") is .Some(opaque) && opaque.len() > 0 {
+                r.opaque = opaque
+                r.field = j_str_or(v, "field", "")
+            }
+        } else if !texts && b.text.trim().len() > 0 && r.opaque.len() == 0 && reasoning_field(b.signature) {
+            r.field = b.signature.clone()
+        }
+        if b.text.trim().len() > 0 { texts = true }
+    }
+    if r.details.len() > 0 { r.field = "" }
+    r
+}
+
+priv fn write_mark(mut w: std.json.Writer) {
+    w.key("cache_control")
+    w.begin_object()
+    w.field_str("type", "ephemeral")
+    w.end_object()
+}
+
+/// `content` as plain text, or as the marked block that Anthropic's cache needs.
+priv fn write_chat_text(mut w: std.json.Writer, text: str, mark: bool) {
+    w.key("content")
+    if !mark {
+        w.str(text)
+        return
+    }
+    w.begin_array()
+    write_part(mut w, text_block(text), true)
+    w.end_array()
+}
+
+priv fn write_part(mut w: std.json.Writer, b: Block, mark: bool) {
+    w.begin_object()
+    if b.kind == "image" {
+        w.field_str("type", "image_url")
+        w.key("image_url")
+        w.begin_object()
+        w.field_str("url", "data:${b.mime};base64,${b.text}")
+        w.end_object()
+    } else {
+        w.field_str("type", "text")
+        w.field_str("text", b.text)
+        if mark { write_mark(mut w) }
+    }
+    w.end_object()
+}
+
+/// Returns whether the message had text for a cache mark.
+priv fn write_parts(mut w: std.json.Writer, content: Vec<Block>, mark: bool) -> bool {
+    let last: u64 = content.len()
+    let parts: u64 = 0
+    for i in 0..content.len() {
+        if content[i].kind == "text" && content[i].text.len() > 0 { last = i }
+        if content[i].kind == "image" || content[i].text.len() > 0 { parts += 1 }
+    }
+    if parts == 0 { return false }
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_array()
+    for i in 0..content.len() {
+        if content[i].kind == "image" || content[i].text.len() > 0 { write_part(mut w, content[i], mark && i == last) }
+    }
+    w.end_array()
+    w.end_object()
+    last < content.len()
+}
+
+/// The arguments of a call as JSON text, whatever the model wrote.
+fn arguments_text(text: str) -> str {
+    match j_parse(text) {
+        .Some(v) => if v.is_object() { text.clone() } else { "{}" },
+        .None => "{}",
+    }
+}
+
+priv fn write_calls(mut w: std.json.Writer, calls: Vec<Block>) {
+    w.key("tool_calls")
+    w.begin_array()
+    for c in calls {
+        w.begin_object()
+        w.field_str("id", c.id)
+        w.field_str("type", "function")
+        w.key("function")
+        w.begin_object()
+        w.field_str("name", c.name)
+        w.field_str("arguments", arguments_text(c.text))
+        w.end_object()
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn write_chat_reply(mut w: std.json.Writer, d: Dialect, model: Model, m: Message, mark: bool) -> bool {
+    let text: str = ""
+    let thoughts: Vec<str> = []
+    for b in m.content {
+        if b.kind == "text" && b.text.trim().len() > 0 { text.push(b.text) }
+        if b.kind == "thinking" && b.text.trim().len() > 0 { thoughts.push(b.text.clone()) }
+    }
+    let calls: Vec<Block> = m.tool_calls()
+    let as_text: bool = thoughts.len() > 0 && d.c.flag("requiresThinkingAsText", false)
+    if text.len() == 0 && calls.len() == 0 && !as_text { return false }
+    let replay: Replay = replay_of(m)
+    w.begin_object()
+    w.field_str("role", "assistant")
+    if as_text {
+        w.key("content")
+        w.begin_array()
+        write_part(mut w, text_block(std.text.join(thoughts, "\n\n")), mark && text.len() == 0)
+        if text.len() > 0 { write_part(mut w, text_block(text), mark) }
+        w.end_array()
+    } else if text.len() > 0 {
+        write_chat_text(mut w, text, mark)
+    } else if d.needs_reply || d.c.flag("requiresNonNullAssistantContent", false) {
+        w.field_str("content", "")
+    } else {
+        w.field_null("content")
+    }
+    let field: str = if d.provider == "opencode-go" && replay.field == "reasoning" { "reasoning_content" } else { replay.field.clone() }
+    let sent: bool = field.len() > 0 && thoughts.len() > 0 && !as_text
+    if sent { w.field_str(field, std.text.join(thoughts, "\n")) }
+    if calls.len() > 0 { write_calls(mut w, calls) }
+    if replay.details.len() > 0 {
+        w.key("reasoning_details")
+        write_raw_value(mut w, replay.details)
+    } else if replay.opaque.len() > 0 {
+        w.field_str("reasoning_opaque", replay.opaque)
+    }
+    let required: bool = d.c.flag("requiresReasoningContentOnAssistantMessages", d.deepseek)
+    if required && model.reasoning && !(sent && field == "reasoning_content") { w.field_str("reasoning_content", "") }
+    w.end_object()
+    text.len() > 0 || as_text
+}
+
+priv fn write_filler(mut w: std.json.Writer) {
+    w.begin_object()
+    w.field_str("role", "assistant")
+    w.field_str("content", "I have processed the tool results.")
+    w.end_object()
+}
+
+/// Writes the conversation. The message numbered `marked` gets the cache mark; returns the number
+/// of the last one that could.
+priv fn write_chat_messages(mut w: std.json.Writer, d: Dialect, model: Model, ask: Ask, marked: u64) -> u64 {
+    let last: u64 = 0
+    let number: u64 = 0
+    w.begin_array()
+    if ask.system.len() > 0 {
+        w.begin_object()
+        w.field_str("role", if model.reasoning && d.developer { "developer" } else { "system" })
+        write_chat_text(mut w, ask.system, d.marks)
+        w.end_object()
+    }
+    let images: Vec<Block> = [text_block("Attached image(s) from tool result:")]
+    let after_result: bool = false
+    for i in 0..ask.history.len() {
+        let m: view Message = ask.history[i]
+        number += 1
+        if m.role == "toolResult" {
+            w.begin_object()
+            w.field_str("role", "tool")
+            write_chat_text(mut w, result_text(m), number == marked)
+            w.field_str("tool_call_id", m.tool_call_id)
+            if m.tool_name.len() > 0 && d.c.flag("requiresToolResultName", false) { w.field_str("name", m.tool_name) }
+            w.end_object()
+            last = number
+            for b in m.content {
+                if b.kind == "image" { images.push(b.clone()) }
+            }
+            after_result = true
+            if i + 1 < ask.history.len() && ask.history[i + 1].role == "toolResult" { continue }
+            if images.len() > 1 {
+                // Only the user can show images: they follow all the results.
+                if d.needs_reply { write_filler(mut w) }
+                number += 1
+                if write_parts(mut w, images, number == marked) { last = number }
+                images = [text_block("Attached image(s) from tool result:")]
+                after_result = false
+            }
+            continue
+        }
+        if m.role == "assistant" {
+            if write_chat_reply(mut w, d, model, m, number == marked) { last = number }
+        } else {
+            if d.needs_reply && after_result { write_filler(mut w) }
+            if write_parts(mut w, m.content, number == marked) { last = number }
+        }
+        after_result = false
+    }
+    w.end_array()
+    last
+}
+
+priv fn write_chat_tools(mut w: std.json.Writer, d: Dialect, ask: Ask) {
+    let strict_mode: bool = d.c.flag("supportsStrictMode", false)
+    w.key("tools")
+    w.begin_array()
+    for i in 0..ask.tools.len() {
+        let t: view ToolSpec = ask.tools[i]
+        let tight: str = if strict_mode && ask.strict { strict_schema(t.schema, false) ?? "" } else { "" }
+        w.begin_object()
+        w.field_str("type", "function")
+        w.key("function")
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        w.key("parameters")
+        write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+        if strict_mode { w.field_bool("strict", tight.len() > 0) }
+        w.end_object()
+        if d.marks && i + 1 == ask.tools.len() { write_mark(mut w) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// Values for the model's chat template: literals, or `{"$var": ...}` for what thinking is set to.
+priv fn write_template_values(mut w: std.json.Writer, name: str, values: std.json.Value, model: Model, ask: Ask, budget: u64) {
+    let keys_and_values: Vec<(str, str)> = []
+    if values is .Object { keys, values: items } {
+        for i in 0..keys.len() {
+            let item: view std.json.Value = items.get(i)
+            let variable: str = j_str_or(item, "$$var", "")
+            let text: str = ""
+            if !item.is_object() {
+                text = item.encode()
+            } else if !ask.thinks() && j_bool_or(item, "omitWhenOff", false) {
+                continue
+            } else if variable == "thinking.enabled" {
+                text = if ask.thinks() { "true" } else { "false" }
+            } else if variable == "thinking.budget" {
+                if budget > 0 { text = "$budget" }
+            } else if ask.thinks() {
+                if !model.lacks_level(ask.level) { text = j_quote(model.effort(ask.level)) }
+            } else if model.level_name("off").len() > 0 {
+                text = j_quote(model.level_name("off"))
+            }
+            if text.len() > 0 { keys_and_values.push((keys.get(i).clone(), text)) }
+        }
+    }
+    if keys_and_values.len() == 0 { return }
+    w.key(name)
+    w.begin_object()
+    for pair in keys_and_values {
+        w.key(pair.0)
+        write_raw_value(mut w, pair.1)
+    }
+    w.end_object()
+}
+
+priv fn write_switch(mut w: std.json.Writer, name: str, on: bool) {
+    w.key(name)
+    w.begin_object()
+    w.field_str("type", if on { "enabled" } else { "disabled" })
+    w.end_object()
+}
+
+/// Asks for thinking, or for none, in the server's own words.
+priv fn write_chat_thinking(mut w: std.json.Writer, d: Dialect, model: Model, ask: Ask) {
+    if !model.reasoning { return }
+    let on: bool = ask.thinks()
+    let budget: u64 = if on { thinking_budget(ask.level, ask.limit) } else { 0 }
+    let effort: str = if on { model.effort(ask.level) } else { "" }
+    let off: str = model.level_name("off")
+    let no_off: bool = model.lacks_level("off")
+    let f: str = d.thinking.clone()
+    let nothing: std.json.Value = .Null
+    if f == "zai" {
+        w.key("thinking")
+        w.begin_object()
+        w.field_str("type", if on { "enabled" } else { "disabled" })
+        if on { w.field_bool("clear_thinking", false) }
+        w.end_object()
+        if on && d.effort && !model.lacks_level(ask.level) { w.field_str("reasoning_effort", effort) }
+    } else if f == "qwen" {
+        w.field_bool("enable_thinking", on)
+        if on && d.effort { w.field_str("reasoning_effort", effort) }
+    } else if f == "qwen-chat-template" {
+        w.key("chat_template_kwargs")
+        w.begin_object()
+        w.field_bool("enable_thinking", on)
+        w.field_bool("preserve_thinking", true)
+        w.end_object()
+    } else if f == "chat-template" {
+        match d.c.v.get_view("chatTemplateKwargs") {
+            .Some(values) => write_template_values(mut w, "chat_template_kwargs", values, model, ask, budget),
+            .None => {},
+        }
+    } else if f == "baseten" {
+        match d.c.v.get_view("chatTemplateArgs") {
+            .Some(values) => write_template_values(mut w, "chat_template_args", values, model, ask, budget),
+            .None => {},
+        }
+        let said: str = if on { if model.lacks_level(ask.level) { "" } else { effort } } else { off }
+        if d.effort && said.len() > 0 { w.field_str("reasoning_effort", said) }
+    } else if f == "deepseek" {
+        if on || !no_off { write_switch(mut w, "thinking", on) }
+        if on && d.effort { w.field_str("reasoning_effort", effort) }
+    } else if f == "openrouter" {
+        if on || !no_off {
+            w.key("reasoning")
+            w.begin_object()
+            w.field_str("effort", if on { effort } else if off.len() > 0 { off } else { "none" })
+            w.end_object()
+        }
+    } else if f == "together" {
+        w.key("reasoning")
+        w.begin_object()
+        w.field_bool("enabled", on)
+        w.end_object()
+        if on && d.effort { w.field_str("reasoning_effort", effort) }
+    } else if f == "string-thinking" {
+        if on || !no_off { w.field_str("thinking", if on { effort } else if off.len() > 0 { off } else { "none" }) }
+    } else if d.effort && (on || off.len() > 0) {
+        w.field_str("reasoning_effort", if on { effort } else { off })
+    }
+    let field: str = d.c.text("thinkingTokenBudgetField", if d.c.flag("supportsThinkingTokenBudget", false) { "thinking_token_budget" } else { "" })
+    if field.len() > 0 && budget > 0 { w.field_u64(field, budget) }
+}
+
+/// The cache key of a session: at most 64 characters.
+fn cache_key(session: str) -> str {
+    if session.len() > 64 { session[0..64].clone() } else { session.clone() }
+}
+
+priv fn chat_body(model: Model, d: Dialect, ask: Ask) -> str {
+    let marked: u64 = 0
+    if d.marks {
+        let trial: std.json.Writer = std.json.Writer.new()
+        marked = write_chat_messages(mut trial, d, model, ask, 0)
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.wire_id())
+    w.key("messages")
+    let _ = write_chat_messages(mut w, d, model, ask, marked)
+    w.field_bool("stream", true)
+    let keyed: str = d.c.text("promptCacheKeyMode", "auto")
+    if ask.session.len() > 0 && (keyed == "enabled" || (keyed == "auto" && model.base_url.contains("api.openai.com"))) { w.field_str("prompt_cache_key", cache_key(ask.session)) }
+    if d.c.flag("supportsUsageInStreaming", true) {
+        w.key("stream_options")
+        w.begin_object()
+        w.field_bool("include_usage", true)
+        w.end_object()
+    }
+    if d.store { w.field_bool("store", false) }
+    w.field_u64(d.limit_name, ask.limit)
+    if ask.tools.len() > 0 {
+        write_chat_tools(mut w, d, ask)
+        if d.c.flag("zaiToolStream", false) { w.field_bool("tool_stream", true) }
+    }
+    if d.c.v.get_view("vllmPriority") is .Some(p) {
+        w.key("priority")
+        write_raw_value(mut w, p.encode())
+    }
+    write_chat_thinking(mut w, d, model, ask)
+    if d.c.v.get_view("openRouterRouting") is .Some(routing) {
+        w.key("provider")
+        write_raw_value(mut w, routing.encode())
+    }
+    if d.c.v.get_view("vercelGatewayRouting") is .Some(routing) {
+        w.key("providerOptions")
+        w.begin_object()
+        w.key("gateway")
+        write_raw_value(mut w, routing.encode())
+        w.end_object()
+    }
+    w.end_object()
+    w.finish()
+}
+
+fn chat_request(model: Model, ask: Ask) -> LlmRequest {
+    let d: Dialect = dialect_of(model)
+    let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
+    if ask.session.len() > 0 && d.c.flag("sendSessionAffinityHeaders", d.router) {
+        let format: str = d.c.text("sessionAffinityFormat", if d.router { "openrouter" } else { "openai" })
+        if format == "openrouter" {
+            set_header(mut headers, "x-session-id", ask.session)
+        } else {
+            if format == "openai" { set_header(mut headers, "session_id", ask.session) }
+            set_header(mut headers, "x-client-request-id", ask.session)
+            set_header(mut headers, "x-session-affinity", ask.session)
+        }
+    }
+    add_headers(mut headers, model.headers)
+    LlmRequest { url: join_url(model.base_url, "/chat/completions"), headers, body: chat_body(model, d, ask) }
+}
+
+/// A piece of OpenRouter's `reasoning_details`, joined from its deltas.
+struct Detail {
+    kind: str
+    text: str
+    signature: str
+    id: str
+    format: str
+    index: Option<u64>
+}
+
+priv fn add_detail(mut a: Assembler, v: std.json.Value) {
+    let kind: str = j_str_or(v, "type", "")
+    let text: str = if kind == "reasoning.summary" { j_str_or(v, "summary", "") } else if kind == "reasoning.encrypted" { j_str_or(v, "data", "") } else { j_str_or(v, "text", "") }
+    let d: Detail = Detail { kind, text, signature: j_str_or(v, "signature", ""), id: j_str_or(v, "id", ""), format: j_str_or(v, "format", ""), index: j_u64(v, "index") }
+    if d.kind != "reasoning.summary" && d.kind != "reasoning.encrypted" && d.kind != "reasoning.text" { return }
+    let _ = thought_block(mut a)
+    let n: u64 = a.details.len()
+    if n > 0 && d.kind != "reasoning.encrypted" && a.details[n - 1].kind == d.kind {
+        let same: bool = match d.index {
+            .Some(i) => match a.details[n - 1].index {
+                .Some(j) => i == j,
+                .None => true,
+            },
+            .None => true,
+        }
+        if same {
+            a.details[n - 1].text.push(d.text)
+            if a.details[n - 1].signature.len() == 0 { a.details[n - 1].signature = d.signature.clone() }
+            if a.details[n - 1].id.len() == 0 { a.details[n - 1].id = d.id.clone() }
+            if a.details[n - 1].format.len() == 0 { a.details[n - 1].format = d.format.clone() }
+            if a.details[n - 1].index is .None { a.details[n - 1].index = d.index }
+            return
+        }
+    }
+    a.details.push(d)
+}
+
+priv fn details_json(details: Vec<Detail>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for d in details {
+        w.begin_object()
+        w.field_str("type", d.kind)
+        w.field_str(if d.kind == "reasoning.summary" { "summary" } else if d.kind == "reasoning.encrypted" { "data" } else { "text" }, d.text)
+        if d.signature.len() > 0 { w.field_str("signature", d.signature) }
+        if d.id.len() > 0 { w.field_str("id", d.id) }
+        if d.format.len() > 0 { w.field_str("format", d.format) }
+        if d.index is .Some(i) { w.field_u64("index", i) }
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+priv const TEXT_KEY: u64 = 0
+priv const THOUGHT_KEY: u64 = 1
+priv const CALL_KEY: u64 = 100
+
+priv fn thought_block(mut a: Assembler) -> u64 {
+    match find_slot(a, THOUGHT_KEY) {
+        .Some(at) => at,
+        .None => open_block(mut a, THOUGHT_KEY, Block { kind: "thinking" }),
+    }
+}
+
+priv fn chat_usage(mut a: Assembler, v: std.json.Value) {
+    let prompt: u64 = j_u64_or(v, "prompt_tokens", 0)
+    let read: u64 = j_u64_or(v, "prompt_cache_hit_tokens", j_u64_or(v, "cached_tokens", 0))
+    let written: u64 = 0
+    if v.get_view("prompt_tokens_details") is .Some(d) {
+        read = j_u64_or(d, "cached_tokens", read)
+        written = j_u64_or(d, "cache_write_tokens", 0)
+    }
+    a.message.usage.input = if prompt > read + written { prompt - read - written } else { 0 }
+    a.message.usage.cache_read = read
+    a.message.usage.cache_write = written
+    a.message.usage.output = j_u64_or(v, "completion_tokens", 0)
+    if a.message.provider == "openrouter" { a.message.usage.billed = billed_cost(v) }
+}
+
+/// What OpenRouter says the reply cost, which wins over the listed price.
+priv fn billed_cost(v: std.json.Value) -> Option<f64> {
+    let cost: f64 = j_f64(v, "cost") ?? return .None
+    let own_key: bool = j_bool(v, "is_byok") ?? return .None
+    if !own_key { return .Some(cost) }
+    let details: view std.json.Value = match v.get_view("cost_details") {
+        .Some(d) => d,
+        .None => return .None,
+    }
+    if j_f64(details, "upstream_inference_cost") is .Some(upstream) { return .Some(cost + upstream) }
+    let prompt: f64 = j_f64(details, "upstream_inference_prompt_cost") ?? return .None
+    let reply: f64 = j_f64(details, "upstream_inference_completions_cost") ?? return .None
+    .Some(cost + prompt + reply)
+}
+
+priv fn chat_call(mut a: Assembler, call: std.json.Value) {
+    let id: str = j_str_or(call, "id", "")
+    let name: str = ""
+    let arguments: str = ""
+    if call.get_view("function") is .Some(f) {
+        name = j_str_or(f, "name", "")
+        arguments = j_str_or(f, "arguments", "")
+    }
+    let found: Option<u64> = .None
+    if j_u64(call, "index") is .Some(i) { found = find_slot(a, CALL_KEY + i) }
+    if found is .None && id.len() > 0 {
+        for i in 0..a.message.content.len() {
+            if a.message.content[i].kind == "toolCall" && a.message.content[i].id == id { found = .Some(i) }
+        }
+    }
+    let at: u64 = match found {
+        .Some(i) => i,
+        .None => {
+            close_open(mut a, "thinking")
+            close_open(mut a, "text")
+            let key: u64 = CALL_KEY + (j_u64(call, "index") ?? a.message.content.len() + 1000)
+            open_block(mut a, key, Block { kind: "toolCall", id: id.clone(), name: name.clone() })
+        },
+    }
+    if a.message.content[at].id.len() == 0 { a.message.content[at].id = id }
+    if a.message.content[at].name.len() == 0 { a.message.content[at].name = name }
+    append_to(mut a, at, arguments)
+}
+
+/// Whether the reply has anything besides thinking.
+fn visible(m: Message) -> bool {
+    for b in m.content {
+        if b.kind == "toolCall" || (b.kind == "text" && b.text.trim().len() > 0) { return true }
+    }
+    false
+}
+
+fn calls_tools(m: Message) -> bool {
+    for b in m.content {
+        if b.kind == "toolCall" { return true }
+    }
+    false
+}
+
+priv fn chat_stop(mut a: Assembler, reason: str, native: str) {
+    let note: str = if native.len() > 0 && native != reason { " (native_finish_reason: $native)" } else { "" }
+    if reason == "length" {
+        set_stop(mut a, "length", "")
+    } else if reason == "tool_calls" || reason == "function_call" {
+        set_stop(mut a, "toolUse", "")
+    } else if reason == "stop" || reason == "end" || reason == "end_turn" {
+        if std.text.lower(native) == "malformed_response" && !visible(a.message) {
+            set_stop(mut a, "error", "OpenRouter returned an empty response (native_finish_reason: $native)")
+        } else {
+            set_stop(mut a, if calls_tools(a.message) { "toolUse" } else { "stop" }, "")
+        }
+    } else {
+        set_stop(mut a, "error", "Provider finish_reason: $reason$note")
+    }
+}
+
+fn chat_event(mut a: Assembler, doc: std.json.Value) {
+    if doc.get_view("error") is .Some(e) && !e.is_null() {
+        set_stop(mut a, "error", j_str_or(e, "message", e.encode()))
+        a.finished = true
+        return
+    }
+    let counted: bool = false
+    if doc.get_view("usage") is .Some(u) && u.is_object() {
+        chat_usage(mut a, u)
+        counted = true
+    }
+    if j_str(doc, "model") is .Some(id) && id.len() > 0 && id != a.message.model { a.message.response_model = id }
+    let choice: view std.json.Value = match doc.get_view("choices") {
+        .Some(list) => match list.at_view(0) {
+            .Some(c) => c,
+            .None => return,
+        },
+        .None => return,
+    }
+    if !counted && choice.get_view("usage") is .Some(u) && u.is_object() { chat_usage(mut a, u) }
+    if choice.get_view("delta") is .Some(delta) {
+        for field in ["reasoning_content", "reasoning", "reasoning_text"] {
+            let piece: str = j_str_or(delta, field, "")
+            if piece.len() == 0 { continue }
+            let at: u64 = thought_block(mut a)
+            if a.message.content[at].signature.len() == 0 {
+                a.message.content[at].signature = if a.message.provider == "opencode-go" && field == "reasoning" { "reasoning_content" } else { field.clone() }
+            }
+            append_to(mut a, at, piece)
+            break
+        }
+        if j_str(delta, "reasoning_opaque") is .Some(opaque) && opaque.len() > 0 {
+            let _ = thought_block(mut a)
+            a.opaque = opaque
+        }
+        if delta.get_view("reasoning_details") is .Some(list) {
+            for i in 0..j_len(list) {
+                if list.at_view(i) is .Some(d) { add_detail(mut a, d) }
+            }
+        }
+        let text: str = j_str_or(delta, "content", "")
+        if text.len() > 0 {
+            let at: u64 = match find_slot(a, TEXT_KEY) {
+                .Some(i) => i,
+                .None => {
+                    close_open(mut a, "thinking")
+                    open_block(mut a, TEXT_KEY, Block { kind: "text" })
+                },
+            }
+            append_to(mut a, at, text)
+        }
+        if delta.get_view("tool_calls") is .Some(calls) {
+            for i in 0..j_len(calls) {
+                if calls.at_view(i) is .Some(call) { chat_call(mut a, call) }
+            }
+        }
+    }
+    if j_str(choice, "finish_reason") is .Some(reason) { chat_stop(mut a, reason, j_str_or(choice, "native_finish_reason", "")) }
+}
+
+/// Runs when the stream is over: stores what the thinking needs to go back.
+fn chat_complete(mut a: Assembler, model: Model) {
+    if find_slot(a, THOUGHT_KEY) is .Some(at) {
+        if a.details.len() > 0 {
+            a.message.content[at].signature = details_json(a.details)
+        } else if a.opaque.len() > 0 {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            let field: str = a.message.content[at].signature.clone()
+            if field.len() > 0 { w.field_str("field", field) }
+            w.field_str("reasoning_opaque", a.opaque)
+            w.end_object()
+            a.message.content[at].signature = w.finish()
+        }
+    }
+    for i in 0..a.message.content.len() {
+        if a.message.content[i].kind == "toolCall" && a.message.content[i].id.len() == 0 { a.message.content[i].id = "call_$i" }
+    }
+    if a.message.stop_reason.len() == 0 && !compat_of(model).flag("supportsFinishReason", true) && a.message.content.len() > 0 {
+        set_stop(mut a, if calls_tools(a.message) { "toolUse" } else { "stop" }, "")
+    }
+}

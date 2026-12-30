@@ -1,0 +1,210 @@
+/// The conversation as the next model can take it: without failed replies, with a result for every
+/// call, and without what only the model that wrote it understands.
+namespace pib;
+
+/// A short name for a long string (the hash that pi uses, so that both send the same ids).
+fn short_hash(text: str) -> str {
+    let b: [u8] = text
+    let mask: u64 = 0xFFFFFFFF
+    let one: u64 = 0xdeadbeef
+    let two: u64 = 0x41c6ce57
+    for c in b {
+        one = ((one ^ c.to_u64()) * 2654435761) & mask
+        two = ((two ^ c.to_u64()) * 1597334677) & mask
+    }
+    one = (((one ^ (one >> 16)) * 2246822507) & mask) ^ (((two ^ (two >> 13)) * 3266489909) & mask)
+    two = (((two ^ (two >> 16)) * 2246822507) & mask) ^ (((one ^ (one >> 13)) * 3266489909) & mask)
+    "${base36(two)}${base36(one)}"
+}
+
+priv fn base36(number: u64) -> str {
+    let digits: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+    if number == 0 { return "0" }
+    let out: str = ""
+    let left: u64 = number
+    while left > 0 {
+        let d: u64 = left % 36
+        out = "${digits[d..d + 1]}$out"
+        left = left / 36
+    }
+    out
+}
+
+/// `text` with everything but letters, digits, `_` and `-` replaced by `_`, cut at `most` bytes.
+fn plain_id(text: str, most: u64) -> str {
+    let b: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in b {
+        if out.len() == most { break }
+        let plain: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        out.push_byte(if plain { c } else { '_' })
+    }
+    out.to_str() ?? ""
+}
+
+/// The two halves of an OpenAI Responses call id (`call|item`).
+fn split_id(id: str) -> (str, str) {
+    match find_at(id, "|", 0) {
+        .Some(at) => (id[0..at].clone(), id[at + 1..].clone()),
+        .None => (id.clone(), ""),
+    }
+}
+
+/// The form in which `model`'s provider accepts a call id that `writer` made.
+priv fn foreign_id(id: str, model: Model, writer: Message) -> str {
+    let api: str = model.api.clone()
+    if api == "openai-completions" {
+        let (call, item) = split_id(id)
+        if !id.contains("|") { return if model.provider == "openai" && id.len() > 40 { id[0..40].clone() } else { id.clone() } }
+        let joined: str = if item.len() > 0 { "${plain_id(call, 1000)}_${plain_id(item, 1000)}" } else { plain_id(call, 1000) }
+        if joined.len() <= 40 { return joined }
+        let hash: str = short_hash(id)
+        let mark: str = if hash.len() > 8 { hash[0..8].clone() } else { hash }
+        "${plain_id(call, 39 - mark.len())}_$mark"
+    } else if api == "openai-responses" || api == "azure-openai-responses" {
+        responses_id(id, model, writer)
+    } else if api == "mistral-conversations" || api == "pi-messages" {
+        id.clone()
+    } else if (api == "google-generative-ai" || api == "google-vertex") && !google_wants_ids(model) {
+        id.clone()
+    } else {
+        plain_id(id, 64)
+    }
+}
+
+/// Images as text, for models that cannot see.
+priv fn without_images(content: Vec<Block>, note: str) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in content {
+        if b.kind != "image" {
+            out.push(b.clone())
+        } else if out.len() == 0 || out[out.len() - 1].text != note {
+            out.push(text_block(note))
+        }
+    }
+    out
+}
+
+priv fn flush_unanswered(mut out: Vec<Message>, mut pending: Vec<(str, str)>) {
+    for call in pending {
+        out.push(Message {
+            role: "toolResult",
+            tool_call_id: call.0.clone(),
+            tool_name: call.1.clone(),
+            content: [text_block("No result provided")],
+            is_error: true,
+        })
+    }
+    pending.clear()
+}
+
+/// Drops what a fallback model's reply must not echo: thinking and calls before the boundary.
+priv fn trim_before_fallback(mut m: Message) {
+    let boundary: Option<u64> = .None
+    for i in 0..m.content.len() {
+        if m.content[i].kind == "fallback" { boundary = .Some(i) }
+    }
+    let at: u64 = boundary ?? return
+    let kept: Vec<Block> = []
+    for i in 0..m.content.len() {
+        let b: view Block = m.content[i]
+        if i < at && (b.kind == "thinking" || b.kind == "toolCall") { continue }
+        kept.push(b.to_owned())
+    }
+    m.content = kept
+}
+
+fn wrote(m: Message, model: Model) -> bool {
+    m.api == model.api && m.provider == model.provider && m.model == model.id
+}
+
+/// A reply without what `model` cannot take. `renamed` collects the call ids that changed.
+priv fn adapt_reply(mut m: Message, model: Model, mut renamed: Vec<(str, str)>) {
+    let own: bool = wrote(m, model)
+    let kept: Vec<Block> = []
+    for b in m.content {
+        if b.kind == "fallback" && model.api != "anthropic-messages" { continue }
+        if b.kind == "thinking" && (!own || (b.signature.len() == 0 && b.text.trim().len() == 0)) { continue }
+        let block: Block = b.clone()
+        if !own && b.kind != "thinking" && b.kind != "fallback" { block.signature = "" }
+        if !own && b.kind == "toolCall" {
+            block.id = foreign_id(b.id, model, m)
+            if block.id != b.id { renamed.push((b.id.clone(), block.id.clone())) }
+        }
+        kept.push(block)
+    }
+    m.content = kept
+}
+
+/// The history as `model` accepts it.
+pub fn api_history(messages: Vec<Message>, model: Model) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let pending: Vec<(str, str)> = []
+    let renamed: Vec<(str, str)> = []
+    for message in messages {
+        let m: Message = message.clone_message()
+        if m.role == "assistant" {
+            flush_unanswered(mut out, mut pending)
+            if m.stop_reason == "error" || m.stop_reason == "aborted" { continue }
+            trim_before_fallback(mut m)
+            adapt_reply(mut m, model, mut renamed)
+            for b in m.content {
+                if b.kind == "toolCall" { pending.push((b.id.clone(), b.name.clone())) }
+            }
+            out.push(m)
+        } else if m.role == "toolResult" {
+            for pair in renamed {
+                if pair.0 == message.tool_call_id { m.tool_call_id = pair.1.clone() }
+            }
+            let waiting: u64 = pending.len()
+            pending.retain({ call => call.0 != m.tool_call_id })
+            if pending.len() == waiting { continue }
+            if !model.images { m.content = without_images(m.content, "(tool image omitted: model does not support images)") }
+            out.push(m)
+        } else {
+            flush_unanswered(mut out, mut pending)
+            if !model.images { m.content = without_images(m.content, "(image omitted: model does not support images)") }
+            out.push(m)
+        }
+    }
+    flush_unanswered(mut out, mut pending)
+    out
+}
+
+/// An error result split for the APIs that reject images in it: what stays, and what follows all
+/// the results of the turn.
+fn split_error_images(m: Message) -> (Vec<Block>, Vec<Block>) {
+    let after: Vec<Block> = []
+    if !m.is_error { return (clone_blocks(m.content), after) }
+    for b in m.content {
+        if b.kind != "image" { continue }
+        if after.len() == 0 { after.push(text_block("Images from the error result of tool call ${m.tool_call_id} (${m.tool_name}):")) }
+        after.push(b.clone())
+    }
+    if after.len() == 0 { return (clone_blocks(m.content), after) }
+    (without_images(m.content, "(image attached after the tool results)"), after)
+}
+
+fn clone_blocks(content: Vec<Block>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in content { out.push(b.clone()) }
+    out
+}
+
+fn has_images(content: Vec<Block>) -> bool {
+    for b in content {
+        if b.kind == "image" { return true }
+    }
+    false
+}
+
+/// The text a tool result is sent with: never empty.
+fn result_text(m: Message) -> str {
+    let text: str = m.text()
+    if text.trim().len() > 0 { text } else if has_images(m.content) { "(see attached image)" } else { "(no tool output)" }
+}
+
+test "short hashes match pi's" {
+    assert short_hash("") == "k4n83c7h0j2b"
+    assert short_hash("call_abc|fc_123") == "jp01dsxufnom"
+}

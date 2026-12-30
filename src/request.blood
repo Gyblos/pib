@@ -1,0 +1,163 @@
+/// Builds the request that asks a model to continue a conversation, in the API its provider
+/// speaks. Each API has a module of its own.
+namespace pib;
+
+/// One request, ready to send.
+pub struct LlmRequest {
+    pub url: str
+    pub headers: Vec<(str, str)>
+    pub body: str
+    /// The effort asked for inside the conversation, which later requests must repeat.
+    pub effort: str = ""
+}
+
+/// What every API needs to know to write its request.
+struct Ask {
+    system: str
+    /// The conversation as the model can take it.
+    history: Vec<Message>
+    tools: Vec<ToolSpec>
+    /// The thinking level, one that the model offers.
+    level: str
+    /// Names the conversation, so that the provider finds what it cached.
+    session: str
+    /// The longest reply, in tokens.
+    limit: u64
+    /// Whether the provider may be held to the tools' schemas.
+    strict: bool
+}
+
+fn Ask.thinks(ask: Ask) -> bool {
+    ask.level != "off" && ask.level.len() > 0
+}
+
+/// The name that the server knows the model by.
+fn Model.wire_id(m: Model) -> str {
+    if m.sent_id.len() > 0 { m.sent_id.clone() } else { m.id.clone() }
+}
+
+/// Puts a header, in place of the one of that name.
+fn set_header(mut headers: Vec<(str, str)>, name: str, value: str) {
+    let wanted: str = std.text.lower(name)
+    headers.retain({ h => std.text.lower(h.0) != wanted })
+    if value.len() > 0 { headers.push((wanted, value.clone())) }
+}
+
+fn add_headers(mut headers: Vec<(str, str)>, pairs: Vec<(str, str)>) {
+    for p in pairs { set_header(mut headers, p.0, p.1) }
+}
+
+/// The headers of every request. `name` and `value` are how the API takes the key.
+fn common_headers(m: Model, name: str, value: str) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = []
+    set_header(mut headers, "content-type", "application/json")
+    set_header(mut headers, "accept", "text/event-stream")
+    set_header(mut headers, "user-agent", "pib/$VERSION")
+    if m.api_key.len() == 0 { return headers }
+    if m.provider == "cloudflare-ai-gateway" {
+        set_header(mut headers, "cf-aig-authorization", "Bearer ${m.api_key}")
+    } else if m.auth_header {
+        set_header(mut headers, "authorization", "Bearer ${m.api_key}")
+    } else {
+        set_header(mut headers, name, value)
+    }
+    headers
+}
+
+fn join_url(base: str, path: str) -> str {
+    let trimmed: str = base.clone()
+    while trimmed.ends_with("/") { trimmed = trimmed[0..trimmed.len() - 1].clone() }
+    "$trimmed$path"
+}
+
+/// Builds the request that asks `model` to continue `messages`. `strict` allows holding the
+/// provider to the tools' schemas, which some reject.
+pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, session: str, strict: bool) -> LlmRequest {
+    let specs: Vec<ToolSpec> = []
+    for t in tools { specs.push(t.clone()) }
+    let ask: Ask = Ask {
+        system: system.clone(),
+        history: api_history(messages, model),
+        tools: specs,
+        level: clamp_level(model, thinking),
+        session: session.clone(),
+        limit: reply_limit(model, estimate_request(system, tools, messages)),
+        strict,
+    }
+    let request: LlmRequest = if model.api == "anthropic-messages" {
+        anthropic_request(model, ask)
+    } else if model.api == "openai-responses" || model.api == "azure-openai-responses" {
+        responses_request(model, ask)
+    } else if model.api == "google-generative-ai" || model.api == "google-vertex" {
+        google_request(model, ask)
+    } else if model.api == "mistral-conversations" {
+        rename_calls(mut ask.history, model)
+        mistral_request(model, ask)
+    } else if model.api == "bedrock-converse-stream" {
+        bedrock_request(model, ask)
+    } else if model.api == "pi-messages" {
+        pi_messages_request(model, ask, messages)
+    } else {
+        chat_request(model, ask)
+    }
+    if model.provider.starts_with("opencode") && session.len() > 0 { set_header(mut request.headers, "x-opencode-session", session) }
+    request
+}
+
+/// The APIs that pib speaks.
+pub fn speaks(api: str) -> bool {
+    for known in ["anthropic-messages", "openai-completions", "openai-responses", "azure-openai-responses", "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream", "pi-messages"] {
+        if api == known { return true }
+    }
+    false
+}
+
+/// Whether the provider refused the request for its strict tool schemas, so that it may work
+/// without them.
+pub fn rejects_strict_tools(error: str) -> bool {
+    let text: str = std.text.lower(error)
+    for mark in ["compiled grammar is too large", "too many strict tools (", "schemas contains too many parameters with union types (", "is not supported, because it is not a json schema keyword", "schema_enforcement_failed"] {
+        if text.contains(mark) { return true }
+    }
+    false
+}
+
+/// Fills the dollar amounts of `u` from the model's prices per million tokens.
+pub fn price_usage(model: Model, mut u: Usage) {
+    let prices: [f64; 4] = [model.cost_input, model.cost_output, model.cost_cache_read, model.cost_cache_write]
+    // A long prompt may have another price, which then applies to all of it.
+    let size: u64 = u.input + u.cache_read + u.cache_write
+    let highest: u64 = 0
+    for tier in std.text.split(model.tiers, ";") {
+        let f: Vec<str> = std.text.split(tier, ":")
+        if f.len() < 5 { continue }
+        let above: u64 = std.text.parse_u64(f[0]) ?? 0
+        if size <= above || above < highest { continue }
+        highest = above
+        for i in 0..4 { prices[i] = std.num.parse_f64(f[i + 1]) ?? prices[i] }
+    }
+    u.cost_input = u.input.to_f64() * prices[0] / 1000000.0
+    u.cost_output = u.output.to_f64() * prices[1] / 1000000.0
+    u.cost_cache_read = u.cache_read.to_f64() * prices[2] / 1000000.0
+    u.cost_cache_write = u.cache_write.to_f64() * prices[3] / 1000000.0
+}
+
+test "long prompts are priced by their tier" {
+    let m: Model = Model { provider: "p", id: "m", name: "m", api: "a", base_url: "", cost_input: 1.0, cost_output: 2.0, tiers: "100:3:4:0:0;1000:5:6:0:0" }
+    let u: Usage = Usage { input: 100, output: 1000000 }
+    price_usage(m, mut u)
+    assert u.cost_output == 2.0
+    u.input = 101
+    price_usage(m, mut u)
+    assert u.cost_output == 4.0
+    u.cache_read = 2000
+    price_usage(m, mut u)
+    assert u.cost_output == 6.0
+}
+
+test "headers replace the ones of the same name" {
+    let h: Vec<(str, str)> = [("accept", "a")]
+    set_header(mut h, "Accept", "b")
+    add_headers(mut h, [("X-One", "1"), ("x-one", "2")])
+    assert h.len() == 2 && h[0].1 == "b" && h[1].1 == "2"
+}

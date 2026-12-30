@@ -82,7 +82,7 @@ class Sandbox:
         certificate = make_certificate(self.root) if https else None
         flags = ["--cert", certificate[0], "--key", certificate[1]] if certificate else []
         self.mock = Mock(self.root, flags + (["--http1"] if https == "http1" else []) + list(mock))
-        model = {"id": "mock-model", "contextWindow": window, "maxTokens": 8000}
+        model = {"id": "mock-model", "contextWindow": window, "maxTokens": 8000, "input": ["text", "image"]}
         if price is not None:
             # Dollars per output token; the mock counts one for each word or tool call it sends.
             model["cost"] = {"input": 0, "output": price * 1_000_000, "cacheRead": 0, "cacheWrite": 0}
@@ -290,11 +290,69 @@ def test_rpc(box):
         shell = ask("bash", command="printf 'a\\n'; exit 3")["data"]
         assert shell["exitCode"] == 3 and shell["output"] == "a\n", shell
         assert ask("set_model", provider="x", modelId="y")["success"] is False
+        assert ask("get_available_thinking_levels")["data"]["levels"] == ["off"]
+        ask("set_thinking_level", level="high")
+        assert ask("get_state")["data"]["thinkingLevel"] == "off", "a level that the model does not have was kept"
         p.stdin.close()
         assert p.wait(10) == 0
     finally:
         signal.alarm(0)
         p.kill()
+
+
+def test_provider_without_a_key(box):
+    def why(*args):
+        return box.pib("-p", "--no-session", *args, "hi", check=1).stderr
+
+    assert "No API key for google: set GEMINI_API_KEY" in why("--provider", "google")
+    assert "No API key for mistral: set MISTRAL_API_KEY" in why("--model", "mistral/mistral-medium-latest")
+    assert "ANTHROPIC_API_KEY" in why("--model", "claude-opus-5-6"), "the provider of a known model was not named"
+    assert "AZURE_OPENAI_BASE_URL" in why("--provider", "azure", "--api-key", "k")
+    box.env.update(OPENAI_API_KEY="k", AZURE_OPENAI_API_KEY="k", AZURE_OPENAI_RESOURCE_NAME="r")
+    assert "Several providers have" in why("--model", "gpt-6.2-sol")
+    listed = box.pib("--list-models").stdout
+    assert "mock-model" in listed and "openai " in listed and "azure " in listed and "google " not in listed, listed
+
+
+def test_strict_tools_refused(box):
+    """Tools are sent as strict, and once more without that when the provider cannot take them."""
+    import http.server
+    import threading
+
+    seen = []
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            strict = any(t["function"].get("strict") for t in seen[-1]["tools"])
+            if strict:
+                body = json.dumps({"error": {"message": "The compiled grammar is too large"}})
+            else:
+                chunks = [{"choices": [{"index": 0, "delta": {"content": "fine"}, "finish_reason": "stop"}]}]
+                body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            self.send_response(400 if strict else 200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions", "apiKey": "k",
+            "compat": {"supportsStrictMode": True}, "models": [{"id": "s"}],
+        }
+        box.write("models.json", {"providers": {"strict": provider}}, box.agent)
+        assert box.pib("-p", "--no-session", "--model", "strict/s", "hi").stdout == "fine\n"
+    finally:
+        server.shutdown()
+    assert len(seen) == 2, seen
+    bash = next(t["function"] for t in seen[0]["tools"] if t["function"]["name"] == "bash")
+    assert bash["strict"] and bash["parameters"]["additionalProperties"] is False
+    assert sorted(bash["parameters"]["required"]) == sorted(bash["parameters"]["properties"])
 
 
 def https_run(box):

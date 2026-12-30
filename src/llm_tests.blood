@@ -59,7 +59,7 @@ data: {"type":"message_stop"}
 "#
     let a = new_assembler(test_model("anthropic-messages"))
     feed_in_pieces(mut a, std.text.replace(events, "\n", "\r\n"), 7)
-    a.complete()
+    a.complete(test_model(a.api))
     assert a.finished
     assert a.message.stop_reason == "toolUse"
     assert a.message.content.len() == 3
@@ -95,7 +95,7 @@ data: [DONE]
 "#
     let a = new_assembler(test_model("openai-completions"))
     feed_in_pieces(mut a, events, 11)
-    a.complete()
+    a.complete(test_model(a.api))
     assert a.finished
     assert a.message.stop_reason == "toolUse"
     assert a.message.content.len() == 4
@@ -114,7 +114,7 @@ data: [DONE]
 test "a reply cut off before its end is an error" {
     let a = new_assembler(test_model("openai-completions"))
     a.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"par\"}}]}\n\n")
-    a.complete()
+    a.complete(test_model(a.api))
     assert a.message.stop_reason == "error"
     assert a.message.content[0].text == "par"
     assert is_retryable(a.message.error_message)
@@ -123,7 +123,7 @@ test "a reply cut off before its end is an error" {
 test "stream errors are reported and classified" {
     let a = new_assembler(test_model("anthropic-messages"))
     a.feed("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")
-    a.complete()
+    a.complete(test_model(a.api))
     assert a.message.stop_reason == "error"
     assert is_retryable(a.message.error_message)
     assert is_retryable("529 overloaded_error: Overloaded")
@@ -147,7 +147,7 @@ priv fn history() -> Vec<Message> {
 }
 
 test "history drops failed replies and answers open calls" {
-    let h = api_history(history())
+    let h = api_history(history(), test_model("anthropic-messages"))
     let roles: Vec<str> = []
     for m in h { roles.push(m.role.clone()) }
     assert std.text.join(roles, " ") == "user assistant toolResult toolResult user"
@@ -160,15 +160,19 @@ priv fn parsed_body(request: LlmRequest) -> std.json.Value {
 }
 
 test "anthropic requests merge tool results and place cache marks" {
-    let request = build_request(test_model("anthropic-messages"), "SYS", history(), [bash_spec()], "high")
+    let model = test_model("anthropic-messages")
+    model.compat = r#"{"forceAdaptiveThinking":true}"#
+    let h: Vec<Message> = history()
+    for m in mut h { m.model = model.id.clone() }
+    let request = build_request(model, "SYS", h, [bash_spec()], "high", "", true)
     assert request.url == "https://api.anthropic.com/v1/messages"
     let doc = parsed_body(request)
     let messages = doc.get_view("messages") ?? return
-    assert messages.len() == 3
+    assert messages.len() == 4
     let third = messages.at_view(2) ?? return
     assert j_str_or(third, "role", "") == "user"
     let content = third.get_view("content") ?? return
-    assert content.len() == 3
+    assert content.len() == 2
     assert request.body.contains("\"cache_control\":{\"type\":\"ephemeral\"}")
     assert request.body.contains("\"type\":\"thinking\",\"thinking\":\"t\",\"signature\":\"S\"")
     assert request.body.contains("\"input\":{}")
@@ -180,9 +184,9 @@ test "anthropic requests merge tool results and place cache marks" {
 test "a proxy gets no anthropic-only extras" {
     let model = test_model("anthropic-messages")
     model.base_url = "http://127.0.0.1:1/v1"
-    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off")
+    model.reasoning = false
+    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off", "", true)
     assert request.url == "http://127.0.0.1:1/v1/messages"
-    assert !request.body.contains("eager_input_streaming")
     assert !request.body.contains("fallbacks")
     assert !request.body.contains("\"thinking\"")
     let doc = parsed_body(request)
@@ -193,19 +197,20 @@ test "openai requests use tool messages and data urls" {
     let h: Vec<Message> = history()
     h[2].content.push(image_block("aGk=", "image/png"))
     let model = test_model("openai-completions")
+    model.images = true
     model.base_url = "https://api.openai.com/v1"
-    let request = build_request(model, "SYS", h, [read_spec()], "off")
+    let request = build_request(model, "SYS", h, [read_spec()], "off", "", true)
     assert request.url == "https://api.openai.com/v1/chat/completions"
     let doc = parsed_body(request)
     let messages = doc.get_view("messages") ?? return
     assert messages.len() == 7
     assert request.body.contains("data:image/png;base64,aGk=")
     assert request.body.contains("\"max_completion_tokens\":32000")
-    assert request.body.contains("\"role\":\"tool\",\"tool_call_id\":\"c2\"")
+    assert request.body.contains("\"tool_call_id\":\"c2\"")
 }
 
 test "usage is priced per million tokens" {
-    let model = select_model(Config { dir: "", home: "", settings: Settings {}, models: builtin_models() }, "anthropic", "claude-opus-5-6")
+    let model = select_model(Config { dir: "", home: "", settings: Settings {}, models: catalog_models("anthropic") }, "anthropic", "claude-opus-5-6")
     if model is .Some(m) {
         let u = Usage { input: 1000000, output: 100000, cache_read: 2000000 }
         price_usage(m, mut u)

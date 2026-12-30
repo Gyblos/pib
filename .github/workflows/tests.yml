@@ -75,3 +75,8 @@ jobs:
 
       - name: Same tool results as pi
         run: python3 tests/parity.py
+
+      - name: Same requests to every model as pi
+        run: |
+          blood build pib.probe.main -o bin/pib-probe
+          node tests/providers.mjs "$RUNNER_TEMP/pi/node_modules"

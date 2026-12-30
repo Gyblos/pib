@@ -1,0 +1,395 @@
+/// OpenAI's Responses API, which xAI, Meta, Azure and others speak too.
+namespace pib;
+
+/// The providers whose calls have two ids, joined as `call|item`.
+priv fn has_item_ids(provider: str, api: str) -> bool {
+    provider == "openai" || provider == "openai-codex" || provider == "opencode" || (provider == "azure" && api == "azure-openai-responses")
+}
+
+/// A piece of an id as the API takes it: 64 plain characters that don't end in `_`.
+priv fn id_part(text: str) -> str {
+    let out: str = plain_id(text, 64)
+    while out.ends_with("_") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// The form of a call id that another model made.
+fn responses_id(id: str, model: Model, writer: Message) -> str {
+    if !has_item_ids(model.provider, model.api) || !id.contains("|") { return id_part(id) }
+    let (call, item) = split_id(id)
+    let foreign: bool = writer.provider != model.provider || writer.api != model.api
+    let kept: str = if foreign { "fc_${short_hash(item)}" } else { id_part(item) }
+    if !kept.starts_with("fc_") { kept = id_part("fc_$kept") }
+    "${id_part(call)}|$kept"
+}
+
+priv fn write_data_url(mut w: std.json.Writer, b: Block) {
+    w.begin_object()
+    w.field_str("type", "input_image")
+    w.field_str("detail", "auto")
+    w.field_str("image_url", "data:${b.mime};base64,${b.text}")
+    w.end_object()
+}
+
+priv fn write_input_text(mut w: std.json.Writer, text: str) {
+    w.begin_object()
+    w.field_str("type", "input_text")
+    w.field_str("text", text)
+    w.end_object()
+}
+
+priv fn write_responses_user(mut w: std.json.Writer, m: Message) {
+    if m.content.len() == 0 { return }
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    w.begin_array()
+    for b in m.content {
+        if b.kind == "image" { write_data_url(mut w, b) } else { write_input_text(mut w, b.text) }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn write_responses_result(mut w: std.json.Writer, m: Message) {
+    let (call, _) = split_id(m.tool_call_id)
+    w.begin_object()
+    w.field_str("type", "function_call_output")
+    w.field_str("call_id", call)
+    w.key("output")
+    if has_images(m.content) {
+        w.begin_array()
+        if m.text().trim().len() > 0 { write_input_text(mut w, m.text()) }
+        for b in m.content {
+            if b.kind == "image" { write_data_url(mut w, b) }
+        }
+        w.end_array()
+    } else {
+        w.str(result_text(m))
+    }
+    w.end_object()
+}
+
+/// The id and phase that a text had in its own reply (pi's `textSignature`).
+priv fn text_identity(signature: str) -> (str, str) {
+    if !signature.starts_with("{") { return (signature.clone(), "") }
+    let v: std.json.Value = j_parse(signature) ?? .Null
+    let phase: str = j_str_or(v, "phase", "")
+    (j_str_or(v, "id", ""), if phase == "commentary" || phase == "final_answer" { phase } else { "" })
+}
+
+priv fn write_responses_effort_change(mut w: std.json.Writer, effort: str) {
+    w.begin_object()
+    w.field_str("type", "configuration_update")
+    w.key("reasoning")
+    w.begin_object()
+    w.field_str("effort", effort)
+    w.end_object()
+    w.end_object()
+}
+
+/// Writes a reply as the items it came in. `number` is its place in the conversation.
+priv fn write_responses_reply(mut w: std.json.Writer, m: Message, model: Model, number: u64, inline: bool) {
+    let family: bool = m.provider == model.provider && m.api == model.api
+    if m.content.len() == 0 { return }
+    if inline && family && m.model == model.id && m.effort.len() > 0 { write_responses_effort_change(mut w, m.effort) }
+    let texts: u64 = 0
+    for b in m.content {
+        if b.kind == "thinking" {
+            if b.signature.starts_with("{") { write_raw_value(mut w, b.signature) }
+        } else if b.kind == "text" {
+            let (id, phase) = text_identity(b.signature)
+            if id.len() == 0 { id = if texts == 0 { "msg_pi_$number" } else { "msg_pi_${number}_$texts" } }
+            if id.len() > 64 { id = "msg_${short_hash(id)}" }
+            texts += 1
+            w.begin_object()
+            w.field_str("type", "message")
+            w.field_str("role", "assistant")
+            w.key("content")
+            w.begin_array()
+            w.begin_object()
+            w.field_str("type", "output_text")
+            w.field_str("text", b.text)
+            w.key("annotations")
+            w.begin_array()
+            w.end_array()
+            w.end_object()
+            w.end_array()
+            w.field_str("status", "completed")
+            w.field_str("id", id)
+            if phase.len() > 0 { w.field_str("phase", phase) }
+            w.end_object()
+        } else if b.kind == "toolCall" {
+            let (call, item) = split_id(b.id)
+            w.begin_object()
+            w.field_str("type", "function_call")
+            // The item's id ties the call to reasoning that another model does not have.
+            if item.starts_with("fc_") && !(family && m.model != model.id) { w.field_str("id", item) }
+            w.field_str("call_id", call)
+            w.field_str("name", b.name)
+            w.field_str("status", "completed")
+            w.field_str("arguments", arguments_text(b.text))
+            w.end_object()
+        }
+    }
+}
+
+priv fn write_responses_tools(mut w: std.json.Writer, ask: Ask, strict_mode: bool) {
+    w.begin_array()
+    for t in ask.tools {
+        let tight: str = if strict_mode && ask.strict { strict_schema(t.schema, false) ?? "" } else { "" }
+        w.begin_object()
+        w.field_str("type", "function")
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        w.key("parameters")
+        write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+        if strict_mode { w.field_bool("strict", tight.len() > 0) }
+        w.end_object()
+    }
+    w.end_array()
+}
+
+priv fn responses_body(model: Model, ask: Ask, effort: str, azure: bool) -> str {
+    let c: Compat = compat_of(model)
+    let strict_mode: bool = c.flag("supportsStrictMode", azure)
+    // Tools declared in the conversation can change later without spoiling the cached history.
+    let tools_inside: bool = c.flag("supportsMidConvoSystemMessages", false) && c.flag("supportsAdditionalTools", false)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.wire_id())
+    w.key("input")
+    w.begin_array()
+    if tools_inside && ask.tools.len() > 0 {
+        w.begin_object()
+        w.field_str("type", "additional_tools")
+        w.field_str("role", "developer")
+        w.key("tools")
+        write_responses_tools(mut w, ask, strict_mode)
+        w.end_object()
+    }
+    if ask.system.len() > 0 {
+        w.begin_object()
+        w.field_str("role", if model.reasoning && c.flag("supportsDeveloperRole", true) { "developer" } else { "system" })
+        w.field_str("content", ask.system)
+        w.end_object()
+    }
+    for i in 0..ask.history.len() {
+        let m: view Message = ask.history[i]
+        if m.role == "assistant" {
+            write_responses_reply(mut w, m, model, i, effort.len() > 0)
+        } else if m.role == "toolResult" {
+            write_responses_result(mut w, m)
+        } else {
+            write_responses_user(mut w, m)
+        }
+    }
+    if effort.len() > 0 { write_responses_effort_change(mut w, effort) }
+    w.end_array()
+    w.field_bool("stream", true)
+    if ask.session.len() > 0 && c.text("promptCacheKeyMode", "auto") != "disabled" { w.field_str("prompt_cache_key", cache_key(ask.session)) }
+    w.field_bool("store", false)
+    if c.flag("supportsMaxOutputTokens", true) { w.field_u64("max_output_tokens", if ask.limit > 16 { ask.limit } else { 16 }) }
+    if ask.tools.len() > 0 && !tools_inside {
+        w.key("tools")
+        write_responses_tools(mut w, ask, strict_mode)
+    }
+    if model.reasoning {
+        if ask.thinks() || !model.lacks_level("off") {
+            w.key("reasoning")
+            w.begin_object()
+            if ask.thinks() {
+                w.field_str("effort", if effort.len() > 0 { "medium" } else { model.effort(ask.level) })
+                w.field_str("summary", "auto")
+            } else {
+                w.field_str("effort", if model.level_name("off").len() > 0 { model.level_name("off") } else { "none" })
+            }
+            w.end_object()
+        }
+        if ask.thinks() || model.provider == "xai" {
+            w.key("include")
+            w.begin_array()
+            w.str("reasoning.encrypted_content")
+            w.end_array()
+        }
+    }
+    w.end_object()
+    w.finish()
+}
+
+fn responses_request(model: Model, ask: Ask) -> LlmRequest {
+    let azure: bool = model.api == "azure-openai-responses"
+    let c: Compat = compat_of(model)
+    let headers: Vec<(str, str)> = if azure {
+        common_headers(model, "api-key", model.api_key)
+    } else {
+        common_headers(model, "authorization", "Bearer ${model.api_key}")
+    }
+    if !azure && ask.session.len() > 0 {
+        let router: bool = model.provider == "openrouter" || model.base_url.contains("openrouter.ai")
+        let format: str = c.text("sessionAffinityFormat", if router { "openrouter" } else { "openai" })
+        if format == "openrouter" {
+            set_header(mut headers, "x-session-id", ask.session)
+        } else {
+            if format == "openai" { set_header(mut headers, "session-id", ask.session) }
+            set_header(mut headers, "x-client-request-id", ask.session)
+        }
+    }
+    add_headers(mut headers, model.headers)
+    let effort: str = if !azure && ask.thinks() && c.flag("supportsMidConvoEffort", false) { model.effort(ask.level) } else { "" }
+    let query: str = if azure { "?api-version=${model.api_version}" } else { "" }
+    LlmRequest {
+        url: "${join_url(model.base_url, "/responses")}$query",
+        headers,
+        body: responses_body(model, ask, effort, azure),
+        effort,
+    }
+}
+
+/// Opens the block for an output item, or finds the one it has.
+priv fn item_block(mut a: Assembler, key: u64, item: std.json.Value) -> Option<u64> {
+    if find_slot(a, key) is .Some(at) { return .Some(at) }
+    let kind: str = j_str_or(item, "type", "")
+    if kind == "reasoning" { return .Some(open_block(mut a, key, Block { kind: "thinking" })) }
+    if kind == "message" { return .Some(open_block(mut a, key, Block { kind: "text" })) }
+    if kind == "function_call" {
+        let id: str = "${j_str_or(item, "call_id", "")}|${j_str_or(item, "id", "")}"
+        let at: u64 = open_block(mut a, key, Block { kind: "toolCall", id, name: j_str_or(item, "name", "") })
+        append_to(mut a, at, j_str_or(item, "arguments", ""))
+        return .Some(at)
+    }
+    .None
+}
+
+/// The texts under `key` of `item`, joined with `between`.
+priv fn joined_texts(item: std.json.Value, key: str, between: str) -> str {
+    let parts: Vec<str> = []
+    if item.get_view(key) is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(part) { parts.push(j_str_or(part, "text", j_str_or(part, "refusal", ""))) }
+        }
+    }
+    std.text.join(parts, between)
+}
+
+/// Sets a block's final text, sending what had not arrived in pieces.
+priv fn settle_text(mut a: Assembler, at: u64, text: str) {
+    let have: str = a.message.content[at].text.clone()
+    if text.len() == 0 || have == text { return }
+    if text.starts_with(have) { append_to(mut a, at, text[have.len()..].clone()) } else { a.message.content[at].text = text.clone() }
+}
+
+priv fn item_done(mut a: Assembler, key: u64, item: std.json.Value) {
+    let at: u64 = item_block(mut a, key, item) ?? return
+    let kind: str = j_str_or(item, "type", "")
+    if kind == "reasoning" {
+        let summary: str = joined_texts(item, "summary", "\n\n")
+        a.message.content[at].text = if summary.len() > 0 { summary } else {
+            let content: str = joined_texts(item, "content", "\n\n")
+            if content.len() > 0 { content } else { a.message.content[at].text.clone() }
+        }
+        a.message.content[at].signature = item.encode()
+    } else if kind == "message" {
+        settle_text(mut a, at, joined_texts(item, "content", ""))
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_u64("v", 1)
+        w.field_str("id", j_str_or(item, "id", ""))
+        if j_str(item, "phase") is .Some(phase) { w.field_str("phase", phase) }
+        w.end_object()
+        a.message.content[at].signature = w.finish()
+    } else {
+        settle_text(mut a, at, j_str_or(item, "arguments", ""))
+    }
+    close_block(mut a, at)
+}
+
+/// The encrypted reasoning may come only with the end of the response.
+priv fn backfill_reasoning(mut a: Assembler, output: std.json.Value) {
+    for i in 0..j_len(output) {
+        let item: view std.json.Value = match output.at_view(i) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        if j_str_or(item, "type", "") != "reasoning" || j_str_or(item, "encrypted_content", "").len() == 0 { continue }
+        for j in 0..a.message.content.len() {
+            if a.message.content[j].kind != "thinking" { continue }
+            let stored: std.json.Value = j_parse(a.message.content[j].signature) ?? .Null
+            if j_str_or(stored, "id", "?") == j_str_or(item, "id", "") && j_str_or(stored, "encrypted_content", "").len() == 0 {
+                a.message.content[j].signature = item.encode()
+            }
+        }
+    }
+}
+
+priv fn response_over(mut a: Assembler, r: std.json.Value) {
+    a.finished = true
+    if r.get_view("output") is .Some(output) { backfill_reasoning(mut a, output) }
+    if r.get_view("usage") is .Some(u) && u.is_object() {
+        let input: u64 = j_u64_or(u, "input_tokens", 0)
+        let read: u64 = 0
+        let written: u64 = 0
+        if u.get_view("input_tokens_details") is .Some(d) {
+            read = j_u64_or(d, "cached_tokens", 0)
+            written = j_u64_or(d, "cache_write_tokens", 0)
+        }
+        a.message.usage.input = if input > read + written { input - read - written } else { 0 }
+        a.message.usage.cache_read = read
+        a.message.usage.cache_write = written
+        a.message.usage.output = j_u64_or(u, "output_tokens", 0)
+    }
+    let status: str = j_str_or(r, "status", "completed")
+    let why: str = match r.get_view("incomplete_details") {
+        .Some(d) => j_str_or(d, "reason", ""),
+        .None => "",
+    }
+    if status == "incomplete" {
+        if why == "max_output_tokens" { set_stop(mut a, "length", "") } else { set_stop(mut a, "error", "Response incomplete: ${if why.len() > 0 { why } else { "no reason given" }}") }
+    } else if status == "failed" || status == "cancelled" {
+        set_stop(mut a, "error", "The response was $status")
+    } else {
+        for s in a.slots {
+            if s.open && a.message.content[s.at].kind == "toolCall" {
+                set_stop(mut a, "error", "The response ended before a tool call was complete")
+                return
+            }
+        }
+        set_stop(mut a, if calls_tools(a.message) { "toolUse" } else { "stop" }, "")
+    }
+}
+
+fn responses_event(mut a: Assembler, doc: std.json.Value) {
+    let kind: str = j_str_or(doc, "type", "")
+    let key: u64 = j_u64_or(doc, "output_index", 0)
+    let nothing: std.json.Value = .Null
+    if kind == "response.output_item.added" || kind == "response.output_item.done" {
+        let item: view std.json.Value = match doc.get_view("item") {
+            .Some(v) => v,
+            .None => nothing,
+        }
+        if kind.ends_with("added") { let _ = item_block(mut a, key, item) } else { item_done(mut a, key, item) }
+    } else if kind == "response.completed" || kind == "response.incomplete" {
+        if doc.get_view("response") is .Some(r) { response_over(mut a, r) }
+    } else if kind == "response.failed" {
+        a.finished = true
+        let why: str = "Unknown error (no error details in response)"
+        if doc.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && e.is_object() {
+            why = "${j_str_or(e, "code", "unknown")}: ${j_str_or(e, "message", "no message")}"
+        }
+        set_stop(mut a, "error", why)
+    } else if kind == "error" {
+        a.finished = true
+        set_stop(mut a, "error", "Error Code ${j_str_or(doc, "code", "unknown")}: ${j_str_or(doc, "message", "")}")
+    } else if find_slot(a, key) is .Some(at) {
+        let block: str = a.message.content[at].kind.clone()
+        if block == "thinking" {
+            if kind == "response.reasoning_summary_text.delta" || kind == "response.reasoning_text.delta" { append_to(mut a, at, j_str_or(doc, "delta", "")) }
+            if kind == "response.reasoning_summary_part.done" { append_to(mut a, at, "\n\n") }
+        } else if block == "text" {
+            if kind == "response.output_text.delta" || kind == "response.refusal.delta" { append_to(mut a, at, j_str_or(doc, "delta", "")) }
+        } else if block == "toolCall" {
+            if kind == "response.function_call_arguments.delta" { append_to(mut a, at, j_str_or(doc, "delta", "")) }
+            if kind == "response.function_call_arguments.done" { settle_text(mut a, at, j_str_or(doc, "arguments", "")) }
+        }
+    }
+}

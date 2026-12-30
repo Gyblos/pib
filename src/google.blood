@@ -1,0 +1,393 @@
+/// Google's Gemini API, and the same API on Vertex AI.
+namespace pib;
+
+/// The major version in a Gemini id, such as 4 for `gemini-4-argon` (0 without one).
+priv fn gemini_version(id: str) -> u64 {
+    let lower: str = std.text.lower(id)
+    for mark in ["gemini-live-", "gemini-"] {
+        let from: u64 = match find_at(lower, mark, 0) {
+            .Some(at) => at + mark.len(),
+            .None => continue,
+        }
+        let b: [u8] = lower
+        let n: u64 = 0
+        let i: u64 = from
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+            n = n * 10 + (b[i] - '0').to_u64()
+            i += 1
+        }
+        if i > from { return n }
+    }
+    0
+}
+
+/// Whether calls and results carry an id.
+fn google_wants_ids(m: Model) -> bool {
+    compat_of(m).flag("requiresToolCallId", m.id.starts_with("claude-") || m.id.starts_with("gpt-oss-") || gemini_version(m.id) >= 3)
+}
+
+/// Whether the model takes a thinking level instead of a number of tokens.
+priv fn takes_level(m: Model) -> bool {
+    let said: str = compat_of(m).text("thinkingConfig", "")
+    if said.len() > 0 { return said == "level" }
+    let id: str = std.text.lower(m.id)
+    let three: bool = gemini_version(id) == 3 && (id.contains("-pro") || id.contains("-flash"))
+    three || gemini_version(id) >= 4 || id == "gemini-flash-latest" || id == "gemini-flash-lite-latest" || id.contains("gemma-4") || id.contains("gemma4")
+}
+
+/// Thinking tokens for the models before Gemini 3; `-1` lets the model decide.
+priv fn gemini_budget(m: Model, level: str) -> str {
+    let pro: bool = m.id.contains("2.5-pro")
+    if !pro && !m.id.contains("2.5-flash") { return "-1" }
+    if level == "minimal" { return if m.id.contains("flash-lite") { "512" } else { "128" } }
+    if level == "low" { return "2048" }
+    if level == "medium" { return "8192" }
+    if pro { "32768" } else { "24576" }
+}
+
+/// Google's name for a level: the model may map one to another.
+priv fn gemini_level(m: Model, level: str) -> str {
+    std.text.upper(m.effort(level))
+}
+
+/// Google rejects a thought signature that isn't base64.
+priv fn write_signature(mut w: std.json.Writer, signature: str) {
+    if !sound_signature(signature) { return }
+    w.field_str("thoughtSignature", signature)
+}
+
+priv fn sound_signature(signature: str) -> bool {
+    let b: [u8] = signature
+    if b.len() == 0 || b.len() % 4 != 0 { return false }
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        let good: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '_' || c == '-'
+        if !good && !(c == '=' && i + 2 >= b.len()) { return false }
+    }
+    true
+}
+
+priv fn write_media(mut w: std.json.Writer, b: Block) {
+    w.begin_object()
+    w.key("inlineData")
+    w.begin_object()
+    w.field_str("mimeType", b.mime)
+    w.field_str("data", b.text)
+    w.end_object()
+    w.end_object()
+}
+
+priv fn write_words(mut w: std.json.Writer, text: str) {
+    w.begin_object()
+    w.field_str("text", text)
+    w.end_object()
+}
+
+priv fn begin_turn_of(mut w: std.json.Writer, role: str) {
+    w.begin_object()
+    w.field_str("role", role)
+    w.key("parts")
+    w.begin_array()
+}
+
+priv fn end_turn_of(mut w: std.json.Writer) {
+    w.end_array()
+    w.end_object()
+}
+
+priv fn has_parts(m: Message) -> bool {
+    for b in m.content {
+        if b.kind == "toolCall" || b.text.trim().len() > 0 || sound_signature(b.signature) { return true }
+    }
+    false
+}
+
+priv fn write_google_reply(mut w: std.json.Writer, m: Message, ids: bool) {
+    if !has_parts(m) { return }
+    begin_turn_of(mut w, "model")
+    for b in m.content {
+        if b.kind == "toolCall" {
+            w.begin_object()
+            w.key("functionCall")
+            w.begin_object()
+            w.field_str("name", b.name)
+            w.key("args")
+            write_arguments(mut w, b.text)
+            if ids { w.field_str("id", b.id) }
+            w.end_object()
+            write_signature(mut w, b.signature)
+            w.end_object()
+        } else if b.text.trim().len() > 0 || sound_signature(b.signature) {
+            w.begin_object()
+            if b.kind == "thinking" { w.field_bool("thought", true) }
+            w.field_str("text", b.text)
+            write_signature(mut w, b.signature)
+            w.end_object()
+        }
+    }
+    end_turn_of(mut w)
+}
+
+priv fn write_google_result(mut w: std.json.Writer, m: Message, ids: bool, nested: bool) {
+    let images: bool = has_images(m.content)
+    w.begin_object()
+    w.key("functionResponse")
+    w.begin_object()
+    w.field_str("name", m.tool_name)
+    w.key("response")
+    w.begin_object()
+    let text: str = m.text()
+    w.field_str(if m.is_error { "error" } else { "output" }, if text.trim().len() > 0 { text } else if images { "(see attached image)" } else { "" })
+    w.end_object()
+    if images && nested {
+        w.key("parts")
+        w.begin_array()
+        for b in m.content {
+            if b.kind == "image" { write_media(mut w, b) }
+        }
+        w.end_array()
+    }
+    if ids { w.field_str("id", m.tool_call_id) }
+    w.end_object()
+    w.end_object()
+}
+
+/// Writes the results from `from` on, in one turn unless images must stand apart. Returns the
+/// index after the last one.
+priv fn write_google_results(mut w: std.json.Writer, model: Model, history: Vec<Message>, from: u64) -> u64 {
+    let ids: bool = google_wants_ids(model)
+    let version: u64 = gemini_version(model.id)
+    let nested: bool = version == 0 || version >= 3
+    let open: bool = false
+    let i: u64 = from
+    while i < history.len() && history[i].role == "toolResult" {
+        let m: view Message = history[i]
+        if !open { begin_turn_of(mut w, "user") }
+        open = true
+        write_google_result(mut w, m, ids, nested)
+        if has_images(m.content) && !nested {
+            end_turn_of(mut w)
+            begin_turn_of(mut w, "user")
+            write_words(mut w, "Tool result image:")
+            for b in m.content {
+                if b.kind == "image" { write_media(mut w, b) }
+            }
+            end_turn_of(mut w)
+            open = false
+        }
+        i += 1
+    }
+    if open { end_turn_of(mut w) }
+    i
+}
+
+priv fn write_google_user(mut w: std.json.Writer, m: Message) {
+    if m.content.len() == 0 { return }
+    begin_turn_of(mut w, "user")
+    for b in m.content {
+        if b.kind == "image" { write_media(mut w, b) } else { write_words(mut w, b.text) }
+    }
+    end_turn_of(mut w)
+}
+
+/// Gemini ignores `const`, but honours an `enum` of one value.
+priv fn without_const(v: std.json.Value, names: bool) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    if v is .Object { keys, values } {
+        w.begin_object()
+        for i in 0..keys.len() {
+            let key: str = keys.get(i).clone()
+            let value: view std.json.Value = values.get(i)
+            let single: bool = value.as_str() is .Some(_) || value.as_f64() is .Some(_)
+            if key == "const" && !names && single && v.get_view("enum") is .None {
+                w.key("enum")
+                w.begin_array()
+                write_raw_value(mut w, value.encode())
+                w.end_array()
+                continue
+            }
+            w.key(key)
+            let literal: bool = !names && (key == "enum" || key == "default" || key == "examples" || key == "const")
+            let named: bool = !names && (key == "properties" || key == "patternProperties" || key == "$$defs" || key == "definitions")
+            write_raw_value(mut w, if literal { value.encode() } else { without_const(value, named) })
+        }
+        w.end_object()
+    } else if v.is_array() {
+        w.begin_array()
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(item) { write_raw_value(mut w, without_const(item, false)) }
+        }
+        w.end_array()
+    } else {
+        return v.encode()
+    }
+    w.finish()
+}
+
+priv fn write_google_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
+    let strict_mode: bool = ask.strict && compat_of(model).flag("supportsStrictMode", gemini_version(model.id) >= 3)
+    let any_strict: bool = false
+    w.key("tools")
+    w.begin_array()
+    w.begin_object()
+    w.key("functionDeclarations")
+    w.begin_array()
+    for t in ask.tools {
+        let tight: str = if strict_mode { strict_schema(t.schema, false) ?? "" } else { "" }
+        if tight.len() > 0 { any_strict = true }
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("description", t.description)
+        w.key("parametersJsonSchema")
+        write_raw_value(mut w, without_const(j_parse(if tight.len() > 0 { tight } else { t.schema }) ?? .Null, false))
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.end_array()
+    if any_strict {
+        w.key("toolConfig")
+        w.begin_object()
+        w.key("functionCallingConfig")
+        w.begin_object()
+        w.field_str("mode", "VALIDATED")
+        w.end_object()
+        w.end_object()
+    }
+}
+
+priv fn write_google_thinking(mut w: std.json.Writer, model: Model, ask: Ask) {
+    if !model.reasoning { return }
+    w.key("thinkingConfig")
+    w.begin_object()
+    let level: str = if ask.thinks() { ask.level.clone() } else { clamp_level(model, "off") }
+    if ask.thinks() { w.field_bool("includeThoughts", true) }
+    if level == "off" || (!ask.thinks() && !takes_level(model)) {
+        w.field_u64("thinkingBudget", 0)
+    } else if takes_level(model) {
+        w.field_str("thinkingLevel", gemini_level(model, level))
+    } else {
+        w.key("thinkingBudget")
+        write_raw_value(mut w, gemini_budget(model, level))
+    }
+    w.end_object()
+}
+
+priv fn google_body(model: Model, ask: Ask) -> str {
+    let ids: bool = google_wants_ids(model)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("contents")
+    w.begin_array()
+    let i: u64 = 0
+    while i < ask.history.len() {
+        let m: view Message = ask.history[i]
+        if m.role == "toolResult" {
+            i = write_google_results(mut w, model, ask.history, i)
+            continue
+        }
+        if m.role == "assistant" { write_google_reply(mut w, m, ids) } else { write_google_user(mut w, m) }
+        i += 1
+    }
+    w.end_array()
+    if ask.system.len() > 0 {
+        w.key("systemInstruction")
+        begin_turn_of(mut w, "user")
+        write_words(mut w, ask.system)
+        end_turn_of(mut w)
+    }
+    if ask.tools.len() > 0 { write_google_tools(mut w, model, ask) }
+    w.key("generationConfig")
+    w.begin_object()
+    w.field_u64("maxOutputTokens", ask.limit)
+    write_google_thinking(mut w, model, ask)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+fn google_request(model: Model, ask: Ask) -> LlmRequest {
+    let headers: Vec<(str, str)> = common_headers(model, "x-goog-api-key", model.api_key)
+    add_headers(mut headers, model.headers)
+    let action: str = "models/${model.id}:streamGenerateContent?alt=sse"
+    let url: str = if model.api == "google-vertex" { "${model.base_url}/publishers/google/$action" } else { join_url(model.base_url, "/$action") }
+    LlmRequest { url, headers, body: google_body(model, ask) }
+}
+
+/// Appends to the last block when it is an open one of `kind`, else to a new one.
+priv fn google_text(mut a: Assembler, kind: str, part: std.json.Value) {
+    let n: u64 = a.message.content.len()
+    let same: bool = n > 0 && a.message.content[n - 1].kind == kind
+    let at: u64 = if same { n - 1 } else {
+        close_open(mut a, "")
+        open_block(mut a, n, Block { kind: kind.clone() })
+    }
+    append_to(mut a, at, j_str_or(part, "text", ""))
+    let signature: str = j_str_or(part, "thoughtSignature", "")
+    if signature.len() > 0 { a.message.content[at].signature = signature }
+}
+
+priv fn google_call(mut a: Assembler, call: std.json.Value, signature: str) {
+    close_open(mut a, "")
+    let n: u64 = a.message.content.len()
+    let id: str = j_str_or(call, "id", "")
+    for b in a.message.content {
+        if b.kind == "toolCall" && b.id == id { id = "" }
+    }
+    let name: str = j_str_or(call, "name", "")
+    if id.len() == 0 { id = "${name}_${a.message.timestamp}_$n" }
+    let at: u64 = open_block(mut a, n, Block { kind: "toolCall", id, name, signature: signature.clone() })
+    append_to(mut a, at, match call.get_view("args") {
+        .Some(args) => args.encode(),
+        .None => "{}",
+    })
+    close_block(mut a, at)
+}
+
+priv fn blocked_text(f: std.json.Value) -> str {
+    let out: str = "Google prompt blocked: ${j_str_or(f, "blockReason", "unknown reason")}"
+    if j_str(f, "blockReasonMessage") is .Some(m) { out.push(". $m") }
+    out
+}
+
+fn google_event(mut a: Assembler, doc: std.json.Value) {
+    if doc.get_view("error") is .Some(e) && e.is_object() {
+        set_stop(mut a, "error", "${j_u64_or(e, "code", 0)} ${j_str_or(e, "status", "")}: ${j_str_or(e, "message", "")}")
+        a.finished = true
+        return
+    }
+    if doc.get_view("promptFeedback") is .Some(f) && j_str(f, "blockReason") is .Some(_) { set_stop(mut a, "error", blocked_text(f)) }
+    if doc.get_view("usageMetadata") is .Some(u) {
+        let prompt: u64 = j_u64_or(u, "promptTokenCount", 0)
+        let read: u64 = j_u64_or(u, "cachedContentTokenCount", 0)
+        a.message.usage.input = if prompt > read { prompt - read } else { 0 }
+        a.message.usage.cache_read = read
+        a.message.usage.output = j_u64_or(u, "candidatesTokenCount", 0) + j_u64_or(u, "thoughtsTokenCount", 0)
+    }
+    let candidate: view std.json.Value = match doc.get_view("candidates") {
+        .Some(list) => match list.at_view(0) {
+            .Some(c) => c,
+            .None => return,
+        },
+        .None => return,
+    }
+    if candidate.get_view("content") is .Some(content) && content.get_view("parts") is .Some(parts) {
+        for i in 0..j_len(parts) {
+            let part: view std.json.Value = match parts.at_view(i) {
+                .Some(p) => p,
+                .None => continue,
+            }
+            if j_str(part, "text") is .Some(_) { google_text(mut a, if j_bool_or(part, "thought", false) { "thinking" } else { "text" }, part) }
+            if part.get_view("functionCall") is .Some(call) { google_call(mut a, call, j_str_or(part, "thoughtSignature", "")) }
+        }
+    }
+    if j_str(candidate, "finishReason") is .Some(reason) {
+        if reason == "STOP" {
+            set_stop(mut a, if calls_tools(a.message) { "toolUse" } else { "stop" }, "")
+        } else if reason == "MAX_TOKENS" || reason == "CONTINUATION" {
+            set_stop(mut a, "length", "")
+        } else {
+            set_stop(mut a, "error", "Provider stopped with: $reason")
+        }
+    }
+}

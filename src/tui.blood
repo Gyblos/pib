@@ -677,13 +677,23 @@ priv fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
     ui_replay(mut ui, mut h)
 }
 
+/// How many models of one provider `/model` lists: some have hundreds.
+priv const MODELS_SHOWN: u64 = 12
+
 priv fn ui_models(mut ui: Ui, h: Hub) {
+    let provider: str = ""
     let n: u64 = 0
-    for m in h.models() {
+    for m in h.config.models {
+        if m.provider != provider {
+            if n > MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "... and ${n - MODELS_SHOWN} more of $provider (pib --list-models $provider)") }
+            provider = m.provider.clone()
+            n = 0
+        }
         n += 1
-        ui_say(mut ui, DIM, "  ", "${m.provider}/${m.id}")
+        if n <= MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "${m.provider}/${m.id}") }
     }
-    if n == 0 { ui_say(mut ui, DIM, "  ", "No models with a key. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY.") }
+    if n > MODELS_SHOWN { ui_say(mut ui, DIM, "  ", "... and ${n - MODELS_SHOWN} more of $provider (pib --list-models $provider)") }
+    if provider.len() == 0 { ui_say(mut ui, DIM, "  ", missing_model(h.config, "", "")) }
 }
 
 priv fn ui_resume(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
@@ -831,7 +841,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
                     w.end_object()
                     let _ = h.command(focus, w.finish())
                 },
-                .None => ui_say(mut ui, RED, "", "No model matches \"$rest\""),
+                .None => ui_say(mut ui, RED, "", missing_model(h.config, "", rest)),
             }
         }
     } else if command == "/thinking" {

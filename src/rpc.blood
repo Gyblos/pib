@@ -72,8 +72,12 @@ priv fn write_model(mut w: std.json.Writer, m: Model) {
     w.key("input")
     w.begin_array()
     w.str("text")
-    w.str("image")
+    if m.images { w.str("image") }
     w.end_array()
+    if m.levels != "{}" {
+        w.key("thinkingLevelMap")
+        write_raw_value(mut w, m.levels)
+    }
     w.key("cost")
     w.begin_object()
     w.field_f64("input", m.cost_input)
@@ -90,10 +94,6 @@ priv fn model_data(m: Model) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     write_model(mut w, m)
     w.finish()
-}
-
-priv fn usable(m: Model) -> bool {
-    m.api_key.len() > 0 || !(m.base_url.starts_with("https://api.anthropic.com") || m.base_url.starts_with("https://api.openai.com") || m.base_url.starts_with("https://openrouter.ai"))
 }
 
 priv fn history_of(agent: Agent) -> Vec<Message> {
@@ -431,7 +431,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     } else if kind == "cycle_model" {
         let candidates: Vec<Model> = []
         for m in r.config.models {
-            if usable(m) && (m.priced || agent.max_cost is .None) { candidates.push(m.clone_model()) }
+            if m.priced || agent.max_cost is .None { candidates.push(m.clone_model()) }
         }
         if candidates.len() < 2 {
             ok(mut r, id, kind, "")
@@ -452,22 +452,32 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         ok(mut r, id, kind, field_object({ mut w => {
             w.key("models")
             w.begin_array()
-            for m in r.config.models {
-                if usable(m) { write_model(mut w, m) }
-            }
+            for m in r.config.models { write_model(mut w, m) }
             w.end_array()
         } }))
     } else if kind == "set_thinking_level" {
         agent.set_thinking(j_str_or(command, "level", "off"))
         ok(mut r, id, kind, "")
     } else if kind == "cycle_thinking_level" {
-        let levels: [str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"]
-        let next: str = "off"
-        for i in 0..6 {
-            if levels[i] == agent.thinking { next = levels[(i + 1) % 6].clone() }
+        let levels: Vec<str> = thinking_levels(agent.model)
+        // A model that has only one level has nothing to change.
+        if levels.len() < 2 {
+            ok(mut r, id, kind, "")
+            return
+        }
+        let next: str = levels[0].clone()
+        for i in 0..levels.len() {
+            if levels[i] == agent.thinking { next = levels[(i + 1) % levels.len()].clone() }
         }
         agent.set_thinking(next)
         ok(mut r, id, kind, field_object({ mut w => w.field_str("level", next) }))
+    } else if kind == "get_available_thinking_levels" {
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("levels")
+            w.begin_array()
+            for level in thinking_levels(agent.model) { w.str(level) }
+            w.end_array()
+        } }))
     } else if kind == "set_steering_mode" || kind == "set_follow_up_mode" {
         ok(mut r, id, kind, "")
     } else if kind == "set_auto_compaction" {

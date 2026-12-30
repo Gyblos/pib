@@ -1,0 +1,195 @@
+/// Rebuilds a model's reply from the pieces its provider streams. Each API's module turns that
+/// API's events into calls to these functions.
+namespace pib;
+
+/// A piece of a reply as it arrives. `kind` is `text_start`, `text_delta` or `text_end`, and
+/// the same three for `thinking_` and `toolcall_`.
+pub struct Delta {
+    pub kind: str
+    /// Position of the block in the message's content.
+    pub index: u64
+    /// The new text; on `_end`, the whole block (for tool calls, the arguments).
+    pub text: str = ""
+    pub id: str = ""
+    pub name: str = ""
+}
+
+struct Slot {
+    key: u64
+    at: u64
+    open: bool
+}
+
+/// Rebuilds a reply from its server-sent events. It does no I/O.
+pub struct Assembler {
+    pub api: str
+    pub message: Message
+    pub deltas: Vec<Delta> = []
+    /// The provider said the reply is over.
+    pub finished: bool = false
+    line: std.bytes.Bytes
+    priv data: str = ""
+    slots: Vec<Slot> = []
+    /// Reasoning that must go back to its provider as it came.
+    details: Vec<Detail> = []
+    opaque: str = ""
+    /// The provider said what the reply cost.
+    priced: bool = false
+}
+
+pub fn new_assembler(model: Model) -> Assembler {
+    Assembler {
+        api: model.api.clone(),
+        message: Message { role: "assistant", api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone() },
+        line: std.bytes.Bytes.new(),
+    }
+}
+
+/// Consumes bytes of the event stream, in pieces of any size.
+pub fn Assembler.feed(mut a: Assembler, bytes: [u8]) {
+    if a.api == "bedrock-converse-stream" {
+        a.line.push_bytes(bytes)
+        while bedrock_frame(mut a) {}
+        return
+    }
+    let n: u64 = bytes.len()
+    let start: u64 = 0
+    for i in 0..n {
+        if bytes[i] == '\n' {
+            a.line.push_bytes(bytes[start..i])
+            sse_end_line(mut a)
+            start = i + 1
+        }
+    }
+    a.line.push_bytes(bytes[start..n])
+}
+
+fn sse_end_line(mut a: Assembler) {
+    let n: u64 = a.line.len()
+    if n == 0 || (n == 1 && a.line.byte(0) == '\r') {
+        a.line.clear()
+        dispatch(mut a)
+        return
+    }
+    let end: u64 = if a.line.byte(n - 1) == '\r' { n - 1 } else { n }
+    let text: str = std.text.from_utf8_lossy(a.line.view_range(0, end))
+    a.line.clear()
+    if text.starts_with("data:") {
+        let from: u64 = if text.starts_with("data: ") { 6 } else { 5 }
+        if a.data.len() > 0 { a.data.push("\n") }
+        a.data.push(text[from..])
+    }
+}
+
+fn dispatch(mut a: Assembler) {
+    if a.data.len() == 0 { return }
+    let data: str = std.mem.replace(mut a.data, "")
+    if data == "[DONE]" {
+        a.finished = true
+        return
+    }
+    let doc: std.json.Value = match j_parse(data) {
+        .Some(v) => v,
+        .None => return,
+    }
+    if a.api == "anthropic-messages" {
+        anthropic_event(mut a, doc)
+    } else if a.api == "openai-responses" || a.api == "azure-openai-responses" {
+        responses_event(mut a, doc)
+    } else if a.api == "google-generative-ai" || a.api == "google-vertex" {
+        google_event(mut a, doc)
+    } else if a.api == "mistral-conversations" {
+        mistral_event(mut a, doc)
+    } else if a.api == "pi-messages" {
+        pi_messages_event(mut a, doc)
+    } else {
+        chat_event(mut a, doc)
+    }
+}
+
+/// The delta family of a block kind.
+fn family(kind: str) -> str {
+    if kind == "toolCall" { "toolcall" } else { kind.clone() }
+}
+
+fn find_slot(a: Assembler, key: u64) -> Option<u64> {
+    for s in a.slots {
+        if s.key == key { return .Some(s.at) }
+    }
+    .None
+}
+
+fn open_block(mut a: Assembler, key: u64, move block: Block) -> u64 {
+    let at: u64 = a.message.content.len()
+    let kind: str = family(block.kind)
+    let id: str = block.id.clone()
+    let name: str = block.name.clone()
+    a.message.content.push(block)
+    a.slots.push(Slot { key, at, open: true })
+    if kind != "fallback" { a.deltas.push(Delta { kind: "${kind}_start", index: at, id, name }) }
+    at
+}
+
+fn append_to(mut a: Assembler, at: u64, piece: str) {
+    if piece.len() == 0 { return }
+    let kind: str = family(a.message.content[at].kind)
+    a.message.content[at].text.push(piece)
+    a.deltas.push(Delta { kind: "${kind}_delta", index: at, text: piece.clone() })
+}
+
+fn close_block(mut a: Assembler, at: u64) {
+    for i in 0..a.slots.len() {
+        if a.slots[i].at != at || !a.slots[i].open { continue }
+        a.slots[i].open = false
+        if a.message.content[at].kind == "fallback" { return }
+        if a.message.content[at].kind == "toolCall" && a.message.content[at].text.len() == 0 {
+            a.message.content[at].text = "{}"
+        }
+        if a.message.content[at].kind == "toolCall" && j_parse(a.message.content[at].text) is .None {
+            let repaired: str = j_repair(a.message.content[at].text)
+            if j_parse(repaired) is .Some(_) { a.message.content[at].text = repaired }
+        }
+        let kind: str = family(a.message.content[at].kind)
+        let id: str = a.message.content[at].id.clone()
+        let name: str = a.message.content[at].name.clone()
+        let text: str = a.message.content[at].text.clone()
+        a.deltas.push(Delta { kind: "${kind}_end", index: at, text, id, name })
+    }
+}
+
+/// Closes the open blocks of `kind`, or every open block when `kind` is empty.
+fn close_open(mut a: Assembler, kind: str) {
+    for at in 0..a.message.content.len() {
+        if kind.len() == 0 || a.message.content[at].kind == kind { close_block(mut a, at) }
+    }
+}
+
+fn set_stop(mut a: Assembler, reason: str, error: str) {
+    a.message.stop_reason = reason.clone()
+    if error.len() > 0 { a.message.error_message = error.clone() }
+}
+
+/// Ends the reply: dispatches a trailing event, closes blocks, and marks a reply that never
+/// said why it stopped as an error.
+pub fn Assembler.complete(mut a: Assembler, model: Model) {
+    if a.api != "bedrock-converse-stream" {
+        if a.line.len() > 0 { sse_end_line(mut a) }
+        dispatch(mut a)
+    }
+    if a.api == "openai-completions" { chat_complete(mut a, model) }
+    close_open(mut a, "")
+    if a.message.stop_reason.len() == 0 {
+        set_stop(mut a, "error", "The response ended before it was complete")
+    }
+}
+
+/// The tool calls a reply asks to run: those after the last fallback boundary.
+pub fn Message.tool_calls(m: Message) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in m.content {
+        if b.kind == "fallback" { out.clear() }
+        if b.kind == "toolCall" { out.push(b.clone()) }
+    }
+    out
+}
+

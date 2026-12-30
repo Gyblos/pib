@@ -8,12 +8,16 @@ pub fn main() -> u8 needs { std.os.Libc } {
 }
 
 priv fn list_models(config: Config, search: str) needs { std.sys.Stdio } {
-    let _ = out_line("provider      model                                   context  key")
+    if config.models.len() == 0 {
+        let _ = out_line(missing_model(config, "", ""))
+        return
+    }
+    let _ = out_line("provider                 model                                         context  reply  thinking  images")
     let needle: str = std.text.lower(search)
     for m in config.models {
         if needle.len() > 0 && !std.text.lower("${m.provider}/${m.id} ${m.name}").contains(needle) { continue }
-        let key: str = if m.api_key.len() > 0 { "yes" } else { "no" }
-        let _ = out_line("${column(m.provider, 14)}${column(m.id, 40)}${column("${m.context_window / 1000}k", 9)}$key")
+        let sizes: str = "${column("${m.context_window / 1000}k", 9)}${column("${m.max_tokens / 1000}k", 7)}"
+        let _ = out_line("${column(m.provider, 25)}${column(m.id, 46)}$sizes${column(if m.reasoning { "yes" } else { "no" }, 10)}${if m.images { "yes" } else { "no" }}")
     }
 }
 
@@ -61,6 +65,7 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
         }
     }
     config.use_project(cwd, trust)
+    config.use_key(o, "")
     if o.list_models {
         list_models(config, o.list_search)
         return 0

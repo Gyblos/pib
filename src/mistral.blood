@@ -1,0 +1,298 @@
+/// Mistral's chat API: close to OpenAI's, with ids of nine characters and content in pieces.
+namespace pib;
+
+priv fn letters_and_digits(text: str) -> str {
+    let b: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in b {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { out.push_byte(c) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn nine(text: str) -> str {
+    let hash: str = short_hash(text)
+    if hash.len() > 9 { hash[0..9].clone() } else { hash }
+}
+
+/// A call id in the only form that Mistral takes, unlike the ones already in `taken`.
+priv fn mistral_id(id: str, taken: Vec<(str, str)>) -> str {
+    let plain: str = letters_and_digits(id)
+    let seed: str = if plain.len() > 0 { plain.clone() } else { id.clone() }
+    let candidate: str = if plain.len() == 9 { plain } else { nine(seed) }
+    let attempt: u64 = 0
+    loop {
+        let free: bool = true
+        for pair in taken {
+            if pair.1 == candidate { free = false }
+        }
+        if free { return candidate }
+        attempt += 1
+        candidate = nine("$seed:$attempt")
+    }
+}
+
+/// Gives every call of another model an id that Mistral takes, and its result the same one.
+fn rename_calls(mut history: Vec<Message>, model: Model) {
+    let names: Vec<(str, str)> = []
+    for m in mut history {
+        if m.role == "toolResult" {
+            for pair in names {
+                if pair.0 == m.tool_call_id {
+                    m.tool_call_id = pair.1.clone()
+                    break
+                }
+            }
+            continue
+        }
+        if m.role != "assistant" || wrote(m, model) { continue }
+        for b in mut m.content {
+            if b.kind != "toolCall" { continue }
+            let known: str = ""
+            for pair in names {
+                if pair.0 == b.id { known = pair.1.clone() }
+            }
+            if known.len() == 0 {
+                known = mistral_id(b.id, names)
+                names.push((b.id.clone(), known.clone()))
+            }
+            b.id = known
+        }
+    }
+}
+
+priv fn write_piece(mut w: std.json.Writer, b: Block) {
+    w.begin_object()
+    if b.kind == "image" {
+        w.field_str("type", "image_url")
+        w.field_str("image_url", "data:${b.mime};base64,${b.text}")
+    } else if b.kind == "thinking" {
+        w.field_str("type", "thinking")
+        w.key("thinking")
+        w.begin_array()
+        write_piece(mut w, text_block(b.text))
+        w.end_array()
+    } else {
+        w.field_str("type", "text")
+        w.field_str("text", b.text)
+    }
+    w.end_object()
+}
+
+priv fn write_mistral_reply(mut w: std.json.Writer, m: Message) {
+    let calls: Vec<Block> = m.tool_calls()
+    let pieces: Vec<Block> = []
+    for b in m.content {
+        if b.kind != "toolCall" && b.text.trim().len() > 0 { pieces.push(b.clone()) }
+    }
+    if calls.len() == 0 && pieces.len() == 0 { return }
+    w.begin_object()
+    w.field_str("role", "assistant")
+    w.field_bool("prefix", false)
+    if pieces.len() > 0 {
+        w.key("content")
+        w.begin_array()
+        for b in pieces { write_piece(mut w, b) }
+        w.end_array()
+    }
+    if calls.len() > 0 {
+        w.key("tool_calls")
+        w.begin_array()
+        for c in calls {
+            w.begin_object()
+            w.field_str("id", c.id)
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", c.name)
+            w.field_str("arguments", arguments_text(c.text))
+            w.end_object()
+            w.field_u64("index", 0)
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+priv fn write_mistral_result(mut w: std.json.Writer, m: Message) {
+    let text: str = result_text(m).trim()
+    w.begin_object()
+    w.field_str("role", "tool")
+    w.field_str("tool_call_id", m.tool_call_id)
+    w.field_str("name", m.tool_name)
+    w.key("content")
+    w.begin_array()
+    write_piece(mut w, text_block(if m.is_error { "[tool error] $text" } else { text }))
+    for b in m.content {
+        if b.kind == "image" { write_piece(mut w, b) }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn mistral_body(model: Model, ask: Ask) -> str {
+    let strict_mode: bool = ask.strict && compat_of(model).flag("supportsStrictMode", false)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.id)
+    w.field_bool("stream", true)
+    w.key("messages")
+    w.begin_array()
+    if ask.system.len() > 0 {
+        w.begin_object()
+        w.field_str("role", "system")
+        w.field_str("content", ask.system)
+        w.end_object()
+    }
+    for m in ask.history {
+        if m.role == "assistant" {
+            write_mistral_reply(mut w, m)
+        } else if m.role == "toolResult" {
+            write_mistral_result(mut w, m)
+        } else if m.content.len() > 0 {
+            w.begin_object()
+            w.field_str("role", "user")
+            w.key("content")
+            w.begin_array()
+            for b in m.content { write_piece(mut w, b) }
+            w.end_array()
+            w.end_object()
+        }
+    }
+    w.end_array()
+    if ask.tools.len() > 0 {
+        w.key("tools")
+        w.begin_array()
+        for t in ask.tools {
+            let tight: str = if strict_mode { strict_schema(t.schema, false) ?? "" } else { "" }
+            w.begin_object()
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.description)
+            w.key("parameters")
+            write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+            w.field_bool("strict", tight.len() > 0)
+            w.end_object()
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.field_u64("max_tokens", ask.limit)
+    if model.reasoning {
+        let mapped: bool = model.levels != "{}"
+        let named: str = model.level_name(ask.level)
+        if mapped && (ask.thinks() || named.len() > 0) {
+            w.field_str("reasoning_effort", if named.len() > 0 { named } else { "high" })
+        } else if !mapped && ask.thinks() {
+            w.field_str("prompt_mode", "reasoning")
+        }
+    }
+    if ask.session.len() > 0 { w.field_str("prompt_cache_key", ask.session) }
+    w.end_object()
+    w.finish()
+}
+
+fn mistral_request(model: Model, ask: Ask) -> LlmRequest {
+    let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
+    if ask.session.len() > 0 { set_header(mut headers, "x-affinity", ask.session) }
+    add_headers(mut headers, model.headers)
+    LlmRequest { url: join_url(model.base_url, "/v1/chat/completions"), headers, body: mistral_body(model, ask) }
+}
+
+priv fn piece_of(mut a: Assembler, kind: str, text: str) {
+    if text.len() == 0 { return }
+    let n: u64 = a.message.content.len()
+    let at: u64 = if n > 0 && a.message.content[n - 1].kind == kind { n - 1 } else {
+        close_open(mut a, "text")
+        close_open(mut a, "thinking")
+        open_block(mut a, 1000 + n, Block { kind: kind.clone() })
+    }
+    append_to(mut a, at, text)
+}
+
+fn mistral_event(mut a: Assembler, doc: std.json.Value) {
+    if doc.get_view("usage") is .Some(u) && u.is_object() {
+        let prompt: u64 = j_u64_or(u, "prompt_tokens", 0)
+        let read: u64 = j_u64_or(u, "num_cached_tokens", 0)
+        for key in ["prompt_token_details", "prompt_tokens_details"] {
+            if u.get_view(key) is .Some(d) { read = j_u64_or(d, "cached_tokens", read) }
+        }
+        if read > prompt { read = prompt }
+        a.message.usage.input = prompt - read
+        a.message.usage.cache_read = read
+        a.message.usage.output = j_u64_or(u, "completion_tokens", 0)
+    }
+    let choice: view std.json.Value = match doc.get_view("choices") {
+        .Some(list) => match list.at_view(0) {
+            .Some(c) => c,
+            .None => return,
+        },
+        .None => return,
+    }
+    if choice.get_view("delta") is .Some(delta) {
+        if delta.get_view("content") is .Some(content) {
+            if content.as_str() is .Some(text) { piece_of(mut a, "text", text) }
+            for i in 0..j_len(content) {
+                let item: view std.json.Value = match content.at_view(i) {
+                    .Some(v) => v,
+                    .None => continue,
+                }
+                if item.as_str() is .Some(text) { piece_of(mut a, "text", text) }
+                if j_str_or(item, "type", "") == "text" { piece_of(mut a, "text", j_str_or(item, "text", "")) }
+                if item.get_view("thinking") is .Some(list) {
+                    for j in 0..j_len(list) {
+                        if list.at_view(j) is .Some(part) { piece_of(mut a, "thinking", j_str_or(part, "text", "")) }
+                    }
+                }
+            }
+        }
+        if delta.get_view("tool_calls") is .Some(calls) {
+            for i in 0..j_len(calls) {
+                if calls.at_view(i) is .Some(call) { mistral_call(mut a, call) }
+            }
+        }
+    }
+    if j_str(choice, "finish_reason") is .Some(reason) {
+        if reason == "stop" {
+            set_stop(mut a, "stop", "")
+        } else if reason == "length" || reason == "model_length" {
+            set_stop(mut a, "length", "")
+        } else if reason == "tool_calls" {
+            set_stop(mut a, "toolUse", "")
+        } else {
+            set_stop(mut a, "error", "Provider stopped with: $reason")
+        }
+    }
+}
+
+priv fn mistral_call(mut a: Assembler, call: std.json.Value) {
+    let index: u64 = j_u64_or(call, "index", 0)
+    let id: str = j_str_or(call, "id", "")
+    if id.len() == 0 || id == "null" { id = nine("toolcall$index") }
+    let name: str = ""
+    let arguments: str = ""
+    if call.get_view("function") is .Some(f) {
+        name = j_str_or(f, "name", "")
+        if f.get_view("arguments") is .Some(v) { arguments = v.as_str() ?? v.encode() }
+    }
+    let at: u64 = match find_slot(a, index) {
+        .Some(i) => i,
+        .None => {
+            close_open(mut a, "text")
+            close_open(mut a, "thinking")
+            open_block(mut a, index, Block { kind: "toolCall", id, name })
+        },
+    }
+    append_to(mut a, at, arguments)
+}
+
+test "call ids are reduced to nine characters, all different" {
+    let none: Vec<(str, str)> = []
+    assert mistral_id("abc-def_ghi", none) == "abcdefghi"
+    let long: str = mistral_id("call_1234567890", none)
+    assert long.len() == 9
+    assert mistral_id("call_1234567890", [("x", long.clone())]) != long
+}

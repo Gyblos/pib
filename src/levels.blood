@@ -1,0 +1,152 @@
+/// What a model's options say: which thinking levels it has and how they are called, how its
+/// server departs from the API it speaks, and how long a reply may be.
+namespace pib;
+
+priv const LEVELS: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+/// A model's `compat` object, parsed.
+struct Compat {
+    v: std.json.Value
+}
+
+fn compat_of(m: Model) -> Compat {
+    Compat { v: j_parse(m.compat) ?? .Null }
+}
+
+fn Compat.flag(c: Compat, name: str, fallback: bool) -> bool {
+    j_bool_or(c.v, name, fallback)
+}
+
+fn Compat.text(c: Compat, name: str, fallback: str) -> str {
+    j_str_or(c.v, name, fallback)
+}
+
+/// The provider's name for `level`; empty when the model does not say.
+fn Model.level_name(m: Model, level: str) -> str {
+    let map: std.json.Value = j_parse(m.levels) ?? .Null
+    j_str_or(map, level, "")
+}
+
+/// Whether the model says that it lacks `level`.
+fn Model.lacks_level(m: Model, level: str) -> bool {
+    let map: std.json.Value = j_parse(m.levels) ?? .Null
+    match map.get_view(level) {
+        .Some(v) => v.is_null(),
+        .None => false,
+    }
+}
+
+/// How the provider calls `level`, which is usually the same.
+fn Model.effort(m: Model, level: str) -> str {
+    let name: str = m.level_name(level)
+    if name.len() > 0 { name } else { level.clone() }
+}
+
+/// The thinking levels that `m` offers.
+pub fn thinking_levels(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    if !m.reasoning {
+        out.push("off")
+        return out
+    }
+    for level in LEVELS {
+        if m.lacks_level(level) { continue }
+        if (level == "xhigh" || level == "max") && m.level_name(level).len() == 0 { continue }
+        out.push(level.clone())
+    }
+    out
+}
+
+priv fn rank(level: str) -> u64 {
+    for i in 0..7 {
+        if LEVELS[i] == level { return i }
+    }
+    0
+}
+
+/// The offered level closest to `level`: the next one up, else the next one down.
+pub fn clamp_level(m: Model, level: str) -> str {
+    let offered: Vec<str> = thinking_levels(m)
+    let below: str = "off"
+    for candidate in offered {
+        if rank(candidate) >= rank(level) { return candidate.clone() }
+        below = candidate.clone()
+    }
+    below
+}
+
+/// Tokens of thinking for the models that take a number. `room` is the most the reply may have;
+/// some is always left for the answer.
+fn thinking_budget(level: str, room: u64) -> u64 {
+    let wanted: u64 = if level == "minimal" { 1024 } else if level == "low" { 2048 } else if level == "medium" { 8192 } else { 16384 }
+    let most: u64 = if room > 1024 { room - 1024 } else { 0 }
+    if wanted < most { wanted } else { most }
+}
+
+priv fn letters(content: Vec<Block>) -> u64 {
+    let n: u64 = 0
+    for b in content { n += if b.kind == "image" { 4800 } else { b.text.len() + b.name.len() } }
+    n
+}
+
+priv fn tokens_in(length: u64) -> u64 {
+    (length * 2 + 6) / 7
+}
+
+/// A guess at the size of a request: what the last reply reported plus what came after it.
+fn estimate_request(system: str, tools: Vec<ToolSpec>, messages: Vec<Message>) -> u64 {
+    let total: u64 = 0
+    let newest: u64 = 0
+    let measured: bool = false
+    for m in messages {
+        let usage: u64 = m.usage.total_tokens()
+        let ended: bool = m.stop_reason != "error" && m.stop_reason != "aborted"
+        // A message newer than the reply was put before it since: its usage no longer applies.
+        if m.role == "assistant" && ended && usage > 0 && m.timestamp >= newest {
+            total = usage
+            measured = true
+        } else {
+            total += tokens_in(letters(m.content))
+        }
+        if m.timestamp > newest { newest = m.timestamp }
+    }
+    if measured { return total }
+    let fixed: u64 = system.len()
+    for t in tools { fixed += t.name.len() + t.description.len() + t.schema.len() + 50 }
+    total + tokens_in(fixed)
+}
+
+/// The longest reply to ask for: the model's own limit, or less when the context window has less
+/// room left than that.
+fn reply_limit(m: Model, input: u64) -> u64 {
+    if m.context_window == 0 { return m.max_tokens }
+    let share: u64 = (input * 15 + 99) / 100
+    let margin: u64 = if share > 4096 { share } else { 4096 }
+    let room: u64 = if m.context_window > input + margin { m.context_window - input - margin } else { 0 }
+    if room < 32768 {
+        let tight: u64 = if m.context_window > input + 4096 { m.context_window - input - 4096 } else { 1 }
+        room = if tight < 32768 { tight } else { 32768 }
+    }
+    if room < m.max_tokens { room } else { m.max_tokens }
+}
+
+test "levels a model lacks are replaced by the closest one" {
+    let m: Model = Model { provider: "p", id: "m", name: "m", api: "a", base_url: "" }
+    assert clamp_level(m, "high") == "off"
+    m.reasoning = true
+    assert clamp_level(m, "high") == "high" && clamp_level(m, "max") == "high" && clamp_level(m, "off") == "off"
+    m.levels = r#"{"off":null,"minimal":null,"medium":"mid","xhigh":"xhigh"}"#
+    assert clamp_level(m, "off") == "low" && clamp_level(m, "max") == "xhigh" && clamp_level(m, "medium") == "medium"
+    assert m.effort("medium") == "mid" && m.effort("low") == "low"
+    assert std.text.join(thinking_levels(m), " ") == "low medium high xhigh"
+}
+
+test "a reply is limited by the room left in the context" {
+    let m: Model = Model { provider: "p", id: "m", name: "m", api: "a", base_url: "", context_window: 200000, max_tokens: 64000 }
+    assert reply_limit(m, 1000) == 64000
+    assert reply_limit(m, 130000) == 50500
+    assert reply_limit(m, 160000) == 32768
+    assert reply_limit(m, 190000) == 5904
+    assert reply_limit(m, 250000) == 1
+    assert thinking_budget("high", 64000) == 16384 && thinking_budget("max", 5000) == 3976
+}

@@ -13,20 +13,39 @@ pub struct Model {
     pub context_window: u64 = 200000
     pub max_tokens: u64 = 32000
     pub reasoning: bool = false
+    /// Whether it accepts images.
+    pub images: bool = false
     /// Dollars per million tokens.
     pub cost_input: f64 = 0.0
     pub cost_output: f64 = 0.0
     pub cost_cache_read: f64 = 0.0
     pub cost_cache_write: f64 = 0.0
+    /// Prices of long prompts: `above:input:output:cache read:cache write`, joined by `;`.
+    pub tiers: str = ""
     /// Whether the prices above are known, as a spending limit needs.
     pub priced: bool = false
     pub headers: Vec<(str, str)> = []
+    /// pi's `compat`: how this model's server departs from the API it speaks (a JSON object).
+    pub compat: str = "{}"
+    /// pi's `thinkingLevelMap`: what each thinking level is called, `null` when missing.
+    pub levels: str = "{}"
+    /// The key goes as `Authorization: Bearer`, whatever the API's own header is.
+    pub auth_header: bool = false
+    /// Settings stored with the key, read before the environment.
+    pub env: Vec<(str, str)> = []
+    /// The name to send when it isn't the id: an Azure deployment.
+    pub sent_id: str = ""
+    pub api_version: str = ""
+    /// The AWS region.
+    pub aws_region: str = ""
+    /// From the catalog, at its own address: useless without an account.
+    pub known: bool = false
 }
 
 pub struct Settings {
     pub default_provider: str = ""
     pub default_model: str = ""
-    pub default_thinking: str = "off"
+    pub default_thinking: str = "medium"
     pub compaction: bool = true
     pub reserve_tokens: u64 = 16384
     pub keep_recent_tokens: u64 = 20000
@@ -136,14 +155,62 @@ pub fn strip_comments(text: str) -> str {
     out.to_str() ?? text.clone()
 }
 
-/// pi's value syntax: `$NAME` reads the environment, `!command` runs a command, anything else
-/// is literal.
+/// A piece of a configured value: the name of a variable, or literal text.
+priv struct Piece {
+    variable: bool
+    text: str
+}
+
+priv fn name_byte(c: u8, first: bool) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (!first && c >= '0' && c <= '9')
+}
+
+/// The length of the variable name at `from` (0 when there is none).
+priv fn name_length(text: str, from: u64) -> u64 {
+    let b: [u8] = text
+    let n: u64 = 0
+    while from + n < b.len() && name_byte(b[from + n], n == 0) { n += 1 }
+    n
+}
+
+/// Splits a value into literal text and the variables it names with `$NAME` or `${NAME}`;
+/// `$$` and `$!` stand for `$` and `!`.
+priv fn value_pieces(value: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let literal: str = ""
+    let at: u64 = 0
+    while at < value.len() {
+        let dollar: u64 = find_at(value, "$$", at) ?? value.len()
+        literal.push(value[at..dollar])
+        if dollar == value.len() { break }
+        let rest: str = value[dollar + 1..].clone()
+        let braced: bool = rest.starts_with("{")
+        let n: u64 = name_length(rest, if braced { 1 } else { 0 })
+        if rest.starts_with("$$") || rest.starts_with("!") {
+            literal.push(rest[0..1])
+            at = dollar + 2
+        } else if n > 0 && (!braced || rest[1 + n..].starts_with("}")) {
+            if literal.len() > 0 { out.push(Piece { variable: false, text: std.mem.replace(mut literal, "") }) }
+            let from: u64 = if braced { 1 } else { 0 }
+            out.push(Piece { variable: true, text: rest[from..from + n].clone() })
+            at = dollar + 1 + n + from * 2
+        } else {
+            literal.push("$$")
+            at = dollar + 1
+        }
+    }
+    if literal.len() > 0 { out.push(Piece { variable: false, text: literal }) }
+    out
+}
+
+/// pi's value syntax: `$NAME` and `${NAME}` read the environment, `!command` runs a command, and
+/// anything else is literal. A value that names an unset variable is empty.
 pub fn resolve_value(value: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     if value.starts_with("!") {
         let cmd: std.sys.Command = std.sys.command("/bin/sh")
         std.sys.arg(mut cmd, "-c")
         std.sys.arg(mut cmd, value[1..].clone())
-        try {
+        return try {
             let out: std.sys.Output = std.sys.Process.run(cmd)?
             out.stdout.trim()
         } catch {
@@ -152,81 +219,12 @@ pub fn resolve_value(value: str) -> str needs { std.sys.Env, std.sys.Process, st
                 ""
             },
         }
-    } else if value.starts_with("$$$$") {
-        value[1..].clone()
-    } else if value.starts_with("$") {
-        let name: str = if value.starts_with("$${") && value.ends_with("}") {
-            value[2..value.len() - 1].clone()
-        } else {
-            value[1..].clone()
-        }
-        env_get(name) ?? ""
-    } else {
-        value.clone()
     }
-}
-
-/// A Claude model with its list price per million tokens (cache writes cost 1.25x the input).
-priv fn claude_model(id: str, name: str, input: f64, output: f64, cache_read: f64) -> Model {
-    Model {
-        provider: "anthropic",
-        id: id.clone(),
-        name: name.clone(),
-        api: "anthropic-messages",
-        base_url: "https://api.anthropic.com",
-        context_window: 1000000,
-        max_tokens: 64000,
-        reasoning: true,
-        cost_input: input,
-        cost_output: output,
-        cost_cache_read: cache_read,
-        cost_cache_write: input * 1.25,
-        priced: true,
+    let out: str = ""
+    for piece in value_pieces(value) {
+        if piece.variable { out.push(env_get(piece.text) ?? return "") } else { out.push(piece.text) }
     }
-}
-
-priv fn openai_model(provider: str, id: str, name: str) -> Model {
-    Model {
-        provider: provider.clone(),
-        id: id.clone(),
-        name: name.clone(),
-        api: "openai-completions",
-        base_url: if provider == "openrouter" { "https://openrouter.ai/api/v1" } else { "https://api.openai.com/v1" },
-        reasoning: true,
-    }
-}
-
-pub fn builtin_models() -> Vec<Model> {
-    [
-        claude_model("claude-opus-5-6", "Claude Opus 5.6", 4.0, 20.0, 0.2),
-        claude_model("claude-opus-5-5", "Claude Opus 5.5", 4.0, 20.0, 0.2),
-        claude_model("claude-sonnet-5-6", "Claude Sonnet 5.6", 2.0, 10.0, 0.1),
-        claude_model("claude-haiku-5-5", "Claude Haiku 5.5", 0.1, 0.5, 0.01),
-        openai_model("openai", "gpt-5.1", "GPT-5.1"),
-        openai_model("openrouter", "anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6 (OpenRouter)"),
-    ]
-}
-
-priv const KEYED_PROVIDERS: str = "anthropic openai openrouter google groq xai deepseek"
-
-priv fn env_key_name(provider: str) -> str {
-    if provider == "anthropic" {
-        "ANTHROPIC_API_KEY"
-    } else if provider == "openai" {
-        "OPENAI_API_KEY"
-    } else if provider == "openrouter" {
-        "OPENROUTER_API_KEY"
-    } else if provider == "google" {
-        "GEMINI_API_KEY"
-    } else if provider == "groq" {
-        "GROQ_API_KEY"
-    } else if provider == "xai" {
-        "XAI_API_KEY"
-    } else if provider == "deepseek" {
-        "DEEPSEEK_API_KEY"
-    } else {
-        ""
-    }
+    out
 }
 
 priv fn headers_of(v: std.json.Value) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
@@ -241,39 +239,93 @@ priv fn headers_of(v: std.json.Value) -> Vec<(str, str)> needs { std.sys.Env, st
     out
 }
 
-priv fn model_from_json(
-    provider: str,
-    p: std.json.Value,
-    m: std.json.Value,
-) -> Option<Model> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let id: str = j_str_or(m, "id", "")
-    if id.len() == 0 { return .None }
-    let api: str = j_str_or(m, "api", j_str_or(p, "api", "openai-completions"))
-    let model: Model = Model {
-        provider: provider.clone(),
-        id: id.clone(),
-        name: j_str_or(m, "name", id),
-        api,
-        base_url: j_str_or(m, "baseUrl", j_str_or(p, "baseUrl", "")),
-        context_window: j_u64_or(m, "contextWindow", 128000),
-        max_tokens: j_u64_or(m, "maxTokens", 16384),
-        reasoning: j_bool_or(m, "reasoning", false),
+/// `over` laid on `base`, both JSON objects. pi merges these few keys one level deeper.
+priv fn overlay(base: str, over: std.json.Value) -> str {
+    let below: std.json.Value = j_parse(base) ?? .Null
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if below is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if over.get_view(keys.get(i)) is .Some(_) { continue }
+            w.key(keys.get(i))
+            write_raw_value(mut w, values.get(i).encode())
+        }
     }
-    if m.get_view("cost") is .Some(c) {
-        model.priced = true
-        model.cost_input = j_f64(c, "input") ?? 0.0
-        model.cost_output = j_f64(c, "output") ?? 0.0
-        model.cost_cache_read = j_f64(c, "cacheRead") ?? 0.0
-        model.cost_cache_write = j_f64(c, "cacheWrite") ?? 0.0
+    if over is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key: str = keys.get(i).clone()
+            w.key(key)
+            let deeper: bool = key == "openRouterRouting" || key == "vercelGatewayRouting" || key == "chatTemplateKwargs" || key == "chatTemplateArgs"
+            if deeper && below.get_view(key) is .Some(old) {
+                write_raw_value(mut w, overlay(old.encode(), values.get(i)))
+            } else {
+                write_raw_value(mut w, values.get(i).encode())
+            }
+        }
     }
+    w.end_object()
+    w.finish()
+}
+
+priv fn set_prices(mut m: Model, c: std.json.Value) {
+    m.priced = true
+    m.cost_input = j_f64(c, "input") ?? m.cost_input
+    m.cost_output = j_f64(c, "output") ?? m.cost_output
+    m.cost_cache_read = j_f64(c, "cacheRead") ?? m.cost_cache_read
+    m.cost_cache_write = j_f64(c, "cacheWrite") ?? m.cost_cache_write
+    if c.get_view("tiers") is .Some(tiers) {
+        let parts: Vec<str> = []
+        for i in 0..j_len(tiers) {
+            if tiers.at_view(i) is .Some(t) {
+                parts.push("${j_u64_or(t, "inputTokensAbove", 0)}:${j_f64(t, "input") ?? 0.0}:${j_f64(t, "output") ?? 0.0}:${j_f64(t, "cacheRead") ?? 0.0}:${j_f64(t, "cacheWrite") ?? 0.0}")
+            }
+        }
+        m.tiers = std.text.join(parts, ";")
+    }
+}
+
+/// Applies the fields of a `models.json` model or override that `v` has.
+priv fn apply_fields(mut m: Model, v: std.json.Value) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    m.name = j_str_or(v, "name", m.name)
+    m.context_window = j_u64_or(v, "contextWindow", m.context_window)
+    m.max_tokens = j_u64_or(v, "maxTokens", m.max_tokens)
+    m.reasoning = j_bool_or(v, "reasoning", m.reasoning)
+    if v.get_view("input") is .Some(input) {
+        m.images = false
+        for i in 0..j_len(input) {
+            if input.at_view(i) is .Some(kind) && kind.as_str() is .Some(s) && s == "image" { m.images = true }
+        }
+    }
+    if v.get_view("cost") is .Some(c) { set_prices(mut m, c) }
+    if v.get_view("compat") is .Some(c) { m.compat = overlay(m.compat, c) }
+    if v.get_view("thinkingLevelMap") is .Some(l) { m.levels = overlay(m.levels, l) }
+    if v.get_view("headers") is .Some(h) {
+        for pair in headers_of(h) { m.headers.push(pair.clone()) }
+    }
+}
+
+/// A model that `models.json` declares for provider `p`. What it leaves out of the API and the
+/// address comes from the provider's own models.
+priv fn model_from_json(provider: str, p: std.json.Value, v: std.json.Value, siblings: Vec<Model>) -> Option<Model> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let id: str = j_str_or(v, "id", "")
+    if id.len() == 0 || j_str_or(v, "type", "chat") != "chat" { return .None }
+    let api: str = j_str_or(v, "api", j_str_or(p, "api", ""))
+    let base_url: str = j_str_or(v, "baseUrl", j_str_or(p, "baseUrl", ""))
+    for s in siblings {
+        if s.id == id || api.len() == 0 || s.api == api {
+            if api.len() == 0 { api = s.api.clone() }
+            if base_url.len() == 0 { base_url = s.base_url.clone() }
+        }
+    }
+    if api.len() == 0 { api = "openai-completions" }
+    let model: Model = Model { provider: provider.clone(), id: id.clone(), name: id, api, base_url, context_window: 128000, max_tokens: 16384 }
+    if p.get_view("compat") is .Some(c) { model.compat = c.encode() }
     if p.get_view("headers") is .Some(h) { model.headers = headers_of(h) }
-    if m.get_view("headers") is .Some(h) {
-        for pair in headers_of(h) { model.headers.push(pair.clone()) }
-    }
+    apply_fields(mut model, v)
     .Some(model)
 }
 
-/// Collects the names of the variables that `$NAME` values anywhere in `v` refer to.
+/// Collects the names of the variables that the values anywhere in `v` refer to.
 priv fn key_references(v: std.json.Value, mut out: Vec<str>) {
     if v is .Object { keys: _, values } {
         for i in 0..values.len() { key_references(values.get(i), mut out) }
@@ -281,64 +333,101 @@ priv fn key_references(v: std.json.Value, mut out: Vec<str>) {
         for i in 0..v.len() {
             if v.at_view(i) is .Some(item) { key_references(item, mut out) }
         }
-    } else if v.as_str() is .Some(s) && s.len() > 1 && s.starts_with("$") && !s.starts_with("$$$$") {
-        out.push(if s.starts_with("$${") && s.ends_with("}") { s[2..s.len() - 1].clone() } else { s[1..].clone() })
+    } else if v.as_str() is .Some(s) && s.contains("$$") {
+        for piece in value_pieces(s) {
+            if piece.variable { out.push(piece.text.clone()) }
+        }
     }
 }
 
 /// The variables that hold provider keys.
 priv fn key_variables(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
-    let out: Vec<str> = []
-    for provider in std.text.split(KEYED_PROVIDERS, " ") { out.push(env_key_name(provider)) }
+    let out: Vec<str> = provider_secrets()
     for name in ["models.json", "auth.json"] {
         if load_json(std.path.join(dir, name)) is .Some(doc) { key_references(doc, mut out) }
     }
     out
 }
 
-/// The built-in models overlaid with `models.json`, plus keys from `auth.json` and the
-/// environment.
-priv fn load_models(dir: str) -> Vec<Model> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let models: Vec<Model> = builtin_models()
-    let keys: Map<str, str> = Map.new()
-    if load_json(std.path.join(dir, "models.json")) is .Some(doc) {
-        if doc.get_view("providers") is .Some(providers) && providers is .Object { keys: names, values } {
-            for i in 0..names.len() {
-                let name: str = names.get(i).clone()
-                let p: view std.json.Value = values.get(i)
-                if j_str(p, "apiKey") is .Some(k) { keys.insert(name.clone(), resolve_value(k)) }
-                if p.get_view("models") is .Some(list) && list.is_array() {
-                    models.retain({ m => m.provider != name })
-                    for j in 0..list.len() {
-                        if list.at_view(j) is .Some(mv) {
-                            if model_from_json(name, p, mv) is .Some(model) { models.push(model) }
-                        }
-                    }
-                } else if j_str(p, "baseUrl") is .Some(url) {
-                    for m in mut models {
-                        if m.provider == name { m.base_url = url.clone() }
-                    }
-                }
-            }
-        }
+/// The account `auth.json` or `models.json` gives for a provider.
+priv fn stored_account(entry: std.json.Value, p: std.json.Value) -> Account needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let a: Account = Account {}
+    if j_str_or(entry, "type", "") == "api_key" {
+        a.key = resolve_value(j_str_or(entry, "key", ""))
+        if entry.get_view("env") is .Some(env) { a.env = headers_of(env) }
     }
-    if load_json(std.path.join(dir, "auth.json")) is .Some(auth) && auth is .Object { keys: names, values } {
-        for i in 0..names.len() {
-            let entry: view std.json.Value = values.get(i)
-            if j_str(entry, "type") is .Some(t) && t == "api_key" {
-                if j_str(entry, "key") is .Some(k) { keys.insert(names.get(i).clone(), resolve_value(k)) }
-            }
-        }
-    }
+    if a.key.len() == 0 && j_str(p, "apiKey") is .Some(k) { a.key = resolve_value(k) }
+    a
+}
+
+/// A provider's models: the catalog's, changed and completed by `p`, its entry in `models.json`.
+priv fn provider_models(id: str, p: std.json.Value) -> Vec<Model> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let models: Vec<Model> = catalog_models(id)
     for m in mut models {
-        if keys.get_view(m.provider) is .Some(k) {
-            m.api_key = k.to_owned()
-        } else {
-            let var_name: str = env_key_name(m.provider)
-            if var_name.len() > 0 { m.api_key = env_get(var_name) ?? "" }
+        if j_str(p, "baseUrl") is .Some(url) {
+            m.base_url = url
+            m.known = false
         }
+        if p.get_view("compat") is .Some(c) { m.compat = overlay(m.compat, c) }
+        if p.get_view("headers") is .Some(h) {
+            for pair in headers_of(h) { m.headers.push(pair.clone()) }
+        }
+    }
+    if p.get_view("models") is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(v) && model_from_json(id, p, v, models) is .Some(model) {
+                models.retain({ m => m.id != model.id })
+                models.push(model)
+            }
+        }
+    }
+    if p.get_view("modelOverrides") is .Some(over) {
+        for m in mut models {
+            if over.get_view(m.id) is .Some(v) { apply_fields(mut m, v) }
+        }
+    }
+    if j_bool_or(p, "authHeader", false) {
+        for m in mut models { m.auth_header = true }
     }
     models
+}
+
+/// The models that can be used: those of the providers with an account, plus local ones.
+priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let nothing: std.json.Value = .Null
+    let models_doc: std.json.Value = load_json(std.path.join(dir, "models.json")) ?? .Null
+    let auth: std.json.Value = load_json(std.path.join(dir, "auth.json")) ?? .Null
+    let configured: view std.json.Value = match models_doc.get_view("providers") {
+        .Some(v) => v,
+        .None => nothing,
+    }
+    let providers: Vec<Provider> = known_providers()
+    if configured is .Object { keys, values: _ } {
+        for i in 0..keys.len() {
+            let id: str = keys.get(i).clone()
+            if known_provider(id) is .None { providers.push(Provider { id, name: "", variables: [], default_model: "" }) }
+        }
+    }
+    let out: Vec<Model> = []
+    for provider in providers {
+        let p: view std.json.Value = match configured.get_view(provider.id) {
+            .Some(v) => v,
+            .None => nothing,
+        }
+        let entry: view std.json.Value = match auth.get_view(provider.id) {
+            .Some(v) => v,
+            .None => nothing,
+        }
+        let account: Account = stored_account(entry, p)
+        account.look_up(provider)
+        let other_ways: bool = provider.id == "amazon-bedrock" || provider.id == "google-vertex"
+        if account.key.len() == 0 && p.is_null() && !other_ways { continue }
+        for m in provider_models(provider.id, p) {
+            let model: Model = m.clone_model()
+            if connect_model(mut model, account, home) { out.push(model) }
+        }
+    }
+    out
 }
 
 priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } {
@@ -388,15 +477,19 @@ pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env, std.sys.Process,
     let dir: str = agent_dir(home)
     Config {
         settings: load_settings(dir),
-        models: load_models(dir),
+        models: load_models(dir, home),
         home,
         dir,
     }
 }
 
+priv fn clone_pairs(pairs: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in pairs { out.push(p.clone()) }
+    out
+}
+
 pub fn Model.clone_model(m: Model) -> Model {
-    let headers: Vec<(str, str)> = []
-    for h in m.headers { headers.push(h.clone()) }
     Model {
         provider: m.provider.clone(),
         id: m.id.clone(),
@@ -407,12 +500,22 @@ pub fn Model.clone_model(m: Model) -> Model {
         context_window: m.context_window,
         max_tokens: m.max_tokens,
         reasoning: m.reasoning,
+        images: m.images,
         cost_input: m.cost_input,
         cost_output: m.cost_output,
         cost_cache_read: m.cost_cache_read,
         cost_cache_write: m.cost_cache_write,
+        tiers: m.tiers.clone(),
         priced: m.priced,
-        headers,
+        headers: clone_pairs(m.headers),
+        compat: m.compat.clone(),
+        levels: m.levels.clone(),
+        auth_header: m.auth_header,
+        env: clone_pairs(m.env),
+        sent_id: m.sent_id.clone(),
+        api_version: m.api_version.clone(),
+        aws_region: m.aws_region.clone(),
+        known: m.known,
     }
 }
 
@@ -435,50 +538,138 @@ test "a thinking level can follow the model" {
     assert kept == "meta/llama-3:free" && none == ""
 }
 
-/// Picks the model for `provider`/`pattern` as pi's flags do: `--model` may be `provider/id`, an
-/// exact id, or a substring of the id or name. Empty values fall back to the settings.
-pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model> {
-    let want_provider: str = provider.clone()
-    let want: str = pattern.clone()
+/// What a model name turned out to mean.
+pub enum ModelPick {
+    Found { model: Model },
+    /// Several providers have it.
+    Ambiguous { names: str },
+    Missing,
+}
+
+/// The model `provider` starts with: pi's choice, else its first.
+priv fn first_of(models: Vec<Model>, provider: str) -> Option<Model> {
+    let wanted: str = match known_provider(provider) {
+        .Some(p) => p.default_model.clone(),
+        .None => "",
+    }
+    let first: Option<Model> = .None
+    for m in models {
+        if m.provider != provider { continue }
+        if m.id == wanted { return .Some(m.clone_model()) }
+        if first is .None { first = .Some(m.clone_model()) }
+    }
+    first
+}
+
+/// Whether an id ends in a date, as `claude-haiku-4-5-20251001` does.
+priv fn dated(id: str) -> bool {
+    let b: [u8] = id
+    if b.len() < 9 || b[b.len() - 9] != '-' { return false }
+    for i in b.len() - 8..b.len() {
+        if b[i] < '0' || b[i] > '9' { return false }
+    }
+    true
+}
+
+/// The model whose id or name contains `text`: undated ids first, then the latest.
+priv fn closest_model(models: Vec<Model>, text: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..models.len() {
+        let m: view Model = models[i]
+        if !std.text.lower(m.id).contains(text) && !std.text.lower(m.name).contains(text) { continue }
+        match best {
+            .Some(b) => {
+                let better: bool = if dated(m.id) == dated(models[b].id) { m.id > models[b].id } else { dated(models[b].id) }
+                if better { best = .Some(i) }
+            },
+            .None => best = .Some(i),
+        }
+    }
+    best
+}
+
+/// The one model among `found`, unless several providers have it.
+priv fn only_one(models: Vec<Model>, found: Vec<u64>) -> ModelPick {
+    let names: Vec<str> = []
+    let same: bool = true
+    for i in found {
+        names.push("${models[i].provider}/${models[i].id}")
+        if models[i].provider != models[found[0]].provider { same = false }
+    }
+    if same { .Found { model: models[found[0]].clone_model() } } else { .Ambiguous { names: std.text.join(names, ", ") } }
+}
+
+/// Picks the model for `provider`/`pattern` as pi does: `provider/id`, an id, or a part of an id
+/// or name. Empty values fall back to the settings, then to the first provider with an account.
+pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
+    let want_provider: str = std.text.lower(provider)
+    let want: str = pattern.trim()
     if want.len() == 0 && want_provider.len() == 0 {
         want_provider = config.settings.default_provider.clone()
         want = config.settings.default_model.clone()
     }
-    if want_provider.len() == 0 && want.contains("/") {
-        let pieces: std.text.Pair = std.text.split_once(want, "/") ?? std.text.Pair { before: "", after: "" }
-        for m in config.models {
-            if m.provider == pieces.before && m.id == pieces.after { return .Some(m.clone_model()) }
+    let pool: Vec<Model> = []
+    for m in config.models {
+        if want_provider.len() == 0 || m.provider == want_provider { pool.push(m.clone_model()) }
+    }
+    if pool.len() == 0 { return .Missing }
+    if want.len() == 0 {
+        return match first_of(pool, pool[0].provider) {
+            .Some(m) => .Found { model: m },
+            .None => .Missing,
         }
     }
-    let matches: Vec<u64> = []
-    for i in 0..config.models.len() {
-        let m: view Model = config.models[i]
-        if want_provider.len() > 0 && m.provider != want_provider { continue }
-        if want.len() == 0 {
-            matches.push(i)
-            continue
-        }
-        if m.id == want { return .Some(m.clone_model()) }
-        if m.id.contains(want) || std.text.lower(m.name).contains(std.text.lower(want)) { matches.push(i) }
+    let text: str = std.text.lower(want)
+    // A provider's id may itself contain a slash: the longest one wins.
+    let named: str = ""
+    for m in pool {
+        if m.provider.len() > named.len() && text.starts_with("${std.text.lower(m.provider)}/") { named = m.provider.clone() }
     }
-    if want.len() == 0 && want_provider.len() == 0 {
-        for i in matches {
-            if config.models[i].api_key.len() > 0 { return .Some(config.models[i].clone_model()) }
-        }
+    let rest: str = if named.len() > 0 { text[named.len() + 1..].clone() } else { "" }
+    let exact: Vec<u64> = []
+    for i in 0..pool.len() {
+        let id: str = std.text.lower(pool[i].id)
+        if pool[i].provider == named && id == rest { return .Found { model: pool[i].clone_model() } }
+        if id == text { exact.push(i) }
     }
-    if matches.len() > 0 { return .Some(config.models[matches[0]].clone_model()) }
-    if want.len() > 0 && want_provider.len() > 0 {
-        for m in config.models {
-            if m.provider == want_provider {
-                let custom: Model = m.clone_model()
-                custom.id = want.clone()
-                custom.name = want.clone()
-                custom.priced = false
-                return .Some(custom)
-            }
+    if rest.len() > 0 {
+        let family: Vec<Model> = []
+        for m in pool {
+            if m.provider == named { family.push(m.clone_model()) }
         }
+        for m in family {
+            if std.text.lower(m.id) == text { return .Found { model: m.clone_model() } }
+        }
+        if closest_model(family, rest) is .Some(i) { return .Found { model: family[i].clone_model() } }
     }
-    .None
+    if exact.len() > 0 { return only_one(pool, exact) }
+    if closest_model(pool, text) is .Some(best) {
+        let tied: Vec<u64> = []
+        for i in 0..pool.len() {
+            if pool[i].id == pool[best].id { tied.push(i) }
+        }
+        return only_one(pool, tied)
+    }
+    // A model newer than the catalog: like the provider's usual one, at an unknown price.
+    let owner: str = if named.len() > 0 { named } else { want_provider }
+    match first_of(pool, owner) {
+        .Some(m) => {
+            let custom: Model = m
+            custom.id = if rest.len() > 0 { want[owner.len() + 1..].clone() } else { want.clone() }
+            custom.name = custom.id.clone()
+            custom.priced = false
+            custom.sent_id = ""
+            .Found { model: custom }
+        },
+        .None => .Missing,
+    }
+}
+
+pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model> {
+    match resolve_model(config, provider, pattern) {
+        .Found { model } => .Some(model),
+        .Ambiguous { .. } | .Missing => .None,
+    }
 }
 
 test "comments are stripped outside strings only" {
@@ -490,21 +681,56 @@ test "configured values may come from the environment" {
         let home: str = env_get("HOME") ?? ""
         assert home.len() > 0 && resolve_value("$$HOME") == home && resolve_value("$${HOME}") == home
         assert resolve_value("$$$$HOME") == "$$HOME" && resolve_value("sk-plain") == "sk-plain"
-        assert resolve_value("$$PIB_NO_SUCH_VARIABLE") == ""
+        assert resolve_value("$$PIB_NO_SUCH_VARIABLE") == "" && resolve_value("a-$$PIB_NO_SUCH_VARIABLE") == ""
+        assert resolve_value("Bearer $${HOME}/x") == "Bearer $home/x" && resolve_value("5$$ $${not") == "5$$ $${not"
     }
 }
 
 test "variables named in the configuration are found" {
     let names: Vec<str> = []
-    key_references(j_parse("{\"a\":{\"apiKey\":\"$$MY_KEY\",\"headers\":{\"x\":\"$${OTHER}\"},\"m\":[{\"k\":\"$$THIRD\"}],\"n\":\"$$$$literal\",\"o\":\"plain\"}}") ?? .Null, mut names)
+    key_references(j_parse("{\"a\":{\"apiKey\":\"$$MY_KEY\",\"headers\":{\"x\":\"Token $${OTHER}\"},\"m\":[{\"k\":\"$$THIRD\"}],\"n\":\"$$$$literal\",\"o\":\"plain\"}}") ?? .Null, mut names)
     assert std.text.join(names, ",") == "MY_KEY,OTHER,THIRD"
 }
 
-test "model selection understands provider slash id" {
-    let config: Config = Config { dir: "", home: "", settings: Settings {}, models: builtin_models() }
-    let m = select_model(config, "", "anthropic/claude-opus-5-6")
-    assert m is .Some(_)
-    if m is .Some(v) { assert v.id == "claude-opus-5-6" }
-    let sub = select_model(config, "openai", "")
-    assert sub is .Some(_)
+test "models.json adds to the catalog and changes it" {
+    provide { std.sys.Host } {
+        let p: std.json.Value = j_parse(r#"{"compat":{"supportsStrictTools":false},"models":[{"id":"mine","contextWindow":5,"input":["text"]}],"modelOverrides":{"claude-opus-5-6":{"maxTokens":7,"cost":{"input":1}}}}"#) ?? .Null
+        let seen: u64 = 0
+        for m in provider_models("anthropic", p) {
+            if m.id == "mine" {
+                seen += 1
+                assert m.api == "anthropic-messages" && m.base_url == "https://api.anthropic.com" && m.context_window == 5 && !m.images && !m.priced
+            }
+            if m.id == "claude-opus-5-6" {
+                seen += 1
+                assert m.max_tokens == 7 && m.cost_input == 1.0 && m.cost_output > 1.0
+            }
+            assert m.compat.contains("\"supportsStrictTools\":false")
+        }
+        assert seen == 2
+    }
+}
+
+priv fn picked(config: Config, provider: str, pattern: str) -> str {
+    match resolve_model(config, provider, pattern) {
+        .Found { model } => "${model.provider}/${model.id}",
+        .Ambiguous { names } => "? $names",
+        .Missing => "none",
+    }
+}
+
+test "models are found by provider, id or part of a name" {
+    let models: Vec<Model> = catalog_models("anthropic")
+    for name in ["openai", "opencode", "openrouter"] {
+        for m in catalog_models(name) { models.push(m.clone_model()) }
+    }
+    let config: Config = Config { dir: "", home: "", settings: Settings {}, models }
+    assert picked(config, "", "") == "anthropic/claude-opus-5-6"
+    assert picked(config, "openai", "") == "openai/gpt-6.2-sol"
+    assert picked(config, "", "Anthropic/Claude-Opus-5-6") == "anthropic/claude-opus-5-6"
+    assert picked(config, "", "openrouter/anthropic/claude-opus-5.5") == "openrouter/anthropic/claude-opus-5.5"
+    assert picked(config, "", "claude-opus-5-6").starts_with("? anthropic/claude-opus-5-6, ")
+    assert picked(config, "anthropic", "haiku") == "anthropic/claude-haiku-5-5"
+    assert picked(config, "", "openai/gpt-99") == "openai/gpt-99"
+    assert picked(config, "", "no-such-model") == "none" && picked(config, "nobody", "") == "none"
 }

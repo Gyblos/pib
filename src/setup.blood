@@ -75,19 +75,91 @@ pub fn session_choices(s: Session) -> (str, str, str) {
     (provider, model, thinking)
 }
 
-priv fn official_url(url: str) -> bool {
-    url.starts_with("https://api.anthropic.com") || url.starts_with("https://api.openai.com") || url.starts_with("https://openrouter.ai")
+/// What a provider needs before its models can be used.
+fn account_hint(p: Provider) -> str {
+    let names: str = std.text.join(p.variables, " or ")
+    if p.id == "anthropic" {
+        "ANTHROPIC_API_KEY"
+    } else if p.id == "azure" {
+        "$names, and AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME"
+    } else if p.id == "cloudflare-workers-ai" {
+        "$names and CLOUDFLARE_ACCOUNT_ID"
+    } else if p.id == "cloudflare-ai-gateway" {
+        "$names, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_GATEWAY_ID"
+    } else if p.id == "amazon-bedrock" {
+        "$names, AWS_PROFILE, or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+    } else if p.id == "google-vertex" {
+        "$names (or sign in with gcloud, and set GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION)"
+    } else {
+        names
+    }
 }
 
-priv fn key_hint(provider: str) -> str {
-    if provider == "anthropic" {
-        "ANTHROPIC_API_KEY"
-    } else if provider == "openai" {
-        "OPENAI_API_KEY"
-    } else if provider == "openrouter" {
-        "OPENROUTER_API_KEY"
-    } else {
-        "its environment variable"
+/// Why no model could be chosen, and what to do about it.
+pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
+    if resolve_model(config, provider, pattern) is .Ambiguous { names } {
+        return "Several providers have \"$pattern\": $names. Name one of them"
+    }
+    let wanted: str = if provider.len() > 0 { provider.clone() } else { config.settings.default_provider.clone() }
+    if provider.len() == 0 && pattern.len() > 0 { wanted = "" }
+    let text: str = std.text.lower(pattern)
+    for p in known_providers() {
+        if text.starts_with("${p.id}/") && p.id.len() > wanted.len() && provider.len() == 0 { wanted = p.id.clone() }
+    }
+    let connected: bool = false
+    for m in config.models {
+        if m.provider == wanted { connected = true }
+    }
+    if !connected && known_provider(wanted) is .Some(p) {
+        return "No API key for $wanted: set ${account_hint(p)}, or add it to ${config.dir}/auth.json"
+    }
+    if pattern.len() == 0 && wanted.len() == 0 {
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/usage.md lists them), or add it to ${config.dir}/auth.json"
+    }
+    if wanted.len() == 0 {
+        let owners: Vec<str> = []
+        for m in catalog_models("") {
+            if m.id == text && known_provider(m.provider) is .Some(p) { owners.push("${p.id} (${account_hint(p)})") }
+        }
+        if owners.len() > 0 { return "No API key for a provider of \"$pattern\": ${std.text.join(owners, "; ")}" }
+    }
+    "No model matches \"${if provider.len() > 0 { "$provider/" } else { "" }}$pattern\" (see pib --list-models)"
+}
+
+/// The key given to this run alone.
+priv fn given_key(o: Options) -> str needs { std.sys.Env } {
+    if o.api_key.len() > 0 { o.api_key.clone() } else if o.mode == "rpc" { env_get("PIB_API_KEY") ?? "" } else { "" }
+}
+
+/// Makes the models that `--api-key` is for usable: those of the provider that the options name,
+/// or of the first one that has the model.
+pub fn Config.use_key(mut c: Config, o: Options, used: str) needs { std.sys.Env, std.sys.Fs } {
+    let key: str = given_key(o)
+    if key.len() == 0 { return }
+    let owner: str = if o.provider.len() > 0 { std.text.lower(o.provider) } else { used.clone() }
+    let text: str = std.text.lower(o.model)
+    if owner.len() == 0 && text.len() > 0 {
+        for p in known_providers() {
+            if text.starts_with("${p.id}/") && p.id.len() > owner.len() { owner = p.id.clone() }
+        }
+        for p in known_providers() {
+            if owner.len() > 0 { break }
+            for m in catalog_models(p.id) {
+                if m.id == text { owner = p.id.clone() }
+            }
+        }
+    }
+    if owner.len() == 0 { owner = if c.settings.default_provider.len() > 0 { c.settings.default_provider.clone() } else { "anthropic" } }
+    let present: bool = false
+    for m in mut c.models {
+        if m.provider != owner { continue }
+        m.api_key = key.clone()
+        present = true
+    }
+    if present { return }
+    for m in catalog_models(owner) {
+        let model: Model = m.clone_model()
+        if connect_model(mut model, Account { key: key.clone() }, c.home) { c.models.push(model) }
     }
 }
 
@@ -101,18 +173,13 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
             pattern = used_model
         }
     }
-    let model: Model = match select_model(config, provider, pattern) {
-        .Some(m) => m,
-        .None => fail SetupError { message: "No model matches --provider \"$provider\" --model \"$pattern\" (see pib --list-models)" },
+    let model: Model = match resolve_model(config, provider, pattern) {
+        .Found { model } => model,
+        .Ambiguous { .. } | .Missing => fail SetupError { message: missing_model(config, provider, pattern) },
     }
-    if o.api_key.len() > 0 {
-        model.api_key = o.api_key.clone()
-    } else if o.mode == "rpc" && env_get("PIB_API_KEY") is .Some(key) {
-        model.api_key = key
-    }
-    if model.api_key.len() == 0 && official_url(model.base_url) {
-        fail SetupError { message: "No API key for ${model.provider}: set ${key_hint(model.provider)} or add it to ${config.dir}/auth.json" }
-    }
+    let key: str = given_key(o)
+    if key.len() > 0 { model.api_key = key }
+    if !speaks(model.api) { fail SetupError { message: "${model.provider}/${model.id} uses an API that pib does not speak: ${model.api}" } }
     model
 }
 
@@ -251,7 +318,7 @@ pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } f
     let system: str = build_system_prompt(o, config, cwd, tools)
     let settings: Settings = config.settings.clone()
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
-    agent.thinking = thinking.clone()
+    agent.thinking = clamp_level(agent.model, thinking)
     agent.max_cost = max_cost
     if under_hub { agent.external = thread_tool_names() }
     if o.name.len() > 0 && agent.session.name != o.name { agent.session.append_name(o.name) }
