@@ -1,0 +1,62 @@
+/// The lines of a tree: who hangs from whom, with a curve where each one leaves the trunk.
+namespace pib;
+
+/// What goes before row `k` of a tree whose rows, from top to bottom, have these depths. The root has
+/// depth 0 and nothing before it; each level takes two columns.
+fn branch_lead(depths: Vec<u64>, k: u64) -> str {
+    let out: str = ""
+    for level in 1..depths[k] + 1 {
+        // Whether another one hangs from the same trunk further down.
+        let more: bool = false
+        for j in k + 1..depths.len() {
+            if depths[j] > level { continue }
+            more = depths[j] == level
+            break
+        }
+        out.push(if level < depths[k] { if more { "$ICON_TRUNK " } else { "  " } } else if more { "$ICON_FORK$ICON_REACH" } else { "$ICON_BEND$ICON_REACH" })
+    }
+    out
+}
+
+/// A tree drawn with straight corners, with curves.
+fn curved(lead: str) -> str {
+    let out: str = lead.clone()
+    for (straight, curve) in [("\u{2502}", ICON_TRUNK), ("\u{251c}", ICON_FORK), ("\u{2514}", ICON_BEND), ("\u{2500}", ICON_REACH)] { out = std.text.replace(out, straight, curve) }
+    out
+}
+
+/// `root` and those of `among` that come from it, each one after the one that started it, with how
+/// deep each one is under `root`.
+fn tree_order(h: Hub, root: u64, among: Vec<u64>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(root, 0)]
+    let k: u64 = 0
+    // Children go right after their parent, in the order they started.
+    while k < out.len() {
+        let parent: str = h.threads[out[k].0].id.clone()
+        let next: Vec<(u64, u64)> = []
+        for j in 0..k + 1 { next.push(out[j]) }
+        for i in among {
+            if h.threads[i].parent == parent { next.push((i, out[k].1 + 1)) }
+        }
+        for j in k + 1..out.len() { next.push(out[j]) }
+        out = next
+        k += 1
+    }
+    out
+}
+
+/// Whether a session has started others.
+fn leads_others(h: Hub, id: str) -> bool {
+    for t in h.threads {
+        if t.parent == id { return true }
+    }
+    false
+}
+
+test "the lines of a tree" {
+    let depths: Vec<u64> = [0, 1, 2, 2, 1, 2, 3]
+    let lines: Vec<str> = []
+    for k in 0..depths.len() { lines.push(without_icons(branch_lead(depths, k), false)) }
+    assert std.text.join(lines, ",") == ",├─,│ ├─,│ ╰─,╰─,  ╰─,    ╰─"
+    assert without_icons(curved("\u{2502}  \u{2514}\u{2500} "), false) == "│  ╰─ "
+}

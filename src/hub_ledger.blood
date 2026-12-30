@@ -119,6 +119,11 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("report", t.report)
     w.field_u64("turns", t.turns)
     w.field_u64("toolCalls", t.tool_calls)
+    let tools: Vec<str> = []
+    for (name, times) in t.tools { tools.push("$name $times") }
+    w.field_str("tools", std.text.join(tools, ","))
+    w.field_str("skills", std.text.join(t.skills, ","))
+    w.field_u64("contextTokens", t.context_tokens)
     w.field_f64("cost", t.cost)
     w.end_object()
     append_text(path, "${w.finish()}\n")
@@ -133,6 +138,18 @@ fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
     }
+}
+
+priv fn recorded_names(text: str) -> Vec<str> { if text.len() == 0 { [] } else { std.text.split(text, ",") } }
+
+/// `read 5,bash 2` as it was counted.
+priv fn recorded_tools(text: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for one in recorded_names(text) {
+        let at: u64 = std.text.rfind(one, " ") ?? continue
+        out.push((one[0..at].clone(), std.text.parse_u64(one[at + 1..]) ?? 0))
+    }
+    out
 }
 
 /// Brings back the threads of a resumed session. None of them is running.
@@ -162,6 +179,9 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             report: j_str_or(doc, "report", ""),
             turns: j_u64_or(doc, "turns", 0),
             tool_calls: j_u64_or(doc, "toolCalls", 0),
+            tools: recorded_tools(j_str_or(doc, "tools", "")),
+            skills: recorded_names(j_str_or(doc, "skills", "")),
+            context_tokens: j_u64_or(doc, "contextTokens", 0),
             cost: j_f64(doc, "cost") ?? 0.0,
         }
         thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)

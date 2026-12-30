@@ -12,24 +12,93 @@ struct Board {
     answer: Editor
 }
 
+/// The sessions as a tree, with the depth of each one.
+priv fn board_tree(h: Hub) -> Vec<(u64, u64)> {
+    let all: Vec<u64> = []
+    for i in 1..h.threads.len() { all.push(i) }
+    tree_order(h, 0, all)
+}
+
 /// The sessions, each one after the one that started it.
 fn board_order(h: Hub) -> Vec<u64> {
-    let out: Vec<u64> = [0]
-    let k: u64 = 0
-    // Children go right after their parent, in the order they started.
-    while k < out.len() {
-        let parent: str = h.threads[out[k]].id.clone()
-        let children: Vec<u64> = []
-        for i in 1..h.threads.len() {
-            if h.threads[i].parent == parent { children.push(i) }
-        }
-        let next: Vec<u64> = []
-        for j in 0..k + 1 { next.push(out[j]) }
-        for c in children { next.push(c) }
-        for j in k + 1..out.len() { next.push(out[j]) }
+    let out: Vec<u64> = []
+    for (i, _) in board_tree(h) { out.push(i) }
+    out
+}
+
+/// Looks up where the chosen thread works, if that is not known or may have changed.
+fn board_look(mut ui: Ui, h: Hub, now: u64) needs { std.sys.Fs } {
+    let chosen: str = if ui.board is .Some(b) { b.chosen.clone() } else { return }
+    let i: u64 = h.find(chosen) ?? return
+    if ui.place.cwd != h.threads[i].cwd || now >= ui.place.at + 2000 { ui.place = whereabouts(h.threads[i].cwd, now) }
+}
+
+/// `parts` with `between` them, without the last ones if they don't fit.
+priv fn fitting(parts: Vec<str>, between: str, width: u64) -> str {
+    let out: str = ""
+    for part in parts {
+        let next: str = if out.len() == 0 { part.clone() } else { "$out$between$part" }
+        if text_width(without_codes(next, "")) > width { break }
         out = next
-        k += 1
     }
+    out
+}
+
+/// What a session has used and where it works: a line for each, only with what there is to say.
+priv fn board_facts(ui: Ui, h: Hub, i: u64, width: u64) -> Vec<str> {
+    let t: view Thread = h.threads[i]
+    let out: Vec<str> = []
+    let who: Vec<str> = []
+    if t.model.len() > 0 { who.push("$DIM${last_part(t.model)}$PLAIN") }
+    if t.thinking.len() > 0 && t.thinking != "off" { who.push("${level_ink(t.thinking)}${t.thinking}$PLAIN") }
+    if t.context_tokens > 0 {
+        let window: u64 = h.window_of(t.model)
+        who.push("${gauge(t.context_tokens, window)}${if window > 0 { "$DIM · ${short_amount(t.context_tokens)} of ${short_amount(window)}$PLAIN" } else { "" }}")
+    }
+    if who.len() > 0 { out.push(fitting(who, "  ", width)) }
+    let used: Vec<str> = []
+    if t.tool_calls > 0 {
+        let kinds: Vec<str> = []
+        let rest: Vec<(str, u64)> = t.tools.clone()
+        while rest.len() > 0 {
+            // The one used most goes first.
+            let best: u64 = 0
+            for k in 1..rest.len() {
+                if rest[k].1 > rest[best].1 { best = k }
+            }
+            kinds.push("${rest[best].1} ${rest[best].0}")
+            let left: Vec<(str, u64)> = []
+            for k in 0..rest.len() {
+                if k != best { left.push(rest[k].clone()) }
+            }
+            rest = left
+        }
+        used.push("$FAINT$ICON_TOOL$PLAIN ${t.tool_calls} tool${if t.tool_calls == 1 { "" } else { "s" }}")
+        used.push("$DIM${cut_text(std.text.join(kinds, " · "), if width > 40 { width - 14 } else { width })}$PLAIN")
+    }
+    if used.len() > 0 { out.push(fitting(used, "  ", width)) }
+    if t.skills.len() > 0 { out.push("$ROSE$ICON_SKILL$PLAIN ${t.skills.len()} skill${if t.skills.len() == 1 { "" } else { "s" }}  $DIM${cut_text(std.text.join(t.skills, " · "), if width > 24 { width - 14 } else { 10 })}$PLAIN") }
+    let place: Vec<str> = []
+    let known: bool = ui.place.cwd == t.cwd
+    let branch: str = if known && ui.place.branch.len() > 0 { ui.place.branch.clone() } else { t.branch.clone() }
+    if branch.len() > 0 { place.push("$FAINT$ICON_BRANCH$PLAIN $DIM$branch$PLAIN") }
+    if t.worktree.len() > 0 || (known && ui.place.apart) { place.push("${DIM}own worktree$PLAIN") }
+    if known && ui.place.repo.len() > 0 { place.push("$DIM${ui.place.repo}$PLAIN") }
+    // The end of a path says the most, so its start goes before anything else does.
+    let rest: str = if place.len() > 0 { "  ${std.text.join(place, "  ")}" } else { "" }
+    let folder: str = short_path(t.cwd, ui.home)
+    if text_width(folder) + text_width(without_codes(rest, "")) + 2 > width { folder = "…/${cut_text(last_part(t.cwd), if width > 6 { width - 4 } else { 2 })}" }
+    let whole: Vec<str> = ["$FAINT$ICON_FOLDER$PLAIN $DIM$folder$PLAIN"]
+    for part in place { whole.push(part.clone()) }
+    out.push(fitting(whole, "  ", width))
+    let (under, open, cost): (u64, u64, f64) = (0, 0, t.cost)
+    for k in 1..h.threads.len() {
+        if k == i || !is_ancestor(h, i, k) { continue }
+        under += 1
+        cost += h.threads[k].cost
+        if h.threads[k].status.unfinished() { open += 1 }
+    }
+    if under > 0 { out.push("$ROSE$ICON_SWARM$PLAIN $under thread${if under == 1 { "" } else { "s" }} under it$DIM  ${if open > 0 { "$open not done" } else { "all done" }}${if cost >= 0.0005 { " · $$${money(cost)} in all" } else { "" }}$PLAIN") }
     out
 }
 
@@ -99,13 +168,7 @@ priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) ->
             if k < 2 { out.push(" ${lines[k]}${if k == 1 && lines.len() > 2 { "$DIM …$PLAIN" } else { "" }}") }
         }
     }
-    let facts: Vec<str> = []
-    if t.model.len() > 0 { facts.push("$DIM${last_part(t.model)}$PLAIN") }
-    if t.thinking.len() > 0 && t.thinking != "off" { facts.push("${level_ink(t.thinking)}${t.thinking}$PLAIN") }
-    if t.context_tokens > 0 { facts.push(gauge(t.context_tokens, h.window_of(t.model))) }
-    facts.push("$DIM${t.tool_calls} tool${if t.tool_calls == 1 { "" } else { "s" }}$PLAIN")
-    if t.branch.len() > 0 { facts.push("$DIM${t.branch}$PLAIN") }
-    out.push(" ${std.text.join(facts, "  ")}")
+    for line in board_facts(ui, h, i, width - 2) { out.push(" $line") }
     let times: Vec<str> = []
     for p in ui.pulses {
         if p.id != t.id { continue }
@@ -151,7 +214,12 @@ priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) ->
 fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
     let width: u64 = ui_room(ui)
     let height: u64 = if ui.height > 8 { ui.height } else { 8 }
-    let order: Vec<u64> = board_order(h)
+    let order: Vec<u64> = []
+    let depths: Vec<u64> = []
+    for (i, deep) in board_tree(h) {
+        order.push(i)
+        depths.push(deep)
+    }
     let at: u64 = 0
     for k in 0..order.len() {
         if h.threads[order[k]].id == b.chosen { at = k }
@@ -170,26 +238,34 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
 
     // Names, strips, and what each one is doing.
     let names: u64 = 6
-    for i in order {
-        let w: u64 = text_width(one_line(h.threads[i].name)) + h.threads[i].depth * 2
-        if w > names { names = if w > 22 { 22 } else { w } }
+    for k in 0..order.len() {
+        let w: u64 = text_width(one_line(h.threads[order[k]].name)) + depths[k] * 2
+        if w > names { names = if w > 26 { 26 } else { w } }
     }
-    let doing: u64 = if width > 150 { 48 } else if width > 90 { width / 3 } else if width > 60 { 20 } else { 0 }
-    let tail: u64 = 17
+    // How full each context is and how many tools it used, where there is room for them.
+    let wide: bool = width >= 100
+    let doing: u64 = if width > 150 { 48 } else if wide { width / 4 } else if width > 90 { width / 3 } else if width > 60 { 20 } else { 0 }
+    let tail: u64 = if wide { 33 } else { 17 }
     let cells: u64 = if width > names + doing + tail + 14 { width - names - doing - tail - 8 } else { 6 }
-    lines.push("${std.text.repeat(" ", names + 6)}$FAINT${time_scale(to - from, lead, cells)}$PLAIN")
-    let room: u64 = if order.len() + 14 <= height { order.len() } else if height > 22 { height / 2 - 3 } else { height / 3 }
+    lines.push("${std.text.repeat(" ", names + 6)}$FAINT${padded(time_scale(to - from, lead, cells), cells)}${if wide { "${std.text.repeat(" ", doing + 1)}  context  tools    time    cost" } else { "" }}$PLAIN")
+    let room: u64 = if order.len() + 17 <= height { order.len() } else if height > 22 { height / 2 - 3 } else { height / 3 }
     let first: u64 = if at < room / 2 || order.len() <= room { 0 } else if at + (room - room / 2) >= order.len() { order.len() - room } else { at - room / 2 }
     for k in first..first + room {
         if k >= order.len() { break }
         let t: view Thread = h.threads[order[k]]
-        let name: str = "${std.text.repeat("  ", t.depth)}${one_line(if t.id == "main" { "main" } else { t.name })}"
+        let deep: u64 = 2 * depths[k]
+        let name: str = padded(one_line(if t.id == "main" { "main" } else { t.name }), if names > deep + 3 { names - deep } else { 3 })
         let strip: str = strip_of(ui, t.id, from, to, cells)
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
-        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, t) }
-        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)}${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
+        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, h, t) }
+        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} $FAINT${branch_lead(depths, k)}$PLAIN${thread_mark(h, t)}${thread_ink(t.id)}$name$PLAIN $strip "
         if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
+        if wide {
+            let (full, tools): (str, str) = (percent_full(t.context_tokens, h.window_of(t.model)), if t.tool_calls > 0 { "${t.tool_calls}" } else { "" })
+            let taken: u64 = text_width(without_codes(full, ""))
+            line.push("${std.text.repeat(" ", if taken < 9 { 9 - taken } else { 0 })}$full$DIM${std.text.repeat(" ", if tools.len() < 7 { 7 - tools.len() } else { 0 })}$tools$PLAIN")
+        }
         line.push("$DIM${std.text.repeat(" ", if took.len() < 8 { 8 - took.len() } else { 0 })}$took${std.text.repeat(" ", if cost.len() < 8 { 8 - cost.len() } else { 0 })}$cost$PLAIN")
         lines.push(if k == at { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }

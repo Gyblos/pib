@@ -27,10 +27,15 @@ const ICON_LEADER: str = "\u{F2B14}"
 const ICON_THINK: str = "\u{F2B15}"
 const ICON_HOME: str = "\u{F2B16}"
 const ICON_SKILL: str = "\u{F2B17}"
+const ICON_TRUNK: str = "\u{F2B18}"
+const ICON_FORK: str = "\u{F2B19}"
+const ICON_BEND: str = "\u{F2B1A}"
+const ICON_REACH: str = "\u{F2B1B}"
 
-/// What to show instead of each icon, in the order of their numbers.
-priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦"
-priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^ *"
+/// What to show instead of each icon, in the order of their numbers. The last four are
+/// the lines of a tree.
+priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦ │ ├ ╰ ─"
+priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^ * | + ` -"
 
 /// The character for the icon number `n` where its font is missing.
 fn icon_stand_in(n: u64, simple: bool) -> str {

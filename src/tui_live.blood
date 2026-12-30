@@ -43,20 +43,36 @@ fn ran_for(t: Thread, now: u64) -> u64 {
 }
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
-fn thread_mark(t: Thread) -> str {
+fn thread_mark(h: Hub, t: Thread) -> str {
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED $PLAIN",
         .Done => "$GOOD$ICON_GOOD $PLAIN",
         .Failed => "$BAD$ICON_BAD $PLAIN",
         .Stopped => "$DIM$ICON_STOPPED $PLAIN",
-        _ => "${thread_ink(t.id)}${if t.id == "main" { ICON_LEADER } else { ICON_THREAD }} $PLAIN",
+        _ => "${thread_ink(t.id)}${if t.id == "main" { ICON_LEADER } else if leads_others(h, t.id) { ICON_SWARM } else { ICON_THREAD }} $PLAIN",
     }
 }
 
+/// `3 threads`: those that a session started and are not done.
+priv fn threads_left(h: Hub, id: str) -> str {
+    let left: u64 = 0
+    for t in h.threads {
+        if t.parent == id && t.status.unfinished() { left += 1 }
+    }
+    "$left thread${if left == 1 { "" } else { "s" }}"
+}
+
+/// How full a context is, in a few letters, with a color once it should worry.
+fn percent_full(used: u64, window: u64) -> str {
+    if used == 0 || window == 0 { return "" }
+    let percent: u64 = if used >= window { 100 } else { used * 100 / window }
+    "${if percent >= 90 { BAD } else if percent >= 70 { WARN } else { DIM }}$percent%$PLAIN"
+}
+
 /// What a thread is up to, in words.
-fn thread_doing(ui: Ui, t: Thread) -> str {
+fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.status == .Queued { return "waiting its turn" }
-    if t.status == .Waiting { return "waiting for its threads" }
+    if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
     if t.status != .Running { return t.status.text() }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(ui, t.id)
@@ -94,40 +110,75 @@ fn name_columns(h: Hub) -> u64 {
     widest
 }
 
-/// The threads at work, a line each, with a strip of the last while.
-priv fn ui_crew(ui: Ui, h: Hub, now: u64, width: u64) -> Vec<str> {
-    let list: Vec<u64> = []
+/// The threads at work under session `root`, a line each, with a strip of the last while. They hang
+/// from the line that says what `root` does.
+priv fn ui_crew(ui: Ui, h: Hub, root: u64, now: u64, width: u64) -> Vec<str> {
+    let marked: Vec<u64> = []
     let (working, queued): (u64, u64) = (0, 0)
     let from: u64 = now
     for k in 1..h.threads.len() {
         let t: view Thread = h.threads[k]
-        if t.status == .Queued { queued += 1 }
-        if t.status != .Running && t.status != .Waiting { continue }
+        if t.status == .Queued && (root == 0 || is_ancestor(h, root, k)) { queued += 1 }
+        if (t.status != .Running && t.status != .Waiting) || !(root == 0 || is_ancestor(h, root, k)) { continue }
         working += 1
-        list.push(k)
         if t.started_ms > 0 && t.started_ms < from { from = t.started_ms }
+        // With those between it and the root, even if they are done: a branch needs where to hang from.
+        let at: u64 = k
+        while at != root && !marked.contains(at) {
+            marked.push(at)
+            at = h.find(h.threads[at].parent) ?? root
+        }
     }
     let out: Vec<str> = []
     if working + queued == 0 { return out }
-    let names: u64 = name_columns(h)
+    let among: Vec<u64> = []
+    for k in 1..h.threads.len() {
+        if marked.contains(k) { among.push(k) }
+    }
+    let rows: Vec<(u64, u64)> = tree_order(h, root, among)
+    if rows.len() > 7 {
+        // Those nearest to the root first, so that every branch shows.
+        let kept: Vec<u64> = []
+        for deep in 1..rows.len() {
+            for (k, d) in rows {
+                if d == deep && kept.len() < 6 { kept.push(k) }
+            }
+        }
+        rows = tree_order(h, root, kept)
+    }
+    let depths: Vec<u64> = [0]
+    let (hidden, names): (u64, u64) = (working, 4)
+    for n in 1..rows.len() {
+        let t: view Thread = h.threads[rows[n].0]
+        depths.push(rows[n].1)
+        if t.status == .Running || t.status == .Waiting { hidden -= 1 }
+        let w: u64 = text_width(one_line(t.name)) + 2 * rows[n].1
+        if w > names { names = if w > 24 { 24 } else { w } }
+    }
+    let shown: u64 = depths.len()
+    let more: Vec<str> = []
+    if hidden > 0 { more.push("$hidden more at work") }
+    if queued > 0 { more.push("$queued in the queue") }
+    if more.len() > 0 { depths.push(1) }
     // The last minute at most: the board has it all.
     if now > from + 60000 { from = now - 60000 }
     let cells: u64 = if width >= 72 { 16 } else { 0 }
-    for n in 0..list.len() {
-        if n >= 6 { break }
-        let t: view Thread = h.threads[list[n]]
+    for n in 1..shown {
+        let t: view Thread = h.threads[rows[n].0]
         let took: str = elapsed_text(ran_for(t, now))
         let used: u64 = names + cells + took.len() + 9
-        let line: str = "${thread_mark(t)}${thread_ink(t.id)}${padded(one_line(t.name), names)}$PLAIN  "
+        let deep: u64 = 2 * depths[n]
+        let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN${thread_mark(h, t)}${thread_ink(t.id)}${padded(one_line(t.name), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
         if cells > 0 { line.push("${strip_of(ui, t.id, from, now, cells)}  ") }
-        let doing: str = cut_text(thread_doing(ui, t), if width > used + 8 { width - used } else { 8 })
-        line.push("${if t.status == .Running { shimmer(doing, ui.light + 3 * n) } else { "$DIM$doing" }}$DIM  $took$PLAIN")
+        // Only a context that is running out is worth a word here; the board has them all.
+        let window: u64 = h.window_of(t.model)
+        let full: str = if window > 0 && t.context_tokens * 10 >= window * 7 { "  $WARN$ICON_WARNING ${percent_full(t.context_tokens, window)}$DIM of its context$PLAIN" } else { "" }
+        if full.len() > 0 { used += 24 }
+        let doing: str = cut_text(thread_doing(ui, h, t), if width > used + 8 { width - used } else { 8 })
+        line.push("${if t.status == .Running { shimmer(doing, ui.light + 3 * n) } else { "$DIM$doing" }}$DIM  $took$PLAIN$full")
         out.push(line)
     }
-    let more: Vec<str> = []
-    if list.len() > 6 { more.push("${list.len() - 6} more at work") }
-    if queued > 0 { more.push("$queued in the queue") }
-    if more.len() > 0 { out.push("$DIM  … ${std.text.join(more, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board$PLAIN") }
+    if more.len() > 0 { out.push("$FAINT${branch_lead(depths, shown)}$PLAIN$DIM… ${std.text.join(more, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board$PLAIN") }
     out
 }
 
@@ -135,11 +186,7 @@ priv fn ui_crew(ui: Ui, h: Hub, now: u64, width: u64) -> Vec<str> {
 priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
     if t.status == .Waiting {
-        let left: u64 = 0
-        for k in 1..h.threads.len() {
-            if h.threads[k].parent == t.id && h.threads[k].status.unfinished() { left += 1 }
-        }
-        return "Waiting for $left thread${if left == 1 { "" } else { "s" }}"
+        return "Waiting for ${threads_left(h, t.id)}"
     }
     if t.activity == "compacting" { return "Summarizing the older part" }
     if t.activity == "retrying" { return "Trying again" }
@@ -217,12 +264,15 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     if work.len() > 0 && !(lines.len() == 0 && (ui.spaced || ui.compact)) { lines.push("") }
     for line in work { lines.push(line.clone()) }
-    let state: Vec<str> = ui_crew(ui, h, now, width)
-    if ui.focus != "main" { state = [] }
+    let crew: Vec<str> = ui_crew(ui, h, i, now, width)
+    let state: Vec<str> = []
     if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
-        state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light + 3 * state.len())}$since")
+        state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
+    } else if crew.len() > 0 {
+        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads at work$PLAIN")
     }
+    for line in crew { state.push(line.clone()) }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
     for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(q), width - 12)}$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }

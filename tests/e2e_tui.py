@@ -1,5 +1,5 @@
 """The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
-import json, os, re, stat, time
+import glob, json, os, re, stat, subprocess, time
 
 from e2e import call, say, scn, settings, thinking_models
 
@@ -250,7 +250,7 @@ def test_tui_resume(box):
     os.utime(corn, (1_700_000_100, 1_700_000_100))
     saved(box, "away", other, "far away", "Quite far.")
     ui = Ui(box, "--resume")
-    ui.see(r"Sessions of this folder, by origin[\s\S]*plant beans[\s\S]*└─ Maize")
+    ui.see(r"Sessions of this folder, by origin[\s\S]*plant beans[\s\S]*╰─ Maize")
     assert "far away" not in ui.t.screen.text()
     ui.do(KEY["app.session.toggleSort"], r"the last used first[\s\S]*Maize[\s\S]*plant beans")
     ui.do(KEY["app.session.toggleSort"], r"the closest first")
@@ -547,13 +547,13 @@ def test_tui_board(box):
     t.send(main + ENTER)
     see(r"◆ slow[\s\S]*◆ stuck[\s\S]*Waiting for 2 threads")
     t.send(TAB)
-    see(r"Threads +2 working[\s\S]*⣀ thinking +⠶ writing +⣤ reading +⣶ editing +⣿ running[\s\S]*main[\s\S]*❯ ◆ +slow .*[⣀⣿].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
+    see(r"Threads +2 working[\s\S]*⣀ thinking +⠶ writing +⣤ reading +⣶ editing +⣿ running[\s\S]*main[\s\S]*❯ ├─◆ slow .*[⣀⣿].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
     assert "Both are back" not in t.screen.text() and "/help" not in t.screen.text(), t.screen.text()
     t.send("m")
     see(r"Tell slow ❯")
     t.send("also this" + ENTER)
     t.send(DOWN)
-    see(r"❯ ◆ +stuck[\s\S]*── stuck ─")
+    see(r"❯ ╰─◆ stuck[\s\S]*── stuck ─")
     t.send("s")
     see(r"Stop stuck and the threads under it\?")
     t.send("x")
@@ -569,6 +569,33 @@ def test_tui_board(box):
     see(r"── main session ─[\s\S]*Both are back\.")
     t.send("\x03\x04")
     assert t.close() == 0, t.status
+
+
+def test_tui_nested_threads(box):
+    """Threads of threads hang from the one that started them, and the board says what each one used."""
+    box.write("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: d\n---\nTidy up.\n")
+    subprocess.run("git init -q -b trunk && git remote add origin https://me:secret@github.com/acme/shop.git", shell=True, cwd=box.work, env=box.env, check=True)
+    deep = scn(call("read", path="skills/tidy/SKILL.md"), call("bash", command="echo a"), call("bash", command="sleep 4"), say("deep is over"))
+    lead = scn({"parallel": [call("thread_spawn", task=deep, name="deep"), call("thread_spawn", task=scn(call("bash", command="sleep 4")), name="other")]}, call("thread_wait"), say("lead is over"))
+    main = scn({"parallel": [call("thread_spawn", task=lead, name="lead"), call("thread_spawn", task=scn(call("bash", command="sleep 4")), name="last")]}, call("thread_wait"), say("Everyone is back."))
+    t = box.term(rows=40, cols=120)
+    see = lambda pattern: t.wait_for(pattern, 10) or (_ for _ in ()).throw(AssertionError(f"no {pattern!r} in:\n{t.screen.text()}"))
+    see(r"/help")
+    t.send(main + ENTER)
+    see(r"◆ lead .*\n├─◆ deep .*\n╰─◆ other ")
+    see(r"Waiting for 2 threads.*\n├─◆ lead .*waiting for 2 threads.*\n│ ├─◆ deep .*Run sleep 4.*\n│ ╰─◆ other .*Run sleep 4.*\n╰─◆ last .*Run sleep 4")
+    t.send(TAB)
+    see(r"context  tools    time    cost\n +◆ main .*\n ❯ ├─◆ lead .*\n   │ ├─◆ deep .*\d+% +3 .*\n   │ ╰─◆ other .*\n   ╰─◆ last ")
+    see(r"── lead ─[\s\S]*2 threads under it  2 not done")
+    t.send(DOWN)
+    see(r"── deep ─[\s\S]*• 3 tools  2 bash · 1 read *\n +✦ 1 skill  tidy *\n +≡ .* · trunk  github\.com/acme/shop")
+    assert "secret" not in t.screen.text(), t.screen.text()
+    t.send(TAB)
+    see(r"\nEveryone is back\.")
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    saved = [json.loads(line) for name in glob.glob(box.root + "/**/threads/*.jsonl", recursive=True) for line in open(name) if '"toolCalls"' in line]
+    assert any(r["name"] == "deep" and r["tools"] == "read 1,bash 2" and r["skills"] == "tidy" and r["contextTokens"] > 0 for r in saved), saved
 
 
 def test_tui_many_threads(box):

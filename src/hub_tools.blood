@@ -422,7 +422,7 @@ fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std
     }
     let count: u64 = j_u64_or(args, "entries", 10)
     let thread: view Thread = h.threads[t]
-    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status.text()}, ${thread.turns} turns, ${thread.tool_calls} tool calls\nTask: ${brief(thread.task, 500)}\n"
+    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status.text()}, ${thread.turns} turns, ${thread.tool_calls} tool calls${if thread.context_tokens > 0 { ", ${thread.context_tokens} tokens of context" } else { "" }}\nTask: ${brief(thread.task, 500)}\n"
     let from: u64 = if thread.log.len() > count { thread.log.len() - count } else { 0 }
     for k in from..thread.log.len() { text.push("\n${thread.log[k]}") }
     if !thread.status.unfinished() && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }

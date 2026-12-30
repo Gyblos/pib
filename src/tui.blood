@@ -90,6 +90,8 @@ struct Ui {
     outside: str = ""
     cwd: str
     home: str
+    /// Where the thread chosen on the board works.
+    place: Whereabouts = Whereabouts {}
     /// The branch of the project.
     branch: str = ""
     /// The title of the window, whether the user looks at it, and whether something ended meanwhile.
@@ -668,7 +670,10 @@ priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode,
             ui.dirty = true
         }
         if ui.quit || interrupted(watcher) { break }
-        if ui.dirty && (typed || now >= ui.drawn_at + 16 || h.idle()) { ui_draw(mut ui, h) }
+        if ui.dirty && (typed || now >= ui.drawn_at + 16 || h.idle()) {
+            board_look(mut ui, h, now)
+            ui_draw(mut ui, h)
+        }
     }
 }
 
@@ -702,20 +707,6 @@ fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme {
         for k in 61..70 { t.codes[k] = t.codes[60].clone() }
     }
     t
-}
-
-/// The branch that a folder is on, or "".
-fn branch_of(cwd: str) -> str needs { std.sys.Fs } {
-    let folder: str = cwd.clone()
-    loop {
-        let git: str = std.path.join(folder, ".git")
-        let head: Option<str> = read_text_file(std.path.join(git, "HEAD"))
-        if head is .None && read_text_file(git) is .Some(link) && link.starts_with("gitdir: ") { head = read_text_file(std.path.join(link[8..].trim(), "HEAD")) }
-        if head is .Some(text) { return if text.starts_with("ref: refs/heads/") { one_line(text[16..].trim()) } else { "" } }
-        let up: u64 = std.text.rfind(folder, "/") ?? 0
-        if up == 0 { return "" }
-        folder = folder[0..up].clone()
-    }
 }
 
 /// How long to wait for the rest of an escape sequence: over a network it may take longer.

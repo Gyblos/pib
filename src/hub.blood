@@ -93,6 +93,9 @@ pub struct Thread {
     pub activity: str = ""
     pub turns: u64 = 0
     pub tool_calls: u64 = 0
+    /// How many times it used each tool, and the skills it has read.
+    pub tools: Vec<(str, u64)> = []
+    pub skills: Vec<str> = []
     pub context_tokens: u64 = 0
     pub cost: f64 = 0.0
     /// Whether its folder may be loaded from: `yes`, `no`, or "" when it has nothing.
@@ -283,6 +286,20 @@ fn hub_log(mut h: Hub, i: u64, line: str) {
 // ---------------------------------------------------------------------------------------------
 // Incoming protocol lines
 
+priv fn note_tool(mut h: Hub, i: u64, name: str) {
+    for k in 0..h.threads[i].tools.len() {
+        if h.threads[i].tools[k].0 == name {
+            h.threads[i].tools[k] = (name.clone(), h.threads[i].tools[k].1 + 1)
+            return
+        }
+    }
+    h.threads[i].tools.push((name.clone(), 1))
+}
+
+priv fn note_skill(mut h: Hub, i: u64, name: str) {
+    if !h.threads[i].skills.contains(name) { h.threads[i].skills.push(one_line(name)) }
+}
+
 fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
     if m.role == "assistant" {
         let text: str = m.text()
@@ -299,7 +316,10 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
             cap(mut h, "pi reports no cost for ${h.threads[i].model}, so the spending limit cannot be kept")
         }
     } else if m.role == "user" {
-        hub_log(mut h, i, "user: ${brief(m.text(), 200)}")
+        let text: str = m.text()
+        // What `/skill:name` turns into.
+        if text.starts_with("<skill name=\"") && find_at(text, "\"", 13) is .Some(end) { note_skill(mut h, i, text[13..end].clone()) }
+        hub_log(mut h, i, "user: ${brief(text, 200)}")
     } else if m.role == "toolResult" && m.is_error {
         hub_log(mut h, i, "error from ${m.tool_name}: ${brief(m.text(), 200)}")
     }
@@ -382,6 +402,8 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         let summary: str = tool_summary(name, args)
         h.threads[i].activity = "$name $summary"
         h.threads[i].tool_calls += 1
+        note_tool(mut h, i, name)
+        if name == "read" && skill_of(j_str_or(args, "path", "")) is .Some(skill) { note_skill(mut h, i, skill) }
         hub_log(mut h, i, "tool: $name $summary")
     } else if kind == "tool_execution_end" || kind == "compaction_end" {
         h.threads[i].activity = ""

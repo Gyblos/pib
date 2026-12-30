@@ -97,6 +97,21 @@ def build(style, source, weight, folder):
             parse_path(f"M{x0} {y0}L{x1} {y0}L{x1} {y1}L{x0} {y1}Z", part.getPen())
             shape = op(shape, part, PathOp.UNION)
         made[code] = (f"pib.u{code:04X}", glyph(shape, Transform()))
+    # The lines of a tree: the trunk goes under the middle of the icon above, and each branch leaves it
+    # in a curve and ends a little before its own icon.
+    x, reach = 0.6 * cell, cell * 0.62
+    curve = f"M{x} {center + reach}C{x} {center + reach * 0.3} {x + (cell - x) * 0.35} {center} {cell} {center}"
+    trunk, upper = f"M{x} {low}L{x} {high}", f"M{x} {high}L{x} {center + reach}"
+    for code, parts in {24: [trunk], 25: [trunk, curve], 26: [upper, curve], 27: [f"M0 {center}L{cell * 0.7} {center}"]}.items():
+        shape = Path()
+        for d in parts:
+            part = Path()
+            parse_path(d, part.getPen())
+            part.stroke(thin, LineCap.BUTT_CAP, LineJoin.ROUND_JOIN, 4)
+            part.convertConicsToQuads()
+            part.simplify()
+            shape = op(shape, part, PathOp.UNION)
+        made[FIRST + code] = (f"pib.tree{code}", glyph(shape, Transform()))
     # The dots of what a session does and of the wheel that turns, with the same air on all sides.
     places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
     bottom, step, r = font["OS/2"].sCapHeight * -0.12, font["OS/2"].sCapHeight * 1.2 / 3, cell * 0.155

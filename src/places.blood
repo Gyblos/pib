@@ -1,0 +1,97 @@
+/// Where a session works: its branch, whether it has a worktree to itself, and the repository online.
+namespace pib;
+
+struct Whereabouts {
+    cwd: str = ""
+    branch: str = ""
+    /// The folder is a worktree made apart from the main one.
+    apart: bool = false
+    /// `github.com/owner/name`, or "" when it is only here.
+    repo: str = ""
+    /// When this was looked up.
+    at: u64 = 0
+}
+
+/// The folder where git keeps what it knows of `cwd`, or "".
+priv fn git_folder(cwd: str) -> str needs { std.sys.Fs } {
+    let folder: str = cwd.clone()
+    loop {
+        let git: str = std.path.join(folder, ".git")
+        if read_text_file(std.path.join(git, "HEAD")) is .Some(_) { return git }
+        if read_text_file(git) is .Some(link) && link.starts_with("gitdir: ") {
+            let to: str = link[8..].trim().clone()
+            return if to.starts_with("/") { to } else { std.path.join(folder, to) }
+        }
+        let up: u64 = std.text.rfind(folder, "/") ?? 0
+        if up == 0 { return "" }
+        folder = folder[0..up].clone()
+    }
+}
+
+priv fn head_branch(git: str) -> str needs { std.sys.Fs } {
+    let head: str = read_text_file(std.path.join(git, "HEAD")) ?? ""
+    if head.starts_with("ref: refs/heads/") { one_line(head[16..].trim()) } else { "" }
+}
+
+/// The branch that a folder is on, or "".
+fn branch_of(cwd: str) -> str needs { std.sys.Fs } {
+    let git: str = git_folder(cwd)
+    if git.len() > 0 { head_branch(git) } else { "" }
+}
+
+fn whereabouts(cwd: str, now: u64) -> Whereabouts needs { std.sys.Fs } {
+    let git: str = git_folder(cwd)
+    let found: Whereabouts = Whereabouts { cwd: cwd.clone(), at: now }
+    if git.len() == 0 { return found }
+    found.branch = head_branch(git)
+    let shared: str = git.clone()
+    if read_text_file(std.path.join(git, "commondir")) is .Some(to) {
+        found.apart = true
+        shared = if to.starts_with("/") { to.trim().clone() } else { std.path.join(git, to.trim()) }
+    }
+    found.repo = remote_name(read_text_file(std.path.join(shared, "config")) ?? "")
+    found
+}
+
+/// `github.com/owner/name` from the configuration of a repository. An address may carry a password,
+/// so nothing before the name of the site is kept.
+priv fn remote_name(config: str) -> str {
+    let inside: bool = false
+    for raw in std.text.split(config, "\n") {
+        let line: str = raw.trim().clone()
+        if line.starts_with("[") {
+            inside = line == "[remote \"origin\"]"
+            continue
+        }
+        if !inside || !line.starts_with("url") { continue }
+        let equals: u64 = find_at(line, "=", 0) ?? continue
+        let url: str = line[equals + 1..].trim().clone()
+        let scheme: Option<u64> = find_at(url, "://", 0)
+        if scheme is .Some(at) {
+            if url.starts_with("file:") { return "" }
+            url = url[at + 3..].clone()
+        }
+        let slash: u64 = find_at(url, "/", 0) ?? url.len()
+        if url[0..slash].contains("@") { url = url[(std.text.rfind(url[0..slash], "@") ?? 0) + 1..].clone() }
+        if scheme is .None {
+            // `git@github.com:owner/name`; without the colon it is a folder.
+            let colon: u64 = find_at(url, ":", 0) ?? return ""
+            if colon == 0 || url[0..colon].contains("/") { return "" }
+            url = "${url[0..colon]}/${url[colon + 1..]}"
+        }
+        if url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+        if url.ends_with(".git") { url = url[0..url.len() - 4].clone() }
+        return one_line(url)
+    }
+    ""
+}
+
+test "the name of a repository, without who enters it" {
+    let of: fn(str) -> str = { url => remote_name("[core]\n\turl = no\n[remote \"origin\"]\n\turl = $url\n\tfetch = x\n") }
+    assert of("https://github.com/acme/shop.git") == "github.com/acme/shop"
+    assert of("https://me:secret@github.com/acme/shop") == "github.com/acme/shop"
+    assert of("git@github.com:acme/shop.git") == "github.com/acme/shop"
+    assert of("ssh://git@gitlab.com/a/b/c.git/") == "gitlab.com/a/b/c"
+    assert of("/srv/shop.git") == "" && of("../shop") == "" && of("file:///srv/shop") == ""
+    assert remote_name("[remote \"other\"]\n\turl = https://x.y/z") == ""
+}

@@ -208,7 +208,7 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
     for k in first..last {
         let c: view Choice = p.choices[p.shown[k]]
         let chosen: bool = k == p.at
-        let lead: str = c.lead.clone()
+        let lead: str = curved(c.lead)
         // Deep branches would leave no room for the text.
         let deep: u64 = text_width(lead)
         if deep + 30 > width && deep > 12 {
