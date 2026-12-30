@@ -475,37 +475,14 @@ priv fn write_source(mut w: std.json.Writer, path: str, scope: str, base: str) {
     w.end_object()
 }
 
-/// Handles one line of input.
-priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
-    if line.trim().len() == 0 { return }
-    let command: std.json.Value = match j_parse(line) {
-        .Some(v) => v,
-        .None => {
-            refuse(mut r, "", "parse", "Failed to parse command: invalid JSON")
-            return
-        },
-    }
-    let kind: str = j_str_or(command, "type", "")
-    let id: str = j_str_or(command, "id", "")
-    if kind == "extension_ui_response" {
-        let reply: str = j_str_or(command, "value", "")
-        let doc: std.json.Value = j_parse(reply) ?? .Null
-        let output: ToolOutput = if j_bool_or(command, "cancelled", false) || !doc.is_object() {
-            error_output("Cancelled")
-        } else if j_bool_or(doc, "isError", false) {
-            error_output(j_str_or(doc, "text", ""))
-        } else {
-            text_output(j_str_or(doc, "text", ""))
-        }
-        agent.resolve(id, output)
-        return
-    }
+/// What is said to the model, and stopping it. False when the command is another.
+priv fn message_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
     if kind == "prompt" || kind == "steer" || kind == "follow_up" {
         let message: Message = match prompt_message(r, command) {
             .Some(m) => m,
             .None => {
                 refuse(mut r, id, kind, "Missing message")
-                return
+                return true
             },
         }
         let behavior: str = if kind == "steer" {
@@ -517,7 +494,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         }
         if agent.busy() && behavior.len() == 0 {
             refuse(mut r, id, kind, "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")
-            return
+            return true
         }
         let disposition: str = if agent.busy() { "queued" } else { "started" }
         ok(mut r, id, kind, field_object({ mut w => w.field_str("disposition", disposition) }))
@@ -538,29 +515,28 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             for s in follow_up { w.str(s) }
             w.end_array()
         } }))
-    } else if kind == "get_state" {
-        ok(mut r, id, kind, state_data(r, agent))
-    } else if kind == "get_messages" {
-        let messages: Vec<Message> = history_of(agent)
-        ok(mut r, id, kind, field_object({ mut w => {
-            w.key("messages")
-            w.begin_array()
-            for m in messages { write_message(mut w, m) }
-            w.end_array()
-        } }))
-    } else if kind == "get_session_stats" {
-        ok(mut r, id, kind, stats_data(agent))
-    } else if kind == "get_last_assistant_text" {
-        let last: Option<str> = last_text(agent.session)
-        ok(mut r, id, kind, field_object({ mut w => {
-            if last is .Some(t) { w.field_str("text", t) }
-        } }))
-    } else if kind == "export_html" {
-        match write_page(agent.session, agent.system, agent.tools, j_str_or(command, "outputPath", ""), agent.cwd, agent.home) {
-            .Ok(path) => ok(mut r, id, kind, field_object({ mut w => w.field_str("path", path) })),
-            .Err(why) => refuse(mut r, id, kind, why),
-        }
-    } else if kind == "set_model" {
+    } else if kind == "abort_retry" {
+        if agent.retrying() { agent.abort() }
+        ok(mut r, id, kind, "")
+    } else if kind == "compact" {
+        agent.abort()
+        let why: str = agent.compact(j_str_or(command, "customInstructions", ""))
+        publish(mut r, agent.drain())
+        if why.len() > 0 { refuse(mut r, id, kind, why) } else { r.compacting = .Some(id.clone()) }
+    } else if kind == "bash" {
+        start_shell(mut r, agent, id, command)
+    } else if kind == "abort_bash" {
+        cancel_shells(mut r)
+        ok(mut r, id, kind, "")
+    } else {
+        return false
+    }
+    true
+}
+
+/// The model and how it thinks. False when the command is another.
+priv fn model_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
+    if kind == "set_model" {
         let provider: str = j_str_or(command, "provider", "")
         let model_id: str = j_str_or(command, "modelId", "")
         let found: Option<Model> = .None
@@ -571,7 +547,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             .Some(m) => {
                 if agent.max_cost is .Some(_) && !m.priced {
                     refuse(mut r, id, kind, no_price(m))
-                    return
+                    return true
                 }
                 agent.set_model(m, "")
                 publish(mut r, agent.drain())
@@ -585,7 +561,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             .Some(next) => next,
             .None => {
                 ok(mut r, id, kind, "")
-                return
+                return true
             },
         }
         agent.set_model(model, level)
@@ -613,7 +589,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         // A model that has only one level has nothing to change.
         if levels.len() < 2 {
             ok(mut r, id, kind, "")
-            return
+            return true
         }
         let next: str = levels[0].clone()
         for i in 0..levels.len() {
@@ -629,7 +605,31 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             for level in thinking_levels(agent.model) { w.str(level) }
             w.end_array()
         } }))
-    } else if kind == "set_steering_mode" {
+    } else if kind == "set_max_cost" {
+        // What this process may spend in all; without a number there is no limit.
+        let limit: Option<f64> = j_f64(command, "maxCost")
+        if limit is .Some(_) && !agent.model.priced {
+            refuse(mut r, id, kind, no_price(agent.model))
+        } else {
+            agent.max_cost = limit
+            ok(mut r, id, kind, "")
+        }
+    } else if kind == "set_scope" {
+        // The models to switch among from now on: `provider/id` with `:level` or not. None for all.
+        let patterns: Vec<str> = text_list(command, "models") ?? []
+        r.options.models = std.text.join(patterns, ",")
+        if patterns.len() == 0 { r.config.settings.enabled_models = [] }
+        let _ = r.config.choose_scope(r.options)
+        ok(mut r, id, kind, "")
+    } else {
+        return false
+    }
+    true
+}
+
+/// Settings that change while it runs. False when the command is another.
+priv fn setting_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
+    if kind == "set_steering_mode" {
         let all: bool = j_str_or(command, "mode", "") == "all"
         agent.settings.steer_all = all
         r.config.settings.steer_all = all
@@ -653,29 +653,18 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         r.config.settings.retry = on
         keep_setting(r, "retry", "enabled", "$on")
         ok(mut r, id, kind, "")
-    } else if kind == "set_max_cost" {
-        // What this process may spend in all; without a number there is no limit.
-        let limit: Option<f64> = j_f64(command, "maxCost")
-        if limit is .Some(_) && !agent.model.priced {
-            refuse(mut r, id, kind, no_price(agent.model))
-        } else {
-            agent.max_cost = limit
-            ok(mut r, id, kind, "")
-        }
-    } else if kind == "abort_retry" {
-        if agent.retrying() { agent.abort() }
-        ok(mut r, id, kind, "")
-    } else if kind == "compact" {
-        agent.abort()
-        let why: str = agent.compact(j_str_or(command, "customInstructions", ""))
-        publish(mut r, agent.drain())
-        if why.len() > 0 { refuse(mut r, id, kind, why) } else { r.compacting = .Some(id.clone()) }
-    } else if kind == "bash" {
-        start_shell(mut r, agent, id, command)
-    } else if kind == "abort_bash" {
-        cancel_shells(mut r)
-        ok(mut r, id, kind, "")
-    } else if kind == "new_session" {
+    } else if kind == "reload" {
+        let why: str = reload(mut r, mut agent)
+        if why.len() > 0 { refuse(mut r, id, kind, why) } else { ok(mut r, id, kind, "") }
+    } else {
+        return false
+    }
+    true
+}
+
+/// Which conversation it is, and moving about in it. False when the command is another.
+priv fn session_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
+    if kind == "new_session" {
         let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
         let session: Session = new_session(dir, r.cwd)
         session.parent_file = j_str_or(command, "parentSession", "")
@@ -704,7 +693,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             }
             if !known {
                 refuse(mut r, id, kind, "Invalid entry ID for forking")
-                return
+                return true
             }
             at = match agent.session.by_id.get_view(entry) {
                 .Some(i) => agent.session.entries[i].parent.clone(),
@@ -749,16 +738,6 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         } else {
             refuse(mut r, id, kind, "Entry $entry not found")
         }
-    } else if kind == "reload" {
-        let why: str = reload(mut r, mut agent)
-        if why.len() > 0 { refuse(mut r, id, kind, why) } else { ok(mut r, id, kind, "") }
-    } else if kind == "set_scope" {
-        // The models to switch among from now on: `provider/id` with `:level` or not. None for all.
-        let patterns: Vec<str> = text_list(command, "models") ?? []
-        r.options.models = std.text.join(patterns, ",")
-        if patterns.len() == 0 { r.config.settings.enabled_models = [] }
-        let _ = r.config.choose_scope(r.options)
-        ok(mut r, id, kind, "")
     } else if kind == "set_session_name" {
         let name: str = j_str_or(command, "name", "").trim()
         if name.len() == 0 {
@@ -767,6 +746,36 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             agent.rename(name)
             publish(mut r, agent.drain())
             ok(mut r, id, kind, "")
+        }
+    } else {
+        return false
+    }
+    true
+}
+
+/// Questions that change nothing. False when the command is another.
+priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
+    if kind == "get_state" {
+        ok(mut r, id, kind, state_data(r, agent))
+    } else if kind == "get_messages" {
+        let messages: Vec<Message> = history_of(agent)
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("messages")
+            w.begin_array()
+            for m in messages { write_message(mut w, m) }
+            w.end_array()
+        } }))
+    } else if kind == "get_session_stats" {
+        ok(mut r, id, kind, stats_data(agent))
+    } else if kind == "get_last_assistant_text" {
+        let last: Option<str> = last_text(agent.session)
+        ok(mut r, id, kind, field_object({ mut w => {
+            if last is .Some(t) { w.field_str("text", t) }
+        } }))
+    } else if kind == "export_html" {
+        match write_page(agent.session, agent.system, agent.tools, j_str_or(command, "outputPath", ""), agent.cwd, agent.home) {
+            .Ok(path) => ok(mut r, id, kind, field_object({ mut w => w.field_str("path", path) })),
+            .Err(why) => refuse(mut r, id, kind, why),
         }
     } else if kind == "get_commands" {
         let skills: Vec<Skill> = []
@@ -795,6 +804,38 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             w.end_array()
         } }))
     } else {
+        return false
+    }
+    true
+}
+
+/// Handles one line of input.
+priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
+    if line.trim().len() == 0 { return }
+    let command: std.json.Value = match j_parse(line) {
+        .Some(v) => v,
+        .None => {
+            refuse(mut r, "", "parse", "Failed to parse command: invalid JSON")
+            return
+        },
+    }
+    let kind: str = j_str_or(command, "type", "")
+    let id: str = j_str_or(command, "id", "")
+    if kind == "extension_ui_response" {
+        let reply: str = j_str_or(command, "value", "")
+        let doc: std.json.Value = j_parse(reply) ?? .Null
+        let output: ToolOutput = if j_bool_or(command, "cancelled", false) || !doc.is_object() {
+            error_output("Cancelled")
+        } else if j_bool_or(doc, "isError", false) {
+            error_output(j_str_or(doc, "text", ""))
+        } else {
+            text_output(j_str_or(doc, "text", ""))
+        }
+        agent.resolve(id, output)
+        return
+    }
+    let known: bool = message_command(mut r, mut agent, command, kind, id) || model_command(mut r, mut agent, command, kind, id) || setting_command(mut r, mut agent, command, kind, id) || session_command(mut r, mut agent, command, kind, id) || question_command(mut r, mut agent, command, kind, id)
+    if !known {
         refuse(mut r, id, kind, "Unknown command: $kind")
     }
 }

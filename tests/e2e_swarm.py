@@ -1,8 +1,8 @@
 """What can go wrong when many threads work at once: processes that die, a provider that is silent or
-says no, huge messages, a slow git. Run on their own: `python3 tests/e2e_swarm.py [NAME ...]`"""
-import json, os, signal, subprocess, sys, time
+says no, huge messages, a slow git. `e2e.py` runs these too."""
+import os, signal, subprocess, time
 
-from e2e import PIB, Sandbox, alive, call, descendants, pids, results, say, scn
+from e2e import PIB, alive, call, descendants, pids, results, say, scn
 
 
 def start(box, *args):
@@ -22,14 +22,10 @@ def spawn(task, name, **more):
     return call("thread_spawn", task=task, name=name, **more)
 
 
-def sessions_of(p, thread=None):
-    """The pids of the session processes under the hub, or of one of its threads."""
-    out = []
-    for pid in descendants(p.pid):
-        text = subprocess.run(["ps", "-Eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-        if "--mode rpc" in text and (thread is None or f"PIB_THREAD_NAME={thread} " in text + " "):
-            out.append(pid)
-    return out
+def sessions_of(p):
+    """The pids of the session processes under the hub."""
+    commands = lambda pid: subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return [pid for pid in descendants(p.pid) if "--mode rpc" in commands(pid)]
 
 
 def test_swarm_hub_killed(box):
@@ -207,24 +203,3 @@ def test_swarm_resume_after_kill(box):
     listed = "\n".join(r["text"] for r in box.mock.requests()[-1]["toolResults"]) + results(box.mock.requests())
     assert '"early" [done]' in listed and '"late" [stopped]' in listed and "early report" in listed, listed
 
-
-if __name__ == "__main__":
-    import e2e
-    from concurrent.futures import ThreadPoolExecutor
-    tests = {n[5:]: f for n, f in list(globals().items()) if n.startswith("test_swarm")}
-    chosen = {n: f for n, f in tests.items() if not sys.argv[1:] or n in sys.argv[1:]}
-
-    def run(name, test):
-        box, began, why = Sandbox(name, **getattr(test, "sandbox", {})), time.time(), ""
-        try:
-            test(box)
-        except (Exception, subprocess.TimeoutExpired) as error:
-            why = f"{type(error).__name__}: {str(error)[:700]}"
-        print(f"{'FAIL' if why else 'ok  '} {name}  {time.time() - began:.1f}s  {why}", flush=True)
-        box.close(not why)
-        return not why
-
-    with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
-        good = list(pool.map(lambda item: run(*item), chosen.items()))
-    print(f"{sum(good)}/{len(good)} passed")
-    sys.exit(0 if all(good) else 1)
