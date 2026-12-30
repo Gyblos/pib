@@ -49,12 +49,20 @@ def make_certificate(folder):
 class Mock:
     def __init__(self, workdir, certificate=None):
         self.log = os.path.join(workdir, "requests.jsonl")
-        tls = ["--cert", certificate[0], "--key", certificate[1]] if certificate else []
-        self.proc = subprocess.Popen(
-            ["node", os.path.join(HERE, "mock-llm.mjs"), "--log", self.log, *tls],
-            stdout=subprocess.PIPE, text=True,
-        )
+        self.flags = ["--log", self.log]
+        if certificate:
+            self.flags += ["--cert", certificate[0], "--key", certificate[1]]
+        self.start("--port", "0")
+
+    def start(self, *extra):
+        self.proc = subprocess.Popen(["node", os.path.join(HERE, "mock-llm.mjs"), *self.flags, *extra],
+                                     stdout=subprocess.PIPE, text=True)
         self.port = int(self.proc.stdout.readline().split()[1])
+
+    def restart(self, *extra):
+        """Starts again on the same port, with more flags."""
+        self.close()
+        self.start("--port", str(self.port), *extra)
 
     def requests(self):
         if not os.path.exists(self.log):

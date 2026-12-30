@@ -4,7 +4,7 @@ It depends on what you mean, so here is each part with its evidence.
 
 | Question | Answer today |
 |---|---|
-| Does the program use less time and memory? | **Yes.** Measured below: it starts about 11 times faster and takes about 14 times less memory. |
+| Does the program use less time and memory? | **Yes.** Measured below: it starts about 15 times faster and takes about 15 times less memory. The [more agents at once](#many-agents-at-once), the more it shows. |
 | Will you notice with a real model? | **A little.** In small tasks pib took about 10% less time in total: most of it goes into waiting for the model. |
 | Does it solve tasks as well? | **About as well in small tasks**: 272 of 420 against pi's 280, a difference that can be chance. [Details](#does-it-solve-tasks-as-well). |
 | Is it cheaper? | **No.** The cost is the same. |
@@ -19,31 +19,31 @@ So pib is not better than pi in general. It is lighter, and in small tasks it wo
 
 | Scenario | | pi 1.12.0 | pib | pi / pib |
 |---|---|---|---|---|
-| One question and its answer | time | 545 ms | 50 ms | 11x (10 to 16) |
-| | memory | 143 MB | 10 MB | 14x (14 to 14) |
-| | CPU | 385 ms | 12 ms | 33x (32 to 34) |
-| Answer in 20,000 pieces | time | 895 ms | 114 ms | 7.8x (5.2 to 10) |
-| 30 file reads | time per call | 23 ms | 14 ms | 1.6x (1.4 to 1.8) |
-| | memory | 290 MB | 36 MB | 8.1x (7.9 to 8.4) |
-| 30 shell commands | time per call | 15 ms | 8 ms | 1.8x (1.6 to 2.2) |
-| Resume a session of 803 messages | time | 774 ms | 91 ms | 8.5x (7.0 to 9.6) |
-| Interface left alone | memory | 141 MB | 15 MB | 9.7x (9.6 to 9.9) |
-| Eight processes at once | time | 3.0 s | 1.3 s | 2.3x (2.0 to 2.5) |
-| | memory | 1296 MB | 80 MB | 16x (16 to 16) |
-| A session with eight threads | time | — | 1.4 s | |
-| | memory | — | 99 MB | |
+| One question and its answer | time | 280 ms | 19 ms | 15x (13 to 16) |
+| | memory | 143 MB | 10 MB | 15x (15 to 15) |
+| | CPU | 345 ms | 11 ms | 32x (32 to 33) |
+| Answer in 20,000 pieces | time | 482 ms | 60 ms | 8.0x (7.9 to 8.3) |
+| 30 file reads | time per call | 11 ms | 10 ms | 1.1x (1.1 to 1.1) |
+| | memory | 307 MB | 33 MB | 9.3x (9.2 to 9.4) |
+| 30 shell commands | time per call | 7.7 ms | 3.6 ms | 2.2x (1.9 to 2.3) |
+| Resume a session of 803 messages | time | 318 ms | 46 ms | 6.9x (6.4 to 7.2) |
+| Interface left alone | memory | 141 MB | 14 MB | 10x (10 to 10) |
+| Eight processes at once | time | 1.8 s | 1.2 s | 1.5x (1.4 to 1.5) |
+| | memory | 1297 MB | 75 MB | 17x (17 to 17) |
+| A session with eight threads | time | — | 1.3 s | |
+| | memory | — | 93 MB | |
 
-The binary is 2.2 MB (1.5 MB when we measured, before the other model providers); pi is 165 MB of `node_modules` plus 122 MB of Node. With `--engine pi`, eight threads take 4.4 s and 1.5 GB (a single, earlier measurement).
+With `--engine pi`, eight threads take 4.4 s and 1.5 GB (a single, earlier measurement).
 
 ### Where the difference comes from
 
-- **Starting.** Node alone takes 55 ms to start and `pi --version` 357 ms, so most of the wait is loading pi's own code. pib is a compiled program with nothing to load: `pib --version` takes 14 ms.
+- **Starting.** Node alone takes 34 ms to start and `pi --version` 192 ms, so most of the wait is loading pi's own code. pib is a compiled program with nothing to load: `pib --version` takes 7 ms.
 - **Memory.** An empty Node process already takes 46 MB, more than three times a whole pib.
-- **During the work.** pib spends less CPU on each piece of an answer and on each tool call. In time, this is the smallest gain: 7 to 9 ms per call.
+- **During the work.** pib spends less CPU on each piece of an answer and on each tool call. In time, this is the smallest gain: 1 ms for each file read and 4 for each command.
 
 ### What it means for you
 
-Each start saves about half a second and each tool call a few milliseconds. A model takes seconds to answer, so in a single task the difference is small. It adds up when you start many sessions, in scripts, in threads, or on a machine short of memory.
+Each start saves about a quarter of a second and each tool call a few milliseconds. A model takes seconds to answer, so in a single task the difference is small. It adds up when you start many sessions, in scripts, in threads, or on a machine short of memory.
 
 TLS comes from libcurl, because Blood's own is unaudited. pib keeps the connection open between requests, so only the first one pays for the handshake.
 
@@ -53,7 +53,76 @@ TLS comes from libcurl, because Blood's own is unaudited. pib keeps the connecti
 python3 bench/bench.py --agent pi=/path/to/pi --agent pib=./bin/pib --tls      # without --tls for http
 ```
 
-It takes about four minutes. The results with every sample, over `https` and `http`, are in `bench/results/`.
+It takes about four minutes. The results, with every sample, are in `bench/results/`; the ones over `http` are from an earlier version of pib.
+
+The next two sections have their own:
+
+```sh
+python3 bench/swarm.py --agent pi=/path/to/pi --agent pib=./bin/pib
+python3 bench/footprint.py --pi-modules /path/to/node_modules --pi-source /path/to/pi
+```
+
+## Many agents at once
+
+`bench/swarm.py`, with the same mock model. Every agent makes two tool calls and gets an answer that takes one second to arrive, so nothing can end in less than about 1.1 seconds. Medians of 3 rounds in random order, on the same busy M1 Max with 64 GB.
+
+| Agents | pi: time | pib: time | pib, threads: time | pi: memory | pib: memory | pib, threads: memory |
+|---|---|---|---|---|---|---|
+| 1 | 1.5 s | 1.3 s | 1.3 s | 115 MB | 3 MB | 7 MB |
+| 4 | 1.6 s | 1.3 s | 1.3 s | 471 MB | 10 MB | 15 MB |
+| 8 | 1.9 s | 1.3 s | 1.3 s | 940 MB | 20 MB | 26 MB |
+| 16 | 2.5 s | 1.3 s | 1.3 s | 1.9 GB | 41 MB | 48 MB |
+| 32 | 3.6 s | 1.3 s | 1.3 s | 3.8 GB | 82 MB | 91 MB |
+| 64 | 5.7 s | 1.4 s | 1.5 s | 7.4 GB | 164 MB | 177 MB |
+
+"pi" and "pib" are that many separate processes, since pi has no threads. "Threads" is one pib session that starts them, waits and gets their reports, so it does more. With 64, pi used 31.9 seconds of processor and pib's threads 1.2. The hub itself took 0.1.
+
+Memory here is what macOS calls the footprint, which counts once what several processes share. Adding up the resident memory of each process, as in the table above, gives 10.1 GB for 64 of pi and 490 MB for pib's threads.
+
+What happens when something fails in the middle of a swarm is another matter, and there pib has [work to do](architecture.md#what-already-holds-and-what-doesnt).
+
+### How fast the screen answers
+
+Time until the terminal shows it, with a model that answers at once:
+
+| | pi, median | pi, slowest 5% | pib, median | pib, slowest 5% |
+|---|---|---|---|---|
+| A key, with nothing going on | 0.7 ms | 3.2 ms | 0.2 ms | 1.4 ms |
+| A key, during an answer | 0.8 ms | **3.6 ms** | 4.8 ms | 18 ms |
+| A key, with 32 threads at work | — | — | 3.9 ms | 17 ms |
+| From Enter to the answer | 69 ms | | 2 ms | |
+
+pi is better at keys during an answer. Nobody notices 18 ms, but it is ours to fix.
+
+### A long session
+
+1,000 tool calls in one conversation, medians of 5:
+
+| | pi | pib |
+|---|---|---|
+| Total time | 22.7 s | 14.3 s |
+| Each call, first 100 and last 100 | 14 → 24 ms | 10 → 15 ms |
+| Memory, at most | 407 MB | 29 MB |
+| Processor instructions | 94.9 thousand million | 14.9 thousand million |
+| Session file | 994 KB | 994 KB |
+| Sent to the model | 180 MB | 179 MB |
+
+Both slow down as the conversation grows, because this API gets all of it every time. On disk and on the network they are the same.
+
+## Building and installing
+
+`bench/footprint.py`, medians of 3 builds:
+
+| | pi | pib |
+|---|---|---|
+| Build from nothing | 7.0 s | 2.3 s |
+| Build after changing one line | 2.0 s | 1.0 s |
+| Memory of the largest build process | 787 MB | 638 MB |
+| Installed | 248 MB with Node, 16,369 files | 2.9 MB, 1 file |
+| Packages it needs | 121 | none, only the system's libcurl |
+| Lines of code, without the model list | 153,000 | 23,000 |
+
+pi does more than pib, extensions among other things, so fewer lines is not all merit. More aggressive compiler options (`--lto`, `--opt 3`) make the build up to eleven times slower and the program at most 7% smaller; we did not measure whether they make it faster.
 
 ## Does it solve tasks as well?
 

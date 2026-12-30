@@ -21,6 +21,7 @@
 // --bodies FILE keeps every request exactly as it came. --fail-summaries N refuses the first N summaries.
 // Anthropic's message threads work as in the API: it keeps the conversations, and refuses what the
 // API refuses. --no-threads refuses them all; --forget N loses the first N that are continued.
+// --ends FILE notes when each reply was complete, with the first 60 characters of its script.
 // --idle closes connections left unused for that long. The log numbers the connections in "conn".
 
 import http from "node:http";
@@ -38,6 +39,7 @@ const opt = (name, fallback) => {
 const port = Number(opt("--port", "0"));
 const logPath = opt("--log", "");
 const bodiesPath = opt("--bodies", "");
+const endsPath = opt("--ends", "");
 let threadsToForget = Number(opt("--forget", "0"));
 const threads = new Map(); // reply id -> { body, betas, reply, used }
 const connections = new WeakMap(); // socket -> number
@@ -308,6 +310,7 @@ const handle = (req, res) => {
 			return reply(res, anthropic, { text: "recovered" }, 0, promptTokens, { body, betas });
 		}
 		await reply(res, anthropic, step, delay, promptTokens, { body, betas });
+		if (endsPath) fs.appendFileSync(endsPath, `${JSON.stringify({ t: Date.now(), k, key: key.slice(0, 60) })}\n`);
 	});
 };
 const server = !tls

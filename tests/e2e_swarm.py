@@ -1,0 +1,184 @@
+"""What can go wrong when many threads work at once: processes that die, a provider that is silent or
+says no, huge messages, a slow git. Run on their own: `python3 tests/e2e_swarm.py [NAME ...]`"""
+import json, os, signal, subprocess, sys, time
+
+from e2e import PIB, Sandbox, alive, call, descendants, pids, results, say, scn
+
+
+def start(box, *args):
+    return subprocess.Popen([PIB, "-p", "--threads", *args], cwd=box.work, env=box.env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def until(what, check, seconds=15):
+    end = time.time() + seconds
+    while not (found := check()):
+        assert time.time() < end, f"{what}: not in {seconds} s"
+        time.sleep(0.05)
+    return found
+
+
+def spawn(task, name, **more):
+    return call("thread_spawn", task=task, name=name, **more)
+
+
+def sessions_of(p, thread=None):
+    """The pids of the session processes under the hub, or of one of its threads."""
+    out = []
+    for pid in descendants(p.pid):
+        text = subprocess.run(["ps", "-Eww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+        if "--mode rpc" in text and (thread is None or f"PIB_THREAD_NAME={thread} " in text + " "):
+            out.append(pid)
+    return out
+
+
+def test_swarm_hub_killed(box):
+    """Nothing keeps running, and spending, after the hub is killed outright."""
+    marker = f"sleep 47.{box.mock.port}"
+    p = start(box, scn(spawn(scn(call("bash", command=marker), say("never")), "s"), call("thread_wait"), say("never")))
+    until("the command", lambda: pids("^" + marker.replace(".", r"\.") + "$"))
+    tree = descendants(p.pid)
+    p.kill()
+    p.wait()
+    until("everything to end", lambda: not [pid for pid in tree if alive(pid)], 5)
+
+
+def test_swarm_thread_killed(box):
+    """A thread that dies is reported, and the others go on."""
+    marker = f"sleep 48.{box.mock.port}"
+    slow = scn(call("bash", command="sleep 2"), say("survivor report"))
+    main = scn({"parallel": [spawn(scn(call("bash", command=marker), say("never")), "victim"), spawn(slow, "survivor")]},
+               call("thread_wait"), say("END"))
+    p = start(box, main)
+    until("the command", lambda: pids("^" + marker.replace(".", r"\.") + "$"))
+    thread = int(subprocess.run(["ps", "-o", "ppid=", "-p", pids("^" + marker.replace(".", r"\.") + "$")[0]], capture_output=True, text=True).stdout)
+    tree = [thread, *descendants(thread)]
+    os.kill(thread, signal.SIGKILL)
+    out, _ = p.communicate(timeout=20)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and "survivor report" in seen and "failed" in seen, (out, seen)
+    until("its command to end", lambda: not [pid for pid in tree if alive(pid)], 3)
+
+
+def test_swarm_refused(box):
+    """Twenty threads are told to slow down at once, and all finish."""
+    jobs = [spawn(scn({"status": 429, "times": 2, "i": i}, say(f"report {i}.")), f"j{i}") for i in range(20)]
+    p = start(box, "--max-threads", "20", scn({"parallel": jobs}, call("thread_wait"), say("END")))
+    out, err = p.communicate(timeout=50)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and all(f"report {i}." in seen or "recovered" in seen for i in range(20)), err
+    assert seen.count(", done") == 20, seen
+
+
+def test_swarm_silent(box):
+    """A provider that never answers one thread does not hold up the others for ever."""
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "httpIdleTimeoutMs": 1500,
+                                "retry": {"maxRetries": 0}}, box.agent)
+    main = scn({"parallel": [spawn(scn({"wait": 600_000, "text": "late"}), "mute"), spawn(scn(say("quick report")), "quick")]},
+               call("thread_wait"), say("END"))
+    out, err = start(box, main).communicate(timeout=20)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and "quick report" in seen and "stopped responding" in seen, (out, err, seen)
+
+
+def test_swarm_large_messages(box):
+    """Messages far larger than a pipe, both ways at once."""
+    box.write("wide.txt", "".join(f"{i:06d} " + "x" * 90 + "\n" for i in range(500)))
+    busy = scn(*[call("read", path="wide.txt")] * 40, say("busy report"))
+    big = "y" * 700_000
+    main = scn(spawn(busy, "busy"), *[call("thread_send", to="busy", message=big)] * 3, call("thread_wait"), say("END"))
+    box.write("main.txt", main)
+    out, err = start(box, "@main.txt").communicate(timeout=40)
+    assert out == "END\n", (out[-300:], err[-1000:])
+    assert max(q["bytes"] for q in box.mock.requests()) > 2_000_000, "the messages did not get there whole"
+
+
+test_swarm_large_messages.sandbox = {"window": 50_000_000}
+
+
+def test_swarm_finished_threads_leave(box):
+    """A finished thread gives its memory back while the main session works on."""
+    marker = f"sleep 4.{box.mock.port}"
+    jobs = [spawn(scn(say(f"r{i}")), f"j{i}") for i in range(10)]
+    p = start(box, "--max-threads", "10", scn({"parallel": jobs}, call("thread_wait"), call("bash", command=marker), say("END")))
+    until("the last command", lambda: pids("^" + marker.replace(".", r"\.") + "$"))
+    time.sleep(1)
+    left = sessions_of(p)
+    p.communicate(timeout=20)
+    assert len(left) == 1, f"{len(left)} sessions are still open: the main one and {len(left) - 1} finished threads"
+
+
+def test_swarm_more_than_64(box):
+    """Seventy small jobs, in turns of ten."""
+    turns = [{"parallel": [spawn(scn(say(f"r{t}-{i}.")), f"j{t}-{i}") for i in range(10)]} for t in range(7)]
+    steps = [s for turn in turns for s in (turn, call("thread_wait"))]
+    out, err = start(box, "--max-threads", "10", scn(*steps, say("END"))).communicate(timeout=50)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and "r6-9." in seen, [line for line in seen.splitlines() if "already has" in line][:1]
+
+
+def test_swarm_slow_git(box):
+    """While git makes one worktree, the other threads go on."""
+    bin_dir = os.path.join(box.root, "bin")
+    real = subprocess.run(["which", "git"], capture_output=True, text=True).stdout.strip()
+    git = box.write("git", f'#!/bin/sh\ncase "$*" in *"worktree add"*) sleep 4;; esac\nexec {real} "$@"\n', bin_dir)
+    os.chmod(git, 0o755)
+    box.env["PATH"] = bin_dir + os.pathsep + box.env["PATH"]
+    for args in (["init", "-q"], ["-c", "user.name=e", "-c", "user.email=e@example.invalid", "commit", "-q", "--allow-empty", "-m", "seed"]):
+        subprocess.run([real, "-C", box.work, *args], check=True, env=box.env)
+    quick = scn(spawn(scn(say("inner report")), "inner"), call("thread_wait"), say("quick report"))
+    main = scn({"parallel": [spawn(quick, "quick"), spawn(scn(say("tree report")), "tree", worktree=True)]}, call("thread_wait"), say("END"))
+    out, err = start(box, main).communicate(timeout=30)
+    times = {q["lastUser"][:400]: q["t"] for q in box.mock.requests() if q.get("lastUser")}
+    began = min(times.values())
+    inner = [t for text, t in times.items() if "inner report" in text and "thread_spawn" not in text]
+    assert out == "END\n" and inner, (out, err)
+    assert inner[0] - began < 2500, f"the quick thread waited {inner[0] - began} ms for git"
+
+
+def test_swarm_same_file(box):
+    """Two threads that change the same file at the same time: neither loses the other's change unseen."""
+    box.write("shared.txt", "".join(f"line {i}\n" for i in range(20)))
+    edit = lambda i: call("edit", path="shared.txt", edits=[{"oldText": f"line {i}\n", "newText": f"changed {i}\n"}])
+    jobs = [spawn(scn(*[edit(i) for i in range(n, 20, 4)], say(f"r{n}")), f"j{n}") for n in range(4)]
+    out, err = start(box, scn({"parallel": jobs}, call("thread_wait"), say("END"))).communicate(timeout=30)
+    text = box.read("shared.txt")
+    lost = [i for i in range(20) if f"changed {i}\n" not in text]
+    assert out == "END\n" and not lost, f"lost the changes to lines {lost}"
+
+
+def test_swarm_resume_after_kill(box):
+    """What the threads had said is still there after a crash."""
+    marker = f"sleep 49.{box.mock.port}"
+    main = scn({"parallel": [spawn(scn(say("early report")), "early"), spawn(scn(call("bash", command=marker), say("never")), "late")]},
+               call("thread_wait"), say("never"))
+    p = start(box, main)
+    until("the command", lambda: pids("^" + marker.replace(".", r"\.") + "$"))
+    time.sleep(0.5)
+    p.kill()
+    p.wait()
+    box.pib("-p", "--threads", "-c", scn(call("thread_list"), call("thread_read", id="early"), say("listed")))
+    listed = "\n".join(r["text"] for r in box.mock.requests()[-1]["toolResults"]) + results(box.mock.requests())
+    assert '"early" [done]' in listed and '"late" [stopped]' in listed and "early report" in listed, listed
+
+
+if __name__ == "__main__":
+    import e2e
+    from concurrent.futures import ThreadPoolExecutor
+    tests = {n[5:]: f for n, f in list(globals().items()) if n.startswith("test_swarm")}
+    chosen = {n: f for n, f in tests.items() if not sys.argv[1:] or n in sys.argv[1:]}
+
+    def run(name, test):
+        box, began, why = Sandbox(name, **getattr(test, "sandbox", {})), time.time(), ""
+        try:
+            test(box)
+        except (Exception, subprocess.TimeoutExpired) as error:
+            why = f"{type(error).__name__}: {str(error)[:700]}"
+        print(f"{'FAIL' if why else 'ok  '} {name}  {time.time() - began:.1f}s  {why}", flush=True)
+        box.close(not why)
+        return not why
+
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
+        good = list(pool.map(lambda item: run(*item), chosen.items()))
+    print(f"{sum(good)}/{len(good)} passed")
+    sys.exit(0 if all(good) else 1)

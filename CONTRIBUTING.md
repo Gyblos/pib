@@ -96,7 +96,7 @@ interface or -p --threads
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui.blood`, `src/editor.blood` | Interactive UI |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
-| `bench/bench.py`, `bench/quality.py` | Benchmarks against pi: [weight of the program and tasks solved](docs/performance.md) |
+| `bench/` | Benchmarks against pi: [weight of the program, many agents, builds and tasks solved](docs/performance.md) |
 | `bench/mock-llm.mjs`, `tests/` | Mock model and tests |
 
 GitHub shows the code as Rust because it does not support Blood yet and Rust has the closest syntax.

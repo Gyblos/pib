@@ -1,0 +1,96 @@
+{
+ "date": "2026-12-30 16:04",
+ "load_at_start": [
+  39.8,
+  47.0,
+  45.9
+ ],
+ "lines": {
+  "pib": {
+   "program": 23250,
+   "model list": 2005,
+   "only for tests": 657
+  },
+  "pi": {
+   "program": 153142,
+   "model list": 939
+  }
+ },
+ "pi": {
+  "build from nothing": {
+   "seconds": 7.0,
+   "cpu_seconds": 13.26,
+   "largest_process_mb": 786.61,
+   "runs": 3
+  },
+  "build after one change": {
+   "seconds": 2.0,
+   "cpu_seconds": 4.24,
+   "largest_process_mb": 801.87,
+   "runs": 3
+  },
+  "size": {
+   "program": [
+    125.49,
+    16368
+   ],
+   "node": [
+    122.55,
+    1
+   ],
+   "packages": 121
+  }
+ },
+ "pib": {
+  "build from nothing": {
+   "seconds": 2.25,
+   "cpu_seconds": 5.55,
+   "largest_process_mb": 637.58,
+   "runs": 3
+  },
+  "build after one change": {
+   "seconds": 0.97,
+   "cpu_seconds": 1.38,
+   "largest_process_mb": 475.09,
+   "runs": 3
+  },
+  "check from nothing": {
+   "seconds": 0.71,
+   "cpu_seconds": 2.02,
+   "largest_process_mb": 175.18,
+   "runs": 3
+  },
+  "size": {
+   "program": [
+    2.89,
+    1
+   ],
+   "source": [
+    1.21,
+    65
+   ],
+   "build folder": [
+    41.34,
+    316
+   ]
+  },
+  "variants": {
+   "--opt 3": {
+    "seconds": 2.41,
+    "program": 2.89
+   },
+   "--opt s": {
+    "seconds": 2.3,
+    "program": 2.31
+   },
+   "--lto thin": {
+    "seconds": 9.78,
+    "program": 2.85
+   },
+   "--lto full --opt 3": {
+    "seconds": 25.13,
+    "program": 2.7
+   }
+  }
+ }
+}
