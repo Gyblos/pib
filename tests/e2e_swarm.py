@@ -108,6 +108,52 @@ def test_swarm_finished_threads_leave(box):
     assert len(left) == 1, f"{len(left)} sessions are still open: the main one and {len(left) - 1} finished threads"
 
 
+def test_swarm_back_from_the_file(box):
+    """A thread whose process has gone comes back with its memory when someone writes to it."""
+    main = scn(spawn(scn(say("first report")), "talker"), call("thread_wait"), call("bash", command="sleep 2"),
+               call("thread_send", to="talker", message="and one more thing"), call("thread_wait", ids=["talker"]),
+               call("bash", command="sleep 2"), call("thread_send", to="talker", message="and another"),
+               call("thread_wait", ids=["talker"]), say("END"))
+    out, err = start(box, main).communicate(timeout=30)
+    asked = [q for q in box.mock.requests() if (q.get("lastUser") or "").startswith("[Message") and "and another" in q["lastUser"]]
+    assert out == "END\n" and len(asked) == 1, (out, err)
+    assert asked[0]["messages"] == 5, f"it remembers {asked[0]['messages']} messages instead of 5"
+
+
+def test_swarm_many_worktrees(box):
+    """Twelve worktrees asked for at once, each with its own change."""
+    git = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid", "-C", box.work]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"]):
+        subprocess.run([*git, *args], check=True, env=box.env)
+    jobs = [spawn(scn(call("write", path=f"f{i}.txt", content="x"), say(f"tree {i}.")), f"w{i}", worktree=True) for i in range(12)]
+    out, err = start(box, "--max-threads", "12", scn({"parallel": jobs}, call("thread_wait"), say("END"))).communicate(timeout=40)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and all(f"tree {i}." in seen for i in range(12)), (err, seen[:3000])
+    folder = os.path.join(box.agent, "worktrees")
+    assert sorted(f for d in os.listdir(folder) for f in os.listdir(os.path.join(folder, d)) if f.endswith(".txt")) == sorted(f"f{i}.txt" for i in range(12))
+
+
+def test_swarm_few_files_allowed(box):
+    """Sixty-four threads where a program may open 256 files unless it asks for more, as in a macOS terminal."""
+    few_files(box, "-S")
+
+
+def test_swarm_few_files_for_good(box):
+    """The same when it can't have more: those that don't fit wait for the others."""
+    few_files(box, "-SH")
+
+
+def few_files(box, flag):
+    jobs = [spawn(scn(call("bash", command="sleep 1"), say(f"r{i}.")), f"j{i}") for i in range(64)]
+    main = scn({"parallel": jobs}, call("thread_wait"), say("END"))
+    p = subprocess.Popen(["/bin/sh", "-c", f'ulimit {flag} -n 256; exec "$0" "$@"', PIB, "-p", "--threads", "--max-threads", "64", main],
+                         cwd=box.work, env=box.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err = p.communicate(timeout=50)
+    seen = results(box.mock.requests())
+    missing = [i for i in range(64) if f"r{i}." not in seen]
+    assert out == "END\n" and not missing, (missing, err[-600:])
+
+
 def test_swarm_more_than_64(box):
     """Seventy small jobs, in turns of ten."""
     turns = [{"parallel": [spawn(scn(say(f"r{t}-{i}.")), f"j{t}-{i}") for i in range(10)]} for t in range(7)]

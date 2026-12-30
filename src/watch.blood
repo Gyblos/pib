@@ -6,6 +6,9 @@ priv const KEYBOARD: u64 = 1000000
 /// How long to wait at most when something can't be watched.
 const BLIND_WAIT_NS: u64 = 10000000
 
+/// macOS refuses more than this.
+priv const WANTED_FILES: u64 = 10240
+
 struct Watch {
     /// Empty when the system gives none.
     priv queue: Vec<std.sys.Poller> = []
@@ -90,4 +93,23 @@ fn reading_ends() -> Vec<i32> needs { std.os.Libc } {
         fd += 1
     }
     found
+}
+
+/// `struct rlimit`.
+@derive(Copy)
+@repr(C)
+pub struct FileLimit { now: u64, most: u64 }
+
+pub shareable extern service Limits {
+    fn get_limit(what: i32, mut limit: FileLimit) -> i32 = "getrlimit"
+    fn set_limit(what: i32, limit: FileLimit) -> i32 = "setrlimit"
+}
+
+/// Each session takes four descriptors, and a macOS terminal allows 256 in all unless asked for more.
+fn allow_more_files() needs { Limits } {
+    let files: i32 = if std.os.target() is .MacOs { 8 } else { 7 }
+    let limit: FileLimit = FileLimit { now: 0, most: 0 }
+    if Limits.get_limit(files, mut limit) != 0 || limit.now >= WANTED_FILES { return }
+    limit.now = if limit.most < WANTED_FILES { limit.most } else { WANTED_FILES }
+    let _ = Limits.set_limit(files, limit)
 }

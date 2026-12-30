@@ -3,7 +3,7 @@
 namespace pib;
 
 /// What the running agent may touch.
-pub bundle Sys = { Libcurl, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
+pub bundle Sys = { Libcurl, Limits, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
 
 pub enum Event {
     AgentStart,

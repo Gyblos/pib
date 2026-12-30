@@ -2,7 +2,7 @@
 namespace pib.probe;
 
 pub fn main() -> u8 needs { std.os.Libc } {
-    provide { std.sys.Host, pib.Libcurl } {
+    provide { std.sys.Host, pib.Libcurl, pib.Limits } {
         pib.run_probe()
         0
     }

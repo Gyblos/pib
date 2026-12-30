@@ -313,6 +313,7 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
 
 /// Starts queued threads while there is room. Threads blocked in a wait don't take a slot.
 fn start_queued(mut h: Hub) needs { Sys } {
+    if mono_ms() < h.full_until { return }
     let active: u64 = 0
     for i in 1..h.threads.len() {
         if h.threads[i].status == .Running { active += 1 }
@@ -325,6 +326,12 @@ fn start_queued(mut h: Hub) needs { Sys } {
         if launch(mut h, i) {
             active += 1
             announce(mut h, i, "started")
+        } else if active > 0 {
+            // Most likely there is no room for more processes: it can go when another one ends.
+            h.threads[i].status = .Queued
+            h.threads[i].error = ""
+            h.full_until = mono_ms() + 500
+            return
         } else {
             session_lost(mut h, i, "")
         }

@@ -174,24 +174,39 @@ said=$(git -C "$1" worktree add "$2" -b "$3" 2>&1) || { printf '%s' "$said"; exi
 printf 'made:%s' "$inner"
 "#
 
-fn drop_job(move j: SideJob) needs { std.sys.Process } {
-    let SideJob { job, thread: _, asker: _, call_id: _, fork: _ } = move j
-    let _ = job.into_result()
+fn keep_making(mut h: Hub, move job: BashJob) needs { std.sys.Process } {
+    match move std.mem.replace(mut h.making, .Some(move job)) {
+        .Some(old) => { let _ = old.into_result() },
+        .None => {},
+    }
 }
 
-/// Goes on with the threads whose worktree is ready.
+/// Starts `git` for the next thread in line, and goes on with the one whose worktree is ready.
 fn step_jobs(mut h: Hub) needs { Sys } {
-    if h.jobs.len() == 0 { return }
-    let jobs: Vec<SideJob> = std.mem.replace(mut h.jobs, [])
-    for j in move jobs {
-        let side: SideJob = move j
-        side.job.step(0)
-        if !side.job.done {
-            h.jobs.push(move side)
-            continue
+    while h.jobs.len() > 0 {
+        let output: ToolOutput = match move std.mem.replace(mut h.making, .None) {
+            .Some(running) => {
+                let job: BashJob = move running
+                job.step(0)
+                if !job.done {
+                    keep_making(mut h, move job)
+                    return
+                }
+                job.into_result()
+            },
+            .None => {
+                let thread: str = h.jobs[0].thread.clone()
+                if h.find(thread) is .Some(k) {
+                    let t: view Thread = h.threads[k]
+                    let args: Vec<str> = ["-c", WORKTREE_SCRIPT, "sh", t.cwd.clone(), t.worktree.clone(), t.branch.clone()]
+                    let cwd: str = t.cwd.clone()
+                    keep_making(mut h, run_in_shell(h.jobs[0].call_id, args, cwd, 120.0, [], [], std.sys.Stream.MergeStdout, ""))
+                    return
+                }
+                error_output("The thread is gone")
+            },
         }
-        let SideJob { job, thread, asker, call_id, fork } = move side
-        let output: ToolOutput = job.into_result()
+        let SideJob { thread, asker, call_id, fork } = h.jobs.remove(0) ?? return
         let k: u64 = h.find(thread) ?? continue
         let i: u64 = h.find(asker) ?? continue
         h.threads[k].preparing = false
@@ -307,8 +322,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     let k: u64 = h.threads.len() - 1
     let fork: bool = j_str_or(args, "context", "fresh") == "fork"
     if apart {
-        let job: BashJob = run_in_shell(call_id, ["-c", WORKTREE_SCRIPT, "sh", cwd.clone(), worktree.clone(), h.threads[k].branch.clone()], cwd, 120.0, [], [], std.sys.Stream.MergeStdout, "")
-        h.jobs.push(SideJob { job, thread: id, asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
+        h.jobs.push(SideJob { thread: id, asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
         return
     }
     begin_thread(mut h, k, i, call_id, fork)

@@ -5,7 +5,7 @@ Package {
     toolchain: "0.0.26",
     // Polling sockets, pipes and stdin with timeouts goes through std.os.Libc; TLS through libcurl.
     ffi: Ffi {
-        symbols: ["curl_*", "malloc", "free", "memcpy"]
+        symbols: ["curl_*", "malloc", "free", "memcpy", "getrlimit", "setrlimit"]
         common: Link { libs: ["curl"] }
     },
 }
