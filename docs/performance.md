@@ -58,7 +58,10 @@ It takes about four minutes. The results with every sample, over `https` and `ht
 
 Both use the same model, so we expect them to solve about the same. But the system prompt, the tools and what each program sends to the model are different, and that can change the result. It has to be measured.
 
-`bench/quality.py` gives both the same 14 programming tasks: fixing bugs, writing code from a specification, finding the commit that broke something, editing one line in a huge file, following a project's rules or a user who changes their mind. Each run happens in a new container, and a hidden check decides whether the job is done.
+`bench/quality.py` gives both the same 84 programming tasks. Each run happens in a new container, and a hidden check decides whether the job is done.
+
+- **14 of ours**: fixing bugs, writing code from a specification, finding the commit that broke something, editing one line in a huge file, following a project's rules or a user who changes their mind.
+- **70 public exercises** in Python and Go, from the [set that Aider uses](https://github.com/Aider-AI/polyglot-benchmark). We added them after a trial run in which the model solved nearly all of ours: when everything gets solved, a tie says little.
 
 What makes it fair:
 
@@ -66,9 +69,14 @@ What makes it fair:
 - The agents run one after another in random order, several times per task, because the same model does not always answer the same.
 - A gateway measures time, tokens and cost for both in the same way. It also warns if they ask the model for different effort.
 - Every check has to reject the starting files and accept a known solution.
-- The rule was set before measuring: pib is "as good" only if the 95% interval of the difference in tasks solved stays within 10 points. With too few runs the answer is "not settled".
+- An agent has 5 minutes per task. If it has to be stopped, the task counts as not solved.
+- The rule was set before the first run: pib is "as good" only if the 95% interval of the difference in tasks solved stays within 10 points. With too few runs the answer is "not settled".
 
-What it cannot tell: the tasks are ours and small, so they say little about long sessions or large projects. For that, the next step would be a public benchmark such as Terminal-Bench.
+What it cannot tell: the tasks are small, so they say little about long sessions or large projects, and the model may have seen the public exercises before. For that, the next step would be a public benchmark such as Terminal-Bench.
+
+### Already found with it
+
+Models sometimes write tool arguments that are not quite valid JSON. pi repairs them; pib used to send them back as an error, which cost another request. Now it repairs them too.
 
 ### Two differences we already know
 
@@ -81,6 +89,6 @@ It needs Docker, and it calls a real model, so it costs money. The gateway stops
 
 ```sh
 set -a; . ./.env; set +a                               # a file with ANTHROPIC_API_KEY=...
-python3 bench/quality.py --max-cost 5 --repeat 15      # Claude Haiku 5.5 unless you pass --model
+python3 bench/quality.py --max-cost 5                 # Claude Haiku 5.5 and 5 runs per task, unless you say otherwise
 python3 bench/quality.py --selftest                    # only check the tasks, free
 ```

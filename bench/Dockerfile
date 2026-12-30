@@ -12,6 +12,7 @@ COPY --chown=node package.blood /home/node/pib/
 COPY --chown=node src /home/node/pib/src
 RUN cd /home/node/pib && /home/node/.blood/bin/blood build pib.main -o bin/pib
 USER root
+RUN apt-get update && apt-get install -y --no-install-recommends golang-go && rm -rf /var/lib/apt/lists/*
 RUN mv /home/node/pib/bin/pib /usr/local/bin/pib && rm -rf /home/node/pib && mkdir /work && chown node /work
 USER node
 WORKDIR /work
