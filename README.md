@@ -179,3 +179,7 @@ The source is Blood. GitHub shows it as Rust because it does not support Blood y
 | `src/tui.blood`, `src/editor.blood` | Interactive UI |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `bench/`, `tests/` | Mock model, benchmarks and tests |
+
+## License
+
+[MIT](LICENSE). pib derives from pi, also under the MIT license: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). pib is an independent project, not affiliated with pi or Blood.
