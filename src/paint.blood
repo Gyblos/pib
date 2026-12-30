@@ -96,6 +96,8 @@ struct Theme {
     depth: Depth
     /// Only characters that any terminal has.
     simple: bool = false
+    /// The font has the icons of `icons.blood`.
+    icons: bool = false
     /// What to send for each name from 900.
     codes: Vec<str>
 }
@@ -189,16 +191,15 @@ fn shimmer(text: str, at: u64) -> str {
 priv fn simple_char(c: u32) -> str {
     if c == 0x276F { return ">" }                                              // the prompt
     if c == 0x25CF || c == 0x25C6 || c == 0x2022 { return "*" }                 // dots and bullets
-    if c == 0x2713 || c == 0x2611 { return "+" }
-    if c == 0x2717 { return "x" }
-    if c == 0x25CB || c == 0x25C7 || c == 0x2610 { return "o" }
-    if c == 0x2502 || c == 0x258F { return "|" }
+    if c == 0x2713 { return "+" }
+    if c == 0x2502 || c == 0x258C { return "|" }
     if c == 0x2500 || c == 0x2014 { return "-" }
+    if c == 0x2501 { return "=" }
+    if c == 0x25A0 { return "#" }
+    if c == 0x2591 { return "." }
     if c == 0x253C || c == 0x2514 || c == 0x251C || c == 0x2534 { return "+" }
     if c == 0x00B7 || c == 0x2026 { return "." }
     if c == 0x21B3 || c == 0x2192 { return ">" }
-    if c == 0x25B0 { return "#" }
-    if c == 0x25B1 { return "." }
     if c >= 0x2581 && c <= 0x2588 { return ["_", "_", "-", "-", "=", "=", "#", "#"][(c - 0x2581).to_u64()].clone() }
     if c >= 0x2800 && c <= 0x28FF { return "*" }
     if c == 0x2191 { return "^" }
@@ -209,8 +210,9 @@ priv fn simple_char(c: u32) -> str {
 
 /// `text` as the terminal has to get it.
 fn Theme.paint(t: Theme, text: str) -> str {
-    let source: str = text.clone()
+    let source: str = if t.icons && !t.simple { text.clone() } else { without_icons(text, t.simple) }
     if t.simple {
+        let text: str = source.clone()
         source = ""
         for c: u32 in text.chars() { if c < 128 { std.text.push_scalar(mut source, c) } else { source.push(simple_char(c)) } }
     }

@@ -16,7 +16,7 @@
 | `/fork` | A new session from before one of your messages |
 | `/export [path]`, `/import <path.jsonl>` | Save the session as a web page or as `.jsonl`; go on with a file from elsewhere |
 | `/copy`, `/share` | Copy the last reply; upload the session as a secret gist. It asks first and needs [GitHub's `gh`](https://cli.github.com/) |
-| `/compact`, `/session` | Summarize the older part now; tokens and cost |
+| `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help`, `/quit` | |
@@ -46,6 +46,10 @@ The keys are pi's; `/hotkeys` lists them all.
 { "app.session.tree": "ctrl+y", "tui.input.newLine": ["shift+enter", "ctrl+j"], "app.suspend": [] }
 ```
 
+### The box
+
+The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+
 ### The board of threads
 
 `/threads`, or Tab in an empty box, shows every session on one line of time: who is thinking, writing, reading, editing or running a command, for how long, and what each one costs. Below is the chosen one in detail, with its report when it is done.
@@ -66,7 +70,11 @@ The colors are the reds of Blood, for dark and for light backgrounds. pib asks t
 
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 
-The font is the one of your terminal: a program can't choose it. Any monospaced font works. Good ones are [Roboto Mono](https://fonts.google.com/specimen/Roboto+Mono), [JetBrains Mono](https://www.jetbrains.com/lp/mono/), [Geist Mono](https://vercel.com/font) and [IBM Plex Mono](https://www.ibm.com/plex/).
+The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 23 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
+
+1. Install the four files of [`fonts/`](../fonts). On macOS: `cp fonts/PibMono-*.ttf ~/Library/Fonts/`. On Linux: copy them to `~/.local/share/fonts/` and run `fc-cache`.
+2. Choose "Pib Mono" in the settings of your terminal.
+3. In pib, `/settings` → Icons, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it is off until you say so.
 
 When a long turn ends and you are in another window, the terminal rings. Its title says what pib is doing.
 
@@ -80,7 +88,7 @@ pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
 ```
 
-RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, and `"direction": "backward"` in `cycle_model`.
+RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of.
 
 Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 
@@ -127,7 +135,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
-| `theme` | The [colors](#colors-and-fonts): `system`, `dark` or `light` |
+| `theme`, `icons` | The [colors](#colors-and-fonts), `system`, `dark` or `light`, and whether your font has the icons |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.

@@ -390,6 +390,7 @@ def test_rpc(box):
             assert kind in kinds, f"no {kind} in {kinds}"
         assert ask("get_last_assistant_text")["data"]["text"] == "rpc answer"
         assert ask("get_session_stats")["data"]["toolCalls"] == 1
+        assert "contextParts" not in ask("get_session_stats")["data"] and ask("get_session_stats", parts=True)["data"]["contextParts"]["rules"] > 0
         shell = ask("bash", command="printf 'a\\n'; exit 3")["data"]
         assert shell["exitCode"] == 3 and shell["output"] == "a\n", shell
         assert ask("set_model", provider="x", modelId="y")["success"] is False
@@ -1532,7 +1533,7 @@ def test_tui_session_commands(box):
     do(scn(say("answer number one")), r"answer number one\s*\n")
     do(scn(say("answer number two")), r"answer number two\s*\n")
     do("/name Garden", r"Session named")
-    do("/session", r"Garden")
+    do("/session", r"Garden[\s\S]*rules \d+\.\d%[\s\S]*talk [\s\S]*free \d+%")
     do("/model think-two", r"think-two")
     do("/thinking high", r"Thinking: high")
     do("/thinking low", r"Thinking: low")
@@ -1601,7 +1602,7 @@ def test_tui_keys(box):
         assert said == expected, f"{name}: sent {said!r}, not {expected!r}"
     # "tui.input.tab" completes a command, and "app.interrupt" stops the model.
     t.send("/comp\t")
-    assert t.wait_for(r"❯ /compact", 5), t.screen.text(10)
+    assert t.wait_for(r"▌ /compact", 5), t.screen.text(10)
     t.send("\x03" + scn(call("bash", command="sleep 30"), say("not reached")) + "\r")
     assert t.wait_for(r"sleep 30", 5), t.screen.text(10)
     t.send("\x1b")
@@ -1632,7 +1633,7 @@ def test_tui_startup(box):
         return text
 
     text = shown(typed="/skill:t\t")
-    assert "Model scope: think-one:low, think-two" in text and "pib 0" in text and "❯ /skill:tidy-up" in text, text
+    assert "Model scope: think-one:low, think-two" in text and "pib 0" in text and "▌ /skill:tidy-up" in text, text
     text = shown(quietStartup="header", enableSkillCommands=False, typed="/skill:t\t")
     assert "Model scope" not in text and "pib 0" in text and "tidy-up" not in text, text
     assert "pib 0" not in shown(quietStartup=True)

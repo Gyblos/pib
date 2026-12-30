@@ -143,11 +143,11 @@ priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) ->
         let line: str = one_line(t.log[k])
         if line.starts_with("tool: ") {
             let what: str = tool_doing(line[6..])
-            out.push(" $FAINT●$PLAIN ${cut_text(what, width - 4)}")
+            out.push(" $FAINT${tool_icon(line[6..find_at(line, " ", 6) ?? line.len()])}$PLAIN ${cut_text(what, width - 4)}")
         } else if line.starts_with("assistant: ") {
             out.push(" $DIM  ${cut_text(line[11..].clone(), width - 4)}$PLAIN")
         } else if line.starts_with("error") {
-            out.push(" $BAD● ${cut_text(line, width - 4)}$PLAIN")
+            out.push(" $BAD$ICON_BAD ${cut_text(line, width - 4)}$PLAIN")
         } else {
             out.push(" $ACCENT❯$PLAIN ${cut_text(if line.starts_with("user: ") { line[6..].clone() } else { line }, width - 4)}")
         }
@@ -168,7 +168,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
     let spent: str = if h.spent >= 0.0005 { "$$${money(h.spent)}  " } else { "" }
     let right: str = "$spent${elapsed_text(took_all)}"
     let sum: str = board_sum(h)
-    let head: str = " $ROSE◆$PLAIN ${BOLD}Threads$PLAIN   $sum"
+    let head: str = " $ROSE$ICON_SWARM$PLAIN ${BOLD}Threads$PLAIN   $sum"
     let taken: u64 = text_width(without_codes(head, ""))
     if width > taken + right.len() + 1 { head.push("${std.text.repeat(" ", width - taken - right.len())}$DIM$right$PLAIN") }
     let lines: Vec<str> = [head, ""]
@@ -193,7 +193,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
         let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(t) }
-        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)} ${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
+        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)}${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
         if doing > 0 { line.push("${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN") }
         line.push("$DIM${std.text.repeat(" ", if took.len() < 8 { 8 - took.len() } else { 0 })}$took${std.text.repeat(" ", if cost.len() < 8 { 8 - cost.len() } else { 0 })}$cost$PLAIN")
         lines.push(if k == at { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })

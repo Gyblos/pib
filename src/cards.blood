@@ -253,7 +253,7 @@ priv fn command_end(text: str) -> (str, str) {
 /// The card of a finished tool.
 fn tool_card(name: str, args: std.json.Value, o: ToolOutcome, place: CardPlace) -> Vec<str> {
     let title: Vec<Span> = card_title(name, args, place)
-    let mark: str = if o.failed { "$BAD●$PLAIN" } else { "$GOOD●$PLAIN" }
+    let mark: str = "${if o.failed { BAD } else { GOOD }}${tool_icon(name)}$PLAIN"
     let took: str = if o.ms is .Some(ms) && ms >= 100 { elapsed_text(ms) } else { "" }
     let text: str = o.text.trim_end()
     let body: Vec<str> = []
@@ -316,10 +316,10 @@ test "a change shows its lines, their numbers and the words that change" {
 
 test "cards say how it went" {
     let place: CardPlace = CardPlace { width: 60, cwd: "/w", home: "/h" }
-    let card: fn(str, str, str, bool) -> str = { name, args, text, failed => without_codes(std.text.join(tool_card(name, j_parse(args) ?? .Null, ToolOutcome { text: text.clone(), failed, ms: .Some(1500) }, CardPlace { width: 60, cwd: "/w", home: "/h" }), "\n"), "") }
-    assert card("bash", r#"{"command":"make\ntest"}"#, "a\nb\n\nCommand exited with code 2", true) == "● Run make … 1 more line  exit 2 · 1.5s\n  │ a\n  │ b"
-    assert card("read", r#"{"path":"/h/x.py"}"#, "a\nb", false) == "● Read ~/x.py  2 lines"
-    assert card("grep", r#"{"pattern":"x"}"#, "a:1: x", false) == "● Search /x/ in .  1 match\n  │ a:1: x"
+    let card: fn(str, str, str, bool) -> str = { name, args, text, failed => without_icons(without_codes(std.text.join(tool_card(name, j_parse(args) ?? .Null, ToolOutcome { text: text.clone(), failed, ms: .Some(1500) }, CardPlace { width: 60, cwd: "/w", home: "/h" }), "\n"), ""), false) }
+    assert card("bash", r#"{"command":"make\ntest"}"#, "a\nb\n\nCommand exited with code 2", true) == "$$ Run make … 1 more line  exit 2 · 1.5s\n  │ a\n  │ b"
+    assert card("read", r#"{"path":"/h/x.py"}"#, "a\nb", false) == "≡ Read ~/x.py  2 lines"
+    assert card("grep", r#"{"pattern":"x"}"#, "a:1: x", false) == "/ Search /x/ in .  1 match\n  │ a:1: x"
     assert near_path("/w/src/a", "/w", "/h") == "src/a"
     assert text_width(without_codes(title_line("●", [span("", std.text.repeat("x", 90))], "2 lines", 60), "")) <= 60
 }

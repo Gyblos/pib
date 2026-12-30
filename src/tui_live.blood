@@ -6,10 +6,6 @@ priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 
 fn spinner(at: u64) -> str { "$GLOW${SPINNER[at % 10]}$PLAIN" }
 
-fn token_text(n: u64) -> str {
-    if n < 1000 { "$n" } else if n < 1000000 { "${n / 1000}.${(n % 1000) / 100}k" } else { "${n / 1000000}.${(n % 1000000) / 100000}M" }
-}
-
 fn money(cost: f64) -> str {
     let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
     let rest: u64 = mills % 1000
@@ -17,13 +13,27 @@ fn money(cost: f64) -> str {
     "${mills / 1000}.$pad$rest"
 }
 
-/// How full the context is: `▰▰▱▱▱▱▱▱ 23%`.
-fn gauge(used: u64, window: u64) -> str {
-    if window == 0 { return "$DIM${token_text(used)} tokens$PLAIN" }
-    let percent: u64 = if used >= window { 100 } else { used * 100 / window }
-    let full: u64 = if used == 0 { 0 } else { (percent * 8 + 99) / 100 }
+/// A number of tokens in a few letters: `850`, `2.4k`, `124k`, `1M`.
+fn short_amount(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let (unit, name): (u64, str) = if n < 1000000 { (1000, "k") } else { (1000000, "M") }
+    let tenth: u64 = (n % unit) * 10 / unit
+    if n / unit >= 10 || tenth == 0 { "${n / unit}$name" } else { "${n / unit}.$tenth$name" }
+}
+
+/// A line `width` columns long that fills as the context does.
+fn context_line(used: u64, window: u64, width: u64) -> str {
+    let percent: u64 = if window == 0 { 0 } else if used >= window { 100 } else { used * 100 / window }
+    let full: u64 = if used == 0 || window == 0 { 0 } else if used >= window { width } else { used * width / window }
+    if used > 0 && window > 0 && full == 0 { full = 1 }
     let look: str = if percent >= 90 { BAD } else if percent >= 70 { WARN } else { ACCENT }
-    "$look${std.text.repeat("▰", full)}$FAINT${std.text.repeat("▱", 8 - full)}$DIM $percent%$PLAIN"
+    "$look${std.text.repeat("━", full)}$FAINT${std.text.repeat("─", width - full)}$PLAIN"
+}
+
+/// How full the context is, where there is little room: `━━────── 23%`.
+fn gauge(used: u64, window: u64) -> str {
+    if window == 0 { return "$DIM${short_amount(used)} tokens$PLAIN" }
+    "${context_line(used, window, 8)}$DIM ${if used >= window { 100 } else { used * 100 / window }}%$PLAIN"
 }
 
 fn ran_for(t: Thread, now: u64) -> u64 {
@@ -32,13 +42,14 @@ fn ran_for(t: Thread, now: u64) -> u64 {
     if end > t.started_ms { end - t.started_ms } else { 0 }
 }
 
+/// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
 fn thread_mark(t: Thread) -> str {
     match t.status {
-        .Queued => "$FAINT◇$PLAIN",
-        .Done => "$GOOD✓$PLAIN",
-        .Failed => "$BAD✗$PLAIN",
-        .Stopped => "$DIM○$PLAIN",
-        _ => "${thread_ink(t.id)}◆$PLAIN",
+        .Queued => "$FAINT$ICON_QUEUED $PLAIN",
+        .Done => "$GOOD$ICON_GOOD $PLAIN",
+        .Failed => "$BAD$ICON_BAD $PLAIN",
+        .Stopped => "$DIM$ICON_STOPPED $PLAIN",
+        _ => "${thread_ink(t.id)}${if t.id == "main" { ICON_LEADER } else { ICON_THREAD }} $PLAIN",
     }
 }
 
@@ -105,7 +116,7 @@ priv fn ui_crew(ui: Ui, h: Hub, now: u64, width: u64) -> Vec<str> {
         let t: view Thread = h.threads[list[n]]
         let took: str = elapsed_text(ran_for(t, now))
         let used: u64 = names + cells + took.len() + 9
-        let line: str = "${thread_mark(t)} ${thread_ink(t.id)}${padded(one_line(t.name), names)}$PLAIN  "
+        let line: str = "${thread_mark(t)}${thread_ink(t.id)}${padded(one_line(t.name), names)}$PLAIN  "
         if cells > 0 { line.push("${strip_of(ui, t.id, from, now, cells)}  ") }
         line.push("$DIM${cut_text(thread_doing(t), if width > used + 8 { width - used } else { 8 })}  $took$PLAIN")
         out.push(line)
@@ -133,42 +144,39 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     if doing_now(ui, t.id) == .Writing { "Writing" } else { "Thinking" }
 }
 
-priv fn ui_footer(ui: Ui, h: Hub, width: u64) -> str {
+/// The line inside the box: the model and how much it thinks, then how full its context is, what
+/// everything cost and where it works. What does not fit goes from the end.
+priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     let i: u64 = h.find(ui.focus) ?? 0
     let t: view Thread = h.threads[i]
-    // The most useful first: what does not fit goes from the end.
-    let parts: Vec<(str, str)> = []
     let at: u64 = std.text.rfind(t.model, "/") ?? 0
-    if t.model.len() > 0 { parts.push(("${t.model}", if at > 0 { "$FAINT${t.model[0..at + 1]}$DIM${t.model[at + 1..]}$PLAIN" } else { "$DIM${t.model}$PLAIN" })) }
-    if t.thinking.len() > 0 && t.thinking != "off" { parts.push((t.thinking.clone(), "${level_ink(t.thinking)}${t.thinking}$PLAIN")) }
+    let left: str = if t.model.len() == 0 { "" } else if at > 0 { "$FAINT${t.model[0..at + 1]}$DIM${t.model[at + 1..]}$PLAIN" } else { "$DIM${t.model}$PLAIN" }
+    if text_width(t.model) > width { left = "$DIM${cut_text(last_part(t.model), width)}$PLAIN" }
+    if t.thinking.len() > 0 && t.thinking != "off" && text_width(t.model) + t.thinking.len() + 2 <= width { left.push("  ${level_ink(t.thinking)}${t.thinking}$PLAIN") }
+    let used: u64 = text_width(without_codes(left, ""))
+    let parts: Vec<str> = []
     if t.context_tokens > 0 {
         let window: u64 = h.window_of(t.model)
-        let shown: str = gauge(t.context_tokens, window)
-        parts.push((without_codes(shown, ""), shown))
+        parts.push(if window > 0 { "${short_amount(t.context_tokens)} of ${short_amount(window)}" } else { "${short_amount(t.context_tokens)} tokens" })
     }
     let cost: f64 = 0.0
     for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    let spent: str = match h.limit {
-        .Some(limit) => "$$${money(h.spent)} of $$${money(limit)}",
-        .None => if cost >= 0.0005 { "$$${money(cost)}" } else { "" },
-    }
-    if spent.len() > 0 { parts.push((spent.clone(), "$DIM$spent$PLAIN")) }
-    let place: str = "${short_path(ui.cwd, ui.home)}${if ui.branch.len() > 0 { " · ${ui.branch}" } else { "" }}"
-    let line: str = ""
-    let used: u64 = 0
-    for (plain, shown) in parts {
-        let gap: u64 = if used > 0 { 3 } else { 0 }
-        if used + gap + text_width(plain) > width { break }
-        line.push("${std.text.repeat(" ", gap)}$shown")
-        used += gap + text_width(plain)
-    }
-    let room: u64 = if width > used + 3 { width - used - 3 } else { 0 }
-    if room < 8 { return line }
+    if h.limit is .Some(limit) { parts.push("$$${money(h.spent)} of $$${money(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    let path: str = short_path(ui.cwd, ui.home)
+    let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.
-    if text_width(place) > room { place = "…${last_part(place)}" }
-    if text_width(place) > room { return line }
-    line.push("${std.text.repeat(" ", width - used - text_width(place))}$DIM$place$PLAIN")
-    line
+    let brief: str = if text_width(path) > text_width(last_part(path)) + 2 { "…/${last_part(path)}" } else { path.clone() }
+    for place in ["$path$branch", "$brief$branch", brief, ""] {
+        let right: str = std.text.join(parts, " · ")
+        if place.len() > 0 { right.push("${if right.len() > 0 { "   " } else { "" }}$place") }
+        while place.len() == 0 && parts.len() > 0 && used + 3 + text_width(right) > width {
+            let _ = parts.pop() ?? break
+            right = std.text.join(parts, " · ")
+        }
+        let taken: u64 = used + text_width(right)
+        if right.len() > 0 && taken + 3 <= width { return "$left${std.text.repeat(" ", width - taken)}$DIM$right$PLAIN" }
+    }
+    left
 }
 
 /// What to say in an empty box.
@@ -176,6 +184,11 @@ priv fn ui_whisper(ui: Ui, h: Hub, busy: bool) -> str {
     if busy { return "Enter steers it · ${ui.bindings.shown("app.message.followUp")} waits for the end · ${ui.bindings.shown("app.interrupt")} stops it" }
     if h.threads.len() > 1 { return "Ask for anything · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     "Ask for anything · / commands · @ files · ! shell"
+}
+
+/// A line of the input box.
+priv fn box_line(edge: str, margin: str, text: str) -> str {
+    "$USER_BAND$edge▌$SOFT$USER_BAND $margin${std.text.replace(text, PLAIN, "$PLAIN$USER_BAND")}$FILL"
 }
 
 /// The lines of the live region and where the cursor goes in it.
@@ -207,7 +220,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.spinner)}$since")
     }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.spinner)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
-    for q in ui.queued { state.push("$FAINT↳$PLAIN$DIM queued: ${cut_text(one_line(q), width - 12)}$PLAIN") }
+    for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(q), width - 12)}$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }
     if state.len() > 0 && !(lines.len() == 0 && ui.spaced) { lines.push("") }
     for line in state { lines.push(line.clone()) }
@@ -218,33 +231,29 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         for r in rows { lines.push(r.clone()) }
         return fit_screen(ui, lines, top + row, column)
     }
-    // The input box, between two lines with the color of how much it thinks.
+    // The input box: a band with a bar at its left, in the color of whoever gets what is typed.
     let shell: bool = ui.editor.text.starts_with("!")
-    let edge: str = if shell { GOOD.clone() } else if ui.focus != "main" { thread_ink(ui.focus) } else { level_ink(h.threads[i].thinking) }
-    let label: str = if ui.focus != "main" { " thread ${ui.focus} · ${one_line(h.threads[i].name)} · /main to go back " } else if shell { " shell " } else { "" }
-    let label_width: u64 = text_width(label)
-    if label_width > 0 && width > label_width + 4 {
-        lines.push("$edge──$BOLD$label$SOFT$edge${std.text.repeat("─", width - label_width - 2)}$PLAIN")
-    } else {
-        lines.push("$edge${std.text.repeat("─", width)}$PLAIN")
-    }
-    let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
+    let edge: str = if shell { GOOD.clone() } else { thread_ink(ui.focus) }
     let margin: str = std.text.repeat(" ", ui.settings.editor_padding)
+    let label: str = if ui.focus != "main" { "$edge$BOLD${one_line(h.threads[i].name)}$PLAIN$DIM  thread ${ui.focus} · /main to go back$PLAIN" } else if shell { "$edge${BOLD}shell$PLAIN" } else { "" }
+    // Room to breathe, where there is some.
+    let airy: bool = ui.height >= 20
+    if airy || label.len() > 0 { lines.push(box_line(edge, margin, label)) }
+    let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
     let top: u64 = lines.len()
     for k in first..first + shown {
-        let lead: str = if k == 0 { "$edge❯$PLAIN " } else { "  " }
-        let rest: str = if ui.editor.text.len() == 0 { "$FAINT${cut_text(ui_whisper(ui, h, busy), if width > 6 { width - 4 } else { 2 })}$PLAIN" } else { rows[k].clone() }
-        lines.push("$margin$lead$rest")
+        lines.push(box_line(edge, margin, if ui.editor.text.len() == 0 { "$FAINT${cut_text(ui_whisper(ui, h, busy), if width > 6 { width - 4 } else { 2 })}$PLAIN" } else { rows[k].clone() }))
     }
     let at_row: u64 = top + cursor_row - first
-    lines.push("$edge${std.text.repeat("─", width)}$PLAIN")
+    if airy { lines.push(box_line(edge, margin, "")) }
+    let sides: u64 = 3 + 2 * ui.settings.editor_padding
+    lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
+    lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
     if ui.menu is .Some(m) {
         for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
-    } else {
-        lines.push(ui_footer(ui, h, width))
     }
     fit_screen(ui, lines, at_row, cursor_column + 2 + ui.settings.editor_padding)
 }
@@ -330,8 +339,10 @@ fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
 }
 
 test "the context has a gauge" {
-    assert without_codes(gauge(0, 200000), "") == "▱▱▱▱▱▱▱▱ 0%"
-    assert without_codes(gauge(50000, 200000), "") == "▰▰▱▱▱▱▱▱ 25%"
-    assert without_codes(gauge(300000, 200000), "") == "▰▰▰▰▰▰▰▰ 100%"
+    assert without_codes(gauge(0, 200000), "") == "──────── 0%"
+    assert without_codes(gauge(50000, 200000), "") == "━━────── 25%"
+    assert without_codes(gauge(300000, 200000), "") == "━━━━━━━━ 100%"
+    assert without_codes(context_line(10, 200000, 10), "") == "━─────────"
+    assert short_amount(850) == "850" && short_amount(2430) == "2.4k" && short_amount(124900) == "124k" && short_amount(1000000) == "1M"
     assert padded("añ", 4) == "añ  " && padded("abcdef", 4) == "abc…"
 }

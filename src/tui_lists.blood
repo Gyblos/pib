@@ -567,6 +567,7 @@ steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
 theme|Colors|system dark light
+icons|Icons, with the Pib Mono font|false true
 idle|How long a provider may be silent|30s 1m 2m 5m disabled
 images|Never send images|false true
 skills|Offer skills as commands|true false
@@ -586,6 +587,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "followUp" { return order(s.follow_all) }
     if id == "thinking" { return "${s.hide_thinking}" }
     if id == "theme" { return s.theme.clone() }
+    if id == "icons" { return "${s.icons}" }
     if id == "images" { return "${s.tuning.no_images}" }
     if id == "skills" { return "${s.skill_commands}" }
     if id == "quiet" { return if s.quiet.len() > 0 { s.quiet.clone() } else { "false" } }
@@ -648,9 +650,14 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "theme" {
         if ui_saved(mut ui, h, "", "theme", quoted) {
             ui.settings.theme = next.clone()
-            ui.theme = new_theme(wants_dark(next, .None), ui.theme.depth, ui.theme.simple)
+            ui.theme = Theme { icons: ui.settings.icons, ..new_theme(wants_dark(next, .None), ui.theme.depth, ui.theme.simple) }
             // The answer comes as a key, when it does.
             if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
+        }
+    } else if id == "icons" {
+        if ui_saved(mut ui, h, "", "icons", next) {
+            ui.settings.icons = on
+            ui.theme.icons = on
         }
     } else if id == "images" {
         if ui_saved(mut ui, h, "images", "blockImages", next) {

@@ -365,7 +365,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/trust" {
         ui_trust(mut ui, mut h, rest)
     } else if command == "/session" {
-        ui_send(mut h, focus, "get_session_stats", "", "")
+        ui_ask(mut h, focus, "u-stats", "get_session_stats", [("parts", "true")])
     } else {
         return false
     }
@@ -550,7 +550,7 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
 fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     if key.key == "terminal-report" {
         if !(ui.settings.theme == "dark" || ui.settings.theme == "light") && dark_reply(key.text) is .Some(dark) {
-            ui.theme = new_theme(dark, ui.theme.depth, ui.theme.simple)
+            ui.theme = Theme { icons: ui.settings.icons, ..new_theme(dark, ui.theme.depth, ui.theme.simple) }
             ui.dirty = true
         }
         return

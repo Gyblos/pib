@@ -111,14 +111,14 @@ fn ui_echo_user(mut ui: Ui, m: Message) {
     if text.starts_with("Report from thread \"") {
         // Its line is already there, from when it finished.
         let end: u64 = find_at(text, "\"", 20) ?? text.len()
-        ui_card(mut ui, ["$FAINT↳$PLAIN ${DIM}report of ${one_line(text[20..end])}, for the main session$PLAIN"])
+        ui_card(mut ui, ["$FAINT$ICON_REPLY$PLAIN ${DIM}report of ${one_line(text[20..end])}, for the main session$PLAIN"])
         return
     }
     if text.starts_with("Ran `") || text.starts_with("[Message from") {
         let lines: Vec<str> = std.text.split(plain_text(text), "\n")
         let shown: Vec<str> = []
         for k in 0..lines.len() {
-            if k < 6 { shown.push("${if k == 0 { "$FAINT↳$PLAIN " } else { "  " }}$DIM${cut_text(lines[k], ui_room(ui) - 4)}$PLAIN") }
+            if k < 6 { shown.push("${if k == 0 { "$FAINT$ICON_REPLY$PLAIN " } else { "  " }}$DIM${cut_text(lines[k], ui_room(ui) - 4)}$PLAIN") }
         }
         if lines.len() > 6 { shown.push("  $DIM… ${lines.len() - 6} more lines$PLAIN") }
         ui_card(mut ui, shown)
@@ -203,7 +203,7 @@ fn ui_print_started(mut ui: Ui, h: Hub) {
     if list.len() > 6 {
         let names: Vec<str> = []
         for i in list { names.push(h.threads[i].name.clone()) }
-        let lines: Vec<str> = say_spans([span(BOLD, "${list.len()} threads"), span(DIM, "  ${one_line(std.text.join(names, ", "))}")], "$ROSE◆$PLAIN ", "  ", width - 2)
+        let lines: Vec<str> = say_spans([span(BOLD, "${list.len()} threads"), span(DIM, "  ${one_line(std.text.join(names, ", "))}")], "$ROSE$ICON_SWARM$PLAIN ", "  ", width - 2)
         ui_card(mut ui, if lines.len() > 4 { [lines[0].clone(), lines[1].clone(), lines[2].clone(), "  $DIM…$PLAIN"] } else { lines })
         return
     }
@@ -214,7 +214,7 @@ fn ui_print_started(mut ui: Ui, h: Hub) {
         let notes: Vec<str> = []
         if other.len() > 0 { notes.push(other) }
         if t.branch.len() > 0 { notes.push(t.branch.clone()) }
-        let line: str = title_line("${thread_ink(t.id)}◆$PLAIN", [span("$BOLD${thread_ink(t.id)}", name), span("", "  ${one_line(brief(t.task, 200))}")], std.text.join(notes, " · "), width)
+        let line: str = title_line("${thread_ink(t.id)}$ICON_THREAD$PLAIN", [span("$BOLD${thread_ink(t.id)}", name), span("", "  ${one_line(brief(t.task, 200))}")], std.text.join(notes, " · "), width)
         ui_card(mut ui, [line])
     }
 }
@@ -234,7 +234,7 @@ fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64, status: str) {
     ui_print_started(mut ui, h)
     let t: view Thread = h.threads[i]
     let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
-    let mark: str = if status == "done" { "$GOOD✓$PLAIN" } else if status == "failed" { "$BAD✗$PLAIN" } else { "$DIM○$PLAIN" }
+    let mark: str = if status == "done" { "$GOOD$ICON_GOOD$PLAIN" } else if status == "failed" { "$BAD$ICON_BAD$PLAIN" } else { "$DIM$ICON_STOPPED$PLAIN" }
     let facts: str = "  ${elapsed_text(ran)}${if t.cost >= 0.0005 { " · $$${money(t.cost)}" } else { "" }}"
     let title: Vec<Span> = [span("$BOLD${thread_ink(t.id)}", padded(one_line(t.name), name_columns(h))), span(DIM, facts)]
     if status == "done" {

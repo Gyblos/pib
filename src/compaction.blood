@@ -200,6 +200,25 @@ pub fn estimated_tokens(items: Vec<ContextItem>, system: str) -> u64 {
     total
 }
 
+/// What takes up the context, estimated: the system prompt with the tools, files, commands, threads
+/// and the talk itself.
+pub fn context_parts(items: Vec<ContextItem>, system: str, tools: Vec<ToolSpec>) -> [u64; 5] {
+    let chars: [u64; 5] = [js_len(system), 0, 0, 0, 0]
+    for t in tools { chars[0] += t.description.len() + t.schema.len() }
+    let kind: fn(str) -> u64 = { name => if name == "bash" { 2 } else if name.starts_with("thread_") { 3 } else if name.len() > 0 { 1 } else { 4 } }
+    for item in items {
+        let m: view Message = item.message
+        if m.hidden { continue }
+        for b in m.content {
+            let size: u64 = if b.kind == "image" { 4800 } else { js_len(b.text) }
+            chars[kind(if b.kind == "toolCall" { b.name.clone() } else { m.tool_name.clone() })] += size
+        }
+    }
+    let out: [u64; 5] = [0, 0, 0, 0, 0]
+    for k in 0..5 { out[k] = (chars[k] + 3) / 4 }
+    out
+}
+
 /// What a compaction will do.
 pub struct CompactionPlan {
     /// The messages to summarize, and the start of the turn that is cut in two.

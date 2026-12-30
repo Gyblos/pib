@@ -132,7 +132,7 @@ priv fn state_data(r: Rpc, agent: Agent) -> str {
     w.finish()
 }
 
-priv fn stats_data(agent: Agent) -> str {
+priv fn stats_data(agent: Agent, with_parts: bool) -> str {
     let users: u64 = 0
     let assistants: u64 = 0
     let calls: u64 = 0
@@ -192,6 +192,15 @@ priv fn stats_data(agent: Agent) -> str {
         },
     }
     w.end_object()
+    // pib's own, for whoever asks: what that context is made of.
+    if with_parts {
+        let parts: [u64; 5] = context_parts(agent.session.context(), agent.system, agent.tools)
+        let names: [str; 5] = ["rules", "files", "commands", "threads", "talk"]
+        w.key("contextParts")
+        w.begin_object()
+        for k in 0..5 { w.field_u64(names[k], parts[k]) }
+        w.end_object()
+    }
     w.end_object()
     w.finish()
 }
@@ -766,7 +775,7 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
             w.end_array()
         } }))
     } else if kind == "get_session_stats" {
-        ok(mut r, id, kind, stats_data(agent))
+        ok(mut r, id, kind, stats_data(agent, j_bool_or(command, "parts", false)))
     } else if kind == "get_last_assistant_text" {
         let last: Option<str> = last_text(agent.session)
         ok(mut r, id, kind, field_object({ mut w => {

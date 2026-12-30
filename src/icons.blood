@@ -1,0 +1,74 @@
+/// The icons of the interface. Each one is a single character as wide as a letter, always with a space
+/// after it. With the font of `fonts/` it is a drawing from Hugeicons; without it, `Theme.paint` puts
+/// a common character in its place, so the rest of the code only knows the names.
+namespace pib;
+
+const ICON_DONE: str = "\u{F2B00}"
+const ICON_TODO: str = "\u{F2B01}"
+const ICON_GOOD: str = "\u{F2B02}"
+const ICON_BAD: str = "\u{F2B03}"
+const ICON_STOPPED: str = "\u{F2B04}"
+const ICON_QUEUED: str = "\u{F2B05}"
+const ICON_WARNING: str = "\u{F2B06}"
+const ICON_RUN: str = "\u{F2B07}"
+const ICON_EDIT: str = "\u{F2B08}"
+const ICON_READ: str = "\u{F2B09}"
+const ICON_WRITE: str = "\u{F2B0A}"
+const ICON_SEARCH: str = "\u{F2B0B}"
+const ICON_FOLDER: str = "\u{F2B0C}"
+const ICON_TOOL: str = "\u{F2B0D}"
+const ICON_DROP: str = "\u{F2B0E}"
+const ICON_THREAD: str = "\u{F2B0F}"
+const ICON_SWARM: str = "\u{F2B10}"
+const ICON_MESSAGE: str = "\u{F2B11}"
+const ICON_BRANCH: str = "\u{F2B12}"
+const ICON_REPLY: str = "\u{F2B13}"
+const ICON_LEADER: str = "\u{F2B14}"
+const ICON_THINK: str = "\u{F2B15}"
+const ICON_HOME: str = "\u{F2B16}"
+
+/// What to show instead of each icon, in the order of their numbers.
+priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂"
+priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^"
+
+/// The character for the icon number `n` where its font is missing.
+fn icon_stand_in(n: u64, simple: bool) -> str {
+    let all: Vec<str> = std.text.split(if simple { ASCII_ICONS } else { PLAIN_ICONS }, " ")
+    if n < all.len() { all[n].clone() } else { " " }
+}
+
+/// `text` with common characters for its icons.
+fn without_icons(text: str, simple: bool) -> str {
+    let b: [u8] = text
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 3 < b.len() {
+        // U+F2B00 to U+F2B3F are F3 B2 AC 80 to F3 B2 AC BF.
+        if !(b[i] == 0xF3 && b[i + 1] == 0xB2 && b[i + 2] == 0xAC) {
+            i += 1
+            continue
+        }
+        out.push(text[from..i])
+        out.push(icon_stand_in((b[i + 3] - 0x80).to_u64(), simple))
+        i += 4
+        from = i
+    }
+    out.push(text[from..])
+    out
+}
+
+/// The icon of a tool.
+fn tool_icon(name: str) -> str {
+    for (tool, icon) in [("bash", ICON_RUN), ("read", ICON_READ), ("edit", ICON_EDIT), ("write", ICON_WRITE), ("grep", ICON_SEARCH), ("find", ICON_SEARCH), ("ls", ICON_FOLDER), ("thread_send", ICON_MESSAGE)] {
+        if tool == name { return icon.clone() }
+    }
+    if name.starts_with("thread_") { ICON_THREAD.clone() } else { ICON_TOOL.clone() }
+}
+
+test "every icon has something to show without its font" {
+    assert without_icons("a $ICON_RUN b $ICON_HOME", false) == "a $$ b ⌂"
+    assert without_icons("$ICON_BAD é", true) == "x é"
+    assert std.text.split(PLAIN_ICONS, " ").len() == std.text.split(ASCII_ICONS, " ").len()
+    assert text_width(ICON_DONE) == 1 && text_width(without_icons(ICON_DONE, false)) == 1
+}

@@ -301,7 +301,7 @@ priv fn text_lines(line: str, width: u64, urls: bool) -> Vec<str> {
     let look: str = ""
     if body.starts_with("[ ] ") || body.starts_with("[x] ") || body.starts_with("[X] ") {
         let done: bool = !body.starts_with("[ ] ")
-        lead = if done { "☑" } else { "☐" }
+        lead = if done { ICON_DONE } else { ICON_TODO }
         if done { look = DIM.clone() }
         body = body[4..].clone()
     }
@@ -386,7 +386,7 @@ test "text inside a line" {
 }
 
 test "lines of Markdown" {
-    assert shown_marks("## Title\n\n- one two three four\n  1. in\n- [x] done", 14) == "b{A{Title}\n\nA{• one two\n  three four\n  A{1. in\nA{☑ D{done}"
+    assert shown_marks("## Title\n\n- one two three four\n  1. in\n- [x] done", 14) == "b{A{Title}\n\nA{• one two\n  three four\n  A{1. in\nA{$ICON_DONE D{done}"
     assert shown_marks("> said\n---", 20) == "│ D{i{said}\n────────────────────"
     assert shown_marks("```\nx **y**\n```\nz", 20) == "  x **y**\nz"
 }

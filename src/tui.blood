@@ -165,8 +165,44 @@ fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
     text.push("\nCost: $$${money(j_f64(data, "cost") ?? 0.0)}")
     if data.get_view("contextUsage") is .Some(c) {
         text.push("\nContext: ${j_u64_or(c, "tokens", 0)} of ${j_u64_or(c, "contextWindow", 0)} tokens")
+        ui_say(mut ui, DIM, "  ", text)
+        if data.get_view("contextParts") is .Some(p) { ui_context_parts(mut ui, p, j_u64_or(c, "tokens", 0), j_u64_or(c, "contextWindow", 0)) }
+        return
     }
     ui_say(mut ui, DIM, "  ", text)
+}
+
+/// What fills the context, as one bar and what each color in it is.
+priv fn ui_context_parts(mut ui: Ui, parts: std.json.Value, used: u64, window: u64) {
+    let kinds: [(str, str); 5] = [("rules", MAUVE), ("files", ROSE), ("commands", ACCENT), ("threads", WARN), ("talk", GOOD)]
+    let total: u64 = 0
+    for (name, _) in kinds { total += j_u64_or(parts, name, 0) }
+    if total == 0 || window == 0 { return }
+    let room: u64 = ui_room(ui)
+    let width: u64 = if room > 68 { 64 } else if room > 14 { room - 4 } else { 10 }
+    let (bar, words): (str, str) = ("", "")
+    let (sum, filled): (u64, u64) = (0, 0)
+    for (name, look) in kinds {
+        let part: u64 = j_u64_or(parts, name, 0)
+        if part == 0 { continue }
+        sum += part
+        // Where the sum of the parts ends, so that what is lost in rounding doesn't add up.
+        let end: u64 = if used >= window { sum * width / total } else { (sum * used / total * width + window - 1) / window }
+        bar.push("$look${std.text.repeat("█", if end > filled { end - filled } else { 0 })}")
+        if end > filled { filled = end }
+        let share: u64 = part * used / total * 1000 / window
+        words.push("$look■$PLAIN$DIM $name ${share / 10}.${share % 10}%$PLAIN  ")
+    }
+    let left: u64 = if window > used { ((window - used) * 100 + window / 2) / window } else { 0 }
+    ui_blank(mut ui)
+    ui_line(mut ui, "  $bar$FAINT${std.text.repeat("░", width - filled)}$PLAIN")
+    // The words are few and short: a narrow screen gets them in two lines.
+    let whole: str = "$words$FAINT■$PLAIN$DIM free $left%$PLAIN"
+    if text_width(without_codes(whole, "")) + 2 <= room {
+        ui_line(mut ui, "  $whole")
+    } else {
+        for word in std.text.split(whole, "$PLAIN  ") { ui_line(mut ui, "  $word$PLAIN") }
+    }
 }
 
 /// Asks the focused session for its history, to show it.
@@ -367,7 +403,7 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
     } else if kind == "compaction_end" {
         if shown {
             match e.data.get_view("result") {
-                .Some(r) => if r.is_object() { ui_say(mut ui, DIM, "  ", "Compacted the conversation (it was ${token_text(j_u64_or(r, "tokensBefore", 0))} tokens)") },
+                .Some(r) => if r.is_object() { ui_say(mut ui, DIM, "  ", "Compacted the conversation (it was ${short_amount(j_u64_or(r, "tokensBefore", 0))} tokens)") },
                 .None => {},
             }
             // The answer to /compact says it too.
@@ -464,7 +500,7 @@ fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
 priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
     let quiet: str = if verbose { "" } else { config.settings.quiet.clone() }
     if quiet == "true" { return }
-    ui_line(mut ui, "$ROSE◆$PLAIN $BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN")
+    ui_line(mut ui, "$ACCENT$ICON_DROP$PLAIN $BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN")
     ui_line(mut ui, "$DIM  /help lists the commands · Esc stops · Ctrl+C twice quits$PLAIN")
     if quiet.len() == 0 && config.scope.len() > 0 {
         let names: Vec<str> = []
@@ -718,7 +754,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let ready: std.bytes.Bytes = std.bytes.Bytes.new()
     let ground: Option<bool> = ask_background(mut ready, config.settings.theme)
     let ui: Ui = Ui {
-        theme: new_theme(wants_dark(config.settings.theme, ground), color_depth(), few_characters()), urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal",
+        theme: Theme { icons: config.settings.icons, ..new_theme(wants_dark(config.settings.theme, ground), color_depth(), few_characters()) }, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal",
         home: config.home.clone(), branch: branch_of(cwd),
         editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
