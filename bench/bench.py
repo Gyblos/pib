@@ -3,8 +3,9 @@
 
 Every LLM call goes to mock-llm.mjs, so the numbers are the harness alone: no
 network, no model, no cost. Each agent gets a throwaway config directory, so the
-user's ~/.pi is never read or written. The agents take turns run by run, so a
-machine that gets busier or quieter affects all of them alike.
+user's ~/.pi is never read or written. Every round runs all the agents once, in random
+order, so a machine that gets busier or quieter affects all of them alike. The comparison
+with the first agent comes with a 95% interval, and the result file keeps every sample.
 
     python3 bench/bench.py --agent pi=/path/to/pi --agent pib=./bin/pib [--only a,b] [--runs N] [--tls]
 
@@ -16,6 +17,7 @@ import json
 import os
 import platform
 import pty
+import random
 import select
 import shutil
 import signal
@@ -25,6 +27,8 @@ import sys
 import tempfile
 import threading
 import time
+
+from stats import bootstrap, ratio_text
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RSS_UNIT = 1 if platform.system() == "Darwin" else 1024
@@ -207,7 +211,6 @@ class Bench:
 
     def checked(self, cmd, requests=None, **kwargs):
         self.mock.reset()
-        kwargs.setdefault("tree", self.tls)
         result = run(cmd, self.env, self.cwd, **kwargs)
         seen = self.mock.requests()
         if result["code"] != 0:
@@ -222,6 +225,13 @@ class Bench:
 
     def version(self):
         return (lambda: self.checked([self.binary, "--version"])), timing
+
+    def bare_node(self):
+        """What starting Node costs before pi loads anything: the floor for any program written on it."""
+        with open(self.binary, "rb") as f:
+            if b"node" not in f.readline(100):
+                return None
+        return (lambda: self.checked(["node", "-e", "0"])), timing
 
     def one_turn(self):
         cmd = self.base("-p", "--no-session", scn({"n": 20}))
@@ -400,14 +410,15 @@ class Bench:
         return once, report
 
 
-SCENARIOS = ["version", "one_turn", "stream_20k", "read_x30", "bash_x30", "resume_large", "rpc_ready",
+SCENARIOS = ["bare_node", "version", "one_turn", "stream_20k", "read_x30", "bash_x30", "resume_large", "rpc_ready",
              "tui_idle", "parallel_8", "threads_8"]
-RUNS = {"tui_idle": 3, "parallel_8": 3, "threads_8": 3}
+RUNS = {"tui_idle": 3, "parallel_8": 7, "threads_8": 7}
+COMPARED = ["wall_ms", "cpu_ms", "rss_mb", "first_request_ms", "ms_per_call", "ready_ms", "idle_rss_mb", "idle_cpu_ms_per_5s", "peak_rss_mb"]
 NO_WARMUP = {"tui_idle"}
 
 
-def measure(benches, scenario, runs):
-    """name -> summary, the agents taking turns."""
+def measure(benches, scenario, runs, rng):
+    """(name -> summary, name -> samples), the agents taking turns."""
     plans, results = {}, {}
     for bench in benches:
         try:
@@ -420,8 +431,8 @@ def measure(benches, scenario, runs):
         except Exception as error:  # report and go on: one broken scenario must not hide the rest
             results[bench.name] = {"error": str(error)[:2000]}
     rows = {name: [] for name in plans}
-    for round_number in range(RUNS.get(scenario, runs)):
-        order = list(plans) if round_number % 2 == 0 else list(plans)[::-1]
+    for _ in range(min(runs, RUNS.get(scenario, runs))):
+        order = rng.sample(list(plans), len(plans))
         for name in order:
             if name in results:
                 continue
@@ -432,14 +443,31 @@ def measure(benches, scenario, runs):
     for name, (_, report) in plans.items():
         if name not in results:
             results[name] = report(rows[name])
-    return results
+    keep = lambda row: {k: round(row[k], 3) for k in COMPARED if k in row}
+    return results, {name: [keep(r) for r in rows[name]] for name in plans if "error" not in results[name]}
+
+
+def compare(samples, base):
+    """name -> metric -> (base / name, low, high), over the medians of rounds that ran both."""
+    out = {}
+    for name in samples:
+        if name == base or base not in samples:
+            continue
+        rounds = list(zip(samples[base], samples[name]))
+        for key in COMPARED:
+            if not all(key in a and key in b for a, b in rounds) or not statistics.median(b[key] for _, b in rounds):
+                continue
+            middle = lambda groups, key=key: (statistics.median(a[key] for a, _ in groups[0])
+                                              / max(statistics.median(b[key] for _, b in groups[0]), 1e-6))
+            out.setdefault(name, {})[key] = [round(v, 3) for v in bootstrap([rounds], middle)]
+    return out
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--agent", action="append", required=True, help="name=/path/to/binary")
     parser.add_argument("--only", default="")
-    parser.add_argument("--runs", type=int, default=7)
+    parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--out", default=os.path.join(HERE, "results", "latest.json"))
     parser.add_argument("--tls", action="store_true", help="serve the mock over https")
     args = parser.parse_args()
@@ -451,18 +479,23 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     report = {"machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs", "tls": args.tls,
               "date": time.strftime("%Y-%m-%d %H:%M"), "load_at_start": [round(x, 1) for x in os.getloadavg()],
-              "scenarios": {}}
+              "scenarios": {}, "comparison": {}, "samples": {}}
+    rng = random.Random(7)
     failed = False
     try:
         for scenario in wanted:
-            results = measure(benches, scenario, args.runs)
-            report["scenarios"][scenario] = results
+            results, samples = measure(benches, scenario, args.runs, rng)
+            report["scenarios"][scenario], report["samples"][scenario] = results, samples
+            report["comparison"][scenario] = compare(samples, benches[0].name)
             for name, summary in results.items():
                 failed |= "error" in summary
                 print(f"{scenario:13} {name:8} {json.dumps(summary)}", flush=True)
+            for name, metrics in report["comparison"][scenario].items():
+                for key, interval in metrics.items():
+                    print(f"  {key:19} {ratio_text(interval, benches[0].name, name)}", flush=True)
             report["load_at_end"] = [round(x, 1) for x in os.getloadavg()]
             with open(args.out, "w") as f:
-                json.dump(report, f, indent=1)
+                json.dump(report, f)
     finally:
         for bench in benches:
             bench.close()

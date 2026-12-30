@@ -1,0 +1,4 @@
+# Only what bench/Dockerfile copies. Keeps .env and everything else out of the image.
+*
+!package.blood
+!src

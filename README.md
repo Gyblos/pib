@@ -11,7 +11,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 <sub>The real interface, driven by a scripted model.</sub>
 
 > [!WARNING]
-> **pib is a prototype.** It has passed a short trial with real Claude models, but long sessions, large projects and other providers are untested, and so is anything but macOS on Apple Silicon. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
+> **pib is a prototype.** It has passed a short trial with real Claude models, but long sessions, large projects and other providers are untested. On Linux it passes all the tests, and nobody has used it day to day yet. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
 
 ## Why pib
 
@@ -25,7 +25,10 @@ If you want a mature agent with extensions, MCP or a subscription login, use [pi
 
 ## Quick start
 
-You need a Mac with Apple Silicon, macOS 15 or newer and the Xcode Command Line Tools.
+You need one of these:
+
+- **macOS** 15 or newer on Apple Silicon, with the Xcode Command Line Tools.
+- **Linux** on x86_64 or arm64, with Clang 16 or newer and the libcurl headers: `sudo apt install clang libcurl4-openssl-dev` on Ubuntu 24.04.
 
 1. Install Blood, if you don't have it. It downloads the version that pib needs by itself.
 
@@ -83,13 +86,13 @@ Each session is a separate process, so a thread that crashes does not take the o
 - [Using pib](docs/usage.md): commands, keys, configuration, project trust and spending limits
 - [Threads](docs/threads.md): how they work and what the model can do with them
 - [Compatibility with pi](docs/pi-compatibility.md): what is ported and what is not
-- [Performance](docs/performance.md): measurements against pi and how to repeat them
+- [Is pib better than pi?](docs/performance.md): what is measured, what is not, and how to repeat it
 
 ## Contributing
 
-Help is welcome, and there is plenty to do: trying pib on Linux, testing other providers, or porting a missing piece of pi. You don't need to know Blood or have an API key to start. [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the code and where to begin.
+Help is welcome, and there is plenty to do: using pib on Linux, testing other providers, or porting a missing piece of pi. You don't need to know Blood or have an API key to start. [CONTRIBUTING.md](CONTRIBUTING.md) explains the setup, the code and where to begin.
 
-Found a bug? [Open an issue](https://github.com/Gyblos/pi-blood/issues) with the command you ran and what happened.
+Found a bug? [Open an issue](https://github.com/Gyblos/pi-blood/issues/new/choose) with the command you ran and what happened. Security problems go [another way](SECURITY.md).
 
 ## License
 

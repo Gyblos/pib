@@ -55,6 +55,8 @@ PI=/path/to/pi python3 tests/parity.py  # the tools return the same as pi's
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
+GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
+
 ## Finding your way around
 
 A session is an agent loop that talks to a model and runs tools. The interface does not contain one: it runs each session as a `pib --mode rpc` process and passes messages between them. That is the hub.
@@ -77,7 +79,8 @@ interface or -p --threads
 | `src/trust.blood`, `src/config.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui.blood`, `src/editor.blood` | Interactive UI |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
-| `bench/`, `tests/` | Mock model, benchmarks and tests |
+| `bench/bench.py`, `bench/quality.py` | Benchmarks against pi: [weight of the program and tasks solved](docs/performance.md) |
+| `bench/mock-llm.mjs`, `tests/` | Mock model and tests |
 
 GitHub shows the code as Rust because it does not support Blood yet and Rust has the closest syntax.
 
@@ -93,7 +96,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 
 ## Where to start
 
-- **Linux.** Blood supports it and pib has never been tried there. Building it and running the tests would already tell us a lot.
+- **Linux.** The tests pass on Ubuntu, but nobody has used the interface there for real work. Try it in your terminal and tell us what looks wrong.
 - **Other providers.** OpenAI and OpenRouter have only been tested with the mock model.
 - **The editor.** Completing file names and pasting images.
 - **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported). `/export` and `/reload` are among the small ones.
@@ -108,4 +111,4 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 
 ## Reporting bugs
 
-Tell us the command, what you expected, what happened, and your macOS or Linux version. Session files help, but they hold the whole conversation, including file contents: read them before you share one, and never post an API key.
+Tell us the command, what you expected, what happened, and your macOS or Linux version. Session files help, but they hold the whole conversation, including file contents: read them before you share one, and never post an API key. For a security problem, follow [SECURITY.md](SECURITY.md) instead.
