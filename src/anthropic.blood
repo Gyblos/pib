@@ -263,6 +263,13 @@ fn reply_as_sent(model: Model, reply: Message) -> str {
     text
 }
 
+/// The API's own libraries always say what a tool requires, even when that is nothing.
+priv fn with_required(schema: str) -> str {
+    let doc: std.json.Value = j_parse(schema) ?? return schema.clone()
+    if doc.get_view("required") is .Some(_) || doc.get_view("properties") is .None { return schema.clone() }
+    "${schema[0..schema.trim().len() - 1]},\"required\":[]}"
+}
+
 priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
     let c: Compat = compat_of(model)
     let strict: bool = ask.strict && c.flag("supportsStrictTools", false)
@@ -277,7 +284,7 @@ priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
         if c.flag("supportsEagerToolInputStreaming", true) { w.field_bool("eager_input_streaming", true) }
         if tight.len() > 0 { w.field_bool("strict", true) }
         w.key("input_schema")
-        write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
+        write_raw_value(mut w, if tight.len() > 0 { tight } else { with_required(t.schema) })
         if i + 1 == ask.tools.len() && ask.cached() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w) }
         w.end_object()
     }

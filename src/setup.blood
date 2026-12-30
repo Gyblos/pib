@@ -183,24 +183,95 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
     model
 }
 
-pub fn chosen_tools(o: Options) -> Vec<ToolSpec> fails { SetupError } {
-    let all: Vec<ToolSpec> = [read_spec(), bash_spec(), edit_spec(), write_spec()]
-    let none: Vec<ToolSpec> = []
-    if o.no_tools { return none }
-    if o.tools.len() == 0 { return all }
-    let out: Vec<ToolSpec> = []
-    let names: Vec<str> = std.text.split(o.tools, ",")
-    for name in names {
-        let wanted: str = name.trim()
-        if wanted.len() == 0 { continue }
-        let found: bool = false
-        for t in all {
-            if t.name == wanted {
-                out.push(t.clone())
-                found = true
+/// The tools that every session starts with, unless the settings say otherwise.
+priv const DEFAULT_TOOLS: [str; 4] = ["read", "bash", "edit", "write"]
+
+/// The parts of a list with commas.
+fn comma_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split(text, ",") {
+        if part.trim().len() > 0 { out.push(part.trim()) }
+    }
+    out
+}
+
+/// Whether an entry of a list of tools adds one (`+name`) or takes one away (`-name`).
+fn changes_tools(entry: str) -> bool {
+    entry.starts_with("+") || entry.starts_with("-")
+}
+
+/// Applies the entries that add or take away to `names`.
+priv fn change_tools(names: Vec<str>, entries: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = names.clone()
+    for e in entries {
+        if !changes_tools(e) { continue }
+        let name: str = e[1..].clone()
+        if e.starts_with("-") { out.retain({ n => n != name }) } else if name.len() > 0 && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// Whether `name` is in `list`, where `*` stands for anything.
+priv fn names_tool(list: Vec<str>, name: str) -> bool {
+    for pattern in list {
+        if star_match(pattern, name) { return true }
+    }
+    false
+}
+
+priv fn star_match(pattern: str, name: str) -> bool {
+    let parts: Vec<str> = std.text.split(pattern, "*")
+    if parts.len() == 1 { return pattern == name }
+    let last: str = parts[parts.len() - 1].clone()
+    if !name.starts_with(parts[0]) || !name.ends_with(last) || name.len() < parts[0].len() + last.len() { return false }
+    let rest: str = name[parts[0].len()..name.len() - last.len()].clone()
+    for i in 1..parts.len() - 1 {
+        let at: u64 = std.text.find(rest, parts[i]) ?? return false
+        rest = rest[at + parts[i].len()..].clone()
+    }
+    true
+}
+
+/// The tools of a session: `--tools`, or the `defaultTools` setting, without `--exclude-tools`.
+pub fn chosen_tools(o: Options, settings: Settings) -> Vec<ToolSpec> fails { SetupError } {
+    let all: Vec<ToolSpec> = [read_spec(), bash_spec(), edit_spec(), write_spec(), grep_spec(), find_spec(), ls_spec()]
+    let usual: Vec<str> = []
+    if !o.no_tools && !o.no_builtin_tools {
+        for name in DEFAULT_TOOLS { usual.push(name.clone()) }
+        if settings.default_tools is .Some(entries) {
+            let plain: Vec<str> = []
+            for e in entries {
+                if !changes_tools(e) { plain.push(e.clone()) }
             }
+            if plain.len() > 0 || entries.len() == 0 { usual = plain }
+            usual = change_tools(usual, entries)
         }
-        if !found { fail SetupError { message: "Unknown tool \"$wanted\" (available: read, bash, edit, write)" } }
+    }
+    let asked: Vec<str> = comma_list(o.tools)
+    let changing: u64 = 0
+    for e in asked {
+        if changes_tools(e) {
+            changing += 1
+            if e.contains("*") { fail SetupError { message: "--tools: +name and -name entries take exact tool names, not patterns: $e" } }
+        }
+    }
+    if changing > 0 && changing < asked.len() { fail SetupError { message: "--tools: tool names cannot be mixed with +name or -name entries" } }
+    let known: Vec<str> = []
+    for t in all { known.push(t.name.clone()) }
+    for e in asked {
+        let name: str = if changing > 0 { e[1..].clone() } else { e.clone() }
+        if !name.contains("*") && !known.contains(name) { fail SetupError { message: "Unknown tool \"$name\" (available: ${std.text.join(known, ", ")})" } }
+    }
+    let wanted: Vec<str> = if changing > 0 { change_tools(usual, asked) } else if o.tools.len() > 0 { asked } else { usual }
+    let excluded: Vec<str> = comma_list(o.exclude_tools)
+    let out: Vec<ToolSpec> = []
+    let taken: Vec<str> = []
+    for entry in wanted {
+        for t in all {
+            if !star_match(entry, t.name) || taken.contains(t.name) || names_tool(excluded, t.name) { continue }
+            taken.push(t.name.clone())
+            out.push(t.clone())
+        }
     }
     out
 }
@@ -313,12 +384,12 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     }
     let max_cost: Option<f64> = spending_limit(o, config)
     if max_cost is .Some(_) && !model.priced { fail SetupError { message: no_price(model) } }
-    let tools: Vec<ToolSpec> = chosen_tools(o)?
+    let tools: Vec<ToolSpec> = chosen_tools(o, config.settings)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     if under_hub && !o.no_tools {
         for t in thread_specs() {
-            if can_spawn || t.name != "thread_spawn" { tools.push(t.clone()) }
+            if (can_spawn || t.name != "thread_spawn") && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
         }
     }
     let system: str = build_system_prompt(o, config, cwd, tools)
@@ -329,6 +400,33 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
     if agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
     agent.max_cost = max_cost
+    agent.offline = o.offline
+    agent.programs = std.path.join(config.dir, "bin")
     if under_hub { agent.external = thread_tool_names() }
     agent
+}
+
+priv fn chosen_names(o: Options, s: Settings) -> str {
+    let out: Vec<str> = []
+    try {
+        for t in chosen_tools(o, s)? { out.push(t.name.clone()) }
+    } catch {
+        SetupError { message } => return message,
+    }
+    std.text.join(out, " ")
+}
+
+test "tools are chosen as in pi" {
+    let set: Settings = Settings { default_tools: .Some(["+grep", "-write"]) }
+    assert chosen_names(Options {}, Settings {}) == "read bash edit write"
+    assert chosen_names(Options {}, set) == "read bash edit grep"
+    assert chosen_names(Options { tools: "+ls,-bash" }, set) == "read edit grep ls"
+    assert chosen_names(Options { tools: "read, grep" }, set) == "read grep"
+    assert chosen_names(Options { exclude_tools: "*e*,bash" }, Settings {}) == ""
+    assert chosen_names(Options { exclude_tools: "b*h" }, Settings {}) == "read edit write"
+    assert chosen_names(Options { no_builtin_tools: true, tools: "+find" }, set) == "find"
+    assert chosen_names(Options { no_tools: true }, set) == ""
+    assert chosen_names(Options {}, Settings { default_tools: .Some([]) }) == ""
+    assert chosen_names(Options { tools: "read,+ls" }, Settings {}).contains("cannot be mixed")
+    assert chosen_names(Options { tools: "+l*" }, Settings {}).contains("exact tool names")
 }

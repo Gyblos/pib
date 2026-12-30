@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -38,6 +38,20 @@ The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_
 pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
 
 The configuration directory is `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. Its `models.json` and `settings.json` use pi's formats; [Compatibility](pi-compatibility.md) says which settings count.
+
+## Tools
+
+The model starts with `read`, `bash`, `edit` and `write`. There are three more: `grep` searches in files, `find` looks for files and `ls` lists a folder. With `bash` the model can already do all that, so they are for sessions that go without it:
+
+```sh
+pib --tools read,grep,find,ls "how does this work?"    # it can look but not touch
+pib --tools +grep,-write                               # change the usual ones
+pib --exclude-tools bash                               # all but this one
+```
+
+`"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
+
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads their latest release from GitHub over HTTPS, as pi does. `--offline` or `PI_OFFLINE=1` prevents it. It is the only time that pib contacts anything but the model provider.
 
 ## Project trust
 

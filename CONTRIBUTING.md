@@ -54,6 +54,7 @@ PI=/path/to/pi python3 tests/parity.py  # the tools return the same as pi's
 blood build pib.probe.main -o bin/pib-probe
 node tests/providers.mjs /path/to/node_modules   # the requests to every model are the same as pi's
 node tests/edits.mjs /path/to/node_modules       # thousands of random edits end the same
+node tests/search.mjs /path/to/node_modules      # hundreds of grep, find and ls calls answer the same
 node tests/inventory.mjs /path/to/node_modules   # what pib lacks is written down
 ```
 
@@ -87,7 +88,7 @@ interface or -p --threads
 | `src/server_thread.blood` | Anthropic's message threads: what the API already has of a conversation |
 | `src/anthropic.blood`, `src/openai_chat.blood`, `src/responses.blood`, `src/google.blood`, `src/mistral.blood`, `src/bedrock.blood`, `src/pi_messages.blood` | One module for each API: its requests and its replies |
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
-| `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
+| `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/thread_tools.blood`, `src/pi_engine.blood` | Threads |

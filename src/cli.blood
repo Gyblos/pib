@@ -20,6 +20,9 @@ pub struct Options {
     /// Comma-separated tool names, or "" for the default set.
     pub tools: str = ""
     pub no_tools: bool = false
+    pub no_builtin_tools: bool = false
+    pub exclude_tools: str = ""
+    pub offline: bool = false
     pub thinking: str = ""
     pub name: str = ""
     pub no_context_files: bool = false
@@ -49,7 +52,7 @@ pub struct UsageError {
 }
 
 priv fn takes_value(flag: str) -> bool {
-    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template", "--max-cost"] {
+    for f in ["--provider", "--model", "--api-key", "--system-prompt", "--append-system-prompt", "--mode", "--session", "--session-dir", "--tools", "-t", "--exclude-tools", "-xt", "--thinking", "--name", "-n", "--engine", "--max-threads", "--max-depth", "--prompt-template", "--max-cost"] {
         if f == flag { return true }
     }
     false
@@ -127,7 +130,12 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
         } else if flag == "--no-session" {
             o.no_session = true
         } else if flag == "--tools" || flag == "-t" {
-            o.tools = value
+            // An empty list means no tools.
+            o.tools = if value.trim().len() > 0 { value } else { "," }
+        } else if flag == "--exclude-tools" || flag == "-xt" {
+            o.exclude_tools = value
+        } else if flag == "--no-builtin-tools" || flag == "-nbt" {
+            o.no_builtin_tools = true
         } else if flag == "--no-tools" || flag == "-nt" {
             o.no_tools = true
         } else if flag == "--thinking" {
@@ -169,7 +177,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
         } else if flag == "--no-approve" || flag == "-na" {
             o.approve = .Some(false)
         } else if flag == "--offline" {
-            // pib never contacts anything but the model provider.
+            o.offline = true
         } else if flag == "--version" || flag == "-v" {
             o.version = true
         } else if flag == "--help" || flag == "-h" {
@@ -221,8 +229,12 @@ Session
 Prompt and tools
   --system-prompt <text>    replace the system prompt (text or file)
   --append-system-prompt <text>  add to it (text or file, repeatable)
-  -t, --tools <list>        comma-separated: read,bash,edit,write
+  -t, --tools <list>        only these: read,bash,edit,write,grep,find,ls
+                            or, starting from the usual ones: +grep,-write
+  -xt, --exclude-tools <list>  all but these (* stands for anything)
   -nt, --no-tools           no tools
+  -nbt, --no-builtin-tools  only the tools for threads
+  --offline                 don't download the programs that grep and find need
   -nc, --no-context-files   ignore AGENTS.md and CLAUDE.md
   -ns, --no-skills          ignore skills
   --prompt-template <path>  load a /command from a markdown file or folder

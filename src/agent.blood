@@ -77,6 +77,10 @@ pub struct Agent {
     pub cwd: str
     pub home: str
     pub settings: Settings
+    /// Where pib keeps the programs that `grep` and `find` run.
+    pub programs: str = ""
+    /// Those programs may not be downloaded.
+    pub offline: bool = false
     pub aborted: bool = false
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
@@ -631,6 +635,10 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
         run_command(mut a, i, args)
     } else if call.name == "read" || call.name == "write" || call.name == "edit" {
         finish_call(mut a, i, file_tool(call.name, args, a.cwd, a.home))
+    } else if call.name == "ls" {
+        finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
+    } else if call.name == "grep" || call.name == "find" {
+        run_search(mut a, i, args)
     } else {
         finish_call(mut a, i, error_output("Tool ${call.name} not found"))
     }
@@ -664,6 +672,22 @@ priv fn run_command(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
     let id: str = a.slots[i].call.id.clone()
     let job: BashJob = start_bash(id, command, a.cwd, timeout, session_env(a), a.settings.hidden_env)
     a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
+}
+
+priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
+    let tool: str = a.slots[i].call.name.clone()
+    if j_str(args, "pattern") is .None {
+        finish_call(mut a, i, missing_argument(tool, "pattern"))
+        return
+    }
+    let planned: Result<FileSearch, str> = if tool == "grep" { plan_grep(args, a.cwd, a.home, a.programs) } else { .Ok(plan_find(args, a.cwd, a.home, a.programs)) }
+    match move planned {
+        .Err(why) => finish_call(mut a, i, error_output(why)),
+        .Ok(search) => {
+            let job: BashJob = start_search(a.slots[i].call.id, move search, a.offline, a.settings.hidden_env)
+            a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
+        },
+    }
 }
 
 priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Clock } {
@@ -1002,7 +1026,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
         let _ = job.into_result()
     }
     let Agent {
-        session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
+        session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
         max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned

@@ -1,4 +1,4 @@
-/// The `bash` tool. Commands run in their own process group and are polled, so several can run
+/// The `bash` tool, and how `grep` and `find` run their programs. Commands run in their own process group and are polled, so several can run
 /// at once and be aborted (killing the whole tree) without threads.
 namespace pib;
 
@@ -165,6 +165,8 @@ pub struct BashJob {
     pub last_data_ms: u64 = 0
     pub done: bool = false
     pub result: Option<ToolOutput> = .None
+    /// For `grep` and `find`: what they have found so far. Empty for a command.
+    pub search: Vec<FileSearch> = []
 }
 
 /// What a tool hands back to the model.
@@ -210,6 +212,16 @@ priv fn put_child(mut job: BashJob, move child: std.sys.IoChild) needs { std.sys
     }
 }
 
+/// Starts the program of a `grep` or `find` call. If it is missing it is downloaded, unless pib is
+/// `offline`.
+pub fn start_search(call_id: str, move search: FileSearch, offline: bool, hidden: Vec<str>) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let env: Vec<(str, str)> = []
+    if offline { env.push(("PI_OFFLINE", "1")) }
+    let job: BashJob = run_in_shell(call_id, search.command, search.cwd, 0.0, env, hidden, std.sys.Stream.Capture)
+    job.search.push(search)
+    job
+}
+
 /// Starts `command` in `cwd`, without the `hidden` variables in its environment; a job that could not start is already done.
 pub fn start_bash(
     call_id: str,
@@ -218,6 +230,18 @@ pub fn start_bash(
     timeout_secs: f64,
     extra_env: Vec<(str, str)>,
     hidden: Vec<str>,
+) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    run_in_shell(call_id, ["-c", command.clone()], cwd, timeout_secs, extra_env, hidden, std.sys.Stream.MergeStdout)
+}
+
+priv fn run_in_shell(
+    call_id: str,
+    args: Vec<str>,
+    cwd: str,
+    timeout_secs: f64,
+    extra_env: Vec<(str, str)>,
+    hidden: Vec<str>,
+    move stderr: std.sys.Stream,
 ) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let job: BashJob = BashJob {
         call_id: call_id.clone(),
@@ -235,8 +259,7 @@ pub fn start_bash(
         return job
     }
     let cmd: std.sys.Command = std.sys.command(shell_path())
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, command.clone())
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
     cmd.cwd = cwd.clone()
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
@@ -249,7 +272,7 @@ pub fn start_bash(
     let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null,
         stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.MergeStdout,
+        stderr,
         own_group: true,
         reset_sigpipe: true,
     }
@@ -290,6 +313,11 @@ pub fn BashJob.kill(mut job: BashJob, status: str) needs { std.sys.Process } {
         .Some(c) => c.abort(),
         .None => {},
     }
+    if job.search.len() > 0 {
+        job.result = .Some(error_output("Operation aborted"))
+        job.done = true
+        return
+    }
     finish_job(mut job, status, true, "")
 }
 
@@ -297,7 +325,7 @@ pub fn BashJob.kill(mut job: BashJob, status: str) needs { std.sys.Process } {
 pub fn BashJob.into_result(move job: BashJob) -> ToolOutput needs { std.sys.Process } {
     let BashJob {
         call_id: _, child, log: _, deadline_ms: _, timeout_text: _, exit_code: _,
-        exited_at_ms: _, last_data_ms: _, done: _, result,
+        exited_at_ms: _, last_data_ms: _, done: _, result, search: _,
     } = move job
     match move child {
         .Some(c) => c.abort(),
@@ -306,6 +334,21 @@ pub fn BashJob.into_result(move job: BashJob) -> ToolOutput needs { std.sys.Proc
     match move result {
         .Some(r) => r,
         .None => error_output("Command aborted"),
+    }
+}
+
+/// Reads what the program has complained about so far.
+priv fn read_errors(mut child: std.sys.IoChild, mut into: std.bytes.Bytes) {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+    loop {
+        buf.clear()
+        let got: u64 = try {
+            child.read_stderr_within(mut buf, 0)?
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if got == 0 { break }
+        if into.len() < MAX_BYTES { into.push_bytes(buf.view_of()) }
     }
 }
 
@@ -338,12 +381,26 @@ pub fn BashJob.step(mut job: BashJob, wait_ns: u64) needs { std.sys.Process, std
                 break
             },
             .Some(_) => {
-                job.log.push(buf.view_of())
+                if job.search.len() > 0 {
+                    job.search[0].feed(buf.view_of())
+                    if job.search[0].enough { break }
+                } else {
+                    job.log.push(buf.view_of())
+                }
                 job.last_data_ms = mono_ms()
                 if rounds >= 16 { break }
                 continue(0, rounds + 1)
             },
             .None => break,
+        }
+    }
+    if job.search.len() > 0 {
+        read_errors(mut child, mut job.search[0].errors)
+        if job.search[0].enough {
+            child.abort()
+            job.result = .Some(job.search[0].result(0))
+            job.done = true
+            return
         }
     }
     let exit: Option<std.sys.Exit> = try {
@@ -377,6 +434,11 @@ pub fn BashJob.step(mut job: BashJob, wait_ns: u64) needs { std.sys.Process, std
         },
     }
     let code: i64 = job.exit_code ?? 1
+    if job.search.len() > 0 {
+        job.result = .Some(job.search[0].result(code))
+        job.done = true
+        return
+    }
     if code == 0 {
         finish_job(mut job, "", false, "(no output)")
     } else {

@@ -2,17 +2,8 @@
   {
     "title": "Tools",
     "status": "later",
-    "text": "`grep`, `find` and `ls`, and choosing tools with `--exclude-tools`, `--no-builtin-tools` or the `defaultTools` setting. `edit` does not find text that only matches after Unicode's NFKC normalization.",
-    "items": [
-      "tools:grep",
-      "tools:find",
-      "tools:ls",
-      "flags:--exclude-tools",
-      "flags:-xt",
-      "flags:--no-builtin-tools",
-      "flags:-nbt",
-      "settings:defaultTools"
-    ]
+    "text": "`edit` does not find text that only matches after Unicode's NFKC normalization.",
+    "items": []
   },
   {
     "title": "Longer caches",
@@ -273,14 +264,6 @@
       "rpc fields:- answers get_* data.entries[message].message.*",
       "rpc fields:- answers get_tree data.tree[].children[].entry.message.*",
       "rpc fields:- answers get_entries after compacting data.entries[compaction].systemMessage.*"
-    ]
-  },
-  {
-    "title": "Always offline",
-    "status": "different",
-    "text": "pib never contacts anything but the model provider, so `PI_OFFLINE` has nothing to turn off. `--offline` is accepted.",
-    "items": [
-      "environment:PI_OFFLINE"
     ]
   },
   {

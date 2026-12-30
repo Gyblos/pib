@@ -54,7 +54,7 @@ export function sandbox(port, api = "openai-completions") {
   const model = (id) => ({ id, name: id, reasoning: true, contextWindow: 200000, maxTokens: 8000, input: ["text", "image"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } });
   const baseUrl = `http://127.0.0.1:${port}${api === "anthropic-messages" ? "" : "/v1"}`;
   write("agent/models.json", { providers: { mock: { baseUrl, api, apiKey: "k", models: [model("one"), model("two")], compat: { supportsMessageThreads: true } } } });
-  write("agent/settings.json", { defaultProvider: "mock", defaultModel: "one", compaction: { keepRecentTokens: 1 }, retry: { baseDelayMs: 10 } });
+  write("agent/settings.json", { defaultProvider: "mock", defaultModel: "one", defaultTools: ["+grep", "+find", "+ls"], compaction: { keepRecentTokens: 1 }, retry: { baseDelayMs: 10 } });
   write("agent/prompts/greet.md", "---\ndescription: Greets\nargument-hint: <name>\n---\nHello $1");
   write("agent/skills/sums/SKILL.md", "---\nname: sums\ndescription: Adds numbers\n---\nAdd them.");
   write("work/AGENTS.md", "Be brief.");

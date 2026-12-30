@@ -75,7 +75,7 @@ fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn existing_variant(path: str) -> str needs { std.sys.Fs } {
+fn existing_variant(path: str) -> str needs { std.sys.Fs } {
     if path_exists(path) { return path.clone() }
     let narrow: str = std.text.replace(std.text.replace(path, " AM.", "\u{202F}AM."), " PM.", "\u{202F}PM.")
     if narrow != path && path_exists(narrow) { return narrow }
@@ -201,7 +201,7 @@ pub fn write_tool(path: str, content: str, cwd: str, home: str) -> ToolOutput ne
 }
 
 /// The errno name Node reports for a failed file operation.
-priv fn errno_name(kind: std.sys.IoKind) -> str {
+fn errno_name(kind: std.sys.IoKind) -> str {
     match kind {
         .NotFound => "ENOENT",
         .Denied => "EACCES",

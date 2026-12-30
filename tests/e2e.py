@@ -421,7 +421,6 @@ def test_prompt_options(box):
     assert "Only this." in own and "coding assistant" not in own and "Answer in verse." in own
     added = run("--append-system-prompt", "And this.", "--append-system-prompt", "extra.txt")
     assert "And this." in added and "Text from a file." in added and "coding assistant" in added
-    # pib is never online but for the model, so this changes nothing.
     assert run("--offline") == plain
 
 
@@ -431,6 +430,57 @@ def test_tool_options(box):
     assert names("--tools", "read,bash") == names("-t", "read, bash") == ["read", "bash"]
     assert names("--no-tools") == names("-nt") == []
     assert "Unknown tool" in box.pib("-p", "--tools", "read,none", "hi", check=1).stderr
+    assert names("--tools", "+grep,-write") == ["read", "bash", "edit", "grep"]
+    assert names("--exclude-tools", "*e*") == names("-xt", "read,edit,write") == ["bash"]
+    assert names("--no-builtin-tools") == names("-nbt") == []
+    assert names("-nbt", "--threads")[0].startswith("thread_")
+    assert "cannot be mixed" in box.pib("-p", "--tools", "read,+ls", "hi", check=1).stderr
+    # A project's list changes the user's.
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "defaultTools": ["+ls", "-edit"]}, box.agent)
+    box.write(".pib/settings.json", {"defaultTools": ["+find", "-bash"]})
+    assert names("--no-approve") == ["read", "bash", "write", "ls"]
+    assert names("--approve") == ["read", "write", "ls", "find"]
+    box.write(".pib/settings.json", {"defaultTools": ["grep", "read"]})
+    assert names("--approve") == ["grep", "read"]
+
+
+def program(box, name, script):
+    """A stand-in for ripgrep or fd; tests/search.mjs uses the real ones."""
+    os.chmod(box.write(f"bin/{name}", "#!/bin/sh\n" + script, box.agent), 0o755)
+
+
+def test_search_tools(box):
+    event = {"type": "match", "data": {"path": {"text": "./b.txt"}, "lines": {"text": "one\n"}, "line_number": 3}}
+    program(box, "rg", f"printf '%s\\n' '{json.dumps(event)}'")
+    program(box, "fd", 'echo "$PWD/b.txt"; echo "$PWD/sub/"')
+    box.write("b.txt", "x\ny\none\n")
+    os.makedirs(os.path.join(box.work, "sub"))
+    script = scn({"parallel": [call("grep", pattern="one"), call("find", pattern="*"), call("ls"), call("grep", path="none", pattern="x"), call("find")]}, say("ok"))
+    box.pib("-p", "--no-session", "--tools", "grep,find,ls", script)
+    found = [r["text"] for r in box.mock.requests()[-1]["toolResults"]]
+    assert found[:3] == ["b.txt:3: one", "b.txt\nsub/", "b.txt\nsub/"], found
+    assert found[3] == f"Path not found: {box.work}/none" and "pattern: required property is missing" in found[4], found
+    # Without the programs or a network the model learns why.
+    shutil.rmtree(os.path.join(box.agent, "bin"))
+    box.env["PATH"] = "/usr/bin:/bin"
+    box.env.pop("PI_OFFLINE")
+    box.pib("-p", "--no-session", "--offline", "--tools", "find", scn(call("find", pattern="*"), say("ok")))
+    if not any(os.path.exists(f"{d}/{n}") for d in ("/usr/bin", "/bin") for n in ("fd", "fdfind")):
+        assert box.mock.requests()[-1]["toolResults"][0]["text"] == "fd is not available and could not be downloaded"
+
+
+def test_search_interrupted(box):
+    program(box, "rg", "sleep 30.7291")
+    t = box.term("--tools", "grep")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(scn(call("grep", pattern="one", glob="*.txt"), say("over")) + "\r")
+    assert t.wait_for(r"grep .*/one/ in \. \(\*\.txt\)", 10), t.screen.text()
+    time.sleep(0.3)
+    t.send("\x1b")
+    assert t.wait_for(r"Operation aborted", 10), t.screen.text()
+    assert not subprocess.run(["pgrep", "-f", "sleep 30.7291"], capture_output=True).stdout, "the search is still running"
+    t.send("\x04")
+    assert t.close() == 0, t.status
 
 
 def test_template_option(box):

@@ -84,5 +84,8 @@ jobs:
       - name: Same edits as pi
         run: node tests/edits.mjs "$RUNNER_TEMP/pi/node_modules"
 
+      - name: Same searches as pi
+        run: node tests/search.mjs "$RUNNER_TEMP/pi/node_modules"
+
       - name: Nothing of pi is missing without a note
         run: node tests/inventory.mjs "$RUNNER_TEMP/pi/node_modules"

@@ -1,6 +1,7 @@
-/// A second program, for `tests/providers.mjs` and `tests/edits.mjs` only: shows the request pib
+/// A second program, for `tests/providers.mjs`, `tests/edits.mjs` and `tests/search.mjs`
+/// only: shows the request pib
 /// would send for a conversation and the message it makes of a reply, without a network, and what
-/// an edit does to a text.
+/// an edit does to a text, and what a search finds.
 namespace pib;
 
 priv fn probe_tools(v: std.json.Value) -> Vec<ToolSpec> {
@@ -32,8 +33,36 @@ priv fn probe_edit(doc: std.json.Value) -> str {
     w.finish()
 }
 
+priv fn probe_search(config: Config, tool: str, doc: std.json.Value) -> str needs { Sys } {
+    let args: std.json.Value = j_parse(j_str_or(doc, "arguments", "")) ?? .Null
+    let cwd: str = j_str_or(doc, "cwd", "")
+    let programs: str = std.path.join(config.dir, "bin")
+    let output: ToolOutput = if tool == "ls" {
+        ls_tool(args, cwd, config.home)
+    } else {
+        let planned: Result<FileSearch, str> = if tool == "grep" { plan_grep(args, cwd, config.home, programs) } else { .Ok(plan_find(args, cwd, config.home, programs)) }
+        match move planned {
+            .Err(why) => error_output(why),
+            .Ok(search) => {
+                let job: BashJob = start_search("", move search, false, [])
+                while !job.done { job.step(1_000_000_000) }
+                job.into_result()
+            },
+        }
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("text", output.content[0].text)
+    w.field_bool("isError", output.is_error)
+    w.key("details")
+    write_raw_object(mut w, output.details)
+    w.end_object()
+    w.finish()
+}
+
 priv fn probe_one(config: Config, doc: std.json.Value) -> str needs { Sys } {
     if doc.get_view("edits") is .Some(_) { return probe_edit(doc) }
+    if j_str(doc, "tool") is .Some(tool) { return probe_search(config, tool, doc) }
     let provider: str = j_str_or(doc, "provider", "")
     let id: str = j_str_or(doc, "model", "")
     let w: std.json.Writer = std.json.Writer.new()

@@ -56,6 +56,8 @@ pub struct Settings {
     /// Deliver every queued message at once instead of one per turn.
     pub steer_all: bool = false
     pub follow_all: bool = false
+    /// The tools to start with: names, or `+name` and `-name` to change the usual ones.
+    pub default_tools: Option<Vec<str>> = .None
     // The rest is read from the user's settings only, never from a project's.
     /// Dollars one run may spend, unless `--max-cost` says otherwise.
     pub max_cost: Option<f64> = .None
@@ -455,6 +457,23 @@ pub fn Config.use_project(mut c: Config, cwd: str, trust: str) needs { std.sys.F
     apply_settings(mut c.settings, std.path.join(std.path.join(cwd, ".pib"), "settings.json"))
 }
 
+/// The `defaultTools` of a file on top of the ones before: a list that only adds or takes away
+/// goes after them, and any other replaces them.
+priv fn more_tools(before: Option<Vec<str>>, list: std.json.Value) -> Vec<str> {
+    let own: Vec<str> = []
+    let only_changes: bool = true
+    for i in 0..j_len(list) {
+        if list.at_view(i) is .Some(v) && v.as_str() is .Some(name) {
+            if !changes_tools(name) { only_changes = false }
+            own.push(name.clone())
+        }
+    }
+    if !only_changes { return own }
+    let out: Vec<str> = before.clone() ?? []
+    for name in own { out.push(name.clone()) }
+    out
+}
+
 priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.Stdio } {
     let doc: std.json.Value = match load_json(path) {
         .Some(v) => v,
@@ -474,6 +493,7 @@ priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.S
         s.base_delay_ms = j_u64_or(r, "baseDelayMs", s.base_delay_ms)
         s.max_delay_ms = j_u64_or(r, "maxAgentDelayMs", s.max_delay_ms)
     }
+    if doc.get_view("defaultTools") is .Some(list) { s.default_tools = .Some(more_tools(s.default_tools, list)) }
     if j_str(doc, "steeringMode") is .Some(v) { s.steer_all = v == "all" }
     if j_str(doc, "followUpMode") is .Some(v) { s.follow_all = v == "all" }
 }

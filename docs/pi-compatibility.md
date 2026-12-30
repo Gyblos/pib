@@ -15,7 +15,7 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 
 ## Not ported yet
 
-- **Tools**: `grep`, `find` and `ls`, and choosing tools with `--exclude-tools`, `--no-builtin-tools` or the `defaultTools` setting. `edit` does not find text that only matches after Unicode's NFKC normalization.
+- **Tools**: `edit` does not find text that only matches after Unicode's NFKC normalization.
 - **Longer caches**: Asking the provider to keep its cache for longer, and keeping it warm while pib waits.
 - **Sessions**: `--session-id`, `--fork`, `/export`, `/import`, `/share`, `/copy` and `--export`, the RPC command `export_html`, the `sessionDir` setting, compaction settings for one model, and labels in the tree.
 - **Choosing models**: `--models`, `/scoped-models` and the `enabledModels` setting, a thinking level per model, and token budgets for thinking.
@@ -38,7 +38,6 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 ## Different on purpose
 
 - **The system prompt is not a message**: pi stores its prompt and its tools as the first message of a session, and RPC clients see it. pib builds them for each request, and skips that message in sessions that pi wrote.
-- **Always offline**: pib never contacts anything but the model provider, so `PI_OFFLINE` has nothing to turn off. `--offline` is accepted.
 - **Proxies**: `HTTPS_PROXY` and the others are read by libcurl. As in curl, for plain HTTP the name has to be `http_proxy`.
 
 <!-- End of the generated part -->

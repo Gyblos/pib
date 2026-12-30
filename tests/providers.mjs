@@ -50,6 +50,7 @@ const strict = { constrainedSampling: { type: "json_schema", strict: "prefer" } 
 const tools = [
   { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string", description: "Path" }, limit: { type: "number" } }, required: ["path"] }, ...strict },
   { name: "edit", description: "Edit a file", parameters: { type: "object", properties: { path: { type: "string" }, edits: { type: "array", items: { type: "object", properties: { oldText: { type: "string" }, newText: { type: "string" } }, required: ["oldText", "newText"], additionalProperties: false } } }, required: ["path", "edits"] }, ...strict },
+  { name: "ls", description: "Requires nothing", parameters: { type: "object", properties: { path: { type: "string" } } }, ...strict },
   { name: "odd", description: "No strict form", parameters: { type: "object", properties: { kind: { const: "a" }, any: { type: "object", additionalProperties: true } }, required: ["kind"] }, ...strict },
 ];
 const text = (t) => ({ type: "text", text: t });

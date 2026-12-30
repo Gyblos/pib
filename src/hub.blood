@@ -134,6 +134,12 @@ pub fn elapsed_text(ms: u64) -> str {
 pub fn tool_summary(name: str, args: std.json.Value) -> str {
     if name == "bash" { return brief(j_str_or(args, "command", ""), 80) }
     if name == "read" || name == "write" || name == "edit" { return brief(j_str_or(args, "path", ""), 80) }
+    if name == "ls" { return brief(j_str_or(args, "path", "."), 80) }
+    if name == "grep" || name == "find" {
+        let pattern: str = j_str_or(args, "pattern", "")
+        let glob: str = j_str_or(args, "glob", "")
+        return brief("${if name == "grep" { "/$pattern/" } else { pattern }} in ${j_str_or(args, "path", ".")}${if glob.len() > 0 { " ($glob)" } else { "" }}", 80)
+    }
     if name == "thread_spawn" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
     if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
     if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
@@ -359,9 +365,15 @@ priv fn shared_args(mut args: Vec<str>, o: Options) {
     if o.tools.len() > 0 {
         args.push("--tools")
         // pi's list also filters extension tools, so the thread tools have to be named.
-        args.push(if runs_pi(o) { "${o.tools},${std.text.join(thread_tool_names(), ",")}" } else { o.tools.clone() })
+        args.push(if runs_pi(o) && !changes_tools(o.tools.trim()) { "${o.tools},${std.text.join(thread_tool_names(), ",")}" } else { o.tools.clone() })
     }
     if o.no_tools { args.push("--no-tools") }
+    if o.offline { args.push("--offline") }
+    if o.no_builtin_tools { args.push("--no-builtin-tools") }
+    if o.exclude_tools.len() > 0 {
+        args.push("--exclude-tools")
+        args.push(o.exclude_tools.clone())
+    }
     if o.system_prompt.len() > 0 {
         args.push("--system-prompt")
         args.push(o.system_prompt.clone())
