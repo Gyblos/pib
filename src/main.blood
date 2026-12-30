@@ -1,0 +1,86 @@
+/// Entry point: pick a mode and run it.
+namespace pib;
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { std.sys.Host } {
+        run_main()
+    }
+}
+
+priv fn list_models(config: Config, search: str) needs { std.sys.Stdio } {
+    let _ = out_line("provider      model                                   context  key")
+    let needle: str = std.text.lower(search)
+    for m in config.models {
+        if needle.len() > 0 && !std.text.lower("${m.provider}/${m.id} ${m.name}").contains(needle) { continue }
+        let key: str = if m.api_key.len() > 0 { "yes" } else { "no" }
+        let _ = out_line("${column(m.provider, 14)}${column(m.id, 40)}${column("${m.context_window / 1000}k", 9)}$key")
+    }
+}
+
+priv fn column(text: str, width: u64) -> str {
+    let out: str = text.clone()
+    while out.len() < width { out.push(" ") }
+    if out.len() == text.len() { out.push(" ") }
+    out
+}
+
+priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    let o: Options = try {
+        parse_args(std.os.args())?
+    } catch {
+        UsageError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        },
+    }
+    if o.help {
+        let _ = out_text(HELP)
+        return 0
+    }
+    if o.version {
+        let _ = out_line(VERSION)
+        return 0
+    }
+    let cwd: str = try {
+        std.sys.Fs.resolve(".")?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot read the current directory: $kind")
+            return 1
+        },
+    }
+    let config: Config = load_config(cwd)
+    if o.list_models {
+        list_models(config, o.list_search)
+        return 0
+    }
+    let watcher: std.sys.SignalWatcher = try {
+        std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot watch signals: $kind")
+            return 1
+        },
+    }
+    let interactive: bool = o.mode.len() == 0 && !o.print && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let code: u8 = if o.mode == "rpc" {
+        run_rpc(o, config, cwd, watcher)
+    } else if interactive {
+        run_tui(o, config, cwd, watcher)
+    } else if o.threads is .Some(true) {
+        run_hub_print(o, config, cwd, watcher)
+    } else if runs_pi(o) {
+        // Only the hub can drive pi; without `--threads` its session gets no thread tools.
+        let alone: Options = o.clone()
+        alone.threads = .Some(false)
+        run_hub_print(alone, config, cwd, watcher)
+    } else {
+        run_print(o, config, cwd, watcher)
+    }
+    try {
+        watcher.close()?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    code
+}

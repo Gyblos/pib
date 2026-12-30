@@ -1,0 +1,300 @@
+/// Conversation messages in pi's session and RPC wire format.
+namespace pib;
+
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+    pub cost_input: f64 = 0.0
+    pub cost_output: f64 = 0.0
+    pub cost_cache_read: f64 = 0.0
+    pub cost_cache_write: f64 = 0.0
+}
+
+pub fn Usage.total_tokens(u: Usage) -> u64 {
+    u.input + u.output + u.cache_read + u.cache_write
+}
+
+pub fn Usage.cost_total(u: Usage) -> f64 {
+    u.cost_input + u.cost_output + u.cost_cache_read + u.cost_cache_write
+}
+
+pub fn Usage.add(mut u: Usage, v: Usage) {
+    u.input += v.input
+    u.output += v.output
+    u.cache_read += v.cache_read
+    u.cache_write += v.cache_write
+    u.cost_input += v.cost_input
+    u.cost_output += v.cost_output
+    u.cost_cache_read += v.cost_cache_read
+    u.cost_cache_write += v.cost_cache_write
+}
+
+/// One content block. `kind` is `text`, `thinking`, `toolCall` or `image`.
+pub struct Block {
+    pub kind: str
+    /// Text, thinking text, or the tool call's arguments as JSON text.
+    pub text: str = ""
+    pub signature: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub mime: str = ""
+}
+
+pub fn text_block(text: str) -> Block {
+    Block { kind: "text", text: text.clone() }
+}
+
+pub fn image_block(data: str, mime: str) -> Block {
+    Block { kind: "image", text: data.clone(), mime: mime.clone() }
+}
+
+/// A message of any role. Fields that do not apply to the role stay empty.
+pub struct Message {
+    /// `user`, `assistant`, `toolResult`, `system` or `custom`.
+    pub role: str
+    pub content: Vec<Block> = []
+    pub timestamp: u64 = 0
+    pub api: str = ""
+    pub provider: str = ""
+    pub model: str = ""
+    pub usage: Usage = Usage {}
+    pub stop_reason: str = ""
+    pub error_message: str = ""
+    pub tool_call_id: str = ""
+    pub tool_name: str = ""
+    pub is_error: bool = false
+    /// Tool-specific details as JSON text.
+    pub details: str = ""
+}
+
+pub fn user_message(text: str, now: u64) -> Message {
+    Message { role: "user", content: [text_block(text)], timestamp: now }
+}
+
+/// The text blocks joined with newlines.
+pub fn Message.text(m: Message) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let first: bool = true
+    for b in m.content {
+        if b.kind == "text" {
+            if !first { out.push_byte('\n') }
+            out.push_str(b.text)
+            first = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn Message.clone_message(m: Message) -> Message {
+    let content: Vec<Block> = []
+    for b in m.content { content.push(b.clone()) }
+    Message {
+        role: m.role.clone(),
+        content,
+        timestamp: m.timestamp,
+        api: m.api.clone(),
+        provider: m.provider.clone(),
+        model: m.model.clone(),
+        usage: m.usage.clone(),
+        stop_reason: m.stop_reason.clone(),
+        error_message: m.error_message.clone(),
+        tool_call_id: m.tool_call_id.clone(),
+        tool_name: m.tool_name.clone(),
+        is_error: m.is_error,
+        details: m.details.clone(),
+    }
+}
+
+/// Writes `text` as a JSON value when it parses, else as `{}`.
+pub fn write_raw_object(mut w: std.json.Writer, text: str) {
+    let ok: bool = if text.len() > 0 { j_parse(text) is .Some(_) } else { false }
+    if ok {
+        try {
+            w.raw(text)?
+        } catch {
+            std.json.Bad { .. } => w.str(text),
+        }
+    } else {
+        w.begin_object()
+        w.end_object()
+    }
+}
+
+pub fn write_usage(mut w: std.json.Writer, u: Usage) {
+    w.begin_object()
+    w.field_u64("input", u.input)
+    w.field_u64("output", u.output)
+    w.field_u64("cacheRead", u.cache_read)
+    w.field_u64("cacheWrite", u.cache_write)
+    w.field_u64("totalTokens", u.total_tokens())
+    w.key("cost")
+    w.begin_object()
+    w.field_f64("input", u.cost_input)
+    w.field_f64("output", u.cost_output)
+    w.field_f64("cacheRead", u.cost_cache_read)
+    w.field_f64("cacheWrite", u.cost_cache_write)
+    w.field_f64("total", u.cost_total())
+    w.end_object()
+    w.end_object()
+}
+
+pub fn write_block(mut w: std.json.Writer, b: Block) {
+    w.begin_object()
+    w.field_str("type", b.kind)
+    if b.kind == "text" {
+        w.field_str("text", b.text)
+    } else if b.kind == "thinking" {
+        w.field_str("thinking", b.text)
+        if b.signature.len() > 0 { w.field_str("thinkingSignature", b.signature) }
+        // The signature is then the opaque payload that goes back as `redacted_thinking`.
+        if b.name == "redacted" { w.field_bool("redacted", true) }
+    } else if b.kind == "toolCall" {
+        w.field_str("id", b.id)
+        w.field_str("name", b.name)
+        w.key("arguments")
+        write_raw_object(mut w, b.text)
+    } else if b.kind == "image" {
+        w.field_str("data", b.text)
+        w.field_str("mimeType", b.mime)
+    }
+    w.end_object()
+}
+
+pub fn write_content(mut w: std.json.Writer, content: Vec<Block>) {
+    w.begin_array()
+    for b in content { write_block(mut w, b) }
+    w.end_array()
+}
+
+pub fn write_message(mut w: std.json.Writer, m: Message) {
+    w.begin_object()
+    w.field_str("role", m.role)
+    if m.role == "toolResult" {
+        w.field_str("toolCallId", m.tool_call_id)
+        w.field_str("toolName", m.tool_name)
+    }
+    w.key("content")
+    write_content(mut w, m.content)
+    if m.role == "assistant" {
+        w.field_str("api", m.api)
+        w.field_str("provider", m.provider)
+        w.field_str("model", m.model)
+        w.key("usage")
+        write_usage(mut w, m.usage)
+        w.field_str("stopReason", m.stop_reason)
+        if m.error_message.len() > 0 { w.field_str("errorMessage", m.error_message) }
+    }
+    if m.role == "toolResult" {
+        if m.details.len() > 0 {
+            w.key("details")
+            write_raw_object(mut w, m.details)
+        }
+        w.field_bool("isError", m.is_error)
+    }
+    w.field_u64("timestamp", m.timestamp)
+    w.end_object()
+}
+
+pub fn message_json(m: Message) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_message(mut w, m)
+    w.finish()
+}
+
+priv fn parse_block(v: std.json.Value) -> Block {
+    let kind: str = j_str_or(v, "type", "text")
+    if kind == "text" {
+        text_block(j_str_or(v, "text", ""))
+    } else if kind == "thinking" {
+        let name: str = if j_bool_or(v, "redacted", false) { "redacted" } else { "" }
+        Block { kind: "thinking", text: j_str_or(v, "thinking", ""), signature: j_str_or(v, "thinkingSignature", ""), name }
+    } else if kind == "toolCall" {
+        let arguments: str = match v.get_view("arguments") {
+            .Some(a) => a.encode(),
+            .None => "{}",
+        }
+        Block { kind: "toolCall", id: j_str_or(v, "id", ""), name: j_str_or(v, "name", ""), text: arguments }
+    } else if kind == "image" {
+        image_block(j_str_or(v, "data", ""), j_str_or(v, "mimeType", ""))
+    } else {
+        Block { kind: kind.clone(), text: v.encode() }
+    }
+}
+
+pub fn parse_content(v: std.json.Value) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if v.as_str() is .Some(s) {
+        out.push(text_block(s))
+        return out
+    }
+    let n: u64 = j_len(v)
+    for i in 0..n {
+        if v.at_view(i) is .Some(b) { out.push(parse_block(b)) }
+    }
+    out
+}
+
+priv fn parse_usage(v: std.json.Value) -> Usage {
+    let u: Usage = Usage {
+        input: j_u64_or(v, "input", 0),
+        output: j_u64_or(v, "output", 0),
+        cache_read: j_u64_or(v, "cacheRead", 0),
+        cache_write: j_u64_or(v, "cacheWrite", 0),
+    }
+    if v.get_view("cost") is .Some(c) {
+        u.cost_input = j_f64(c, "input") ?? 0.0
+        u.cost_output = j_f64(c, "output") ?? 0.0
+        u.cost_cache_read = j_f64(c, "cacheRead") ?? 0.0
+        u.cost_cache_write = j_f64(c, "cacheWrite") ?? 0.0
+    }
+    u
+}
+
+pub fn parse_message(v: std.json.Value) -> Message {
+    let m: Message = Message { role: j_str_or(v, "role", "user") }
+    if v.get_view("content") is .Some(c) { m.content = parse_content(c) }
+    m.timestamp = j_u64_or(v, "timestamp", 0)
+    m.api = j_str_or(v, "api", "")
+    m.provider = j_str_or(v, "provider", "")
+    m.model = j_str_or(v, "model", "")
+    if v.get_view("usage") is .Some(u) { m.usage = parse_usage(u) }
+    m.stop_reason = j_str_or(v, "stopReason", "")
+    m.error_message = j_str_or(v, "errorMessage", "")
+    m.tool_call_id = j_str_or(v, "toolCallId", "")
+    m.tool_name = j_str_or(v, "toolName", "")
+    m.is_error = j_bool_or(v, "isError", false)
+    if v.get_view("details") is .Some(d) { m.details = d.encode() }
+    m
+}
+
+test "messages round trip through pi's format" {
+    let m = Message {
+        role: "assistant",
+        content: [text_block("hi"), Block { kind: "toolCall", id: "c1", name: "bash", text: r#"{"command":"ls"}"# }],
+        model: "m",
+        provider: "p",
+        api: "openai-completions",
+        stop_reason: "toolUse",
+        usage: Usage { input: 3, output: 4 },
+        timestamp: 5,
+    }
+    let back = match j_parse(message_json(m)) {
+        .Some(v) => parse_message(v),
+        .None => Message { role: "broken" },
+    }
+    assert back.role == "assistant"
+    assert back.content.len() == 2
+    assert back.content[1].name == "bash"
+    assert back.content[1].text == r#"{"command":"ls"}"#
+    assert back.usage.total_tokens() == 7
+    assert back.text() == "hi"
+}
+
+test "redacted thinking keeps its mark through a session file" {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_block(mut w, Block { kind: "thinking", name: "redacted", text: "[Reasoning redacted]", signature: "opaque" })
+    let back: Block = parse_block(j_parse(w.finish()) ?? .Null)
+    assert back.name == "redacted" && back.signature == "opaque"
+}

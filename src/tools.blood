@@ -1,0 +1,270 @@
+/// The file tools (`read`, `write`, `edit`) with pi's limits and messages, and the tool
+/// descriptions every tool advertises to the model.
+namespace pib;
+
+/// What the model and the system prompt are told about a tool.
+pub struct ToolSpec {
+    pub name: str
+    pub description: str
+    /// JSON Schema of the arguments, as JSON text.
+    pub schema: str
+    /// One line for the system prompt's tool list.
+    pub snippet: str
+    pub guidelines: Vec<str> = []
+}
+
+pub fn read_spec() -> ToolSpec {
+    ToolSpec {
+        name: "read",
+        description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+        schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"number","description":"Line number to start reading from (1-indexed)"},"limit":{"type":"number","description":"Maximum number of lines to read"}},"required":["path"]}"#,
+        snippet: "Read file contents",
+        guidelines: ["Use read to examine files instead of cat or sed."],
+    }
+}
+
+pub fn bash_spec() -> ToolSpec {
+    ToolSpec {
+        name: "bash",
+        description: "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+        schema: r#"{"type":"object","properties":{"command":{"type":"string","description":"Shell command to execute"},"timeout":{"type":"number","description":"Timeout in seconds (optional, no default timeout)"}},"required":["command"]}"#,
+        snippet: "Execute bash commands (ls, grep, find, etc.)",
+        guidelines: ["You can inspect PI_* environment variables for current model and session details."],
+    }
+}
+
+pub fn write_spec() -> ToolSpec {
+    ToolSpec {
+        name: "write",
+        description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+        schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to write (relative or absolute)"},"content":{"type":"string","description":"Content to write to the file"}},"required":["path","content"]}"#,
+        snippet: "Create or overwrite files",
+        guidelines: ["Use write only for new files or complete rewrites."],
+    }
+}
+
+pub fn edit_spec() -> ToolSpec {
+    ToolSpec {
+        name: "edit",
+        description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+        schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"Path to the file to edit (relative or absolute)"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string","description":"Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},"newText":{"type":"string","description":"Replacement text for this targeted edit."}},"required":["oldText","newText"]},"description":"One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."}},"required":["path","edits"]}"#,
+        snippet: "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+        guidelines: [
+            "Use edit for targeted changes. Batch changes to one file in a single call.",
+            "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+        ],
+    }
+}
+
+/// Resolves a path the model gave against `cwd`, expanding `~`. When the path does not
+/// exist, the spellings macOS uses for screenshot names are tried too.
+pub fn resolve_tool_path(path: str, cwd: str, home: str) -> str {
+    let expanded: str = expand_home(path, home)
+    if expanded.starts_with("/") {
+        expanded
+    } else {
+        std.path.join(cwd, expanded)
+    }
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn existing_variant(path: str) -> str needs { std.sys.Fs } {
+    if path_exists(path) { return path.clone() }
+    let narrow: str = std.text.replace(std.text.replace(path, " AM.", "\u{202F}AM."), " PM.", "\u{202F}PM.")
+    if narrow != path && path_exists(narrow) { return narrow }
+    let curly: str = std.text.replace(path, "'", "\u{2019}")
+    if curly != path && path_exists(curly) { return curly }
+    path.clone()
+}
+
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn image_mime(b: [u8]) -> str {
+    let n: u64 = b.len()
+    if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }
+    if n >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "image/gif" }
+    if n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' {
+        return "image/webp"
+    }
+    if n >= 2 && b[0] == 'B' && b[1] == 'M' { return "image/bmp" }
+    ""
+}
+
+pub fn base64_text(bytes: [u8]) -> str {
+    let len: u64 = std.enc.base64_encoded_len(bytes.len(), std.enc.Base64.Standard)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    for _ in 0..len { out.push(0) }
+    let written: u64 = std.enc.base64_encode_into(bytes, std.enc.Base64.Standard, mut out)
+    std.text.from_utf8_lossy(out[0..written])
+}
+
+pub fn read_tool(path: str, offset: Option<u64>, limit: Option<u64>, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+    let absolute: str = existing_variant(resolve_tool_path(path, cwd, home))
+    if !path_exists(absolute) {
+        return error_output("ENOENT: no such file or directory, access '$absolute'")
+    }
+    if is_directory(absolute) {
+        return error_output("EISDIR: illegal operation on a directory, read")
+    }
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(absolute)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Denied { return error_output("EACCES: permission denied, access '$absolute'") }
+            return error_output("Could not read $path: $kind")
+        },
+    }
+    let head: u64 = if bytes.len() < 16 { bytes.len() } else { 16 }
+    let mime: str = image_mime(bytes[0..head])
+    if mime.len() > 0 {
+        return ToolOutput {
+            content: [text_block("Read image file $path [$mime]"), image_block(base64_text(bytes), mime)],
+        }
+    }
+    let content: str = std.text.from_utf8_lossy(bytes)
+    let b: [u8] = content
+    let starts: Vec<u64> = [0]
+    for i in 0..b.len() {
+        if b[i] == '\n' { starts.push(i + 1) }
+    }
+    let total: u64 = starts.len()
+    let start: u64 = match offset {
+        .Some(o) => if o > 0 { o - 1 } else { 0 },
+        .None => 0,
+    }
+    if start >= total {
+        return error_output("Offset ${offset ?? 0} is beyond end of file ($total lines total)")
+    }
+    let end: u64 = match limit {
+        .Some(l) => if l < total - start { start + l } else { total },
+        .None => total,
+    }
+    let from: u64 = starts[start]
+    let to: u64 = if end < total { starts[end] - 1 } else { content.len() }
+    let selected: str = if end > start { content[from..to].clone() } else { "" }
+    let t: Truncation = truncate_head(selected, MAX_LINES, MAX_BYTES)
+    let first_display: u64 = start + 1
+    if t.first_line_exceeds {
+        let line_end: u64 = if start + 1 < total { starts[start + 1] - 1 } else { content.len() }
+        let size: str = format_size(line_end - from)
+        let limit_text: str = format_size(MAX_BYTES)
+        return text_output("[Line $first_display is $size, exceeds $limit_text limit. Use bash: sed -n '${first_display}p' $path | head -c $MAX_BYTES]")
+    }
+    let out: str = t.content.clone()
+    if t.truncated {
+        let last: u64 = first_display + t.output_lines - 1
+        let next: u64 = last + 1
+        if t.by == "lines" {
+            out.push("\n\n[Showing lines $first_display-$last of $total. Use offset=$next to continue.]")
+        } else {
+            out.push("\n\n[Showing lines $first_display-$last of $total (${format_size(MAX_BYTES)} limit). Use offset=$next to continue.]")
+        }
+    } else if limit is .Some(_) && end < total {
+        out.push("\n\n[${total - end} more lines in file. Use offset=${end + 1} to continue.]")
+    }
+    text_output(out)
+}
+
+/// Writes `content` over `path` in place, keeping its permissions and links.
+pub fn overwrite_file(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, content)?
+}
+
+pub fn write_tool(path: str, content: str, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+    let absolute: str = resolve_tool_path(path, cwd, home)
+    if is_directory(absolute) {
+        return error_output("EISDIR: illegal operation on a directory, open '$absolute'")
+    }
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(absolute))?
+        overwrite_file(absolute, content)?
+    } catch {
+        std.sys.IoError { kind, path: failed } => return error_output("Could not write $failed: $kind"),
+    }
+    text_output("Successfully wrote to $path")
+}
+
+/// The errno name Node reports for a failed file operation.
+priv fn errno_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "ENOENT",
+        .Denied => "EACCES",
+        .NotPermitted => "EPERM",
+        .IsDir => "EISDIR",
+        .NotDir => "ENOTDIR",
+        .Exists => "EEXIST",
+        other => other.message(),
+    }
+}
+
+pub fn edit_tool(path: str, edits: Vec<EditPair>, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+    if edits.len() == 0 {
+        return error_output("Edit tool input is invalid. edits must contain at least one replacement.")
+    }
+    let absolute: str = existing_variant(resolve_tool_path(path, cwd, home))
+    if !path_exists(absolute) {
+        return error_output("Could not edit file: $path. Error code: ENOENT.")
+    }
+    let raw: str = try {
+        let bytes: Vec<u8> = std.sys.Fs.read(absolute)?
+        std.text.from_utf8_lossy(bytes)
+    } catch {
+        std.sys.IoError { kind, .. } => return error_output("Could not edit file: $path. Error code: ${errno_name(kind)}."),
+    }
+    let count: u64 = edits.len()
+    let updated: str = try {
+        apply_edits(raw, edits, path)?
+    } catch {
+        ToolError { message } => return error_output(message),
+    }
+    try {
+        overwrite_file(absolute, updated)?
+    } catch {
+        std.sys.IoError { kind, .. } => return error_output("Could not edit file: $path. Error code: ${errno_name(kind)}."),
+    }
+    text_output("Successfully replaced $count block(s) in $path.")
+}
+
+/// The edits of an `edit` call, accepting the shapes some models send: a JSON string, a single
+/// object, or top-level `oldText`/`newText`.
+pub fn parse_edits(args: std.json.Value) -> Vec<EditPair> {
+    let out: Vec<EditPair> = []
+    let source: std.json.Value = match args.get_view("edits") {
+        .Some(e) => match e.as_str() {
+            .Some(text) => j_parse(text) ?? .Null,
+            .None => e.to_owned(),
+        },
+        .None => .Null,
+    }
+    if source.is_array() {
+        for i in 0..source.len() {
+            if source.at_view(i) is .Some(item) { push_edit(mut out, item) }
+        }
+    } else if source.is_object() {
+        push_edit(mut out, source)
+    }
+    if args.get_view("oldText") is .Some(_) { push_edit(mut out, args) }
+    out
+}
+
+priv fn push_edit(mut out: Vec<EditPair>, item: std.json.Value) {
+    if j_str(item, "oldText") is .Some(old_text) && j_str(item, "newText") is .Some(new_text) {
+        out.push(EditPair { old_text, new_text })
+    }
+}

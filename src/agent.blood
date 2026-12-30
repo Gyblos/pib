@@ -1,0 +1,736 @@
+/// The agent loop as a state machine. The host calls `step` repeatedly; each call moves the run
+/// forward a little and returns what happened, so input can be handled between steps.
+namespace pib;
+
+/// What the running agent may touch.
+pub bundle Sys = { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+
+pub enum Event {
+    AgentStart,
+    TurnStart,
+    MessageStart { message: Message },
+    MessageUpdate { delta: Delta, usage: Usage },
+    MessageEnd { message: Message },
+    ToolStart { id: str, name: str, args: str },
+    ToolUpdate { id: str, name: str, args: str, partial: str },
+    ToolEnd { id: str, name: str, content: Vec<Block>, details: str, is_error: bool, duration_ms: u64 },
+    TurnEnd { message: Message, results: Vec<Message> },
+    AgentEnd { messages: Vec<Message>, will_retry: bool },
+    Settled { aborted: bool },
+    QueueUpdate { steering: Vec<str>, follow_up: Vec<str> },
+    CompactionStart { reason: str },
+    CompactionEnd { reason: str, summary: str, first_kept: str, tokens_before: u64, aborted: bool, will_retry: bool, error: str },
+    RetryStart { attempt: u64, max: u64, delay_ms: u64, error: str },
+    RetryEnd { success: bool, attempt: u64, error: str },
+    /// A tool the host implements; it answers with `Agent.resolve`.
+    ExternalCall { id: str, name: str, args: str },
+}
+
+priv enum Phase { Idle, Streaming, Tools, Retrying, Compacting }
+
+priv struct CallSlot {
+    call: Block
+    started_ms: u64
+    result: Option<Message> = .None
+}
+
+priv struct Running {
+    job: BashJob
+    args: str
+    shown_bytes: u64 = 0
+    shown_at_ms: u64 = 0
+}
+
+priv struct Pending {
+    reason: str
+    first_kept: str
+    tokens_before: u64
+    /// 0 stops afterwards, 1 continues the turn, 2 retries the failed request.
+    next: u8
+    notes: str
+}
+
+pub struct Agent {
+    pub session: Session
+    pub model: Model
+    pub thinking: str = "off"
+    pub system: str
+    pub tools: Vec<ToolSpec>
+    /// Names of the tools the host runs.
+    pub external: Vec<str> = []
+    pub cwd: str
+    pub home: str
+    pub settings: Settings
+    pub aborted: bool = false
+    /// Ends a run after this many model replies (0 means no limit).
+    pub max_turns: u64 = 0
+    priv phase: Phase = .Idle
+    priv events: Vec<Event> = []
+    priv steering: Vec<Message> = []
+    priv follow_ups: Vec<Message> = []
+    priv stream: Option<LlmStream> = .None
+    priv reply: Message
+    priv slots: Vec<CallSlot> = []
+    priv jobs: Vec<Running> = []
+    priv run_messages: Vec<Message> = []
+    priv turns: u64 = 0
+    priv attempt: u64 = 0
+    priv retry_at: u64 = 0
+    priv overflowed: bool = false
+    priv pending: Option<Pending> = .None
+}
+
+pub fn new_agent(
+    move session: Session,
+    model: Model,
+    system: str,
+    move tools: Vec<ToolSpec>,
+    cwd: str,
+    home: str,
+    settings: Settings,
+) -> Agent {
+    Agent {
+        session,
+        model: model.clone_model(),
+        system: system.clone(),
+        tools,
+        cwd: cwd.clone(),
+        home: home.clone(),
+        settings: settings.clone(),
+        reply: Message { role: "assistant" },
+    }
+}
+
+pub fn Agent.busy(a: Agent) -> bool {
+    !(a.phase is .Idle)
+}
+
+pub fn Agent.compacting(a: Agent) -> bool {
+    a.phase is .Compacting
+}
+
+pub fn Agent.retrying(a: Agent) -> bool {
+    a.phase is .Retrying
+}
+
+pub fn Agent.queued(a: Agent) -> u64 {
+    a.steering.len() + a.follow_ups.len()
+}
+
+/// The texts of the queued steering and follow-up messages.
+pub fn Agent.queue_texts(a: Agent) -> (Vec<str>, Vec<str>) {
+    let steering: Vec<str> = []
+    for m in a.steering { steering.push(m.text()) }
+    let follow_up: Vec<str> = []
+    for m in a.follow_ups { follow_up.push(m.text()) }
+    (steering, follow_up)
+}
+
+priv fn emit_queue(mut a: Agent) {
+    let (steering, follow_up) = a.queue_texts()
+    a.events.push(.QueueUpdate { steering, follow_up })
+}
+
+/// Starts a run with `message`, or queues it when one is active: `steer` delivers it after the
+/// current tool calls, anything else when the agent would stop. Returns `started` or `queued`.
+pub fn Agent.send(mut a: Agent, message: Message, behavior: str) -> str needs { Sys } {
+    if !a.busy() {
+        let first: Vec<Message> = [message.clone_message()]
+        start_run(mut a, first)
+        return "started"
+    }
+    if behavior == "steer" { a.steering.push(message.clone_message()) } else { a.follow_ups.push(message.clone_message()) }
+    emit_queue(mut a)
+    "queued"
+}
+
+pub fn Agent.clear_queue(mut a: Agent) -> (Vec<str>, Vec<str>) {
+    let texts = a.queue_texts()
+    a.steering.clear()
+    a.follow_ups.clear()
+    emit_queue(mut a)
+    texts
+}
+
+pub fn Agent.set_model(mut a: Agent, model: Model) needs { Sys } {
+    a.model = model.clone_model()
+    a.session.append_model_change(a.model.provider, a.model.id)
+}
+
+pub fn Agent.set_thinking(mut a: Agent, level: str) needs { Sys } {
+    a.thinking = level.clone()
+    a.session.append_thinking(level)
+}
+
+pub fn Agent.context_size(a: Agent) -> u64 {
+    context_tokens(a.session.context())
+}
+
+priv fn sleep_ns(ns: u64) needs { std.sys.Clock } {
+    let ms: u64 = ns / 1000000
+    std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
+}
+
+/// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.
+pub fn Agent.step(mut a: Agent, wait_ns: u64) -> Vec<Event> needs { Sys } {
+    let wait: u64 = if a.events.len() > 0 { 0 } else { wait_ns }
+    match a.phase {
+        .Idle => {},
+        .Streaming => step_stream(mut a, wait),
+        .Tools => step_tools(mut a, wait),
+        .Retrying => step_retry(mut a, wait),
+        .Compacting => step_compaction(mut a, wait),
+    }
+    std.mem.replace(mut a.events, [])
+}
+
+priv fn put_stream(mut a: Agent, move stream: LlmStream) needs { Sys } {
+    match move std.mem.replace(mut a.stream, .Some(move stream)) {
+        .Some(old) => {
+            let _ = old.finish()
+        },
+        .None => {},
+    }
+}
+
+priv fn drop_stream(mut a: Agent) needs { Sys } {
+    match move std.mem.replace(mut a.stream, .None) {
+        .Some(s) => {
+            let _ = s.finish()
+        },
+        .None => {},
+    }
+}
+
+priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
+    a.aborted = false
+    a.run_messages = []
+    a.turns = 0
+    a.attempt = 0
+    a.overflowed = false
+    a.events.push(.AgentStart)
+    begin_turn(mut a, initial)
+}
+
+priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
+    a.events.push(.TurnStart)
+    for m in incoming {
+        let message: Message = m.clone_message()
+        if message.timestamp == 0 { message.timestamp = now_ms() }
+        a.events.push(.MessageStart { message: message.clone_message() })
+        let _ = a.session.append_message(message)
+        a.events.push(.MessageEnd { message: message.clone_message() })
+        a.run_messages.push(message)
+    }
+    let limit: u64 = if a.model.context_window > a.settings.reserve_tokens { a.model.context_window - a.settings.reserve_tokens } else { a.model.context_window }
+    if a.settings.compaction && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "") { return }
+    request(mut a)
+}
+
+priv fn request(mut a: Agent) needs { Sys } {
+    let history: Vec<Message> = []
+    for item in a.session.context() { history.push(item.message.clone_message()) }
+    let call: LlmRequest = build_request(a.model, a.system, history, a.tools, a.thinking)
+    a.reply = Message {
+        role: "assistant",
+        api: a.model.api.clone(),
+        provider: a.model.provider.clone(),
+        model: a.model.id.clone(),
+        timestamp: now_ms(),
+    }
+    a.events.push(.MessageStart { message: a.reply.clone_message() })
+    put_stream(mut a, start_llm(a.model, call))
+    a.phase = .Streaming
+}
+
+priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
+    match move std.mem.replace(mut a.stream, .None) {
+        .Some(s) => {
+            let stream: LlmStream = s
+            let deltas: Vec<Delta> = stream.poll(wait)
+            for d in deltas {
+                a.events.push(.MessageUpdate { delta: d.clone(), usage: stream.asm.message.usage.clone() })
+            }
+            if stream.done {
+                let retry_after: u64 = stream.http.retry_after_ms
+                let reply: Message = stream.finish()
+                handle_reply(mut a, reply, retry_after)
+            } else {
+                put_stream(mut a, move stream)
+            }
+        },
+        .None => a.phase = .Idle,
+    }
+}
+
+priv fn record(mut a: Agent, reply: Message) needs { Sys } {
+    let _ = a.session.append_message(reply)
+    a.run_messages.push(reply.clone_message())
+    a.events.push(.MessageEnd { message: reply.clone_message() })
+}
+
+priv fn end_turn(mut a: Agent, reply: Message, results: Vec<Message>) {
+    let kept: Vec<Message> = []
+    for r in results { kept.push(r.clone_message()) }
+    a.events.push(.TurnEnd { message: reply.clone_message(), results: kept })
+}
+
+priv fn finish_run(mut a: Agent) {
+    let messages: Vec<Message> = std.mem.replace(mut a.run_messages, [])
+    a.events.push(.AgentEnd { messages, will_retry: false })
+    a.events.push(.Settled { aborted: a.aborted })
+    a.phase = .Idle
+    a.attempt = 0
+}
+
+priv fn handle_reply(mut a: Agent, reply_in: Message, retry_after: u64) needs { Sys } {
+    let reply: Message = reply_in.clone_message()
+    reply.timestamp = a.reply.timestamp
+    if reply.stop_reason == "error" {
+        if a.settings.compaction && is_overflow(reply.error_message) && !a.overflowed {
+            a.overflowed = true
+            record(mut a, reply)
+            end_turn(mut a, reply, [])
+            if !start_compaction(mut a, "overflow", 2, "") { finish_run(mut a) }
+            return
+        }
+        if a.settings.retry && is_retryable(reply.error_message) && a.attempt < a.settings.max_retries {
+            record(mut a, reply)
+            end_turn(mut a, reply, [])
+            let messages: Vec<Message> = std.mem.replace(mut a.run_messages, [])
+            a.events.push(.AgentEnd { messages, will_retry: true })
+            a.attempt += 1
+            let delay: u64 = a.settings.base_delay_ms
+            for _ in 1..a.attempt { delay = delay * 2 }
+            if retry_after > delay { delay = if retry_after < 60000 { retry_after } else { 60000 } }
+            a.events.push(.RetryStart { attempt: a.attempt, max: a.settings.max_retries, delay_ms: delay, error: reply.error_message.clone() })
+            a.retry_at = mono_ms() + delay
+            a.phase = .Retrying
+            return
+        }
+    }
+    if a.attempt > 0 {
+        let failed: bool = reply.stop_reason == "error"
+        a.events.push(.RetryEnd { success: !failed, attempt: a.attempt, error: if failed { reply.error_message.clone() } else { "" } })
+        a.attempt = 0
+    }
+    record(mut a, reply)
+    a.turns += 1
+    if reply.stop_reason == "error" || reply.stop_reason == "aborted" {
+        end_turn(mut a, reply, [])
+        finish_run(mut a)
+        return
+    }
+    let calls: Vec<Block> = reply.tool_calls()
+    if calls.len() == 0 {
+        end_turn(mut a, reply, [])
+        next_turn(mut a, false)
+        return
+    }
+    a.reply = reply.clone_message()
+    start_tools(mut a, calls, reply.stop_reason == "length")
+}
+
+priv fn take_first(mut list: Vec<Message>) -> Option<Message> {
+    if list.len() == 0 { return .None }
+    try {
+        Option.Some(list.remove(0)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+}
+
+/// After a turn: deliver a steering message, or a follow-up when the model is done, and go on.
+priv fn next_turn(mut a: Agent, had_tools: bool) needs { Sys } {
+    if a.max_turns > 0 && a.turns >= a.max_turns && (had_tools || a.queued() > 0) {
+        finish_run(mut a)
+        return
+    }
+    let incoming: Vec<Message> = []
+    if take_first(mut a.steering) is .Some(m) {
+        incoming.push(m)
+        emit_queue(mut a)
+    } else if !had_tools && a.follow_ups.len() > 0 {
+        if take_first(mut a.follow_ups) is .Some(m) { incoming.push(m) }
+        emit_queue(mut a)
+    }
+    if had_tools || incoming.len() > 0 { begin_turn(mut a, incoming) } else { finish_run(mut a) }
+}
+
+priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sys } {
+    a.slots = []
+    a.phase = .Tools
+    for call in calls { a.slots.push(CallSlot { call: call.clone(), started_ms: mono_ms() }) }
+    for i in 0..a.slots.len() {
+        let call: Block = a.slots[i].call.clone()
+        a.events.push(.ToolStart { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
+        if truncated {
+            finish_call(mut a, i, error_output("Tool call was not executed: the response was cut off at the output token limit. Retry with a smaller call."))
+        } else {
+            execute(mut a, i)
+        }
+    }
+    maybe_finish_tools(mut a)
+}
+
+priv fn has_name(names: Vec<str>, name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn missing_argument(tool: str, name: str) -> ToolOutput {
+    error_output("Validation failed for tool \"$tool\":\n  - $name: required property is missing")
+}
+
+priv fn execute(mut a: Agent, i: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let offered: bool = false
+    for t in a.tools {
+        if t.name == call.name { offered = true }
+    }
+    if !offered {
+        finish_call(mut a, i, error_output("Tool ${call.name} not found"))
+        return
+    }
+    let args: std.json.Value = j_parse(call.text) ?? .Null
+    if !args.is_object() {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("INVALID_JSON", call.text)
+        w.end_object()
+        finish_call(mut a, i, error_output(w.finish()))
+        return
+    }
+    if has_name(a.external, call.name) {
+        a.events.push(.ExternalCall { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
+        return
+    }
+    if call.name == "bash" {
+        run_command(mut a, i, args)
+    } else if call.name == "read" || call.name == "write" || call.name == "edit" {
+        finish_call(mut a, i, file_tool(call.name, args, a.cwd, a.home))
+    } else {
+        finish_call(mut a, i, error_output("Tool ${call.name} not found"))
+    }
+}
+
+priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
+    let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? return missing_argument(name, "path")
+    if name == "read" {
+        read_tool(path, j_u64(args, "offset"), j_u64(args, "limit"), cwd, home)
+    } else if name == "write" {
+        let content: str = j_str(args, "content") ?? return missing_argument(name, "content")
+        write_tool(path, content, cwd, home)
+    } else {
+        edit_tool(path, parse_edits(args), cwd, home)
+    }
+}
+
+priv fn session_env(a: Agent) -> Vec<(str, str)> {
+    [
+        ("PI_SESSION_ID", a.session.id.clone()),
+        ("PI_SESSION_FILE", a.session.file.clone()),
+        ("PI_PROVIDER", a.model.provider.clone()),
+        ("PI_MODEL", a.model.id.clone()),
+        ("PI_REASONING_LEVEL", a.thinking.clone()),
+    ]
+}
+
+priv fn run_command(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
+    let command: str = j_str(args, "command") ?? return finish_call(mut a, i, missing_argument("bash", "command"))
+    let timeout: f64 = j_f64(args, "timeout") ?? 0.0
+    let id: str = a.slots[i].call.id.clone()
+    let job: BashJob = start_bash(id, command, a.cwd, timeout, session_env(a))
+    a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
+}
+
+priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Clock } {
+    if a.slots[i].result is .Some(_) { return }
+    let call: Block = a.slots[i].call.clone()
+    let content: Vec<Block> = []
+    let shown: Vec<Block> = []
+    for b in output.content {
+        content.push(b.clone())
+        shown.push(b.clone())
+    }
+    a.events.push(.ToolEnd {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        content: shown,
+        details: output.details.clone(),
+        is_error: output.is_error,
+        duration_ms: mono_ms() - a.slots[i].started_ms,
+    })
+    a.slots[i].result = .Some(Message {
+        role: "toolResult",
+        tool_call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        content,
+        is_error: output.is_error,
+        details: output.details.clone(),
+        timestamp: now_ms(),
+    })
+}
+
+priv fn slot_of(a: Agent, id: str) -> Option<u64> {
+    for i in 0..a.slots.len() {
+        if a.slots[i].call.id == id && a.slots[i].result is .None { return .Some(i) }
+    }
+    .None
+}
+
+/// Collects the commands that finished.
+priv fn reap(mut a: Agent) needs { Sys } {
+    let running: Vec<Running> = std.mem.replace(mut a.jobs, [])
+    for r in move running {
+        if !r.job.done {
+            a.jobs.push(r)
+            continue
+        }
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let id: str = job.call_id.clone()
+        let output: ToolOutput = job.into_result()
+        if slot_of(a, id) is .Some(i) { finish_call(mut a, i, output) }
+    }
+}
+
+priv fn step_tools(mut a: Agent, wait: u64) needs { Sys } {
+    if a.jobs.len() > 0 {
+        let share: u64 = wait / a.jobs.len()
+        for r in mut a.jobs { r.job.step(share) }
+        let now: u64 = mono_ms()
+        for r in mut a.jobs {
+            if r.job.done || r.job.log.total_bytes <= r.shown_bytes || now < r.shown_at_ms + 200 { continue }
+            let (partial, _) = r.job.log.render("")
+            a.events.push(.ToolUpdate { id: r.job.call_id.clone(), name: "bash", args: r.args.clone(), partial })
+            r.shown_bytes = r.job.log.total_bytes
+            r.shown_at_ms = now
+        }
+        reap(mut a)
+    } else if wait > 0 {
+        sleep_ns(wait)
+    }
+    maybe_finish_tools(mut a)
+}
+
+priv fn maybe_finish_tools(mut a: Agent) needs { Sys } {
+    if !(a.phase is .Tools) { return }
+    for s in a.slots {
+        if s.result is .None { return }
+    }
+    let slots: Vec<CallSlot> = std.mem.replace(mut a.slots, [])
+    let results: Vec<Message> = []
+    for s in slots {
+        if s.result is .Some(m) {
+            a.events.push(.MessageStart { message: m.clone_message() })
+            let _ = a.session.append_message(m)
+            a.events.push(.MessageEnd { message: m.clone_message() })
+            a.run_messages.push(m.clone_message())
+            results.push(m.clone_message())
+        }
+    }
+    let reply: Message = a.reply.clone_message()
+    end_turn(mut a, reply, results)
+    if a.aborted { finish_run(mut a) } else { next_turn(mut a, true) }
+}
+
+/// Answers an `ExternalCall`. Unknown or already answered calls are ignored.
+pub fn Agent.resolve(mut a: Agent, call_id: str, output: ToolOutput) needs { Sys } {
+    if !(a.phase is .Tools) { return }
+    if slot_of(a, call_id) is .Some(i) {
+        finish_call(mut a, i, output)
+        maybe_finish_tools(mut a)
+    }
+}
+
+priv fn step_retry(mut a: Agent, wait: u64) needs { Sys } {
+    let now: u64 = mono_ms()
+    if now >= a.retry_at {
+        a.events.push(.AgentStart)
+        a.events.push(.TurnStart)
+        request(mut a)
+    } else if wait > 0 {
+        let left: u64 = (a.retry_at - now) * 1000000
+        sleep_ns(if wait < left { wait } else { left })
+    }
+}
+
+priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> bool needs { Sys } {
+    let items: Vec<ContextItem> = a.session.context()
+    let cut: u64 = match cut_point(items, a.settings.keep_recent_tokens) {
+        .Some(c) => c,
+        .None => return false,
+    }
+    let history: Vec<Message> = []
+    for i in 0..cut { history.push(items[i].message.clone_message()) }
+    let ask: Vec<Message> = [user_message(summary_prompt(history, instructions), now_ms())]
+    let none: Vec<ToolSpec> = []
+    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, "off")
+    a.events.push(.CompactionStart { reason: reason.clone() })
+    put_stream(mut a, start_llm(a.model, call))
+    a.pending = .Some(Pending {
+        reason: reason.clone(),
+        first_kept: items[cut].entry.clone(),
+        tokens_before: context_tokens(items),
+        next,
+        notes: file_notes(history),
+    })
+    a.phase = .Compacting
+    true
+}
+
+/// Compacts on request. Returns false when the session is too small or the agent is busy.
+pub fn Agent.compact(mut a: Agent, instructions: str) -> bool needs { Sys } {
+    if a.busy() { return false }
+    a.aborted = false
+    start_compaction(mut a, "manual", 0, instructions)
+}
+
+priv fn step_compaction(mut a: Agent, wait: u64) needs { Sys } {
+    match move std.mem.replace(mut a.stream, .None) {
+        .Some(s) => {
+            let stream: LlmStream = s
+            let _ = stream.poll(wait)
+            if !stream.done {
+                put_stream(mut a, move stream)
+                return
+            }
+            let reply: Message = stream.finish()
+            finish_compaction(mut a, reply)
+        },
+        .None => a.phase = .Idle,
+    }
+}
+
+priv fn finish_compaction(mut a: Agent, reply: Message) needs { Sys } {
+    let plan: Pending = match std.mem.replace(mut a.pending, .None) {
+        .Some(p) => p,
+        .None => return,
+    }
+    let summary: str = reply.text()
+    if reply.stop_reason == "error" || summary.trim().len() == 0 {
+        let why: str = if reply.error_message.len() > 0 { reply.error_message.clone() } else { "the summary was empty" }
+        a.events.push(.CompactionEnd {
+            reason: plan.reason.clone(),
+            summary: "",
+            first_kept: "",
+            tokens_before: plan.tokens_before,
+            aborted: false,
+            will_retry: false,
+            error: "Summarization failed: $why",
+        })
+    } else {
+        let full: str = "$summary${plan.notes}"
+        a.session.append_compaction(full, plan.first_kept, plan.tokens_before)
+        a.events.push(.CompactionEnd {
+            reason: plan.reason.clone(),
+            summary: full,
+            first_kept: plan.first_kept.clone(),
+            tokens_before: plan.tokens_before,
+            aborted: false,
+            will_retry: plan.next == 2,
+            error: "",
+        })
+        if plan.next == 2 {
+            request(mut a)
+            return
+        }
+    }
+    if plan.next == 1 {
+        request(mut a)
+    } else if plan.next == 2 {
+        finish_run(mut a)
+    } else {
+        a.phase = .Idle
+    }
+}
+
+/// Stops the current run. Queued messages stay queued.
+pub fn Agent.abort(mut a: Agent) needs { Sys } {
+    match a.phase {
+        .Idle => {},
+        .Streaming => {
+            a.aborted = true
+            match move std.mem.replace(mut a.stream, .None) {
+                .Some(s) => {
+                    let stream: LlmStream = s
+                    let partial: Message = stream.asm.message.clone_message()
+                    let _ = stream.finish()
+                    partial.stop_reason = "aborted"
+                    partial.error_message = "Request was aborted"
+                    partial.timestamp = a.reply.timestamp
+                    record(mut a, partial)
+                    end_turn(mut a, partial, [])
+                },
+                .None => {},
+            }
+            finish_run(mut a)
+        },
+        .Tools => {
+            a.aborted = true
+            for r in mut a.jobs { r.job.kill("Command aborted") }
+            reap(mut a)
+            for i in 0..a.slots.len() {
+                if a.slots[i].result is .None { finish_call(mut a, i, error_output("Operation aborted")) }
+            }
+            maybe_finish_tools(mut a)
+        },
+        .Retrying => {
+            a.aborted = true
+            a.events.push(.RetryEnd { success: false, attempt: a.attempt, error: "Retry cancelled" })
+            finish_run(mut a)
+        },
+        .Compacting => {
+            a.aborted = true
+            drop_stream(mut a)
+            let next: u8 = 0
+            if std.mem.replace(mut a.pending, .None) is .Some(plan) {
+                next = plan.next
+                a.events.push(.CompactionEnd {
+                    reason: plan.reason.clone(),
+                    summary: "",
+                    first_kept: "",
+                    tokens_before: plan.tokens_before,
+                    aborted: true,
+                    will_retry: false,
+                    error: "",
+                })
+            }
+            if next == 0 { a.phase = .Idle } else { finish_run(mut a) }
+        },
+    }
+}
+
+/// Events queued by calls made outside `step`.
+pub fn Agent.drain(mut a: Agent) -> Vec<Event> {
+    std.mem.replace(mut a.events, [])
+}
+
+/// Kills what is still running and hands the session back.
+pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
+    let owned: Agent = a
+    drop_stream(mut owned)
+    let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
+    for r in move jobs {
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let _ = job.into_result()
+    }
+    let Agent {
+        session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
+        max_turns: _, phase: _, events: _, steering: _, follow_ups: _, stream, reply: _, slots: _, jobs: rest,
+        run_messages: _, turns: _, attempt: _, retry_at: _, overflowed: _, pending: _,
+    } = move owned
+    match move stream {
+        .Some(s) => {
+            let _ = s.finish()
+        },
+        .None => {},
+    }
+    for r in move rest {
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let _ = job.into_result()
+    }
+    session
+}

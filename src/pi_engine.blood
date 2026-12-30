@@ -1,0 +1,86 @@
+/// Running the hub over `pi` instead of pib (`--engine pi`): a small generated extension gives pi
+/// the thread tools, and they reach the hub through pi's extension-UI dialogs, as pib's own do.
+namespace pib;
+
+/// Whether sessions are run by pi: any engine that is not pib.
+pub fn runs_pi(o: Options) -> bool {
+    o.engine != "pib" && !o.engine.ends_with("/pib")
+}
+
+priv fn tools_json() -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_array()
+    for t in thread_specs() {
+        w.begin_object()
+        w.field_str("name", t.name)
+        w.field_str("label", t.name)
+        w.field_str("description", t.description)
+        w.key("parameters")
+        write_raw_object(mut w, t.schema)
+        w.field_str("promptSnippet", t.snippet)
+        w.key("promptGuidelines")
+        w.begin_array()
+        for g in t.guidelines { w.str(g) }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+priv const EXTENSION_BODY: str = r#"
+export default function (pi) {
+  if (!process.env.PIB_HUB) return;
+  const depth = Number(process.env.PIB_DEPTH || 0);
+  const limit = Number(process.env.PIB_MAX_DEPTH || 2);
+  for (const tool of TOOLS) {
+    if (tool.name === "thread_spawn" && depth >= limit) continue;
+    pi.registerTool({
+      ...tool,
+      async execute(_id, params, signal, _update, ctx) {
+        const title = HUB_PREFIX + JSON.stringify({ tool: tool.name, args: params });
+        const reply = await ctx.ui.input(title, undefined, { signal });
+        if (reply === undefined) throw new Error("Cancelled");
+        const { text, isError } = JSON.parse(reply);
+        if (isError) throw new Error(text);
+        return { content: [{ type: "text", text }], details: {} };
+      },
+    });
+  }
+}
+"#
+
+pub fn pi_extension() -> str {
+    "// Written by pib: gives pi the thread tools of pib's hub.\nconst HUB_PREFIX = \"$HUB_PREFIX\";\nconst TOOLS = ${tools_json()};\n$EXTENSION_BODY"
+}
+
+/// Writes the extension under pib's directory and returns its path.
+pub fn write_pi_extension(dir: str) -> str needs { std.sys.Fs } fails { SetupError } {
+    let path: str = std.path.join(dir, "pib-threads.ts")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, pi_extension())?
+    } catch {
+        std.sys.IoError { kind, .. } => fail SetupError { message: "Cannot write $path: $kind" },
+    }
+    path
+}
+
+/// The variable the provider's SDK reads its key from, or "" when it has no usual one.
+pub fn key_variable(provider: str) -> str {
+    if provider == "anthropic" { "ANTHROPIC_API_KEY" }
+    else if provider == "openai" { "OPENAI_API_KEY" }
+    else if provider == "openrouter" { "OPENROUTER_API_KEY" }
+    else if provider == "google" { "GEMINI_API_KEY" }
+    else { "" }
+}
+
+test "the pi extension declares every thread tool as data" {
+    let source: str = pi_extension()
+    let start: u64 = find_at(source, "const TOOLS = ", 0) ?? 0
+    let from: u64 = start + "const TOOLS = ".len()
+    let end: u64 = find_at(source, ";\n", from) ?? from
+    let tools: std.json.Value = j_parse(source[from..end].clone()) ?? .Null
+    assert tools.len() == thread_specs().len()
+    assert j_str_or(tools.at_view(0) ?? return, "name", "") == "thread_spawn"
+}

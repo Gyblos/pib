@@ -1,0 +1,684 @@
+/// `--mode rpc`: pi's JSON-lines protocol on stdin and stdout. A hub drives each session this
+/// way, and the thread tools travel over the protocol's extension-UI requests.
+namespace pib;
+
+/// A `bash` command the client asked to run, outside any agent turn.
+priv struct Shell {
+    job: BashJob
+    id: str
+    command: str
+    exclude: bool
+}
+
+priv struct Rpc {
+    skills: Vec<Skill>
+    templates: Vec<Template>
+    options: Options
+    config: Config
+    cwd: str
+    /// Request id of a manual compaction in progress.
+    compacting: Option<str> = .None
+    shells: Vec<Shell> = []
+    /// Command output to add to the context once the agent is idle.
+    notes: Vec<Message> = []
+    open: bool = true
+}
+
+priv fn say(mut r: Rpc, line: str) needs { std.sys.Stdio } {
+    if r.open && line.len() > 0 && !out_line(line) { r.open = false }
+}
+
+/// A response line; `data` is JSON text or "".
+priv fn response(id: str, command: str, data: str, error: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if id.len() > 0 { w.field_str("id", id) }
+    w.field_str("type", "response")
+    w.field_str("command", command)
+    w.field_bool("success", error.len() == 0)
+    if data.len() > 0 {
+        w.key("data")
+        write_raw_object(mut w, data)
+    }
+    if error.len() > 0 { w.field_str("error", error) }
+    w.end_object()
+    w.finish()
+}
+
+priv fn ok(mut r: Rpc, id: str, command: str, data: str) needs { std.sys.Stdio } {
+    say(mut r, response(id, command, data, ""))
+}
+
+priv fn refuse(mut r: Rpc, id: str, command: str, error: str) needs { std.sys.Stdio } {
+    say(mut r, response(id, command, "", error))
+}
+
+priv fn field_object(build: (mut std.json.Writer) -> ()) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    build(mut w)
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_model(mut w: std.json.Writer, m: Model) {
+    w.begin_object()
+    w.field_str("id", m.id)
+    w.field_str("name", m.name)
+    w.field_str("api", m.api)
+    w.field_str("provider", m.provider)
+    w.field_str("baseUrl", m.base_url)
+    w.field_bool("reasoning", m.reasoning)
+    w.key("input")
+    w.begin_array()
+    w.str("text")
+    w.str("image")
+    w.end_array()
+    w.key("cost")
+    w.begin_object()
+    w.field_f64("input", m.cost_input)
+    w.field_f64("output", m.cost_output)
+    w.field_f64("cacheRead", m.cost_cache_read)
+    w.field_f64("cacheWrite", m.cost_cache_write)
+    w.end_object()
+    w.field_u64("contextWindow", m.context_window)
+    w.field_u64("maxTokens", m.max_tokens)
+    w.end_object()
+}
+
+priv fn model_data(m: Model) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_model(mut w, m)
+    w.finish()
+}
+
+priv fn usable(m: Model) -> bool {
+    m.api_key.len() > 0 || !(m.base_url.starts_with("https://api.anthropic.com") || m.base_url.starts_with("https://api.openai.com") || m.base_url.starts_with("https://openrouter.ai"))
+}
+
+priv fn history_of(agent: Agent) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for item in agent.session.context() { out.push(item.message.clone_message()) }
+    out
+}
+
+priv fn state_data(r: Rpc, agent: Agent) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("model")
+    write_model(mut w, agent.model)
+    w.field_str("thinkingLevel", agent.thinking)
+    w.field_bool("isStreaming", agent.busy() && !agent.compacting())
+    w.field_bool("isCompacting", agent.compacting())
+    w.field_str("steeringMode", "one-at-a-time")
+    w.field_str("followUpMode", "one-at-a-time")
+    if agent.session.file.len() > 0 { w.field_str("sessionFile", agent.session.file) }
+    w.field_str("sessionId", agent.session.id)
+    if agent.session.name.len() > 0 { w.field_str("sessionName", agent.session.name) }
+    w.field_bool("autoCompactionEnabled", agent.settings.compaction)
+    w.field_u64("messageCount", history_of(agent).len())
+    w.field_u64("pendingMessageCount", agent.queued())
+    w.end_object()
+    w.finish()
+}
+
+priv fn stats_data(agent: Agent) -> str {
+    let users: u64 = 0
+    let assistants: u64 = 0
+    let calls: u64 = 0
+    let results: u64 = 0
+    let total: Usage = Usage {}
+    for e in agent.session.entries {
+        if e.kind != "message" { continue }
+        let doc: std.json.Value = j_parse(e.line) ?? .Null
+        let m: Message = match doc.get_view("message") {
+            .Some(v) => parse_message(v),
+            .None => continue,
+        }
+        if m.role == "user" { users += 1 }
+        if m.role == "toolResult" { results += 1 }
+        if m.role == "assistant" {
+            assistants += 1
+            for b in m.content {
+                if b.kind == "toolCall" { calls += 1 }
+            }
+            total.add(m.usage)
+        }
+    }
+    let tokens: u64 = agent.context_size()
+    let window: u64 = agent.model.context_window
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if agent.session.file.len() > 0 { w.field_str("sessionFile", agent.session.file) }
+    w.field_str("sessionId", agent.session.id)
+    w.field_u64("userMessages", users)
+    w.field_u64("assistantMessages", assistants)
+    w.field_u64("toolCalls", calls)
+    w.field_u64("toolResults", results)
+    w.field_u64("totalMessages", users + assistants + results)
+    w.key("tokens")
+    w.begin_object()
+    w.field_u64("input", total.input)
+    w.field_u64("output", total.output)
+    w.field_u64("cacheRead", total.cache_read)
+    w.field_u64("cacheWrite", total.cache_write)
+    w.field_u64("total", total.total_tokens())
+    w.end_object()
+    w.field_f64("cost", total.cost_total())
+    w.key("contextUsage")
+    w.begin_object()
+    w.field_u64("tokens", tokens)
+    w.field_u64("contextWindow", window)
+    w.field_f64("percent", if window > 0 { tokens.to_f64() * 100.0 / window.to_f64() } else { 0.0 })
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+/// The user messages of the current branch, for `/fork`.
+pub fn fork_points(session: Session) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for item in session.context() {
+        if item.entry.len() > 0 && item.message.role == "user" { out.push((item.entry.clone(), item.message.text())) }
+    }
+    out
+}
+
+priv fn write_node(mut w: std.json.Writer, session: Session, children: Map<str, Vec<u64>>, i: u64) {
+    let e: view Entry = session.entries[i]
+    w.begin_object()
+    w.key("entry")
+    write_raw_object(mut w, e.line)
+    w.key("children")
+    w.begin_array()
+    if children.get_view(e.id) is .Some(list) {
+        for c in list { write_node(mut w, session, children, c) }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn tree_data(session: Session) -> str {
+    let children: Map<str, Vec<u64>> = Map.new()
+    let roots: Vec<u64> = []
+    for i in 0..session.entries.len() {
+        let parent: str = session.entries[i].parent.clone()
+        if parent.len() == 0 || !session.by_id.contains(parent) {
+            roots.push(i)
+            continue
+        }
+        let list: Vec<u64> = match children.get_view(parent) {
+            .Some(v) => v.to_owned(),
+            .None => [],
+        }
+        list.push(i)
+        children.insert(parent, list)
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("tree")
+    w.begin_array()
+    for i in roots { write_node(mut w, session, children, i) }
+    w.end_array()
+    if session.leaf.len() > 0 { w.field_str("leafId", session.leaf) } else { w.field_null("leafId") }
+    w.end_object()
+    w.finish()
+}
+
+priv fn entries_data(session: Session, since: str) -> Option<str> {
+    let from: u64 = 0
+    if since.len() > 0 {
+        match session.by_id.get_view(since) {
+            .Some(i) => from = i + 1,
+            .None => return .None,
+        }
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("entries")
+    w.begin_array()
+    for i in from..session.entries.len() { write_raw_object(mut w, session.entries[i].line) }
+    w.end_array()
+    if session.leaf.len() > 0 { w.field_str("leafId", session.leaf) } else { w.field_null("leafId") }
+    w.end_object()
+    .Some(w.finish())
+}
+
+priv fn prompt_message(r: Rpc, command: std.json.Value) -> Option<Message> needs { std.sys.Fs, std.sys.Clock } {
+    let text: str = j_str(command, "message") ?? return .None
+    let message: Message = user_message(expand_template(expand_skill_command(text, r.skills), r.templates), now_ms())
+    if command.get_view("images") is .Some(images) && images.is_array() {
+        for i in 0..images.len() {
+            if images.at_view(i) is .Some(image) {
+                message.content.push(image_block(j_str_or(image, "data", ""), j_str_or(image, "mimeType", "image/png")))
+            }
+        }
+    }
+    .Some(message)
+}
+
+/// Replaces the session, keeping model and settings.
+priv fn switch_to(mut agent: Agent, move session: Session) needs { Sys } {
+    agent.abort()
+    agent.session = session
+}
+
+priv fn start_shell(mut r: Rpc, agent: Agent, id: str, command: std.json.Value) needs { Sys } {
+    let script: str = match j_str(command, "command") {
+        .Some(c) => c,
+        .None => {
+            refuse(mut r, id, "bash", "Missing command")
+            return
+        },
+    }
+    let env: Vec<(str, str)> = [("PI_SESSION_ID", agent.session.id.clone()), ("PI_SESSION_FILE", agent.session.file.clone())]
+    let job: BashJob = start_bash("rpc", script, r.cwd, 0.0, env)
+    r.shells.push(Shell { job, id: id.clone(), command: script, exclude: j_bool_or(command, "excludeFromContext", false) })
+}
+
+priv fn shell_note(command: str, output: str, code: Option<i64>, cancelled: bool, file: str) -> str {
+    let text: str = "Ran `$command`\n"
+    if output.len() > 0 { text.push("```\n$output\n```") } else { text.push("(no output)") }
+    if cancelled {
+        text.push("\n\n(command cancelled)")
+    } else if code is .Some(c) && c != 0 {
+        text.push("\n\nCommand exited with code $c")
+    }
+    if file.len() > 0 { text.push("\n\n[Output truncated. Full output: $file]") }
+    text
+}
+
+priv fn finish_shell(mut r: Rpc, move shell: Shell, cancelled: bool) needs { Sys } {
+    let Shell { job, id, command, exclude } = move shell
+    let (output, _) = job.log.render("")
+    let code: Option<i64> = job.exit_code
+    let file: str = job.log.file.clone()
+    let _ = job.into_result()
+    let data: str = field_object({ mut w => {
+        w.field_str("output", output)
+        if code is .Some(c) { w.field_i64("exitCode", c) }
+        w.field_bool("cancelled", cancelled)
+        w.field_bool("truncated", file.len() > 0)
+        if file.len() > 0 { w.field_str("fullOutputPath", file) }
+    } })
+    ok(mut r, id, "bash", data)
+    if !exclude { r.notes.push(user_message(shell_note(command, output, code, cancelled, file), now_ms())) }
+}
+
+priv fn step_shells(mut r: Rpc, wait: u64) needs { Sys } {
+    if r.shells.len() == 0 { return }
+    let shells: Vec<Shell> = std.mem.replace(mut r.shells, [])
+    for s in move shells {
+        let shell: Shell = s
+        shell.job.step(wait / 4)
+        if shell.job.done {
+            finish_shell(mut r, move shell, false)
+        } else {
+            r.shells.push(move shell)
+        }
+    }
+}
+
+priv fn cancel_shells(mut r: Rpc) needs { Sys } {
+    let shells: Vec<Shell> = std.mem.replace(mut r.shells, [])
+    for s in move shells {
+        let shell: Shell = s
+        shell.job.kill("Command cancelled")
+        finish_shell(mut r, move shell, true)
+    }
+}
+
+/// Handles one line of input.
+priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
+    if line.trim().len() == 0 { return }
+    let command: std.json.Value = match j_parse(line) {
+        .Some(v) => v,
+        .None => {
+            refuse(mut r, "", "parse", "Failed to parse command: invalid JSON")
+            return
+        },
+    }
+    let kind: str = j_str_or(command, "type", "")
+    let id: str = j_str_or(command, "id", "")
+    if kind == "extension_ui_response" {
+        let reply: str = j_str_or(command, "value", "")
+        let doc: std.json.Value = j_parse(reply) ?? .Null
+        let output: ToolOutput = if j_bool_or(command, "cancelled", false) || !doc.is_object() {
+            error_output("Cancelled")
+        } else if j_bool_or(doc, "isError", false) {
+            error_output(j_str_or(doc, "text", ""))
+        } else {
+            text_output(j_str_or(doc, "text", ""))
+        }
+        agent.resolve(id, output)
+        return
+    }
+    if kind == "prompt" || kind == "steer" || kind == "follow_up" {
+        let message: Message = match prompt_message(r, command) {
+            .Some(m) => m,
+            .None => {
+                refuse(mut r, id, kind, "Missing message")
+                return
+            },
+        }
+        let behavior: str = if kind == "steer" {
+            "steer"
+        } else if kind == "follow_up" {
+            "followUp"
+        } else {
+            j_str_or(command, "streamingBehavior", "")
+        }
+        if agent.busy() && behavior.len() == 0 {
+            refuse(mut r, id, kind, "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.")
+            return
+        }
+        let disposition: str = if agent.busy() { "queued" } else { "started" }
+        ok(mut r, id, kind, field_object({ mut w => w.field_str("disposition", disposition) }))
+        let _ = agent.send(message, behavior)
+    } else if kind == "abort" {
+        agent.abort()
+        ok(mut r, id, kind, "")
+    } else if kind == "clear_queue" {
+        let (steering, follow_up) = agent.clear_queue()
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("steering")
+            w.begin_array()
+            for s in steering { w.str(s) }
+            w.end_array()
+            w.key("followUp")
+            w.begin_array()
+            for s in follow_up { w.str(s) }
+            w.end_array()
+        } }))
+    } else if kind == "get_state" {
+        ok(mut r, id, kind, state_data(r, agent))
+    } else if kind == "get_messages" {
+        let messages: Vec<Message> = history_of(agent)
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("messages")
+            w.begin_array()
+            for m in messages { write_message(mut w, m) }
+            w.end_array()
+        } }))
+    } else if kind == "get_session_stats" {
+        ok(mut r, id, kind, stats_data(agent))
+    } else if kind == "get_last_assistant_text" {
+        let last: Option<str> = .None
+        for m in history_of(agent) {
+            if m.role == "assistant" { last = .Some(m.text()) }
+        }
+        ok(mut r, id, kind, field_object({ mut w => {
+            if last is .Some(t) { w.field_str("text", t) } else { w.field_null("text") }
+        } }))
+    } else if kind == "set_model" {
+        let provider: str = j_str_or(command, "provider", "")
+        let model_id: str = j_str_or(command, "modelId", "")
+        let found: Option<Model> = .None
+        for m in r.config.models {
+            if m.provider == provider && m.id == model_id { found = .Some(m.clone_model()) }
+        }
+        match found {
+            .Some(m) => {
+                agent.set_model(m)
+                ok(mut r, id, kind, model_data(m))
+            },
+            .None => refuse(mut r, id, kind, "Model not found: $provider/$model_id"),
+        }
+    } else if kind == "cycle_model" {
+        let candidates: Vec<Model> = []
+        for m in r.config.models {
+            if usable(m) { candidates.push(m.clone_model()) }
+        }
+        if candidates.len() < 2 {
+            ok(mut r, id, kind, "")
+            return
+        }
+        let at: u64 = 0
+        for i in 0..candidates.len() {
+            if candidates[i].provider == agent.model.provider && candidates[i].id == agent.model.id { at = (i + 1) % candidates.len() }
+        }
+        agent.set_model(candidates[at])
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("model")
+            write_model(mut w, agent.model)
+            w.field_str("thinkingLevel", agent.thinking)
+            w.field_bool("isScoped", false)
+        } }))
+    } else if kind == "get_available_models" {
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("models")
+            w.begin_array()
+            for m in r.config.models {
+                if usable(m) { write_model(mut w, m) }
+            }
+            w.end_array()
+        } }))
+    } else if kind == "set_thinking_level" {
+        agent.set_thinking(j_str_or(command, "level", "off"))
+        ok(mut r, id, kind, "")
+    } else if kind == "cycle_thinking_level" {
+        let levels: [str; 6] = ["off", "minimal", "low", "medium", "high", "xhigh"]
+        let next: str = "off"
+        for i in 0..6 {
+            if levels[i] == agent.thinking { next = levels[(i + 1) % 6].clone() }
+        }
+        agent.set_thinking(next)
+        ok(mut r, id, kind, field_object({ mut w => w.field_str("level", next) }))
+    } else if kind == "set_steering_mode" || kind == "set_follow_up_mode" {
+        ok(mut r, id, kind, "")
+    } else if kind == "set_auto_compaction" {
+        agent.settings.compaction = j_bool_or(command, "enabled", true)
+        ok(mut r, id, kind, "")
+    } else if kind == "set_auto_retry" {
+        agent.settings.retry = j_bool_or(command, "enabled", true)
+        ok(mut r, id, kind, "")
+    } else if kind == "abort_retry" {
+        if agent.retrying() { agent.abort() }
+        ok(mut r, id, kind, "")
+    } else if kind == "compact" {
+        agent.abort()
+        if agent.compact(j_str_or(command, "customInstructions", "")) {
+            r.compacting = .Some(id.clone())
+        } else {
+            refuse(mut r, id, kind, "Nothing to compact (session too small)")
+        }
+    } else if kind == "bash" {
+        start_shell(mut r, agent, id, command)
+    } else if kind == "abort_bash" {
+        cancel_shells(mut r)
+        ok(mut r, id, kind, "")
+    } else if kind == "new_session" {
+        let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
+        let session: Session = new_session(dir, r.cwd)
+        session.parent_file = j_str_or(command, "parentSession", "")
+        switch_to(mut agent, move session)
+        ok(mut r, id, kind, field_object({ mut w => w.field_bool("cancelled", false) }))
+    } else if kind == "switch_session" {
+        let path: str = j_str_or(command, "sessionPath", "")
+        try {
+            let session: Session = open_session(path)?
+            switch_to(mut agent, move session)
+            ok(mut r, id, kind, field_object({ mut w => w.field_bool("cancelled", false) }))
+        } catch {
+            SessionError { message } => refuse(mut r, id, kind, message),
+        }
+    } else if kind == "fork" || kind == "clone" {
+        let text: str = ""
+        let at: str = agent.session.leaf.clone()
+        if kind == "fork" {
+            let entry: str = j_str_or(command, "entryId", "")
+            let known: bool = false
+            for point in fork_points(agent.session) {
+                if point.0 == entry {
+                    known = true
+                    text = point.1.clone()
+                }
+            }
+            if !known {
+                refuse(mut r, id, kind, "Invalid entry ID for forking")
+                return
+            }
+            at = match agent.session.by_id.get_view(entry) {
+                .Some(i) => agent.session.entries[i].parent.clone(),
+                .None => "",
+            }
+        }
+        let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
+        let child: Session = agent.session.fork_at(at, dir)
+        switch_to(mut agent, move child)
+        ok(mut r, id, kind, field_object({ mut w => {
+            if kind == "fork" { w.field_str("text", text) }
+            w.field_bool("cancelled", false)
+        } }))
+    } else if kind == "get_fork_messages" {
+        let points: Vec<(str, str)> = fork_points(agent.session)
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("messages")
+            w.begin_array()
+            for p in points {
+                w.begin_object()
+                w.field_str("entryId", p.0)
+                w.field_str("text", p.1)
+                w.end_object()
+            }
+            w.end_array()
+        } }))
+    } else if kind == "get_entries" {
+        match entries_data(agent.session, j_str_or(command, "since", "")) {
+            .Some(data) => ok(mut r, id, kind, data),
+            .None => refuse(mut r, id, kind, "Entry not found"),
+        }
+    } else if kind == "get_tree" {
+        ok(mut r, id, kind, tree_data(agent.session))
+    } else if kind == "set_session_name" {
+        let name: str = j_str_or(command, "name", "").trim()
+        if name.len() == 0 {
+            refuse(mut r, id, kind, "Session name cannot be empty")
+        } else {
+            agent.session.append_name(name)
+            ok(mut r, id, kind, "")
+        }
+    } else if kind == "get_commands" {
+        let skills: Vec<Skill> = []
+        for s in r.skills { skills.push(s.clone()) }
+        let templates: Vec<Template> = []
+        for t in r.templates { templates.push(t.clone()) }
+        ok(mut r, id, kind, field_object({ mut w => {
+            w.key("commands")
+            w.begin_array()
+            for t in templates {
+                w.begin_object()
+                w.field_str("name", t.name)
+                w.field_str("description", t.description)
+                w.field_str("source", "prompt")
+                w.end_object()
+            }
+            for s in skills {
+                w.begin_object()
+                w.field_str("name", "skill:${s.name}")
+                w.field_str("description", s.description)
+                w.field_str("source", "skill")
+                w.field_str("path", s.location)
+                w.end_object()
+            }
+            w.end_array()
+        } }))
+    } else {
+        refuse(mut r, id, kind, "Unknown command: $kind")
+    }
+}
+
+/// Sends events to the client; host tool calls become extension-UI requests.
+priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
+    for e in events {
+        if e is .ExternalCall { id, name, args } {
+            let request: str = field_object({ mut w => {
+                w.field_str("tool", name)
+                w.key("args")
+                write_raw_object(mut w, args)
+            } })
+            say(mut r, field_object({ mut w => {
+                w.field_str("type", "extension_ui_request")
+                w.field_str("id", id)
+                w.field_str("method", "input")
+                w.field_str("title", "$HUB_PREFIX$request")
+            } }))
+            continue
+        }
+        say(mut r, event_json(e))
+        if e is .CompactionEnd { reason, summary, first_kept, tokens_before, error, aborted, .. } {
+            if reason == "manual" && r.compacting is .Some(id) {
+                if summary.len() > 0 {
+                    ok(mut r, id, "compact", field_object({ mut w => {
+                        w.field_str("summary", summary)
+                        w.field_str("firstKeptEntryId", first_kept)
+                        w.field_u64("tokensBefore", tokens_before)
+                    } }))
+                } else {
+                    refuse(mut r, id, "compact", if aborted { "Compaction cancelled" } else { error.clone() })
+                }
+                r.compacting = .None
+            }
+        }
+    }
+}
+
+pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals } {
+    let agent: Agent = try {
+        open_agent(o, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    let r: Rpc = Rpc {
+        skills: session_skills(o, config, cwd),
+        templates: session_templates(o, config, cwd),
+        options: o.clone(),
+        config: config.clone(),
+        cwd: cwd.clone(),
+    }
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    let eof: bool = false
+    while r.open && !eof {
+        let active: bool = agent.busy() || r.shells.len() > 0
+        if !read_stdin(mut input, if active { 0 } else { 100000000 }) { eof = true }
+        loop {
+            match take_line(mut input) {
+                .Some(line) => {
+                    handle(mut r, mut agent, line)
+                    publish(mut r, agent.drain())
+                },
+                .None => break,
+            }
+        }
+        step_shells(mut r, 10000000)
+        if agent.busy() {
+            publish(mut r, agent.step(10000000))
+        } else {
+            publish(mut r, agent.drain())
+            if r.notes.len() > 0 {
+                let notes: Vec<Message> = std.mem.replace(mut r.notes, [])
+                for note in notes {
+                    let _ = agent.session.append_message(note)
+                }
+            }
+        }
+        if interrupted(watcher) { break }
+    }
+    agent.abort()
+    publish(mut r, agent.drain())
+    cancel_shells(mut r)
+    let _ = agent.close()
+    finish_rpc(move r)
+    0
+}
+
+priv fn finish_rpc(move r: Rpc) needs { Sys } {
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, open: _ } = move r
+    for s in move shells {
+        let Shell { job, id: _, command: _, exclude: _ } = move s
+        let _ = job.into_result()
+    }
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "pib",
+    version: "0.1.0",
+    entry: "pib.main",
+    toolchain: "0.0.26",
+    // Polling sockets, pipes and stdin with timeouts goes through std.os.Libc.
+    ffi: Ffi {},
+}

@@ -1,0 +1,218 @@
+namespace pib;
+
+priv fn test_model(api: str) -> Model {
+    Model { provider: "p", id: "claude-sonnet-5-6", name: "m", api: api.clone(), base_url: "https://api.anthropic.com", api_key: "k", reasoning: true }
+}
+
+/// Feeds `text` in pieces of `step` bytes, as a network would.
+priv fn feed_in_pieces(mut a: Assembler, text: str, step: u64) {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end: u64 = if at + step < bytes.len() { at + step } else { bytes.len() }
+        a.feed(bytes[at..end])
+        at = end
+    }
+}
+
+priv fn delta_kinds(a: Assembler) -> str {
+    let kinds: Vec<str> = []
+    for d in a.deltas { kinds.push(d.kind.clone()) }
+    std.text.join(kinds, " ")
+}
+
+test "anthropic events build thinking, text and a tool call" {
+    let events = r#"event: message_start
+data: {"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":7,"cache_creation_input_tokens":3,"output_tokens":1}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"SIG"}}
+
+data: {"type":"content_block_stop","index":0}
+
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+data: {"type":"ping"}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hola "}}
+
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"mundo"}}
+
+data: {"type":"content_block_stop","index":1}
+
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"bash","input":{}}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"command\":"}}
+
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"\"ls\"}"}}
+
+data: {"type":"content_block_stop","index":2}
+
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":42}}
+
+data: {"type":"message_stop"}
+
+"#
+    let a = new_assembler(test_model("anthropic-messages"))
+    feed_in_pieces(mut a, std.text.replace(events, "\n", "\r\n"), 7)
+    a.complete()
+    assert a.finished
+    assert a.message.stop_reason == "toolUse"
+    assert a.message.content.len() == 3
+    assert a.message.content[0].kind == "thinking"
+    assert a.message.content[0].text == "hmm"
+    assert a.message.content[0].signature == "SIG"
+    assert a.message.content[1].text == "Hola mundo"
+    assert a.message.content[2].name == "bash"
+    assert a.message.content[2].text == r#"{"command":"ls"}"#
+    assert a.message.usage.input == 10
+    assert a.message.usage.cache_read == 7
+    assert a.message.usage.cache_write == 3
+    assert a.message.usage.output == 42
+    assert delta_kinds(a) == "thinking_start thinking_delta thinking_end text_start text_delta text_delta text_end toolcall_start toolcall_delta toolcall_delta toolcall_end"
+}
+
+test "openai chunks build text and parallel tool calls" {
+    let events = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"r"}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read","arguments":""}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"path\":\"a\"}"}},{"index":1,"id":"c2","function":{"name":"bash","arguments":"{}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":60}}}
+
+data: [DONE]
+"#
+    let a = new_assembler(test_model("openai-completions"))
+    feed_in_pieces(mut a, events, 11)
+    a.complete()
+    assert a.finished
+    assert a.message.stop_reason == "toolUse"
+    assert a.message.content.len() == 4
+    assert a.message.content[0].kind == "thinking"
+    assert a.message.content[1].text == "ok"
+    assert a.message.content[2].id == "c1"
+    assert a.message.content[2].text == r#"{"path":"a"}"#
+    assert a.message.content[3].name == "bash"
+    assert a.message.usage.input == 40
+    assert a.message.usage.cache_read == 60
+    assert a.message.usage.output == 5
+    let calls = a.message.tool_calls()
+    assert calls.len() == 2
+}
+
+test "a reply cut off before its end is an error" {
+    let a = new_assembler(test_model("openai-completions"))
+    a.feed("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"par\"}}]}\n\n")
+    a.complete()
+    assert a.message.stop_reason == "error"
+    assert a.message.content[0].text == "par"
+    assert is_retryable(a.message.error_message)
+}
+
+test "stream errors are reported and classified" {
+    let a = new_assembler(test_model("anthropic-messages"))
+    a.feed("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n")
+    a.complete()
+    assert a.message.stop_reason == "error"
+    assert is_retryable(a.message.error_message)
+    assert is_retryable("529 overloaded_error: Overloaded")
+    assert !is_retryable("400 invalid_request_error: messages: bad")
+    assert is_overflow("400 invalid_request_error: prompt is too long: 205000 tokens > 200000 maximum")
+    assert !is_retryable("429 insufficient_quota: check your plan and billing")
+}
+
+priv fn history() -> Vec<Message> {
+    [
+        user_message("list", 1),
+        Message { role: "assistant", api: "anthropic-messages", provider: "p", stop_reason: "toolUse", content: [
+            Block { kind: "thinking", text: "t", signature: "S" },
+            Block { kind: "toolCall", id: "c1", name: "bash", text: r#"{"command":"ls"}"# },
+            Block { kind: "toolCall", id: "c2", name: "read", text: "not json" },
+        ] },
+        Message { role: "toolResult", tool_call_id: "c1", tool_name: "bash", content: [text_block("a.txt")] },
+        Message { role: "assistant", api: "anthropic-messages", provider: "p", stop_reason: "error", content: [text_block("partial")] },
+        user_message("again", 2),
+    ]
+}
+
+test "history drops failed replies and answers open calls" {
+    let h = api_history(history())
+    let roles: Vec<str> = []
+    for m in h { roles.push(m.role.clone()) }
+    assert std.text.join(roles, " ") == "user assistant toolResult toolResult user"
+    assert h[3].tool_call_id == "c2"
+    assert h[3].is_error
+}
+
+priv fn parsed_body(request: LlmRequest) -> std.json.Value {
+    j_parse(request.body) ?? std.json.Value.Null
+}
+
+test "anthropic requests merge tool results and place cache marks" {
+    let request = build_request(test_model("anthropic-messages"), "SYS", history(), [bash_spec()], "high")
+    assert request.url == "https://api.anthropic.com/v1/messages"
+    let doc = parsed_body(request)
+    let messages = doc.get_view("messages") ?? return
+    assert messages.len() == 3
+    let third = messages.at_view(2) ?? return
+    assert j_str_or(third, "role", "") == "user"
+    let content = third.get_view("content") ?? return
+    assert content.len() == 3
+    assert request.body.contains("\"cache_control\":{\"type\":\"ephemeral\"}")
+    assert request.body.contains("\"type\":\"thinking\",\"thinking\":\"t\",\"signature\":\"S\"")
+    assert request.body.contains("\"input\":{}")
+    assert request.body.contains("\"eager_input_streaming\":true")
+    assert request.body.contains("\"effort\":\"high\"")
+    assert request.body.contains("\"fallbacks\":\"default\"")
+}
+
+test "a proxy gets no anthropic-only extras" {
+    let model = test_model("anthropic-messages")
+    model.base_url = "http://127.0.0.1:1/v1"
+    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off")
+    assert request.url == "http://127.0.0.1:1/v1/messages"
+    assert !request.body.contains("eager_input_streaming")
+    assert !request.body.contains("fallbacks")
+    assert !request.body.contains("\"thinking\"")
+    let doc = parsed_body(request)
+    assert j_u64_or(doc, "max_tokens", 0) == 32000
+}
+
+test "openai requests use tool messages and data urls" {
+    let h: Vec<Message> = history()
+    h[2].content.push(image_block("aGk=", "image/png"))
+    let model = test_model("openai-completions")
+    model.base_url = "https://api.openai.com/v1"
+    let request = build_request(model, "SYS", h, [read_spec()], "off")
+    assert request.url == "https://api.openai.com/v1/chat/completions"
+    let doc = parsed_body(request)
+    let messages = doc.get_view("messages") ?? return
+    assert messages.len() == 7
+    assert request.body.contains("data:image/png;base64,aGk=")
+    assert request.body.contains("\"max_completion_tokens\":32000")
+    assert request.body.contains("\"role\":\"tool\",\"tool_call_id\":\"c2\"")
+}
+
+test "usage is priced per million tokens" {
+    let model = select_model(Config { dir: "", home: "", settings: Settings {}, models: builtin_models() }, "anthropic", "claude-opus-5-6")
+    if model is .Some(m) {
+        let u = Usage { input: 1000000, output: 100000, cache_read: 2000000 }
+        price_usage(m, mut u)
+        assert u.cost_input == 4.0
+        assert u.cost_output == 2.0
+        assert u.cost_cache_read == 0.4
+    } else {
+        assert false
+    }
+}

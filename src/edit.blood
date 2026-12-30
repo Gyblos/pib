@@ -1,0 +1,384 @@
+/// The `edit` tool's text engine: exact replacement with pi's fuzzy fallback (trailing
+/// whitespace, smart quotes, dashes and special spaces), preserving CRLF endings and a BOM.
+/// Unlike pi it does not apply NFKC normalization.
+namespace pib;
+
+/// A tool failure, shown to the model as an error result.
+pub struct ToolError {
+    pub message: str
+}
+
+pub struct EditPair {
+    pub old_text: str
+    pub new_text: str
+}
+
+priv struct Match {
+    edit: u64
+    at: u64
+    len: u64
+    new_text: str
+}
+
+pub fn normalize_lf(text: str) -> str {
+    if !text.contains("\r") { return text.clone() }
+    std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+}
+
+/// Replacement for the non-ASCII code point starting at `i`: its byte length and the ASCII
+/// byte it folds to, or `(0, 0)` when it is left alone.
+priv fn fold_at(b: [u8], i: u64) -> (u64, u8) {
+    let n: u64 = b.len()
+    let c: u8 = b[i]
+    if c == 0xC2 && i + 1 < n && b[i + 1] == 0xA0 { return (2u64, 32u8) }
+    if i + 2 >= n { return (0u64, 0u8) }
+    let d: u8 = b[i + 1]
+    let e: u8 = b[i + 2]
+    if c == 0xE2 && d == 0x80 {
+        if e >= 0x80 && e <= 0x8A { return (3u64, 32u8) }
+        if e >= 0x90 && e <= 0x95 { return (3u64, 45u8) }
+        if e >= 0x98 && e <= 0x9B { return (3u64, 39u8) }
+        if e >= 0x9C && e <= 0x9F { return (3u64, 34u8) }
+        if e == 0xAF { return (3u64, 32u8) }
+        return (0u64, 0u8)
+    }
+    if c == 0xE2 && d == 0x81 && e == 0x9F { return (3u64, 32u8) }
+    if c == 0xE2 && d == 0x88 && e == 0x92 { return (3u64, 45u8) }
+    if c == 0xE3 && d == 0x80 && e == 0x80 { return (3u64, 32u8) }
+    (0u64, 0u8)
+}
+
+/// End of `b[start..end]` once trailing whitespace, ASCII or Unicode, is dropped.
+priv fn trimmed_end(b: [u8], start: u64, end: u64) -> u64 {
+    let at: u64 = end
+    loop {
+        if at <= start { break at }
+        let c: u8 = b[at - 1]
+        if c == ' ' || c == '\t' || c == '\r' || c == 11 || c == 12 {
+            at -= 1
+            continue
+        }
+        if at >= start + 2 && b[at - 2] == 0xC2 && b[at - 1] == 0xA0 {
+            at -= 2
+            continue
+        }
+        if at >= start + 3 && (b[at - 3] == 0xE2 || b[at - 3] == 0xE3) {
+            let (len, folded) = fold_at(b, at - 3)
+            if len == 3 && folded == 32 {
+                at -= 3
+                continue
+            }
+        }
+        break at
+    }
+}
+
+/// pi's `normalizeForFuzzyMatch` without NFKC. Keeps the number of lines.
+pub fn fuzzy_normalize(text: str) -> str {
+    let b: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    let line_start: u64 = 0
+    let n: u64 = b.len()
+    for i in 0..n + 1 {
+        if i < n && b[i] != '\n' { continue }
+        let end: u64 = trimmed_end(b, line_start, i)
+        let at: u64 = line_start
+        while at < end {
+            let c: u8 = b[at]
+            if c < 0x80 {
+                out.push_byte(c)
+                at += 1
+                continue
+            }
+            let (len, folded) = fold_at(b, at)
+            if len > 0 && at + len <= end {
+                out.push_byte(folded)
+                at += len
+            } else {
+                out.push_byte(c)
+                at += 1
+            }
+        }
+        if i < n { out.push_byte('\n') }
+        line_start = i + 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+pub fn find_at(s: str, needle: str, from: u64) -> Option<u64> {
+    try {
+        Option.Some(std.text.find_from(s, needle, from)?)
+    } catch {
+        _ => .None,
+    }
+}
+
+/// Non-overlapping occurrences, like `split(needle).length - 1`.
+priv fn occurrences(content: str, needle: str) -> u64 {
+    if needle.len() == 0 { return 0 }
+    let count: u64 = 0
+    let from: u64 = 0
+    while find_at(content, needle, from) is .Some(at) {
+        count += 1
+        from = at + needle.len()
+        if from > content.len() { break }
+    }
+    count
+}
+
+/// `(offset, length)` of `old_text`: exact first, then in fuzzy-normalized space.
+priv fn fuzzy_find(content: str, old_text: str) -> Option<(u64, u64, bool)> {
+    if find_at(content, old_text, 0) is .Some(at) {
+        return .Some((at, old_text.len(), false))
+    }
+    let fuzzy_content: str = fuzzy_normalize(content)
+    let fuzzy_old: str = fuzzy_normalize(old_text)
+    if fuzzy_old.len() == 0 { return .None }
+    match find_at(fuzzy_content, fuzzy_old, 0) {
+        .Some(at) => .Some((at, fuzzy_old.len(), true)),
+        .None => .None,
+    }
+}
+
+priv fn tool_fail(message: str) fails { ToolError } {
+    fail ToolError { message: message.clone() }
+}
+
+/// Byte spans of each line including its newline.
+priv fn spans_with_endings(content: str) -> Vec<(u64, u64)> {
+    let b: [u8] = content
+    let spans: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            spans.push((start, i + 1))
+            start = i + 1
+        }
+    }
+    if start < b.len() { spans.push((start, b.len())) }
+    spans
+}
+
+/// Applies sorted, non-overlapping replacements to `content[from..to]`.
+priv fn splice(content: str, from: u64, to: u64, reps: Vec<Match>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = from
+    for r in reps {
+        if r.at < from || r.at >= to { continue }
+        out.push_str(content[at..r.at])
+        out.push_str(r.new_text)
+        at = r.at + r.len
+    }
+    out.push_str(content[at..to])
+    out.to_str() ?? ""
+}
+
+/// Fuzzy matches are positions in normalized text. Rewrites whole touched lines so every
+/// untouched line keeps its original bytes.
+priv fn widen_to_lines(original: str, base: str, reps: Vec<Match>, path: str) -> Vec<Match> fails { ToolError } {
+    let original_lines: Vec<(u64, u64)> = spans_with_endings(original)
+    let base_lines: Vec<(u64, u64)> = spans_with_endings(base)
+    if original_lines.len() != base_lines.len() {
+        tool_fail("Cannot preserve unchanged lines because the base content has a different line count.")?
+    }
+    let out: Vec<Match> = []
+    let i: u64 = 0
+    while i < reps.len() {
+        let first: u64 = line_of(base_lines, reps[i].at)
+        let last: u64 = end_line(base_lines, first, reps[i].at + reps[i].len)
+        let j: u64 = i + 1
+        while j < reps.len() && line_of(base_lines, reps[j].at) < last {
+            let other: u64 = end_line(base_lines, line_of(base_lines, reps[j].at), reps[j].at + reps[j].len)
+            if other > last { last = other }
+            j += 1
+        }
+        let (group_start, _) = base_lines[first]
+        let (_, group_end) = base_lines[last - 1]
+        let group: Vec<Match> = []
+        for k in i..j {
+            group.push(Match { edit: reps[k].edit, at: reps[k].at, len: reps[k].len, new_text: reps[k].new_text.clone() })
+        }
+        let (original_start, _) = original_lines[first]
+        let (_, original_end) = original_lines[last - 1]
+        out.push(Match {
+            edit: reps[i].edit,
+            at: original_start,
+            len: original_end - original_start,
+            new_text: splice(base, group_start, group_end, group),
+        })
+        i = j
+    }
+    out
+}
+
+priv fn line_of(spans: Vec<(u64, u64)>, at: u64) -> u64 {
+    for i in 0..spans.len() {
+        let (s, e) = spans[i]
+        if at >= s && at < e { return i }
+    }
+    if spans.len() == 0 { 0 } else { spans.len() - 1 }
+}
+
+/// One past the last line touched by a range ending at `end`, starting from line `first`.
+priv fn end_line(spans: Vec<(u64, u64)>, first: u64, end: u64) -> u64 {
+    let i: u64 = first
+    while i + 1 < spans.len() {
+        let (_, e) = spans[i]
+        if e >= end { break }
+        i += 1
+    }
+    i + 1
+}
+
+priv fn line_ending_at(content: str, offset: u64) -> str {
+    let found: Option<u64> = match find_at(content, "\n", offset) {
+        .Some(at) => .Some(at),
+        .None => try { Option.Some(std.text.rfind(content, "\n")?) } catch { _ => .None },
+    }
+    match found {
+        .Some(lf) => {
+            let b: [u8] = content
+            if lf > 0 && b[lf - 1] == '\r' { "\r\n" } else { "\n" }
+        },
+        .None => if content.contains("\r") { "\r" } else { "\n" },
+    }
+}
+
+/// Maps replacements computed on LF text back onto the original, which may use CRLF.
+priv fn apply_to_original(original: str, reps: Vec<Match>) -> str {
+    let b: [u8] = original
+    let crlf: Vec<u64> = []
+    for i in 0..b.len() {
+        if b[i] == '\r' && i + 1 < b.len() && b[i + 1] == '\n' { crlf.push(i) }
+    }
+    let before: u64 = 0
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ends_cr: bool = false
+    let position: u64 = 0
+    for r in reps {
+        let targets: (u64, u64) = (r.at, r.at + r.len)
+        let start: u64 = targets.0
+        while before < crlf.len() && crlf[before] - before < start { before += 1 }
+        start += before
+        push_piece(mut out, original[position..start].clone(), mut ends_cr)
+        let ending: str = line_ending_at(original, start)
+        let piece: str = if ending == "\n" { r.new_text.clone() } else { std.text.replace(r.new_text, "\n", ending) }
+        push_piece(mut out, piece, mut ends_cr)
+        let stop: u64 = targets.1
+        while before < crlf.len() && crlf[before] - before < stop { before += 1 }
+        position = stop + before
+    }
+    push_piece(mut out, original[position..].clone(), mut ends_cr)
+    out.to_str() ?? ""
+}
+
+priv fn push_piece(mut out: std.bytes.Bytes, piece: str, mut ends_cr: bool) {
+    if piece.len() == 0 { return }
+    let b: [u8] = piece
+    if ends_cr && b[0] == '\n' { out.push_byte('\n') }
+    out.push_str(piece)
+    ends_cr = b[b.len() - 1] == '\r'
+}
+
+priv fn sort_by_offset(mut reps: Vec<Match>) {
+    reps.sort_by { a, b => a.at.cmp(b.at) }
+}
+
+/// The new file contents after applying `edits` to `raw`, or the error pi would report.
+pub fn apply_edits(raw: str, edits: Vec<EditPair>, path: str) -> str fails { ToolError } {
+    let bom: str = if raw.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+    let content: str = raw[bom.len()..].clone()
+    let normalized: str = normalize_lf(content)
+    let total: u64 = edits.len()
+    let pairs: Vec<EditPair> = []
+    for e in edits {
+        pairs.push(EditPair { old_text: normalize_lf(e.old_text), new_text: normalize_lf(e.new_text) })
+    }
+    for i in 0..total {
+        if pairs[i].old_text.len() == 0 {
+            if total == 1 { tool_fail("oldText must not be empty in $path.")? }
+            tool_fail("edits[$i].oldText must not be empty in $path.")?
+        }
+    }
+    let used_fuzzy: bool = false
+    for p in pairs {
+        if fuzzy_find(normalized, p.old_text) is .Some(m) && m.2 { used_fuzzy = true }
+    }
+    let base: str = if used_fuzzy { fuzzy_normalize(normalized) } else { normalized.clone() }
+    let matches: Vec<Match> = []
+    for i in 0..total {
+        let found: Option<(u64, u64, bool)> = fuzzy_find(base, pairs[i].old_text)
+        if found is .None {
+            if total == 1 {
+                tool_fail("Could not find the exact text in $path. The old text must match exactly including all whitespace and newlines.")?
+            }
+            tool_fail("Could not find edits[$i] in $path. The oldText must match exactly including all whitespace and newlines.")?
+        }
+        let count: u64 = occurrences(fuzzy_normalize(base), fuzzy_normalize(pairs[i].old_text))
+        if count > 1 {
+            if total == 1 {
+                tool_fail("Found $count occurrences of the text in $path. The text must be unique. Please provide more context to make it unique.")?
+            }
+            tool_fail("Found $count occurrences of edits[$i] in $path. Each oldText must be unique. Please provide more context to make it unique.")?
+        }
+        if found is .Some(m) {
+            matches.push(Match { edit: i, at: m.0, len: m.1, new_text: pairs[i].new_text.clone() })
+        }
+    }
+    sort_by_offset(mut matches)
+    for i in 1..matches.len() {
+        if matches[i - 1].at + matches[i - 1].len > matches[i].at {
+            let a: u64 = matches[i - 1].edit
+            let c: u64 = matches[i].edit
+            tool_fail("edits[$a] and edits[$c] overlap in $path. Merge them into one edit or target disjoint regions.")?
+        }
+    }
+    let replacements: Vec<Match> = if used_fuzzy { widen_to_lines(normalized, base, matches, path)? } else { matches }
+    let updated: str = splice(normalized, 0, normalized.len(), replacements)
+    if updated == normalized {
+        if total == 1 {
+            tool_fail("No changes made to $path. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.")?
+        }
+        tool_fail("No changes made to $path. The replacements produced identical content.")?
+    }
+    let body: str = if content == normalized { updated } else { apply_to_original(content, replacements) }
+    "$bom$body"
+}
+
+priv fn pair(old_text: str, new_text: str) -> EditPair {
+    EditPair { old_text: old_text.clone(), new_text: new_text.clone() }
+}
+
+test "exact replacement" {
+    assert apply_edits("hello world\n", [pair("world", "there")], "f")? == "hello there\n"
+}
+
+test "fuzzy replacement ignores trailing space and smart quotes" {
+    let out = apply_edits("say \u{2018}hi\u{2019}   \nkeep  \n", [pair("say 'hi'", "say 'yo'")], "f") ?? "failed"
+    assert out == "say 'yo'\nkeep  \n"
+}
+
+test "crlf endings are preserved" {
+    let out = apply_edits("a\r\nb\r\nc\r\n", [pair("b\n", "B\nB2\n")], "f") ?? "failed"
+    assert out == "a\r\nB\r\nB2\r\nc\r\n"
+}
+
+test "a byte order mark is kept" {
+    let out = apply_edits("\u{FEFF}x=1", [pair("x=1", "x=2")], "f") ?? "failed"
+    assert out == "\u{FEFF}x=2"
+}
+
+test "duplicate matches are refused" {
+    let message = try {
+        let _ = apply_edits("a a", [pair("a", "b")], "f.txt")?
+        ""
+    } catch {
+        ToolError { message } => message.clone(),
+    }
+    assert message == "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique."
+}
+
+test "two edits apply together" {
+    let out = apply_edits("one\ntwo\nthree\n", [pair("one", "1"), pair("three", "3")], "f") ?? "failed"
+    assert out == "1\ntwo\n3\n"
+}

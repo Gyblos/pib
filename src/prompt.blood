@@ -1,0 +1,472 @@
+/// The system prompt: tools and rules, project instruction files (`AGENTS.md`, `CLAUDE.md`)
+/// and the list of available skills.
+namespace pib;
+
+pub struct ContextFile {
+    pub path: str
+    pub content: str
+}
+
+pub struct Skill {
+    pub name: str
+    pub description: str
+    pub location: str
+}
+
+priv fn file_in(dir: str, names: [str; 2]) -> Option<ContextFile> needs { std.sys.Fs } {
+    for name in names {
+        let path: str = std.path.join(dir, name)
+        if read_text_file(path) is .Some(content) { return .Some(ContextFile { path, content }) }
+    }
+    .None
+}
+
+/// The global file from the agent directory, then one per directory from the root down to
+/// `cwd`.
+pub fn load_context_files(cwd: str, agent_dir: str) -> Vec<ContextFile> needs { std.sys.Fs } {
+    let names: [str; 2] = ["AGENTS.md", "CLAUDE.md"]
+    let dirs: Vec<str> = []
+    let dir: str = cwd.clone()
+    loop {
+        dirs.push(dir.clone())
+        let up: str = parent_dir(dir)
+        if up == dir || dirs.len() > 64 { break }
+        dir = up
+    }
+    dirs.reverse()
+    let out: Vec<ContextFile> = []
+    if file_in(agent_dir, names) is .Some(f) { out.push(f) }
+    for d in dirs {
+        if d == agent_dir { continue }
+        if file_in(d, names) is .Some(f) { out.push(f) }
+    }
+    out
+}
+
+/// The `key: value` pairs of a Markdown file's front matter. Folded values (`>` or `|`) are
+/// joined with spaces.
+pub fn frontmatter(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let lines: Vec<str> = std.text.split(text, "\n")
+    if lines.len() == 0 || lines[0].trim() != "---" { return out }
+    for i in 1..lines.len() {
+        let line: str = lines[i].clone()
+        if line.trim() == "---" { break }
+        if line.starts_with(" ") || line.starts_with("\t") {
+            if out.len() > 0 {
+                let last: u64 = out.len() - 1
+                if out[last].1.len() > 0 { out[last].1.push(" ") }
+                out[last].1.push(line.trim())
+            }
+            continue
+        }
+        let colon: u64 = match find_at(line, ":", 0) {
+            .Some(c) => c,
+            .None => continue,
+        }
+        let key: str = line[0..colon].trim()
+        let value: str = line[colon + 1..].trim()
+        if value == ">" || value == "|" || value == ">-" || value == "|-" {
+            value = ""
+        } else if value.len() >= 2 && (value.starts_with("\"") && value.ends_with("\"") || value.starts_with("'") && value.ends_with("'")) {
+            value = value[1..value.len() - 1].clone()
+        }
+        out.push((key.clone(), value.clone()))
+    }
+    out
+}
+
+priv fn skill_from(path: str, fallback: str) -> Option<Skill> needs { std.sys.Fs } {
+    let text: str = read_text_file(path) ?? return .None
+    let name: str = fallback.clone()
+    let description: str = ""
+    for pair in frontmatter(text) {
+        if pair.0 == "name" { name = pair.1.clone() }
+        if pair.0 == "description" { description = pair.1.clone() }
+    }
+    if description.len() == 0 { return .None }
+    .Some(Skill { name, description, location: path.clone() })
+}
+
+priv fn add_skills(mut out: Vec<Skill>, dir: str) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    for e in entries {
+        if e.name.starts_with(".") { continue }
+        let found: Option<Skill> = if e.kind is .Dir || e.kind is .Symlink {
+            skill_from(std.path.join(std.path.join(dir, e.name), "SKILL.md"), e.name)
+        } else if e.name.ends_with(".md") {
+            skill_from(std.path.join(dir, e.name), e.name[0..e.name.len() - 3].clone())
+        } else {
+            .None
+        }
+        if found is .Some(skill) {
+            let known: bool = false
+            for k in out {
+                if k.name == skill.name { known = true }
+            }
+            if !known { out.push(skill) }
+        }
+    }
+}
+
+/// Project skills first, so they shadow global ones with the same name.
+pub fn load_skills(cwd: str, home: str, agent_dir: str) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    for dir in [".pib/skills", ".pi/skills", ".agents/skills"] {
+        add_skills(mut out, std.path.join(cwd, dir))
+    }
+    add_skills(mut out, std.path.join(agent_dir, "skills"))
+    add_skills(mut out, std.path.join(home, ".agents/skills"))
+    out
+}
+
+priv fn push_rule(mut rules: Vec<str>, rule: str) {
+    for r in rules {
+        if r == rule { return }
+    }
+    rules.push(rule.clone())
+}
+
+priv fn xml_escape(text: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+priv fn skills_section(skills: Vec<Skill>) -> str {
+    let out: str = "The following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md) and use that absolute path in tool commands.\n\n<available_skills>"
+    for s in skills {
+        out.push("\n  <skill>\n    <name>${xml_escape(s.name)}</name>\n    <description>${xml_escape(s.description)}</description>\n    <location>${xml_escape(s.location)}</location>\n  </skill>")
+    }
+    out.push("\n</available_skills>")
+    out
+}
+
+/// Inputs of the system prompt.
+pub struct PromptParts {
+    pub cwd: str
+    pub custom: str = ""
+    pub append: str = ""
+    pub context_files: Vec<ContextFile> = []
+    pub skills: Vec<Skill> = []
+}
+
+pub fn system_prompt(parts: PromptParts, tools: Vec<ToolSpec>) -> str {
+    let out: str = ""
+    if parts.custom.len() > 0 {
+        out.push(parts.custom)
+    } else {
+        out.push("You are a coding assistant running inside pib, a coding agent harness. Help users inspect files, run commands, and modify code.")
+        out.push("\n\nAvailable tools:")
+        if tools.len() == 0 { out.push("\n(none)") }
+        for t in tools { out.push("\n- ${t.name}: ${t.snippet}") }
+        out.push("\n\nAdditional tools may be available.")
+        out.push("\n\nRules:")
+        let rules: Vec<str> = []
+        let has_bash: bool = false
+        for t in tools {
+            if t.name == "bash" { has_bash = true }
+        }
+        if has_bash { push_rule(mut rules, "Use bash for file operations like ls, rg, find.") }
+        for t in tools {
+            for g in t.guidelines { push_rule(mut rules, g) }
+        }
+        push_rule(mut rules, "Be concise in your responses.")
+        push_rule(mut rules, "Show file paths clearly when working with files.")
+        for r in rules { out.push("\n- $r") }
+    }
+    if parts.append.len() > 0 {
+        out.push("\n\n")
+        out.push(parts.append)
+    }
+    if parts.context_files.len() > 0 {
+        out.push("\n\nProject-specific instructions and guidelines:")
+        for f in parts.context_files {
+            out.push("\n\n<project_instructions path=\"${f.path}\">\n${f.content.trim()}\n</project_instructions>")
+        }
+    }
+    let can_read: bool = false
+    for t in tools {
+        if t.name == "read" { can_read = true }
+    }
+    if parts.skills.len() > 0 && can_read {
+        out.push("\n\n")
+        out.push(skills_section(parts.skills))
+    }
+    out.push("\n\nCurrent working directory: ${parts.cwd}")
+    out
+}
+
+/// Expands `/skill:name args` into the skill's instructions, as pi does.
+pub fn expand_skill_command(text: str, skills: Vec<Skill>) -> str needs { std.sys.Fs } {
+    if !text.starts_with("/skill:") { return text.clone() }
+    let space: u64 = find_at(text, " ", 0) ?? text.len()
+    let name: str = text[7..space].clone()
+    let args: str = if space < text.len() { text[space + 1..].trim() } else { "" }
+    for s in skills {
+        if s.name != name { continue }
+        let body: str = read_text_file(s.location) ?? return text.clone()
+        let out: str = "<skill name=\"${s.name}\" location=\"${s.location}\">\nReferences are relative to ${parent_dir(s.location)}.\n\n${strip_frontmatter(body).trim()}\n</skill>"
+        if args.len() > 0 {
+            out.push("\n\n")
+            out.push(args)
+        }
+        return out
+    }
+    text.clone()
+}
+
+/// A `/name` command written as a markdown file in a `prompts` directory.
+pub struct Template {
+    pub name: str
+    pub description: str
+    pub body: str
+}
+
+priv fn add_template(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
+    if !path.ends_with(".md") { return }
+    let file: str = try {
+        std.path.file_name(path)?
+    } catch {
+        _ => return,
+    }
+    let name: str = file[0..file.len() - 3].clone()
+    for known in out {
+        if known.name == name { return }
+    }
+    let raw: str = read_text_file(path) ?? return
+    let unix: str = std.text.replace(std.text.replace(raw, "\r\n", "\n"), "\r", "\n")
+    let text: str = if unix.starts_with("\u{FEFF}") { unix[3..].clone() } else { unix.clone() }
+    let fenced: bool = text.starts_with("---") && find_at(text, "\n---", 3) is .Some(_)
+    let body: str = if fenced { strip_frontmatter(text).trim().clone() } else { text.clone() }
+    let description: str = ""
+    for pair in frontmatter(text) {
+        if pair.0 == "description" { description = pair.1.clone() }
+    }
+    if description.len() == 0 {
+        for line in std.text.split(body.clone(), "\n") {
+            if line.trim().len() > 0 {
+                description = brief(line, 60)
+                break
+            }
+        }
+    }
+    out.push(Template { name, description, body })
+}
+
+/// Adds the template at `path`, or every `.md` file directly inside it.
+pub fn add_templates(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            add_template(mut out, path)
+            return
+        },
+    }
+    for e in entries {
+        if !e.name.starts_with(".") { add_template(mut out, std.path.join(path, e.name)) }
+    }
+}
+
+/// Splits the arguments of a template command as pi does: a quote only opens one at the start of
+/// an argument, and a quote that is never closed is kept as text.
+pub fn command_args(text: str) -> Vec<str> {
+    let b: [u8] = text
+    let out: Vec<str> = []
+    let current: std.bytes.Bytes = std.bytes.Bytes.new()
+    let has: bool = false
+    let quote: u8 = 0
+    let quote_start: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if quote != 0 {
+            if c == '\\' && i + 1 < b.len() && b[i + 1] == quote {
+                current.push_byte(quote)
+                i += 1
+            } else if c == quote {
+                quote = 0
+            } else {
+                current.push_byte(c)
+            }
+        } else if (c == '"' || c == '\'') && !has {
+            quote = c
+            quote_start = i
+            has = true
+        } else if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+            if has {
+                out.push(current.to_str() ?? "")
+                current.clear()
+                has = false
+            }
+        } else {
+            current.push_byte(c)
+            has = true
+        }
+        if quote != 0 && i + 1 == b.len() {
+            quote = 0
+            current.clear()
+            current.push_byte(b[quote_start])
+            i = quote_start
+        }
+        i += 1
+    }
+    if has { out.push(current.to_str() ?? "") }
+    out
+}
+
+priv fn digits_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    i
+}
+
+priv fn index_of(text: str) -> u64 {
+    try {
+        std.text.parse_u64(text)?
+    } catch {
+        _ => 0xFFFFFFFF,
+    }
+}
+
+/// The `$@`, `$ARGUMENTS` or `$3` key starting at `at`, and where it ends ("" when none does).
+priv fn argument_key(content: str, at: u64) -> (str, u64) {
+    let b: [u8] = content
+    if at < b.len() && b[at] == '@' { return ("@", at + 1) }
+    if find_at(content, "ARGUMENTS", at) is .Some(found) && found == at { return ("@", at + 9) }
+    let end: u64 = digits_end(b, at)
+    (content[at..end].clone(), end)
+}
+
+priv fn argument_value(key: str, args: Vec<str>) -> str {
+    if key == "@" { return std.text.join(args, " ") }
+    let n: u64 = index_of(key)
+    if n >= 1 && n <= args.len() { args[n - 1].clone() } else { "" }
+}
+
+/// The replacement for the placeholder whose `$` is at `at`, and where it ends.
+priv fn placeholder(content: str, at: u64, args: Vec<str>) -> Option<(str, u64)> {
+    let b: [u8] = content
+    if at + 1 >= b.len() { return .None }
+    if b[at + 1] != '{' {
+        let (key, next) = argument_key(content, at + 1)
+        if key.len() == 0 { return .None }
+        return .Some((argument_value(key, args), next))
+    }
+    let (key, next) = argument_key(content, at + 2)
+    if key.len() == 0 || next + 1 >= b.len() || b[next] != ':' { return .None }
+    if b[next + 1] == '-' {
+        // `${1:-default}`
+        let close: u64 = find_at(content, "}", next + 2) ?? return .None
+        let value: str = argument_value(key, args)
+        return .Some((if value.len() > 0 { value } else { content[next + 2..close].clone() }, close + 1))
+    }
+    // `${@:N}` and `${@:N:L}`
+    if key != "@" || b[at + 2] != '@' { return .None }
+    let end: u64 = digits_end(b, next + 1)
+    if end == next + 1 { return .None }
+    let first: u64 = index_of(content[next + 1..end].clone())
+    let from: u64 = if first == 0 { 0 } else { first - 1 }
+    let count: u64 = args.len()
+    if end < b.len() && b[end] == ':' {
+        let stop: u64 = digits_end(b, end + 1)
+        if stop == end + 1 { return .None }
+        count = index_of(content[end + 1..stop].clone())
+        end = stop
+    }
+    if end >= b.len() || b[end] != '}' { return .None }
+    let picked: Vec<str> = []
+    for i in from..args.len() {
+        if picked.len() >= count { break }
+        picked.push(args[i].clone())
+    }
+    .Some((std.text.join(picked, " "), end + 1))
+}
+
+/// Fills a template's placeholders. What the arguments themselves contain is left alone.
+pub fn substitute_args(content: str, args: Vec<str>) -> str {
+    let b: [u8] = content
+    let out: str = ""
+    let copied: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '$' {
+            if placeholder(content, i, args) is .Some(found) {
+                let (value, next) = found
+                out.push(content[copied..i].clone())
+                out.push(value)
+                i = next
+                copied = next
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(content[copied..].clone())
+    out
+}
+
+/// Expands `/name args` into the template of that name.
+pub fn expand_template(text: str, templates: Vec<Template>) -> str {
+    if !text.starts_with("/") { return text.clone() }
+    let b: [u8] = text
+    let end: u64 = 1
+    while end < b.len() && b[end] != ' ' && b[end] != '\n' && b[end] != '\t' && b[end] != '\r' { end += 1 }
+    let name: str = text[1..end].clone()
+    for t in templates {
+        if t.name == name { return substitute_args(t.body, command_args(text[end..].clone())) }
+    }
+    text.clone()
+}
+
+test "template arguments are split and substituted as pi does" {
+    let args = command_args("one \"two words\" don't \"say \\\"hi\\\"\" \"open")
+    assert args.len() == 5
+    assert args[1] == "two words"
+    assert args[2] == "don't"
+    assert args[3] == "say \"hi\""
+    assert args[4] == "\"open"
+    let three: Vec<str> = ["a", "b", "c"]
+    assert substitute_args("$$1-$$3-$$4|$$@|$$ARGUMENTS", three) == "a-c-|a b c|a b c"
+    assert substitute_args("$${1:-x} $${5:-y} $${@:2} $${@:2:1} cost $$ $$x", three) == "a y b c b cost $$ $$x"
+    let none: Vec<str> = []
+    assert substitute_args("$${@:-everything}", none) == "everything"
+}
+
+test "a template command expands and other text does not" {
+    let templates: Vec<Template> = [Template { name: "review", description: "", body: "Review $${1:-all}." }]
+    assert expand_template("/review src", templates) == "Review src."
+    assert expand_template("/review", templates) == "Review all."
+    assert expand_template("/reviewer x", templates) == "/reviewer x"
+    assert expand_template("see /review", templates) == "see /review"
+}
+
+priv fn strip_frontmatter(text: str) -> str {
+    if !text.starts_with("---") { return text.clone() }
+    match find_at(text, "\n---", 3) {
+        .Some(at) => {
+            let after: u64 = find_at(text, "\n", at + 4) ?? text.len()
+            text[after..].clone()
+        },
+        .None => text.clone(),
+    }
+}
+
+test "front matter values are read, folded ones joined" {
+    let pairs = frontmatter("---\nname: \"demo\"\ndescription: >\n  first\n  second\n---\nbody\n")
+    assert pairs.len() == 2
+    assert pairs[0].1 == "demo"
+    assert pairs[1].1 == "first second"
+    assert strip_frontmatter("---\na: 1\n---\nbody").trim() == "body"
+}
+
+test "the system prompt lists tools, rules and project files" {
+    let text = system_prompt(PromptParts { cwd: "/w", context_files: [ContextFile { path: "/w/AGENTS.md", content: "Be kind.\n" }] }, [bash_spec(), read_spec()])
+    assert text.contains("- bash: Execute bash commands")
+    assert text.contains("- Use bash for file operations like ls, rg, find.")
+    assert text.contains("<project_instructions path=\"/w/AGENTS.md\">\nBe kind.\n</project_instructions>")
+    assert text.ends_with("Current working directory: /w")
+}

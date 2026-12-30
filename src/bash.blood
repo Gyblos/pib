@@ -1,0 +1,348 @@
+/// The `bash` tool. Commands run in their own process group and are polled, so several can run
+/// at once and be aborted (killing the whole tree) without threads.
+namespace pib;
+
+/// Output of one command: a rolling tail in memory, the full text in a temp file once it is
+/// too long to show.
+pub struct OutputLog {
+    pub tail: std.bytes.Bytes
+    pub total_bytes: u64 = 0
+    pub newlines: u64 = 0
+    pub last_newline: bool = true
+    /// Bytes since the last newline.
+    pub open_line_bytes: u64 = 0
+    /// Where the full output is saved, or "".
+    pub file: str = ""
+    pub file_error: str = ""
+    /// The tail was trimmed and its first line is partial.
+    pub cut_mid_line: bool = false
+}
+
+priv const SPILL_DIR_VAR: str = "TMPDIR"
+
+pub fn OutputLog.total_lines(log: OutputLog) -> u64 {
+    log.newlines + if log.total_bytes > 0 && !log.last_newline { 1 } else { 0 }
+}
+
+fn spill_path() -> str needs { std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let dir: str = env_get(SPILL_DIR_VAR) ?? "/tmp"
+    std.path.join(dir, "pi-bash-${random_hex(8)}.log")
+}
+
+fn append_file(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs } {
+    if log.file.len() == 0 || log.file_error.len() > 0 { return }
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(log.file, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        std.sys.IoError { .. } => log.file_error = "write failed",
+    }
+}
+
+pub fn OutputLog.push(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    if bytes.len() == 0 { return }
+    log.total_bytes += bytes.len()
+    for c in bytes {
+        if c == '\n' {
+            log.newlines += 1
+            log.open_line_bytes = 0
+        } else {
+            log.open_line_bytes += 1
+        }
+    }
+    log.last_newline = bytes[bytes.len() - 1] == '\n'
+    if log.file.len() > 0 {
+        append_file(mut log, bytes)
+    } else if log.total_bytes > MAX_BYTES || log.total_lines() > MAX_LINES {
+        log.file = spill_path()
+        try {
+            std.sys.Fs.write_atomic(log.file, log.tail.view_of())?
+        } catch {
+            std.sys.IoError { .. } => log.file_error = "could not create the file",
+        }
+        append_file(mut log, bytes)
+    }
+    log.tail.push_bytes(bytes)
+    if log.tail.len() > MAX_BYTES * 8 {
+        let drop: u64 = log.tail.len() - MAX_BYTES * 4
+        let view: [u8] = log.tail.view_of()
+        log.cut_mid_line = view[drop - 1] != '\n'
+        log.tail.consume(drop)
+    }
+}
+
+/// The text the model sees and whether it was truncated (details JSON, else "").
+pub fn OutputLog.render(log: OutputLog, empty: str) -> (str, str) {
+    let bytes: [u8] = log.tail.view_of()
+    let from: u64 = 0
+    if log.cut_mid_line {
+        while from < bytes.len() && bytes[from] != '\n' { from += 1 }
+        if from < bytes.len() { from += 1 }
+    }
+    let text: str = std.text.from_utf8_lossy(bytes[from..])
+    let t: Truncation = truncate_tail(text, MAX_LINES, MAX_BYTES)
+    let total_lines: u64 = log.total_lines()
+    let truncated: bool = total_lines > MAX_LINES || log.total_bytes > MAX_BYTES
+    let out: str = if t.content.len() == 0 { empty.clone() } else { t.content.clone() }
+    if !truncated { return (out, "") }
+    let start_line: u64 = total_lines - t.output_lines + 1
+    let full: str = if log.file_error.len() > 0 {
+        "Could not save the full output: ${log.file_error}"
+    } else {
+        "Full output: ${log.file}"
+    }
+    let by: str = if t.by.len() > 0 { t.by.clone() } else if total_lines > MAX_LINES { "lines" } else { "bytes" }
+    if t.last_line_partial {
+        let line_bytes: u64 = if log.last_newline { t.output_bytes } else { log.open_line_bytes }
+        out.push("\n\n[Showing last ${format_size(t.output_bytes)} of line $start_line (line is ${format_size(line_bytes)}). $full]")
+    } else if by == "lines" {
+        out.push("\n\n[Showing lines $start_line-$total_lines of $total_lines. $full]")
+    } else {
+        out.push("\n\n[Showing lines $start_line-$total_lines of $total_lines (${format_size(MAX_BYTES)} limit). $full]")
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("truncation")
+    w.begin_object()
+    w.field_bool("truncated", true)
+    w.field_str("truncatedBy", by)
+    w.field_u64("totalLines", total_lines)
+    w.field_u64("totalBytes", log.total_bytes)
+    w.field_u64("outputLines", t.output_lines)
+    w.field_u64("outputBytes", t.output_bytes)
+    w.end_object()
+    w.field_str("fullOutputPath", log.file)
+    w.end_object()
+    (out, w.finish())
+}
+
+/// A running (or finished) command.
+pub struct BashJob {
+    pub call_id: str
+    pub child: Option<std.sys.IoChild>
+    pub log: OutputLog
+    pub deadline_ms: u64 = 0
+    pub timeout_text: str = ""
+    pub exit_code: Option<i64> = .None
+    pub exited_at_ms: u64 = 0
+    pub last_data_ms: u64 = 0
+    pub done: bool = false
+    pub result: Option<ToolOutput> = .None
+}
+
+/// What a tool hands back to the model.
+pub struct ToolOutput {
+    pub content: Vec<Block>
+    pub is_error: bool = false
+    pub details: str = ""
+}
+
+pub fn text_output(text: str) -> ToolOutput {
+    ToolOutput { content: [text_block(text)] }
+}
+
+pub fn error_output(text: str) -> ToolOutput {
+    ToolOutput { content: [text_block(text)], is_error: true }
+}
+
+priv fn status_text(text: str, status: str) -> str {
+    if text.len() == 0 { status.clone() } else { "$text\n\n$status" }
+}
+
+/// `empty` stands in for silent output; an aborted or timed out command passes "".
+priv fn finish_job(mut job: BashJob, status: str, is_error: bool, empty: str) {
+    let (text, details) = job.log.render(empty)
+    let full: str = if status.len() > 0 { status_text(text, status) } else { text }
+    job.result = .Some(ToolOutput { content: [text_block(full)], is_error, details })
+    job.done = true
+}
+
+pub fn shell_path() -> str needs { std.sys.Fs } {
+    let exists: bool = try {
+        std.sys.Fs.exists("/bin/bash")?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if exists { "/bin/bash" } else { "bash" }
+}
+
+priv fn put_child(mut job: BashJob, move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.mem.replace(mut job.child, .Some(move child)) {
+        .Some(old) => old.abort(),
+        .None => {},
+    }
+}
+
+/// Starts `command` in `cwd`; a job that could not start is already done.
+pub fn start_bash(
+    call_id: str,
+    command: str,
+    cwd: str,
+    timeout_secs: f64,
+    extra_env: Vec<(str, str)>,
+) -> BashJob needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let job: BashJob = BashJob {
+        call_id: call_id.clone(),
+        child: .None,
+        log: OutputLog { tail: std.bytes.Bytes.new() },
+    }
+    let cwd_ok: bool = try {
+        std.sys.Fs.exists(cwd)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !cwd_ok {
+        job.result = .Some(error_output("Working directory does not exist: $cwd\nCannot execute bash commands."))
+        job.done = true
+        return job
+    }
+    let cmd: std.sys.Command = std.sys.command(shell_path())
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, command.clone())
+    cmd.cwd = cwd.clone()
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !hub_variable(name) && !name.starts_with("PI_SESSION") && name != "PI_PROVIDER" && name != "PI_MODEL" && name != "PI_REASONING_LEVEL" {
+            env.push("$name=$value")
+        }
+    }
+    for pair in extra_env { env.push("${pair.0}=${pair.1}") }
+    cmd.env = .Some(env)
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
+        put_child(mut job, move child)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            job.result = .Some(error_output("Could not start the shell: $kind"))
+            job.done = true
+        },
+    }
+    if timeout_secs > 0.0 {
+        job.deadline_ms = mono_ms() + (timeout_secs * 1000.0).to_u64()
+        job.timeout_text = seconds_text(timeout_secs)
+    }
+    job.last_data_ms = mono_ms()
+    job
+}
+
+priv fn seconds_text(secs: f64) -> str {
+    let whole: u64 = secs.to_u64()
+    if whole.to_f64() == secs { "$whole" } else { "$secs" }
+}
+
+priv fn exit_code_of(exit: std.sys.Exit) -> i64 {
+    match exit {
+        .Code(c) => c.to_i64(),
+        .Signal(s) => 128 + s.to_i64(),
+        _ => 1,
+    }
+}
+
+/// Kills the command's process tree and records `status`.
+pub fn BashJob.kill(mut job: BashJob, status: str) needs { std.sys.Process } {
+    if job.done { return }
+    match move std.mem.replace(mut job.child, .None) {
+        .Some(c) => c.abort(),
+        .None => {},
+    }
+    finish_job(mut job, status, true, "")
+}
+
+/// Consumes the job, returning what it produced (an unfinished command is killed).
+pub fn BashJob.into_result(move job: BashJob) -> ToolOutput needs { std.sys.Process } {
+    let BashJob {
+        call_id: _, child, log: _, deadline_ms: _, timeout_text: _, exit_code: _,
+        exited_at_ms: _, last_data_ms: _, done: _, result,
+    } = move job
+    match move child {
+        .Some(c) => c.abort(),
+        .None => {},
+    }
+    match move result {
+        .Some(r) => r,
+        .None => error_output("Command aborted"),
+    }
+}
+
+/// Reads whatever the command produced, waiting at most `wait_ns` for something to happen.
+pub fn BashJob.step(mut job: BashJob, wait_ns: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    if job.done { return }
+    let child: std.sys.IoChild = match move std.mem.replace(mut job.child, .None) {
+        .Some(c) => c,
+        .None => {
+            finish_job(mut job, "", false, "(no output)")
+            return
+        },
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+    let eof: bool = false
+    let failed: bool = false
+    loop (budget: u64 = wait_ns, rounds: u64 = 0) {
+        buf.clear()
+        let got: Option<u64> = try {
+            Option.Some(child.read_stdout_within(mut buf, budget)?)
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .TimedOut) { failed = true }
+                .None
+            },
+        }
+        match got {
+            .Some(0) => {
+                eof = true
+                break
+            },
+            .Some(_) => {
+                job.log.push(buf.view_of())
+                job.last_data_ms = mono_ms()
+                if rounds >= 16 { break }
+                continue(0, rounds + 1)
+            },
+            .None => break,
+        }
+    }
+    let exit: Option<std.sys.Exit> = try {
+        child.try_wait()?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if exit is .Some(e) && job.exit_code is .None {
+        job.exit_code = .Some(exit_code_of(e))
+        job.exited_at_ms = mono_ms()
+    }
+    let now: u64 = mono_ms()
+    if job.deadline_ms > 0 && now >= job.deadline_ms && !(eof && job.exit_code is .Some(_)) {
+        child.abort()
+        finish_job(mut job, "Command timed out after ${job.timeout_text} seconds", true, "")
+        return
+    }
+    // Without EOF something still holds the pipe (a background child). The quiet period counts from
+    // when the exit was seen: the command may have written its last bytes after the read above.
+    let quiet_since: u64 = if job.last_data_ms > job.exited_at_ms { job.last_data_ms } else { job.exited_at_ms }
+    let settled: bool = job.exit_code is .Some(_) && (eof || failed || now >= quiet_since + 100)
+    if !settled {
+        put_child(mut job, move child)
+        return
+    }
+    match child.detach() {
+        .Ok(_) => {},
+        .Err(e) => {
+            let std.sys.IoDetachError { child: c, error: _ } = move e
+            c.abort()
+        },
+    }
+    let code: i64 = job.exit_code ?? 1
+    if code == 0 {
+        finish_job(mut job, "", false, "(no output)")
+    } else {
+        finish_job(mut job, "Command exited with code $code", true, "(no output)")
+    }
+}

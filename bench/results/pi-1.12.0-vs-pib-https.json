@@ -1,0 +1,142 @@
+{
+ "machine": "Darwin arm64, 10 CPUs",
+ "tls": true,
+ "date": "2026-12-29 21:54",
+ "load_at_start": [
+  104.0,
+  80.7,
+  74.9
+ ],
+ "scenarios": {
+  "one_turn": {
+   "pi": {
+    "wall_ms": 408.92,
+    "cpu_ms": 367.69,
+    "rss_mb": 144.0,
+    "runs": 7,
+    "min_wall_ms": 359.69,
+    "first_request_ms": 390.97,
+    "tree_rss_mb": 135.41
+   },
+   "pib": {
+    "wall_ms": 49.24,
+    "cpu_ms": 15.39,
+    "rss_mb": 5.73,
+    "runs": 7,
+    "min_wall_ms": 35.92,
+    "first_request_ms": 44.9,
+    "tree_rss_mb": 3.22
+   }
+  },
+  "stream_20k": {
+   "pi": {
+    "wall_ms": 635.05,
+    "cpu_ms": 698.88,
+    "rss_mb": 230.6,
+    "runs": 7,
+    "min_wall_ms": 517.25,
+    "tree_rss_mb": 211.62
+   },
+   "pib": {
+    "wall_ms": 64.19,
+    "cpu_ms": 57.0,
+    "rss_mb": 5.91,
+    "runs": 7,
+    "min_wall_ms": 48.89,
+    "tree_rss_mb": 3.22
+   }
+  },
+  "read_x30": {
+   "pi": {
+    "wall_ms": 1296.76,
+    "cpu_ms": 856.74,
+    "rss_mb": 294.57,
+    "runs": 7,
+    "min_wall_ms": 819.41,
+    "ms_per_call": 25.37,
+    "result_bytes": 51258,
+    "tree_rss_mb": 279.39
+   },
+   "pib": {
+    "wall_ms": 2634.99,
+    "cpu_ms": 704.03,
+    "rss_mb": 28.36,
+    "runs": 7,
+    "min_wall_ms": 1171.72,
+    "ms_per_call": 86.2,
+    "result_bytes": 51258,
+    "tree_rss_mb": 36.56
+   }
+  },
+  "bash_x30": {
+   "pi": {
+    "wall_ms": 975.36,
+    "cpu_ms": 677.95,
+    "rss_mb": 180.13,
+    "runs": 7,
+    "min_wall_ms": 771.99,
+    "ms_per_call": 18.57,
+    "result_bytes": 3,
+    "tree_rss_mb": 174.82
+   },
+   "pib": {
+    "wall_ms": 1581.73,
+    "cpu_ms": 466.79,
+    "rss_mb": 5.88,
+    "runs": 7,
+    "min_wall_ms": 1104.19,
+    "ms_per_call": 51.07,
+    "result_bytes": 3,
+    "tree_rss_mb": 9.6
+   }
+  },
+  "resume_large": {
+   "pi": {
+    "wall_ms": 491.87,
+    "cpu_ms": 402.76,
+    "rss_mb": 152.83,
+    "runs": 7,
+    "min_wall_ms": 414.39,
+    "first_request_ms": 435.47,
+    "history_messages": 803,
+    "session_mb": 1.08,
+    "tree_rss_mb": 144.58
+   },
+   "pib": {
+    "wall_ms": 101.59,
+    "cpu_ms": 37.2,
+    "rss_mb": 14.17,
+    "runs": 7,
+    "min_wall_ms": 59.91,
+    "first_request_ms": 86.47,
+    "history_messages": 803,
+    "session_mb": 1.0,
+    "tree_rss_mb": 14.56
+   }
+  },
+  "parallel_8": {
+   "pi": {
+    "wall_ms": 2178.33,
+    "peak_rss_mb": 1307.52,
+    "runs": 3
+   },
+   "pib": {
+    "wall_ms": 1362.88,
+    "peak_rss_mb": 71.46,
+    "runs": 3
+   }
+  },
+  "threads_8": {
+   "pib": {
+    "wall_ms": 1569.56,
+    "runs": 3,
+    "peak_rss_mb": 78.98
+   }
+  }
+ },
+ "load_at_end": [
+  105.8,
+  97.3,
+  82.9
+ ]
+}

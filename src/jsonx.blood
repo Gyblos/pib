@@ -1,0 +1,104 @@
+/// Small helpers over `std.json.Value` for the loosely-typed documents pi speaks: config files,
+/// session entries, RPC commands, tool arguments and provider payloads.
+namespace pib;
+
+/// The value under `key` of an object, or `.None` (also for non-objects).
+pub fn j_get(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    v.get_view(key)
+}
+
+/// The string under `key`, copied.
+pub fn j_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => x.as_str(),
+        .None => .None,
+    }
+}
+
+pub fn j_str_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match j_str(v, key) {
+        .Some(s) => s,
+        .None => fallback.clone(),
+    }
+}
+
+/// The unsigned integer under `key`; numbers written as floats are truncated.
+pub fn j_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(x) => value_u64(x),
+        .None => .None,
+    }
+}
+
+pub fn value_u64(x: std.json.Value) -> Option<u64> {
+    if x.as_u64() is .Some(n) { return .Some(n) }
+    match x.as_f64() {
+        .Some(f) => if f >= 0.0 { .Some(f.to_u64()) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn j_u64_or(v: std.json.Value, key: str, fallback: u64) -> u64 {
+    j_u64(v, key) ?? fallback
+}
+
+pub fn j_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_f64(),
+        .None => .None,
+    }
+}
+
+pub fn j_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool(),
+        .None => .None,
+    }
+}
+
+pub fn j_bool_or(v: std.json.Value, key: str, fallback: bool) -> bool {
+    j_bool(v, key) ?? fallback
+}
+
+/// Number of elements when `v` is an array, else zero.
+pub fn j_len(v: std.json.Value) -> u64 {
+    if v.is_array() { v.len() } else { 0 }
+}
+
+/// Parses `text`, returning `.None` on any syntax error.
+pub fn j_parse(text: str) -> Option<std.json.Value> {
+    try {
+        Option.Some(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// `text` as a JSON string literal, quotes included.
+pub fn j_quote(text: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.str(text)
+    w.finish()
+}
+
+/// Compact encoding of any value.
+pub fn j_encode(v: std.json.Value) -> str {
+    v.encode()
+}
+
+test "accessors read nested values" {
+    let v = j_parse(r#"{"a":"x","n":3,"f":2.5,"b":true,"l":[1,2]}"#)
+    assert v is .Some(_)
+    if v is .Some(doc) {
+        assert j_str_or(doc, "a", "") == "x"
+        assert j_u64_or(doc, "n", 0) == 3
+        assert j_u64_or(doc, "f", 0) == 2
+        assert j_bool_or(doc, "b", false)
+        assert j_get(doc, "l") is .Some(_)
+        assert j_str(doc, "missing") is .None
+    }
+}
+
+test "quoting escapes control characters" {
+    assert j_quote("a\"b\n") == r#""a\"b\n""#
+}

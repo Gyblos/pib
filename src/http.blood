@@ -1,0 +1,509 @@
+/// A pull-based HTTP POST with a streamed response. `http://` uses a small HTTP/1.1 client on
+/// Blood sockets; `https://` runs `curl`, because Blood's own TLS is unaudited. The caller
+/// polls with short waits, so it can handle input (abort, steering) between reads.
+namespace pib;
+
+pub struct HttpStream {
+    /// The socket, when this stream speaks HTTP itself.
+    pub fd: Option<std.os.Fd>
+    /// The `curl` process, for TLS.
+    pub child: Option<std.sys.IoChild>
+    /// curl hands the body over already de-chunked, though it shows the header as received.
+    priv via_curl: bool = false
+    priv raw: std.bytes.Bytes
+    priv consumed: u64 = 0
+    /// Decoded response body not yet taken by the caller.
+    pub body: std.bytes.Bytes
+    pub status: u64 = 0
+    priv headers_done: bool = false
+    priv chunked: bool = false
+    priv chunk_left: u64 = 0
+    /// 0 expects a size line, 1 chunk data, 2 the CRLF after data, 3 done.
+    priv chunk_state: u8 = 0
+    priv length_left: Option<u64> = .None
+    pub done: bool = false
+    pub error: str = ""
+    pub retry_after_ms: u64 = 0
+    priv body_file: str = ""
+}
+
+priv struct Url {
+    secure: bool
+    host: str
+    port: u64
+    path: str
+}
+
+priv fn parse_url(url: str) -> Option<Url> {
+    let secure: bool = url.starts_with("https://")
+    if !secure && !url.starts_with("http://") { return .None }
+    let rest: str = if secure { url[8..].clone() } else { url[7..].clone() }
+    let slash: u64 = find_at(rest, "/", 0) ?? rest.len()
+    let authority: str = rest[0..slash].clone()
+    let path: str = if slash < rest.len() { rest[slash..].clone() } else { "/" }
+    let host: str = authority.clone()
+    let port: u64 = if secure { 443 } else { 80 }
+    if !authority.starts_with("[") {
+        if find_at(authority, ":", 0) is .Some(colon) {
+            host = authority[0..colon].clone()
+            port = std.text.parse_u64(authority[colon + 1..]) ?? port
+        }
+    } else if find_at(authority, "]", 0) is .Some(close) {
+        host = authority[1..close].clone()
+        if close + 2 < authority.len() { port = std.text.parse_u64(authority[close + 2..]) ?? port }
+    }
+    .Some(Url { secure, host, port, path })
+}
+
+priv fn empty_stream() -> HttpStream {
+    HttpStream { fd: .None, child: .None, raw: std.bytes.Bytes.new(), body: std.bytes.Bytes.new() }
+}
+
+priv fn failed_stream(message: str) -> HttpStream {
+    let s: HttpStream = empty_stream()
+    s.error = message.clone()
+    s.done = true
+    s
+}
+
+priv fn connect_to(url: Url) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.sys.DnsError, std.Malformed } {
+    let port: u16 = url.port.to_u16()
+    let addrs: Vec<std.sys.SocketAddr> = if url.host.contains(":") {
+        [std.sys.SocketAddr.parse("[${url.host}]:$port")?]
+    } else {
+        let literal: Option<std.sys.SocketAddr> = try {
+            Option.Some(std.sys.SocketAddr.parse("${url.host}:$port")?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        match literal {
+            .Some(a) => [a],
+            .None => std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(url.host)?, port)?,
+        }
+    }
+    let count: u64 = addrs.len()
+    for i in 0..count {
+        try {
+            return std.sys.Net.connect(addrs[i], .None)?
+        } catch {
+            std.sys.IoError { kind, path } => {
+                if i + 1 == count { fail std.sys.io(kind, path) }
+            },
+        }
+    }
+    fail std.sys.io(std.sys.IoKind.NotFound, url.host)
+}
+
+priv fn request_head(url: Url, headers: Vec<(str, str)>, length: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("POST ${url.path} HTTP/1.1\r\n")
+    let host_header: str = if url.port == 80 { url.host.clone() } else { "${url.host}:${url.port}" }
+    out.push_str("Host: $host_header\r\n")
+    for h in headers { out.push_str("${h.0}: ${h.1}\r\n") }
+    out.push_str("Content-Length: $length\r\nConnection: close\r\n\r\n")
+    out.to_str() ?? ""
+}
+
+priv fn open_socket(url: Url, headers: Vec<(str, str)>, body: str) -> HttpStream needs { std.sys.Net, std.sys.Dns } {
+    try {
+        let fd: std.os.Fd = connect_to(url)?
+        let s: HttpStream = empty_stream()
+        // Head and body go in one write: two would stall on Nagle's algorithm and delayed ACKs.
+        let request: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 1024)
+        request.push_str(request_head(url, headers, body.len()))
+        request.push_str(body)
+        try {
+            std.sys.Net.send(fd, request.view_of())?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                s.error = "Request failed: $kind"
+                s.done = true
+            },
+        }
+        put_socket(mut s, move fd)
+        s
+    } catch {
+        std.sys.IoError { kind, .. } => failed_stream("Connection error: cannot reach ${url.host}:${url.port} ($kind)"),
+        std.Malformed { .. } => failed_stream("Invalid URL host ${url.host}"),
+        _ => failed_stream("Connection error: cannot resolve ${url.host}"),
+    }
+}
+
+priv fn put_socket(mut s: HttpStream, move fd: std.os.Fd) needs { std.sys.Net } {
+    match move std.mem.replace(mut s.fd, .Some(move fd)) {
+        .Some(old) => std.sys.Net.close_quiet(move old),
+        .None => {},
+    }
+}
+
+priv fn put_curl(mut s: HttpStream, move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.mem.replace(mut s.child, .Some(move child)) {
+        .Some(old) => old.abort(),
+        .None => {},
+    }
+}
+
+/// curl config syntax quotes values with backslash escapes.
+priv fn curl_quote(value: str) -> str {
+    let escaped: str = std.text.replace(std.text.replace(value, "\\", "\\\\"), "\"", "\\\"")
+    "\"$escaped\""
+}
+
+priv fn open_curl(
+    url_text: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> HttpStream needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let dir: str = env_get("TMPDIR") ?? "/tmp"
+    let body_file: str = std.path.join(dir, "pib-request-${random_hex(12)}.json")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(body_file), std.sys.OpenHow.CreateNew, 384)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, body)?
+    } catch {
+        std.sys.IoError { kind, .. } => return failed_stream("Could not write the request body: $kind"),
+    }
+    let cmd: std.sys.Command = std.sys.command("curl")
+    // Without --suppress-connect-headers a proxy's own reply would be read as the provider's.
+    for a in ["-sS", "-N", "-i", "--suppress-connect-headers", "-X", "POST", "-K", "-", "--data-binary", "@$body_file", "-H", "Expect:", "--url"] {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.arg(mut cmd, url_text.clone())
+    let config: std.bytes.Bytes = std.bytes.Bytes.new()
+    for h in headers {
+        config.push_str("header = ${curl_quote("${h.0}: ${h.1}")}\n")
+    }
+    let s: HttpStream = empty_stream()
+    s.via_curl = true
+    s.body_file = body_file.clone()
+    let options: std.sys.SpawnOptions = std.sys.SpawnOptions.piped()
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, options)?
+        try {
+            child.write_all(config.view_of())?
+        } catch {
+            std.sys.IoError { .. } => s.error = "curl did not accept its configuration",
+        }
+        child.close_stdin()
+        put_curl(mut s, move child)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            s.error = "Could not run curl: $kind"
+            s.done = true
+        },
+    }
+    s
+}
+
+/// Sends the request. Failures are reported through `error` on the returned stream.
+pub fn http_post(
+    url_text: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> HttpStream needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    match parse_url(url_text) {
+        .Some(url) => if url.secure {
+            open_curl(url_text, headers, body)
+        } else {
+            open_socket(url, headers, body)
+        },
+        .None => failed_stream("Invalid provider URL: $url_text"),
+    }
+}
+
+priv fn header_value(line: str, name: str) -> Option<str> {
+    let colon: u64 = match find_at(line, ":", 0) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    if std.text.ascii_lower_str(line[0..colon].clone()) != name { return .None }
+    .Some(line[colon + 1..].trim())
+}
+
+/// Consumes header blocks at the start of `raw`; skips `100 Continue` blocks.
+priv fn parse_head(mut s: HttpStream) {
+    while !s.headers_done {
+        let bytes: [u8] = s.raw.view_of()[s.consumed..]
+        let end: u64 = match find_header_end(bytes) {
+            .Some(e) => e,
+            .None => return,
+        }
+        let head: str = std.text.from_utf8_lossy(bytes[0..end])
+        s.consumed += end
+        let lines: Vec<str> = std.text.split(head, "\n")
+        let status: u64 = 0
+        if lines.len() > 0 {
+            let parts: Vec<str> = std.text.split_whitespace(lines[0])
+            if parts.len() > 1 { status = std.text.parse_u64(parts[1]) ?? 0 }
+        }
+        if status >= 100 && status < 200 { continue }
+        s.status = status
+        s.headers_done = true
+        for i in 1..lines.len() {
+            let line: str = lines[i].trim()
+            if header_value(line, "transfer-encoding") is .Some(v) {
+                s.chunked = !s.via_curl && std.text.ascii_lower_str(v).contains("chunked")
+            }
+            if header_value(line, "content-length") is .Some(v) {
+                s.length_left = try { Option.Some(std.text.parse_u64(v)?) } catch { _ => .None }
+            }
+            if header_value(line, "retry-after-ms") is .Some(v) {
+                s.retry_after_ms = std.text.parse_u64(v) ?? s.retry_after_ms
+            }
+            if header_value(line, "retry-after") is .Some(v) && s.retry_after_ms == 0 {
+                s.retry_after_ms = (std.text.parse_u64(v) ?? 0) * 1000
+            }
+        }
+        if s.status == 0 { s.error = "Invalid HTTP response" }
+    }
+}
+
+priv fn find_header_end(bytes: [u8]) -> Option<u64> {
+    let n: u64 = bytes.len()
+    for i in 0..n {
+        if bytes[i] != '\n' { continue }
+        if i + 1 < n && bytes[i + 1] == '\n' { return .Some(i + 2) }
+        if i + 2 < n && bytes[i + 1] == '\r' && bytes[i + 2] == '\n' { return .Some(i + 3) }
+    }
+    .None
+}
+
+priv fn hex_value(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u64() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u64() + 10) }
+    .None
+}
+
+priv fn line_end(bytes: [u8], from: u64) -> Option<u64> {
+    for i in from..bytes.len() {
+        if bytes[i] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// Moves decoded body bytes from `raw` to `body`.
+priv fn decode_body(mut s: HttpStream) {
+    if !s.headers_done || s.done { return }
+    let total: u64 = s.raw.len()
+    if !s.chunked {
+        let available: u64 = total - s.consumed
+        let take: u64 = match s.length_left {
+            .Some(left) => if left < available { left } else { available },
+            .None => available,
+        }
+        s.body.push_bytes(s.raw.view_of()[s.consumed..s.consumed + take])
+        s.consumed += take
+        if s.length_left is .Some(left) {
+            s.length_left = .Some(left - take)
+            if left == take { s.done = true }
+        }
+        compact(mut s)
+        return
+    }
+    loop {
+        if s.chunk_state == 0 {
+            let bytes: [u8] = s.raw.view_of()
+            let nl: u64 = match line_end(bytes, s.consumed) {
+                .Some(i) => i,
+                .None => break,
+            }
+            let size: u64 = 0
+            for i in s.consumed..nl {
+                match hex_value(bytes[i]) {
+                    .Some(d) => size = size * 16 + d,
+                    .None => break,
+                }
+            }
+            s.consumed = nl + 1
+            if size == 0 {
+                s.chunk_state = 3
+                s.done = true
+                break
+            }
+            s.chunk_left = size
+            s.chunk_state = 1
+        }
+        if s.chunk_state == 1 {
+            let available: u64 = s.raw.len() - s.consumed
+            if available == 0 { break }
+            let take: u64 = if s.chunk_left < available { s.chunk_left } else { available }
+            s.body.push_bytes(s.raw.view_of()[s.consumed..s.consumed + take])
+            s.consumed += take
+            s.chunk_left -= take
+            if s.chunk_left > 0 { break }
+            s.chunk_state = 2
+        }
+        if s.chunk_state == 2 {
+            let bytes: [u8] = s.raw.view_of()
+            let nl: u64 = match line_end(bytes, s.consumed) {
+                .Some(i) => i,
+                .None => break,
+            }
+            s.consumed = nl + 1
+            s.chunk_state = 0
+        }
+    }
+    compact(mut s)
+}
+
+priv fn compact(mut s: HttpStream) {
+    if s.consumed > 65536 && s.consumed * 2 > s.raw.len() {
+        s.raw.consume(s.consumed)
+        s.consumed = 0
+    }
+}
+
+priv fn finish_curl(mut s: HttpStream) needs { std.sys.Process, std.sys.Fs } {
+    match move std.mem.replace(mut s.child, .None) {
+        .Some(c) => {
+            let child: std.sys.IoChild = c
+            let stderr_text: std.bytes.Bytes = std.bytes.Bytes.new()
+            try {
+                let _ = child.read_stderr_within(mut stderr_text, 100_000_000)?
+            } catch {
+                std.sys.IoError { .. } => {},
+            }
+            try {
+                let exit: std.sys.Exit = child.close_exit()?
+                // A non-zero exit after the headers means the response was cut short.
+                if exit is .Code(code) && code != 0 && s.error.len() == 0 {
+                    let why: str = std.text.from_utf8_lossy(stderr_text.view_of()).trim()
+                    s.error = "Connection error: $why"
+                }
+            } catch {
+                std.sys.IoError { .. } => {},
+            }
+        },
+        .None => {},
+    }
+    remove_body_file(mut s)
+}
+
+priv fn remove_body_file(mut s: HttpStream) needs { std.sys.Fs } {
+    if s.body_file.len() == 0 { return }
+    try {
+        std.sys.Fs.remove(s.body_file)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    s.body_file = ""
+}
+
+/// Reads once, waiting at most `wait_ns`. Returns whether new bytes arrived.
+pub fn HttpStream.poll(mut s: HttpStream, wait_ns: u64) -> bool needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net } {
+    if s.done { return false }
+    let before: u64 = s.raw.len()
+    let eof: bool = false
+    match move std.mem.replace(mut s.fd, .None) {
+        .Some(fd) => {
+            try {
+                let raw_fd: i32 = std.os.Fd.borrow(fd).raw_fd()
+                let n: u64 = std.sys.read_fd_within(raw_fd, "socket", mut s.raw, wait_ns, false)?
+                eof = n == 0
+            } catch {
+                std.sys.IoError { kind, .. } => {
+                    if !(kind is .TimedOut) {
+                        s.error = "Connection error: $kind"
+                        s.done = true
+                    }
+                },
+            }
+            put_socket(mut s, move fd)
+        },
+        .None => {
+            match move std.mem.replace(mut s.child, .None) {
+                .Some(c) => {
+                    let child: std.sys.IoChild = c
+                    try {
+                        let n: u64 = child.read_stdout_within(mut s.raw, wait_ns)?
+                        eof = n == 0
+                    } catch {
+                        std.sys.IoError { kind, .. } => {
+                            if !(kind is .TimedOut) {
+                                s.error = "Connection error: $kind"
+                                s.done = true
+                            }
+                        },
+                    }
+                    put_curl(mut s, move child)
+                },
+                .None => {
+                    s.done = true
+                },
+            }
+        },
+    }
+    let got: bool = s.raw.len() > before
+    parse_head(mut s)
+    decode_body(mut s)
+    if eof && !s.done {
+        if !s.headers_done && s.error.len() == 0 { s.error = "Connection closed before a response" }
+        if s.headers_done && (s.chunked || (s.length_left is .Some(left) && left > 0)) {
+            s.error = "Connection closed in the middle of the response"
+        }
+        s.done = true
+        finish_curl(mut s)
+    }
+    got
+}
+
+/// Releases the connection (killing `curl` if it is still running).
+pub fn HttpStream.close(move s: HttpStream) needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let owned: HttpStream = s
+    remove_body_file(mut owned)
+    let HttpStream {
+        fd, child, raw: _, consumed: _, body: _, status: _, headers_done: _, chunked: _, chunk_left: _,
+        chunk_state: _, length_left: _, done: _, error: _, retry_after_ms: _, body_file: _,
+    } = move owned
+    match move fd {
+        .Some(f) => std.sys.Net.close_quiet(move f),
+        .None => {},
+    }
+    match move child {
+        .Some(c) => c.abort(),
+        .None => {},
+    }
+}
+
+test "urls split into host, port and path" {
+    let u = parse_url("http://127.0.0.1:8080/v1/chat") ?? Url { secure: true, host: "", port: 0, path: "" }
+    assert !u.secure
+    assert u.host == "127.0.0.1"
+    assert u.port == 8080
+    assert u.path == "/v1/chat"
+    let v = parse_url("https://api.anthropic.com") ?? Url { secure: false, host: "", port: 0, path: "" }
+    assert v.secure
+    assert v.port == 443
+    assert v.path == "/"
+}
+
+test "a body curl already de-chunked is taken as it is" {
+    let s = empty_stream()
+    s.via_curl = true
+    s.raw.push_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\ndata: 1\n\n")
+    parse_head(mut s)
+    decode_body(mut s)
+    assert !s.done
+    assert std.text.from_utf8_lossy(s.body.view_of()) == "data: 1\n\n"
+    provide { std.sys.Host } {
+        s.close()
+    }
+}
+
+test "chunked bodies are decoded across reads" {
+    let s = empty_stream()
+    s.raw.push_str("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel")
+    parse_head(mut s)
+    decode_body(mut s)
+    assert s.status == 200
+    assert std.text.from_utf8_lossy(s.body.view_of()) == "hel"
+    s.raw.push_str("lo\r\n6\r\n world\r\n0\r\n\r\n")
+    decode_body(mut s)
+    assert s.done
+    assert std.text.from_utf8_lossy(s.body.view_of()) == "hello world"
+    provide { std.sys.Host } {
+        s.close()
+    }
+}

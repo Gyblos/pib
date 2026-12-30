@@ -1,0 +1,110 @@
+/// `-p --threads` and `--mode json --threads`: run the hub until the main session and all its
+/// threads are done, then print the main session's answer.
+namespace pib;
+
+/// Status lines for people watching a headless run.
+priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
+    let i: u64 = hub.find(e.thread) ?? return
+    let t: view Thread = hub.threads[i]
+    let label: str = if i == 0 || t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
+    if e.kind == "notice" {
+        std.sys.Stdio.eprintln("[$label] ${e.text}")
+    } else if e.kind == "status" && i > 0 {
+        if e.text == "started" {
+            std.sys.Stdio.eprintln("[$label] started: ${brief(t.task, 100)}")
+        } else if e.text == "done" || e.text == "failed" || e.text == "stopped" {
+            let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
+            let extra: str = if t.error.len() > 0 { ": ${brief(t.error, 200)}" } else { "" }
+            std.sys.Stdio.eprintln("[$label] ${e.text} after ${elapsed_text(ran)}, ${t.tool_calls} tool calls$extra")
+        }
+    } else if e.kind == "auto_retry_start" {
+        std.sys.Stdio.eprintln("[$label] retrying: ${brief(j_str_or(e.data, "errorMessage", ""), 200)}")
+    } else if e.kind == "compaction_start" {
+        std.sys.Stdio.eprintln("[$label] compacting the conversation...")
+    }
+}
+
+/// The JSON line for one event: the main session's as they are, a thread's wrapped.
+priv fn hub_json(e: HubEvent) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    if e.kind == "status" || e.kind == "notice" {
+        w.begin_object()
+        w.field_str("type", if e.kind == "status" { "thread_status" } else { "thread_notice" })
+        w.field_str("thread", e.thread)
+        w.field_str(if e.kind == "status" { "status" } else { "message" }, e.text)
+        w.end_object()
+        return w.finish()
+    }
+    if e.kind == "response" { return "" }
+    if e.thread == "main" { return e.data.encode() }
+    w.begin_object()
+    w.field_str("type", "thread_event")
+    w.field_str("thread", e.thread)
+    w.key("event")
+    write_raw_object(mut w, e.data.encode())
+    w.end_object()
+    w.finish()
+}
+
+pub fn run_hub_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals } {
+    let prompts: Vec<Message> = try {
+        prompts_of(o, cwd, config.home)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    if prompts.len() == 0 {
+        std.sys.Stdio.eprintln("Nothing to do: give a message, @file or piped input")
+        return 1
+    }
+    let hub: Hub = try {
+        start_hub(o, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    let json: bool = o.mode == "json"
+    for prompt in prompts {
+        let images: Vec<Block> = []
+        for b in prompt.content {
+            if b.kind == "image" { images.push(b.clone()) }
+        }
+        let _ = hub.prompt("main", prompt.text(), images, "followUp")
+    }
+    let code: u8 = 0
+    loop {
+        for e in hub.step(20000000) {
+            if json {
+                let line: str = hub_json(e)
+                if line.len() > 0 && !out_line(line) { code = 1 }
+            } else {
+                hub_progress(hub, e)
+            }
+        }
+        if interrupted(watcher) {
+            code = 130
+            break
+        }
+        if hub.failure.len() > 0 {
+            std.sys.Stdio.eprintln(hub.failure)
+            code = 1
+            break
+        }
+        if code != 0 || hub.idle() { break }
+    }
+    if code == 0 {
+        let main: view Thread = hub.threads[0]
+        if main.error.len() > 0 {
+            std.sys.Stdio.eprintln(main.error)
+            code = 1
+        } else if !json {
+            let _ = out_line(main.report)
+        }
+    }
+    hub.close()
+    code
+}

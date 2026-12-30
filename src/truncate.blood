@@ -1,0 +1,254 @@
+/// Head and tail truncation with pi's limits: 2000 lines or 50KB, whichever comes first.
+namespace pib;
+
+pub const MAX_LINES: u64 = 2000
+pub const MAX_BYTES: u64 = 51200
+
+pub struct Truncation {
+    pub content: str
+    pub truncated: bool
+    /// "lines", "bytes" or "" when nothing was cut.
+    pub by: str
+    pub total_lines: u64
+    pub total_bytes: u64
+    pub output_lines: u64
+    pub output_bytes: u64
+    /// Tail truncation kept only the end of an over-long last line.
+    pub last_line_partial: bool
+    /// Head truncation: the first line alone is over the byte limit.
+    pub first_line_exceeds: bool
+}
+
+/// `1023B`, `1.5KB`, `2.0MB`, rounded to one decimal like JavaScript's `toFixed(1)`.
+pub fn format_size(bytes: u64) -> str {
+    if bytes < 1024 {
+        "${bytes}B"
+    } else if bytes < 1024 * 1024 {
+        "${one_decimal(bytes, 1024)}KB"
+    } else {
+        "${one_decimal(bytes, 1024 * 1024)}MB"
+    }
+}
+
+priv fn one_decimal(value: u64, unit: u64) -> str {
+    let tenths: u64 = (value * 10 + unit / 2) / unit
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// Lines as pi counts them: a trailing newline does not start an empty line.
+pub fn line_count(text: str) -> u64 {
+    let bytes: [u8] = text
+    let n: u64 = 0
+    for c in bytes {
+        if c == '\n' { n += 1 }
+    }
+    if bytes.len() > 0 && bytes[bytes.len() - 1] != '\n' { n += 1 }
+    n
+}
+
+/// Byte offsets `(start, end)` of each line, newline excluded.
+pub fn line_spans(text: str) -> Vec<(u64, u64)> {
+    let bytes: [u8] = text
+    let spans: Vec<(u64, u64)> = []
+    let start: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' {
+            spans.push((start, i))
+            start = i + 1
+        }
+    }
+    if start < bytes.len() { spans.push((start, bytes.len())) }
+    spans
+}
+
+priv fn untouched(content: str, lines: u64) -> Truncation {
+    Truncation {
+        content: content.clone(),
+        truncated: false,
+        by: "",
+        total_lines: lines,
+        total_bytes: content.len(),
+        output_lines: lines,
+        output_bytes: content.len(),
+        last_line_partial: false,
+        first_line_exceeds: false,
+    }
+}
+
+/// Keeps the first lines that fit (file reads). Never returns a partial line.
+pub fn truncate_head(content: str, max_lines: u64, max_bytes: u64) -> Truncation {
+    let total_bytes: u64 = content.len()
+    let spans: Vec<(u64, u64)> = line_spans(content)
+    let total_lines: u64 = spans.len()
+    if total_lines <= max_lines && total_bytes <= max_bytes {
+        return untouched(content, total_lines)
+    }
+    let (first_start, first_end) = if total_lines > 0 { spans[0] } else { (0u64, 0u64) }
+    if first_end - first_start > max_bytes {
+        return Truncation {
+            content: "",
+            truncated: true,
+            by: "bytes",
+            total_lines,
+            total_bytes,
+            output_lines: 0,
+            output_bytes: 0,
+            last_line_partial: false,
+            first_line_exceeds: true,
+        }
+    }
+    let kept: u64 = 0
+    let used: u64 = 0
+    let by: str = "lines"
+    let end: u64 = 0
+    for i in 0..total_lines {
+        if i >= max_lines { break }
+        let (s, e) = spans[i]
+        let cost: u64 = e - s + if i > 0 { 1 } else { 0 }
+        if used + cost > max_bytes {
+            by = "bytes"
+            break
+        }
+        used += cost
+        end = e
+        kept += 1
+    }
+    if kept >= max_lines && used <= max_bytes { by = "lines" }
+    let out: str = content[0..end].clone()
+    Truncation {
+        truncated: true,
+        by: move by,
+        total_lines,
+        total_bytes,
+        output_lines: kept,
+        output_bytes: out.len(),
+        content: move out,
+        last_line_partial: false,
+        first_line_exceeds: false,
+    }
+}
+
+priv fn is_blank(text: str) -> bool {
+    let bytes: [u8] = text
+    for c in bytes {
+        if c != ' ' && c != '\t' && c != '\r' { return false }
+    }
+    true
+}
+
+/// Keeps the last lines that fit (command output). The last line may be partial when it alone
+/// is over the byte limit.
+pub fn truncate_tail(content: str, max_lines: u64, max_bytes: u64) -> Truncation {
+    let total_bytes: u64 = content.len()
+    let spans: Vec<(u64, u64)> = line_spans(content)
+    let total_lines: u64 = spans.len()
+    if total_lines <= max_lines && total_bytes <= max_bytes {
+        return untouched(content, total_lines)
+    }
+    let kept: u64 = 0
+    let used: u64 = 0
+    let by: str = "lines"
+    let partial: bool = false
+    let first_kept: u64 = total_lines
+    let partial_text: str = ""
+    let all_blank: bool = true
+    loop (i: u64 = total_lines) {
+        if i == 0 || kept >= max_lines { break }
+        let (s, e) = spans[i - 1]
+        let cost: u64 = e - s + if kept > 0 { 1 } else { 0 }
+        if used + cost > max_bytes {
+            by = "bytes"
+            let room: u64 = max_bytes.saturating_sub(used + if kept > 0 { 1 } else { 0 })
+            let line: str = content[s..e].clone()
+            if kept == 0 || (!is_blank(line) && all_blank && room > 0) {
+                partial_text = tail_bytes(line, room)
+                used += cost - (e - s) + partial_text.len()
+                kept += 1
+                partial = true
+                first_kept = i - 1
+            }
+            break
+        }
+        let line: str = content[s..e].clone()
+        if !is_blank(line) { all_blank = false }
+        used += cost
+        kept += 1
+        first_kept = i - 1
+        continue(i - 1)
+    }
+    if kept >= max_lines && used <= max_bytes { by = "lines" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in first_kept..total_lines {
+        if i > first_kept { out.push_byte('\n') }
+        if partial && i == first_kept {
+            out.push_str(partial_text)
+        } else {
+            let (s, e) = spans[i]
+            out.push_str(content[s..e])
+        }
+    }
+    let text: str = out.to_str() ?? ""
+    Truncation {
+        truncated: true,
+        by: move by,
+        total_lines,
+        total_bytes,
+        output_lines: kept,
+        output_bytes: text.len(),
+        content: move text,
+        last_line_partial: partial,
+        first_line_exceeds: false,
+    }
+}
+
+/// The last `max` bytes of `text`, moved forward to a character boundary.
+pub fn tail_bytes(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let start: u64 = text.len() - max
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1
+    }
+    text[start..].clone()
+}
+
+test "sizes format like pi" {
+    assert format_size(10) == "10B"
+    assert format_size(1024) == "1.0KB"
+    assert format_size(51200) == "50.0KB"
+    assert format_size(1536 * 1024) == "1.5MB"
+}
+
+test "head truncation by lines keeps whole lines" {
+    let t = truncate_head("a\nb\nc\n", 2, 100)
+    assert t.truncated
+    assert t.content == "a\nb"
+    assert t.total_lines == 3
+    assert t.output_lines == 2
+    assert t.by == "lines"
+}
+
+test "head truncation by bytes" {
+    let t = truncate_head("aaaa\nbbbb\ncccc", 100, 10)
+    assert t.by == "bytes"
+    assert t.content == "aaaa\nbbbb"
+}
+
+test "head truncation with an over-long first line" {
+    let t = truncate_head("abcdefgh\nb", 100, 4)
+    assert t.first_line_exceeds
+    assert t.content == ""
+}
+
+test "tail truncation keeps the end" {
+    let t = truncate_tail("a\nb\nc\nd\n", 2, 100)
+    assert t.content == "c\nd"
+    assert t.total_lines == 4
+    assert t.output_lines == 2
+}
+
+test "tail truncation of one long line is partial and on a boundary" {
+    let t = truncate_tail("ééééé", 10, 5)
+    assert t.last_line_partial
+    assert t.content == "éé"
+    assert t.by == "bytes"
+}

@@ -1,0 +1,1044 @@
+/// The interactive terminal UI. The transcript goes into the normal scrollback; a live region
+/// at the bottom holds the line being streamed, the threads and the input box. Every session, the
+/// main one included, runs under the hub.
+namespace pib;
+
+priv const DIM: str = "\u{1b}[2m"
+priv const BOLD: str = "\u{1b}[1m"
+priv const RED: str = "\u{1b}[31m"
+priv const GREEN: str = "\u{1b}[32m"
+priv const YELLOW: str = "\u{1b}[33m"
+priv const CYAN: str = "\u{1b}[36m"
+priv const MAGENTA: str = "\u{1b}[35m"
+priv const PLAIN: str = "\u{1b}[0m"
+
+priv const UI_HELP: str = "/threads            list threads
+/go <id|name>       watch and talk to a thread (/main to return)
+/stop <id|name>     stop a thread and the ones under it
+/model [name]       show or change the model
+/thinking [level]   show or change the thinking level
+/new                start a new session
+/resume [n]         reopen an earlier session
+/tree, /fork <n>    list your messages, branch from one
+/clone              copy the session
+/compact [notes]    summarize older history now
+/name <name>        name the session
+/session            tokens and cost
+/quit               exit
+!cmd                run a shell command (!!cmd keeps it out of the conversation)
+Enter sends (while working: after the current tools). Alt+Enter sends when it stops.
+Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits."
+
+priv const UI_COMMANDS: str = "/help /threads /go /main /stop /model /thinking /new /resume /tree /fork /clone /compact /name /session /abort /quit"
+
+priv struct Ui {
+    width: u64 = 80
+    height: u64 = 24
+    /// Finished lines waiting to be printed above the live region.
+    above: Vec<str> = []
+    /// Row of the terminal cursor inside the live region now on screen.
+    row: u64 = 0
+    dirty: bool = true
+    drawn_at: u64 = 0
+    editor: Editor
+    keys: KeyReader
+    focus: str = "main"
+    /// `/name` commands from the `prompts` folders.
+    templates: Vec<Template> = []
+    /// The part of the streaming reply that has not filled a line yet.
+    partial: str = ""
+    partial_style: str = ""
+    fenced: bool = false
+    tool_line: str = ""
+    queued: Vec<str> = []
+    hint: str = ""
+    hint_until: u64 = 0
+    spinner: u64 = 0
+    spun_at: u64 = 0
+    busy_since: u64 = 0
+    quit: bool = false
+    quit_armed_until: u64 = 0
+    /// Entry ids listed by `/tree`.
+    forks: Vec<str> = []
+    /// Session files listed by `/resume`.
+    sessions: Vec<str> = []
+    /// Set while the history of the focused session is on its way.
+    replaying: bool = false
+    /// Whether the transcript already ends in a blank line.
+    spaced: bool = true
+    /// When the next finished thread drops out of the live region.
+    expires: u64 = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Printing into the transcript
+
+priv fn ui_line(mut ui: Ui, line: str) {
+    ui.above.push(line.clone())
+    ui.spaced = line.len() == 0
+    ui.dirty = true
+}
+
+/// Starts a new block: one blank line, never two.
+priv fn ui_blank(mut ui: Ui) {
+    if !ui.spaced { ui_line(mut ui, "") }
+}
+
+/// Adds lines to the transcript, wrapped to the screen, the first one after `prefix`.
+priv fn ui_say(mut ui: Ui, style: str, prefix: str, text: str) {
+    let indent: str = std.text.repeat(" ", text_width(prefix))
+    let width: u64 = if ui.width > text_width(prefix) + 1 { ui.width - 1 - text_width(prefix) } else { 8 }
+    let first: bool = true
+    for line in std.text.split(plain_text(text), "\n") {
+        for part in wrap_text(line, width) {
+            let lead: str = if first { prefix.clone() } else { indent.clone() }
+            ui_line(mut ui, "$style$lead$part$PLAIN")
+            first = false
+        }
+    }
+}
+
+/// One finished line of a reply, with a little Markdown styling.
+priv fn ui_reply_line(mut ui: Ui, line: str, style: str) {
+    let look: str = style.clone()
+    if look.len() == 0 {
+        if line.trim().starts_with("```") {
+            ui.fenced = !ui.fenced
+            look = DIM.clone()
+        } else if ui.fenced {
+            look = CYAN.clone()
+        } else if line.starts_with("#") {
+            look = BOLD.clone()
+        }
+    }
+    ui_line(mut ui, "$look$line$PLAIN")
+}
+
+/// Moves what is streaming into the transcript.
+priv fn ui_flush(mut ui: Ui) {
+    if ui.partial.len() == 0 { return }
+    let text: str = std.mem.replace(mut ui.partial, "")
+    let width: u64 = if ui.width > 9 { ui.width - 1 } else { 8 }
+    let style: str = ui.partial_style.clone()
+    for part in wrap_text(text, width) { ui_reply_line(mut ui, part, style) }
+}
+
+priv fn ui_stream(mut ui: Ui, delta: str, style: str) {
+    if style != ui.partial_style {
+        ui_flush(mut ui)
+        ui.partial_style = style.clone()
+    }
+    ui.partial.push(plain_text(delta))
+    let width: u64 = if ui.width > 9 { ui.width - 1 } else { 8 }
+    if ui.partial.contains("\n") {
+        let lines: Vec<str> = std.text.split(ui.partial, "\n")
+        ui.partial = lines[lines.len() - 1].clone()
+        for k in 0..lines.len() - 1 {
+            for part in wrap_text(lines[k], width) { ui_reply_line(mut ui, part, style) }
+        }
+    }
+    if text_width(ui.partial) > width {
+        let parts: Vec<str> = wrap_text(ui.partial, width)
+        for k in 0..parts.len() - 1 { ui_reply_line(mut ui, parts[k], style) }
+        ui.partial = parts[parts.len() - 1].clone()
+    }
+    ui.dirty = true
+}
+
+priv fn ui_echo_user(mut ui: Ui, m: Message) {
+    let text: str = m.text()
+    let images: u64 = 0
+    for b in m.content {
+        if b.kind == "image" { images += 1 }
+    }
+    if images > 0 { text.push(" [$images image(s)]") }
+    ui_blank(mut ui)
+    let ran: bool = text.starts_with("Ran `")
+    if ran || text.starts_with("Report from thread") || text.starts_with("[Message from") {
+        let lines: Vec<str> = std.text.split(text, "\n")
+        let shown: Vec<str> = []
+        for k in 0..lines.len() {
+            if k < 8 { shown.push(lines[k].clone()) }
+        }
+        if lines.len() > 8 { shown.push("... ${lines.len() - 8} more lines") }
+        ui_say(mut ui, if ran { DIM } else { MAGENTA }, "  ", std.text.join(shown, "\n"))
+    } else {
+        ui_say(mut ui, BOLD, "> ", text)
+    }
+    ui_blank(mut ui)
+}
+
+/// The header of a tool call, with the changes of an edit.
+priv fn ui_tool_header(mut ui: Ui, name: str, args: std.json.Value) {
+    ui_flush(mut ui)
+    ui_blank(mut ui)
+    let room: u64 = if ui.width > name.len() + 12 { ui.width - name.len() - 6 } else { 20 }
+    ui_line(mut ui, "$CYAN*$PLAIN $BOLD$name$PLAIN ${brief(tool_summary(name, args), room)}")
+    if name == "edit" {
+        for e in parse_edits(args) {
+            ui_diff(mut ui, RED, "- ", e.old_text)
+            ui_diff(mut ui, GREEN, "+ ", e.new_text)
+        }
+    } else if name == "write" {
+        let content: str = j_str_or(args, "content", "")
+        ui_say(mut ui, DIM, "  ", "${line_count(content)} lines")
+    }
+}
+
+priv fn ui_diff(mut ui: Ui, style: str, mark: str, text: str) {
+    let lines: Vec<str> = std.text.split(text, "\n")
+    let width: u64 = if ui.width > 8 { ui.width - 6 } else { 8 }
+    for k in 0..lines.len() {
+        if k >= 8 {
+            ui_line(mut ui, "$DIM  ... ${lines.len() - 8} more lines$PLAIN")
+            break
+        }
+        ui_line(mut ui, "  $style$mark${brief_raw(plain_text(lines[k]), width)}$PLAIN")
+    }
+}
+
+/// Like `brief`, keeping leading spaces.
+priv fn brief_raw(text: str, limit: u64) -> str {
+    if text_width(text) <= limit { return text.clone() }
+    let parts: Vec<str> = wrap_text(text, limit)
+    "${parts[0]}..."
+}
+
+priv fn ui_tool_result(mut ui: Ui, name: str, text: str, is_error: bool) {
+    let trimmed: str = text.trim()
+    let lines: Vec<str> = std.text.split(trimmed, "\n")
+    if is_error {
+        let shown: Vec<str> = []
+        for k in 0..lines.len() {
+            if k < 8 { shown.push(lines[k].clone()) }
+        }
+        ui_say(mut ui, RED, "  ", std.text.join(shown, "\n"))
+        return
+    }
+    if name == "read" {
+        ui_say(mut ui, DIM, "  ", "${lines.len()} lines")
+        return
+    }
+    if name == "write" || name == "edit" { return }
+    if trimmed.len() == 0 { return }
+    // Commands matter most at their end, everything else at its start.
+    let limit: u64 = if name == "bash" { 6 } else { 4 }
+    let shown: Vec<str> = []
+    if lines.len() > limit {
+        if name == "bash" {
+            shown.push("... ${lines.len() - limit} earlier lines")
+            for k in lines.len() - limit..lines.len() { shown.push(lines[k].clone()) }
+        } else {
+            for k in 0..limit { shown.push(lines[k].clone()) }
+            shown.push("... ${lines.len() - limit} more lines")
+        }
+    } else {
+        for line in lines { shown.push(line.clone()) }
+    }
+    let width: u64 = if ui.width > 8 { ui.width - 4 } else { 8 }
+    for line in shown { ui_line(mut ui, "$DIM  ${brief_raw(plain_text(line), width)}$PLAIN") }
+}
+
+/// The text of a tool result as the protocol carries it.
+priv fn ui_content_text(result: std.json.Value) -> str {
+    let out: str = ""
+    if result.get_view("content") is .Some(c) {
+        for b in parse_content(c) {
+            if b.kind == "text" { out.push(b.text) }
+        }
+    }
+    out
+}
+
+priv fn ui_history(mut ui: Ui, messages: std.json.Value) {
+    let n: u64 = j_len(messages)
+    let from: u64 = if n > 40 { n - 40 } else { 0 }
+    if from > 0 { ui_say(mut ui, DIM, "", "... $from earlier messages") }
+    for k in from..n {
+        let m: Message = match messages.at_view(k) {
+            .Some(v) => parse_message(v),
+            .None => continue,
+        }
+        if m.role == "user" {
+            ui_echo_user(mut ui, m)
+        } else if m.role == "assistant" {
+            for b in m.content {
+                if b.kind == "text" {
+                    ui_blank(mut ui)
+                    ui.fenced = false
+                    for line in std.text.split(plain_text(b.text), "\n") {
+                        for part in wrap_text(line, if ui.width > 9 { ui.width - 1 } else { 8 }) { ui_reply_line(mut ui, part, "") }
+                    }
+                } else if b.kind == "toolCall" {
+                    ui_tool_header(mut ui, b.name, j_parse(b.text) ?? .Null)
+                }
+            }
+            if m.stop_reason == "error" { ui_say(mut ui, RED, "", "Error: ${m.error_message}") }
+        } else if m.role == "toolResult" {
+            ui_tool_result(mut ui, m.tool_name, m.text(), m.is_error)
+        }
+    }
+    ui.fenced = false
+}
+
+// ---------------------------------------------------------------------------------------------
+// The live region
+
+priv const SPINNER: str = "|/-\\"
+
+priv fn ui_thread_line(t: Thread, now: u64, width: u64) -> str {
+    let mark: str = if t.status == "running" {
+        "$YELLOW*$PLAIN"
+    } else if t.status == "done" {
+        "$GREEN+$PLAIN"
+    } else if t.status == "failed" {
+        "${RED}x$PLAIN"
+    } else {
+        "$DIM.$PLAIN"
+    }
+    let head: str = if t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
+    let what: str = if t.status == "running" {
+        if t.activity.len() > 0 { t.activity.clone() } else { "thinking" }
+    } else {
+        t.status.clone()
+    }
+    let ran: u64 = if t.started_ms == 0 { 0 } else if t.ended_ms > t.started_ms { t.ended_ms - t.started_ms } else if now > t.started_ms { now - t.started_ms } else { 0 }
+    let tail: str = if ran > 0 { " ${elapsed_text(ran)}" } else { "" }
+    let room: u64 = if width > head.len() + tail.len() + 10 { width - head.len() - tail.len() - 8 } else { 10 }
+    "  $mark $head $DIM${brief(what, room)}$tail$PLAIN"
+}
+
+priv fn ui_footer(ui: Ui, h: Hub) -> str {
+    let i: u64 = h.find(ui.focus) ?? 0
+    let t: view Thread = h.threads[i]
+    let parts: Vec<str> = []
+    if t.model.len() > 0 { parts.push(t.model.clone()) }
+    if t.thinking.len() > 0 && t.thinking != "off" { parts.push("thinking ${t.thinking}") }
+    if t.context_tokens > 0 {
+        let window: u64 = h.window_of(t.model)
+        let used: str = "ctx ${token_text(t.context_tokens)}"
+        if window > 0 { used.push("/${token_text(window)}") }
+        parts.push(used)
+    }
+    let cost: f64 = 0.0
+    let working: u64 = 0
+    for k in 0..h.threads.len() {
+        cost += h.threads[k].cost
+        if k > 0 && (h.threads[k].status == "running" || h.threads[k].status == "queued" || h.threads[k].status == "waiting") { working += 1 }
+    }
+    if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    if working > 0 { parts.push("$working thread(s) working") }
+    parts.push("/help")
+    brief(std.text.join(parts, " - "), if ui.width > 4 { ui.width - 4 } else { 20 })
+}
+
+priv fn token_text(n: u64) -> str {
+    if n < 1000 { "$n" } else if n < 1000000 { "${n / 1000}.${(n % 1000) / 100}k" } else { "${n / 1000000}.${(n % 1000000) / 100000}M" }
+}
+
+priv fn money(cost: f64) -> str {
+    let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
+    let rest: u64 = mills % 1000
+    let pad: str = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${mills / 1000}.$pad$rest"
+}
+
+/// The lines of the live region and where the cursor goes in it.
+priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } {
+    let now: u64 = mono_ms()
+    let width: u64 = if ui.width > 9 { ui.width - 1 } else { 8 }
+    let lines: Vec<str> = []
+    if ui.partial.len() > 0 {
+        for part in wrap_text(ui.partial, width) { lines.push("${ui.partial_style}$part$PLAIN") }
+    }
+    if ui.tool_line.len() > 0 { lines.push("$DIM  ${brief(ui.tool_line, width - 4)}$PLAIN") }
+    for q in ui.queued { lines.push("$DIM  queued: ${brief(q, width - 12)}$PLAIN") }
+    let listed_threads: u64 = 0
+    let hidden: u64 = 0
+    for k in 1..h.threads.len() {
+        let t: view Thread = h.threads[k]
+        let fresh: bool = t.ended_ms > 0 && now < t.ended_ms + 8000
+        if !(t.status == "running" || t.status == "queued" || t.status == "waiting" || fresh) { continue }
+        if listed_threads < 6 {
+            lines.push(ui_thread_line(t, now, width))
+            listed_threads += 1
+        } else {
+            hidden += 1
+        }
+    }
+    if hidden > 0 { lines.push("$DIM    and $hidden more (/threads)$PLAIN") }
+    let i: u64 = h.find(ui.focus) ?? 0
+    let status: str = h.threads[i].status.clone()
+    if status == "running" || status == "waiting" {
+        let at: u64 = ui.spinner % 4
+        let what: str = if status == "waiting" { "Waiting for threads" } else if h.threads[i].activity == "compacting" { "Compacting" } else if h.threads[i].activity == "retrying" { "Retrying" } else { "Working" }
+        let since: str = if ui.busy_since > 0 && now > ui.busy_since { " ${elapsed_text(now - ui.busy_since)}" } else { "" }
+        lines.push("$CYAN${SPINNER[at..at + 1]}$PLAIN $DIM$what$since - esc to interrupt$PLAIN")
+    }
+    if ui.hint.len() > 0 && now < ui.hint_until { lines.push("$YELLOW${brief(ui.hint, width)}$PLAIN") }
+    // The input box.
+    let label: str = if ui.focus == "main" { "" } else { " thread ${ui.focus} ${h.threads[i].name} (/main to return) " }
+    let label_width: u64 = text_width(label)
+    let rest: u64 = if width > label_width + 2 { width - label_width - 2 } else { 0 }
+    lines.push("$DIM--$PLAIN$MAGENTA$label$PLAIN$DIM${std.text.repeat("-", rest)}$PLAIN")
+    let (rows, cursor_row, cursor_column) = input_rows(ui.editor.text, ui.editor.cursor, width - 2)
+    let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
+    let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
+    let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
+    let top: u64 = lines.len()
+    for k in first..first + shown {
+        let lead: str = if k == 0 { "> " } else { "  " }
+        lines.push("$lead${rows[k]}")
+    }
+    let at_row: u64 = top + cursor_row - first
+    lines.push("$DIM  ${ui_footer(ui, h)}$PLAIN")
+    // A live region taller than the screen can't be redrawn: drop lines from its top.
+    let most: u64 = if ui.height > 4 { ui.height - 2 } else { 4 }
+    if lines.len() > most {
+        let cut: u64 = lines.len() - most
+        let kept: Vec<str> = []
+        for k in cut..lines.len() { kept.push(lines[k].clone()) }
+        return (kept, if at_row >= cut { at_row - cut } else { 0 }, cursor_column + 2)
+    }
+    (lines, at_row, cursor_column + 2)
+}
+
+priv fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
+    let (lines, row, column) = ui_live(ui, h)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("\u{1b}[?2026h\u{1b}[?25l")
+    if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+    out.push_str("\r\u{1b}[J")
+    for line in ui.above {
+        out.push_str(line)
+        out.push_str("\r\n")
+    }
+    for k in 0..lines.len() {
+        if k > 0 { out.push_str("\r\n") }
+        out.push_str(lines[k])
+    }
+    let up: u64 = lines.len() - 1 - row
+    if up > 0 { out.push_str("\u{1b}[${up}A") }
+    out.push_str("\r")
+    if column > 0 { out.push_str("\u{1b}[${column}C") }
+    out.push_str("\u{1b}[?25h\u{1b}[?2026l")
+    ui_write(out.to_str() ?? "")
+    ui.row = row
+    ui.above = []
+    ui.dirty = false
+    ui.drawn_at = mono_ms()
+    ui.expires = 0
+    for t in h.threads {
+        let until: u64 = if t.ended_ms > 0 { t.ended_ms + 8000 } else { 0 }
+        if until > ui.drawn_at && (ui.expires == 0 || until < ui.expires) { ui.expires = until }
+    }
+}
+
+priv fn ui_write(text: str) needs { std.sys.Stdio } {
+    let _ = out_text(text)
+}
+
+/// Removes the live region, leaving only the transcript.
+priv fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+    out.push_str("\r\u{1b}[J")
+    for line in ui.above {
+        out.push_str(line)
+        out.push_str("\r\n")
+    }
+    ui_write(out.to_str() ?? "")
+    ui.above = []
+    ui.row = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events from the hub
+
+priv fn ui_thread_name(h: Hub, i: u64) -> str {
+    let t: view Thread = h.threads[i]
+    if t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
+}
+
+priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) {
+    if i == 0 { return }
+    let t: view Thread = h.threads[i]
+    let name: str = ui_thread_name(h, i)
+    if status == "started" {
+        ui_say(mut ui, MAGENTA, "  ", "[$name] started: ${brief(t.task, 80)}")
+    } else if status == "done" || status == "failed" || status == "stopped" {
+        let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
+        let extra: str = if t.error.len() > 0 { ": ${brief(t.error, 200)}" } else { "" }
+        let style: str = if status == "failed" { RED.clone() } else { MAGENTA.clone() }
+        ui_say(mut ui, style, "  ", "[$name] $status after ${elapsed_text(ran)}, ${t.tool_calls} tool calls$extra")
+    }
+}
+
+priv fn ui_stats(mut ui: Ui, data: std.json.Value) {
+    let text: str = "Session ${j_str_or(data, "sessionId", "")}"
+    if j_str(data, "sessionFile") is .Some(f) { text.push("\n$f") }
+    text.push("\n${j_u64_or(data, "userMessages", 0)} user messages, ${j_u64_or(data, "assistantMessages", 0)} replies, ${j_u64_or(data, "toolCalls", 0)} tool calls")
+    if data.get_view("tokens") is .Some(t) {
+        text.push("\nTokens: ${j_u64_or(t, "input", 0)} in, ${j_u64_or(t, "output", 0)} out, ${j_u64_or(t, "cacheRead", 0)} cache read, ${j_u64_or(t, "cacheWrite", 0)} cache write")
+    }
+    text.push("\nCost: $$${money(j_f64(data, "cost") ?? 0.0)}")
+    if data.get_view("contextUsage") is .Some(c) {
+        text.push("\nContext: ${j_u64_or(c, "tokens", 0)} of ${j_u64_or(c, "contextWindow", 0)} tokens")
+    }
+    ui_say(mut ui, DIM, "  ", text)
+}
+
+/// Asks the focused session for its history, to show it.
+priv fn ui_replay(mut ui: Ui, mut h: Hub) needs { Sys } {
+    ui.replaying = true
+    let _ = h.command(ui.focus, r#"{"type":"get_messages"}"#)
+}
+
+priv fn ui_refresh_state(mut h: Hub, id: str) needs { Sys } {
+    let _ = h.command(id, r#"{"id":"h-state","type":"get_state"}"#)
+}
+
+priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { Sys } {
+    let command: str = j_str_or(data, "command", "")
+    let id: str = h.threads[i].id.clone()
+    if !j_bool_or(data, "success", false) {
+        ui.replaying = false
+        ui_say(mut ui, RED, "", "$command: ${j_str_or(data, "error", "failed")}")
+        return
+    }
+    let inner: std.json.Value = match data.get_view("data") {
+        .Some(d) => d.to_owned(),
+        .None => .Null,
+    }
+    if command == "get_messages" {
+        if ui.replaying && id == ui.focus {
+            ui.replaying = false
+            if inner.get_view("messages") is .Some(m) { ui_history(mut ui, m) }
+        }
+    } else if command == "bash" {
+        let output: str = j_str_or(inner, "output", "")
+        ui_tool_result(mut ui, "bash", output, false)
+        if j_u64(inner, "exitCode") is .Some(code) && code != 0 { ui_say(mut ui, RED, "  ", "exit code $code") }
+    } else if command == "set_model" || command == "cycle_model" {
+        let model: std.json.Value = match inner.get_view("model") {
+            .Some(m) => m.to_owned(),
+            .None => inner.clone(),
+        }
+        h.threads[i].model = "${j_str_or(model, "provider", "")}/${j_str_or(model, "id", "")}"
+        ui_say(mut ui, DIM, "  ", "Model: ${h.threads[i].model}")
+    } else if command == "cycle_thinking_level" {
+        h.threads[i].thinking = j_str_or(inner, "level", "off")
+        ui_say(mut ui, DIM, "  ", "Thinking: ${h.threads[i].thinking}")
+    } else if command == "get_session_stats" {
+        ui_stats(mut ui, inner)
+    } else if command == "new_session" {
+        ui_say(mut ui, DIM, "  ", "New session")
+        h.threads[i].context_tokens = 0
+        ui_refresh_state(mut h, id)
+    } else if command == "switch_session" || command == "fork" || command == "clone" {
+        if j_str(inner, "text") is .Some(t) { ui.editor.set(t) }
+        ui_blank(mut ui)
+        ui_say(mut ui, DIM, "  ", if command == "switch_session" { "Session reopened" } else { "Branched into a new session" })
+        ui_refresh_state(mut h, id)
+        ui_replay(mut ui, mut h)
+    } else if command == "get_fork_messages" {
+        ui.forks = []
+        if inner.get_view("messages") is .Some(list) {
+            for k in 0..j_len(list) {
+                if list.at_view(k) is .Some(m) {
+                    ui.forks.push(j_str_or(m, "entryId", ""))
+                    ui_say(mut ui, DIM, "  ${ui.forks.len()}. ", brief(j_str_or(m, "text", ""), 200))
+                }
+            }
+        }
+        ui_say(mut ui, DIM, "  ", if ui.forks.len() == 0 { "Nothing to branch from yet" } else { "/fork <number> branches from just before that message" })
+    } else if command == "set_session_name" {
+        ui_say(mut ui, DIM, "  ", "Session named")
+    }
+}
+
+priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
+    let i: u64 = h.find(e.thread) ?? return
+    let shown: bool = e.thread == ui.focus
+    let kind: str = e.kind.clone()
+    if kind == "message_update" {
+        if !shown { return }
+        if e.data.get_view("assistantMessageEvent") is .Some(part) {
+            let what: str = j_str_or(part, "type", "")
+            if what == "text_start" || what == "thinking_start" {
+                ui_flush(mut ui)
+                ui_blank(mut ui)
+            } else if what == "text_delta" {
+                ui_stream(mut ui, j_str_or(part, "delta", ""), "")
+            } else if what == "thinking_delta" {
+                ui_stream(mut ui, j_str_or(part, "delta", ""), DIM)
+            } else if what == "text_end" || what == "thinking_end" {
+                ui_flush(mut ui)
+            }
+        }
+    } else if kind == "message_start" {
+        if shown && e.data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" { ui_echo_user(mut ui, parse_message(m)) }
+    } else if kind == "message_end" {
+        if shown && e.data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "assistant" {
+            ui_flush(mut ui)
+            ui.fenced = false
+            let stop: str = j_str_or(m, "stopReason", "")
+            if stop == "error" { ui_say(mut ui, RED, "", "Error: ${j_str_or(m, "errorMessage", "")}") }
+            if stop == "aborted" { ui_say(mut ui, YELLOW, "", "(interrupted)") }
+        }
+    } else if kind == "tool_execution_start" {
+        if shown {
+            let args: std.json.Value = match e.data.get_view("args") {
+                .Some(a) => a.to_owned(),
+                .None => .Null,
+            }
+            ui_tool_header(mut ui, j_str_or(e.data, "toolName", ""), args)
+        }
+    } else if kind == "tool_execution_update" {
+        if shown && e.data.get_view("partialResult") is .Some(r) {
+            let text: str = ui_content_text(r)
+            let lines: Vec<str> = std.text.split(text.trim(), "\n")
+            if lines.len() > 0 { ui.tool_line = plain_text(lines[lines.len() - 1]) }
+        }
+    } else if kind == "tool_execution_end" {
+        if shown {
+            ui.tool_line = ""
+            if e.data.get_view("result") is .Some(r) {
+                ui_tool_result(mut ui, j_str_or(e.data, "toolName", ""), ui_content_text(r), j_bool_or(e.data, "isError", false))
+            }
+        }
+    } else if kind == "agent_start" {
+        if shown && ui.busy_since == 0 { ui.busy_since = mono_ms() }
+    } else if kind == "agent_settled" {
+        if shown {
+            ui.busy_since = 0
+            ui.queued = []
+            ui_blank(mut ui)
+        }
+    } else if kind == "queue_update" {
+        if shown {
+            let texts: Vec<str> = []
+            for key in ["steering", "followUp"] {
+                if e.data.get_view(key) is .Some(list) {
+                    for k in 0..j_len(list) {
+                        if list.at_view(k) is .Some(v) && v.as_str() is .Some(s) { texts.push(s) }
+                    }
+                }
+            }
+            ui.queued = texts
+        }
+    } else if kind == "compaction_start" {
+        if shown { ui_say(mut ui, DIM, "  ", "Compacting the conversation...") }
+    } else if kind == "compaction_end" {
+        if shown {
+            match e.data.get_view("result") {
+                .Some(r) => if r.is_object() { ui_say(mut ui, DIM, "  ", "Compacted the conversation (it was ${token_text(j_u64_or(r, "tokensBefore", 0))} tokens)") },
+                .None => {},
+            }
+            if j_str(e.data, "errorMessage") is .Some(why) { ui_say(mut ui, RED, "  ", why) }
+        }
+    } else if kind == "auto_retry_start" {
+        ui_say(mut ui, YELLOW, "  ", "[${ui_thread_name(h, i)}] retrying (${j_u64_or(e.data, "attempt", 0)}/${j_u64_or(e.data, "maxAttempts", 0)}) in ${j_u64_or(e.data, "delayMs", 0) / 1000}s: ${brief(j_str_or(e.data, "errorMessage", ""), 300)}")
+    } else if kind == "status" {
+        ui_status(mut ui, h, i, e.text)
+    } else if kind == "notice" {
+        ui_say(mut ui, YELLOW, "  ", "[${ui_thread_name(h, i)}] ${e.text}")
+    } else if kind == "response" {
+        ui_answer(mut ui, mut h, i, e.data)
+    }
+    ui.dirty = true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Commands and keys
+
+priv fn ui_busy(ui: Ui, h: Hub) -> bool {
+    let i: u64 = h.find(ui.focus) ?? 0
+    h.threads[i].status == "running" || h.threads[i].status == "waiting"
+}
+
+priv fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
+    ui_flush(mut ui)
+    ui.focus = h.threads[i].id.clone()
+    ui.queued = []
+    ui.tool_line = ""
+    ui.busy_since = 0
+    ui_blank(mut ui)
+    if i == 0 {
+        ui_say(mut ui, MAGENTA, "", "---- main session ----")
+    } else {
+        ui_say(mut ui, MAGENTA, "", "---- thread ${ui_thread_name(h, i)} [${h.threads[i].status}] ----")
+    }
+    ui_replay(mut ui, mut h)
+}
+
+priv fn ui_models(mut ui: Ui, h: Hub) {
+    let n: u64 = 0
+    for m in h.models() {
+        n += 1
+        ui_say(mut ui, DIM, "  ", "${m.provider}/${m.id}")
+    }
+    if n == 0 { ui_say(mut ui, DIM, "  ", "No models with a key. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY.") }
+}
+
+priv fn ui_resume(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    if wanted.len() > 0 {
+        let number: u64 = try {
+            std.text.parse_u64(wanted)?
+        } catch {
+            _ => 0,
+        }
+        if number == 0 || number > ui.sessions.len() {
+            ui_say(mut ui, RED, "", "Run /resume to list sessions, then /resume <number>")
+            return
+        }
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("type", "switch_session")
+        w.field_str("sessionPath", ui.sessions[number - 1])
+        w.end_object()
+        h.forget_threads()
+        let _ = h.command("main", w.finish())
+        ui.focus = "main"
+        return
+    }
+    ui.sessions = []
+    for file in h.session_files() {
+        if ui.sessions.len() >= 15 { break }
+        let session: Session = try {
+            open_session(file)?
+        } catch {
+            SessionError { .. } => continue,
+        }
+        let title: str = session.name.clone()
+        if title.len() == 0 {
+            for item in session.context() {
+                if item.message.role == "user" {
+                    title = item.message.text()
+                    break
+                }
+            }
+        }
+        ui.sessions.push(file.clone())
+        let current: str = if h.threads[0].session_file == file { " (current)" } else { "" }
+        ui_say(mut ui, DIM, "  ${ui.sessions.len()}. ", "${brief(title, 90)}$current")
+    }
+    ui_say(mut ui, DIM, "  ", if ui.sessions.len() == 0 { "No saved sessions for this directory" } else { "/resume <number> reopens one" })
+}
+
+priv fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { Sys } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", kind)
+    if name.len() > 0 { w.field_str(name, value) }
+    w.end_object()
+    let _ = h.command(id, w.finish())
+}
+
+/// Runs a `/command`. False when it is not one.
+priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
+    let at: u64 = find_at(line, " ", 0) ?? line.len()
+    let command: str = line[0..at].clone()
+    let rest: str = line[at..].trim().clone()
+    let focus: str = ui.focus.clone()
+    if command == "/help" {
+        ui_say(mut ui, DIM, "  ", UI_HELP)
+        let own: Vec<str> = []
+        for t in ui.templates { own.push("/${t.name}  ${t.description}") }
+        for line in own { ui_say(mut ui, DIM, "  ", line) }
+    } else if command == "/quit" || command == "/exit" {
+        ui.quit = true
+    } else if command == "/threads" {
+        ui_say(mut ui, DIM, "  ", h.describe_threads())
+    } else if command == "/go" {
+        match h.find(rest) {
+            .Some(i) => ui_focus(mut ui, mut h, i),
+            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+        }
+    } else if command == "/main" {
+        ui_focus(mut ui, mut h, 0)
+    } else if command == "/stop" {
+        match h.find(rest) {
+            .Some(i) => if i == 0 {
+                ui_say(mut ui, RED, "", "Esc interrupts the main session")
+            } else {
+                let id: str = h.threads[i].id.clone()
+                let count: u64 = h.stop(id)
+                ui_say(mut ui, DIM, "  ", "Stopped $count working thread(s)")
+            },
+            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+        }
+    } else if command == "/abort" {
+        h.abort(focus)
+    } else if command == "/model" {
+        if rest.len() == 0 {
+            ui_models(mut ui, h)
+        } else {
+            match h.model_named(rest) {
+                .Some(found) => {
+                    let (provider, id) = found
+                    let w: std.json.Writer = std.json.Writer.new()
+                    w.begin_object()
+                    w.field_str("type", "set_model")
+                    w.field_str("provider", provider)
+                    w.field_str("modelId", id)
+                    w.end_object()
+                    let _ = h.command(focus, w.finish())
+                },
+                .None => ui_say(mut ui, RED, "", "No model matches \"$rest\""),
+            }
+        }
+    } else if command == "/thinking" {
+        if rest.len() == 0 {
+            ui_send(mut h, focus, "cycle_thinking_level", "", "")
+        } else {
+            ui_send(mut h, focus, "set_thinking_level", "level", rest)
+            if h.find(focus) is .Some(i) { h.threads[i].thinking = rest.clone() }
+            ui_say(mut ui, DIM, "  ", "Thinking: $rest")
+        }
+    } else if command == "/new" {
+        h.forget_threads()
+        ui.focus = "main"
+        ui_send(mut h, "main", "new_session", "", "")
+    } else if command == "/resume" {
+        ui_resume(mut ui, mut h, rest)
+    } else if command == "/tree" {
+        ui_send(mut h, focus, "get_fork_messages", "", "")
+    } else if command == "/fork" {
+        let number: u64 = try {
+            std.text.parse_u64(rest)?
+        } catch {
+            _ => 0,
+        }
+        if number == 0 || number > ui.forks.len() {
+            ui_say(mut ui, RED, "", "Run /tree to list your messages, then /fork <number>")
+        } else {
+            let entry: str = ui.forks[number - 1].clone()
+            ui_send(mut h, focus, "fork", "entryId", entry)
+        }
+    } else if command == "/clone" {
+        ui_send(mut h, focus, "clone", "", "")
+    } else if command == "/compact" {
+        ui_send(mut h, focus, "compact", "customInstructions", rest)
+    } else if command == "/name" {
+        ui_send(mut h, focus, "set_session_name", "name", rest)
+    } else if command == "/session" {
+        ui_send(mut h, focus, "get_session_stats", "", "")
+    } else {
+        return false
+    }
+    true
+}
+
+priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
+    if ui.editor.text.trim().len() == 0 { return }
+    let text: str = ui.editor.take()
+    // A template is sent as typed; the session expands it.
+    if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
+        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, RED, "", "Unknown command ${brief(text, 40)} (see /help)") }
+        return
+    }
+    if text.starts_with("!") {
+        let keep_out: bool = text.starts_with("!!")
+        let script: str = text[if keep_out { 2 } else { 1 }..].clone()
+        ui_blank(mut ui)
+        ui_say(mut ui, BOLD, "$ ", script)
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("type", "bash")
+        w.field_str("command", script)
+        w.field_bool("excludeFromContext", keep_out)
+        w.end_object()
+        let _ = h.command(ui.focus, w.finish())
+        return
+    }
+    let none: Vec<Block> = []
+    let focus: str = ui.focus.clone()
+    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, RED, "", "That thread is gone (/main to return)") }
+    if ui.busy_since == 0 { ui.busy_since = mono_ms() }
+}
+
+priv fn ui_complete(mut ui: Ui) {
+    let typed: str = ui.editor.text.clone()
+    if !typed.starts_with("/") || typed.contains(" ") { return }
+    let matches: Vec<str> = []
+    for name in std.text.split(UI_COMMANDS, " ") {
+        if name.starts_with(typed) { matches.push(name.clone()) }
+    }
+    for t in ui.templates {
+        let name: str = "/${t.name}"
+        if name.starts_with(typed) && !matches.contains(name) { matches.push(name) }
+    }
+    if matches.len() == 1 {
+        ui.editor.set("${matches[0]} ")
+    } else if matches.len() > 1 {
+        ui_say(mut ui, DIM, "  ", std.text.join(matches, "  "))
+    }
+}
+
+priv fn ui_key(mut ui: Ui, mut h: Hub, key: Key) needs { Sys } {
+    ui.dirty = true
+    let now: u64 = mono_ms()
+    match key {
+        .Enter => {
+            // A backslash before Enter continues on the next line.
+            if ui.editor.cursor == ui.editor.text.len() && ui.editor.text.ends_with("\\") {
+                ui.editor.apply(.Backspace)
+                ui.editor.apply(.Newline)
+            } else {
+                ui_submit(mut ui, mut h, false)
+            }
+        },
+        .FollowUp => ui_submit(mut ui, mut h, true),
+        .Escape => if ui_busy(ui, h) {
+            let focus: str = ui.focus.clone()
+            h.abort(focus)
+        },
+        .Interrupt => {
+            if ui_busy(ui, h) && ui.editor.text.len() == 0 {
+                let focus: str = ui.focus.clone()
+                h.abort(focus)
+                ui.hint = "Press Ctrl+C again to quit"
+                ui.hint_until = now + 2000
+                ui.quit_armed_until = now + 2000
+            } else if ui.editor.text.len() > 0 {
+                ui.editor.set("")
+            } else if now < ui.quit_armed_until {
+                ui.quit = true
+            } else {
+                ui.hint = "Press Ctrl+C again to quit"
+                ui.hint_until = now + 2000
+                ui.quit_armed_until = now + 2000
+            }
+        },
+        .Eof => if ui.editor.text.len() == 0 { ui.quit = true } else { ui.editor.apply(.Delete) },
+        .Tab => ui_complete(mut ui),
+        .Redraw => {
+            ui.above.push("\u{1b}[2J\u{1b}[H")
+            ui.row = 0
+        },
+        _ => ui.editor.apply(key),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+priv fn ui_banner(mut ui: Ui, cwd: str) {
+    ui_say(mut ui, BOLD, "", "pib $VERSION")
+    ui_say(mut ui, DIM, "", "$cwd - /help for commands, Esc to interrupt, Ctrl+C twice to quit")
+    ui_blank(mut ui)
+}
+
+priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, watcher: std.sys.SignalWatcher) needs { Sys, std.sys.Signals, std.sys.Tty } {
+    let idle_wait: u64 = 100000000
+    loop {
+        let active: bool = !h.idle()
+        if !read_stdin(mut ui.keys.pending, if active || ui.dirty { 0 } else { idle_wait }) { break }
+        let flush: bool = false
+        if ui.keys.pending.len() > 0 && ui.keys.pending.view_of()[0] == 27 && ui.keys.pending.len() < 3 {
+            // Give an escape sequence a moment to arrive whole.
+            let _ = read_stdin(mut ui.keys.pending, 30000000)
+            flush = ui.keys.pending.len() < 3
+        }
+        loop {
+            match ui.keys.next(flush) {
+                .Some(key) => ui_key(mut ui, mut h, key),
+                .None => break,
+            }
+        }
+        for e in h.step(if active && ui.keys.pending.len() == 0 { 10000000 } else { 0 }) { ui_event(mut ui, mut h, e) }
+        if h.failure.len() > 0 {
+            ui_say(mut ui, RED, "", h.failure)
+            ui.quit = true
+        }
+        let size: Option<std.sys.Winsize> = try {
+            Option.Some(std.sys.Tty.winsize(term)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) {
+            ui.width = s.cols.to_u64()
+            ui.height = s.rows.to_u64()
+            ui.dirty = true
+        }
+        let now: u64 = mono_ms()
+        if !h.idle() && now >= ui.spun_at + 120 {
+            ui.spinner += 1
+            ui.spun_at = now
+            ui.dirty = true
+        }
+        if ui.expires > 0 && now >= ui.expires { ui.dirty = true }
+        if ui.hint.len() > 0 && now >= ui.hint_until {
+            ui.hint = ""
+            ui.dirty = true
+        }
+        if ui.quit || interrupted(watcher) { break }
+        if ui.dirty && (now >= ui.drawn_at + 16 || h.idle()) { ui_draw(mut ui, h) }
+    }
+}
+
+pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    let prompts: Vec<Message> = try {
+        prompts_of(o, cwd, config.home)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    let term: std.os.Fd = try {
+        std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot open the terminal: $kind")
+            return 1
+        },
+    }
+    let hub: Hub = try {
+        start_hub(o, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            std.sys.Fs.close_quiet(move term)
+            return 1
+        },
+    }
+    let saved: std.sys.TtyMode = try {
+        std.sys.Tty.raw_mode(term)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("Cannot use the terminal: $kind")
+            std.sys.Fs.close_quiet(move term)
+            hub.close()
+            return 1
+        },
+    }
+    ui_write("\u{1b}[?2004h")
+    let ui: Ui = Ui { editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd) }
+    ui_banner(mut ui, cwd)
+    for prompt in prompts {
+        let images: Vec<Block> = []
+        for b in prompt.content {
+            if b.kind == "image" { images.push(b.clone()) }
+        }
+        let _ = hub.prompt("main", prompt.text(), images, "followUp")
+    }
+    if o.continue_last || o.session.len() > 0 { ui.replaying = true }
+    if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
+    if o.resume && o.session.len() == 0 { ui_resume(mut ui, mut hub, "") }
+    ui_loop(mut ui, mut hub, term, watcher)
+    ui_clear_live(mut ui)
+    ui_write("\u{1b}[?2004l\u{1b}[?25h")
+    try {
+        std.sys.Tty.restore(term, saved)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    std.sys.Fs.close_quiet(move term)
+    let session: str = hub.threads[0].session_file.clone()
+    let failed: bool = hub.failure.len() > 0
+    if failed { std.sys.Stdio.eprintln(hub.failure) }
+    hub.close()
+    if !failed && session.len() > 0 && path_exists(session) { std.sys.Stdio.eprintln("Session saved. Continue it with: pib -c") }
+    if failed { 1 } else { 0 }
+}

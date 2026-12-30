@@ -1,0 +1,59 @@
+/// Standard input and output without blocking the agent.
+namespace pib;
+
+/// Writes a line to stdout. False once the reader has gone away.
+pub fn out_line(text: str) -> bool needs { std.sys.Stdio } {
+    let line: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 1)
+    line.push_str(text)
+    line.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(line.view_of())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+pub fn out_text(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Reads what is waiting on descriptor 0, at most waiting `wait_ns`. Returns false at end of
+/// input.
+pub fn read_stdin(mut into: std.bytes.Bytes, wait_ns: u64) -> bool needs { std.os.Libc } {
+    try {
+        let n: u64 = std.sys.read_fd_within(0, "stdin", mut into, wait_ns, false)?
+        n > 0
+    } catch {
+        std.sys.IoError { kind, .. } => kind is .TimedOut || kind is .WouldBlock,
+    }
+}
+
+/// The next complete line (without its newline), removed from `buf`.
+pub fn take_line(mut buf: std.bytes.Bytes) -> Option<str> {
+    let bytes: [u8] = buf.view_of()
+    let n: u64 = bytes.len()
+    for i in 0..n {
+        if bytes[i] == '\n' {
+            let end: u64 = if i > 0 && bytes[i - 1] == '\r' { i - 1 } else { i }
+            let line: str = std.text.from_utf8_lossy(bytes[0..end])
+            buf.consume(i + 1)
+            return .Some(line)
+        }
+    }
+    .None
+}
+
+test "lines are taken one at a time, CR included" {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str("a\r\nbb\nrest")
+    assert take_line(mut buf) is .Some("a")
+    assert take_line(mut buf) is .Some("bb")
+    assert take_line(mut buf) is .None
+    assert buf.len() == 4
+}

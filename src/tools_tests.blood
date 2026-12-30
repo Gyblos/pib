@@ -1,0 +1,72 @@
+namespace pib;
+
+priv fn text_of(o: ToolOutput) -> str {
+    o.content[0].text.clone()
+}
+
+test "write creates folders and read pages through a file" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let w = write_tool("sub/a.txt", "one\ntwo\nthree\n", dir, "/")
+        assert text_of(w) == "Successfully wrote to sub/a.txt"
+        assert text_of(read_tool("sub/a.txt", .None, .None, dir, "/")) == "one\ntwo\nthree\n"
+        assert text_of(read_tool("sub/a.txt", .Some(2), .Some(1), dir, "/")) == "two\n\n[2 more lines in file. Use offset=3 to continue.]"
+        assert text_of(read_tool("sub/a.txt", .Some(10), .None, dir, "/")) == "Offset 10 is beyond end of file (4 lines total)"
+        assert text_of(read_tool("nope", .None, .None, dir, "/")).starts_with("ENOENT: no such file or directory")
+        let again = write_tool("sub/a.txt", "short", dir, "/")
+        assert !again.is_error
+        assert text_of(read_tool("sub/a.txt", .None, .None, dir, "/")) == "short"
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "read truncates long files with a continuation hint" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i in 1u64..2501 {
+            body.push_str("line $i\n")
+        }
+        let _ = write_tool("big.txt", body.to_str()?, dir, "/")
+        let out = text_of(read_tool("big.txt", .None, .None, dir, "/"))
+        assert out.starts_with("line 1\n")
+        assert out.ends_with("line 2000\n\n[Showing lines 1-2000 of 2501. Use offset=2001 to continue.]")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "edit changes a file and reports errors like pi" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let _ = write_tool("c.txt", "alpha beta", dir, "/")
+        let args = j_parse(r#"{"edits":"[{\"oldText\":\"beta\",\"newText\":\"gamma\"}]"}"#) ?? .Null
+        let ok = edit_tool("c.txt", parse_edits(args), dir, "/")
+        assert text_of(ok) == "Successfully replaced 1 block(s) in c.txt."
+        assert (read_text_file("$dir/c.txt") ?? "") == "alpha gamma"
+        let missing = edit_tool("c.txt", [EditPair { old_text: "zzz", new_text: "y" }], dir, "/")
+        assert missing.is_error
+        assert text_of(missing) == "Could not find the exact text in c.txt. The old text must match exactly including all whitespace and newlines."
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "images are attached as base64" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let _ = write_tool("x.png", "\u{89}PNG fake", dir, "/")
+        let gif = write_tool("y.gif", "GIF89a1234", dir, "/")
+        assert !gif.is_error
+        let out = read_tool("y.gif", .None, .None, dir, "/")
+        assert out.content.len() == 2
+        assert out.content[1].kind == "image"
+        assert out.content[1].mime == "image/gif"
+        assert out.content[1].text == "R0lGODlhMTIzNA=="
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "tool schemas are valid json" {
+    for spec in [read_spec(), bash_spec(), write_spec(), edit_spec()] {
+        assert j_parse(spec.schema) is .Some(_)
+    }
+}

@@ -1,0 +1,400 @@
+/// Sessions in pi's JSONL format (version 3): a header line followed by entries that form a
+/// tree through `parentId`. The conversation the model sees is the path from the current leaf
+/// to the root, with the latest compaction applied.
+namespace pib;
+
+pub struct Entry {
+    pub id: str
+    pub parent: str
+    pub kind: str
+    /// The entry exactly as it is stored.
+    pub line: str
+    /// The message it adds to the context, parsed once.
+    priv message: Option<Message> = .None
+}
+
+priv fn new_entry(id: str, parent: str, kind: str, line: str) -> Entry {
+    let entry: Entry = Entry { id: id.clone(), parent: parent.clone(), kind: kind.clone(), line: line.clone() }
+    entry.message = entry_message(entry)
+    entry
+}
+
+pub struct Session {
+    pub id: str
+    pub cwd: str
+    /// The session file, or "" for an in-memory session.
+    pub file: str
+    pub entries: Vec<Entry> = []
+    pub by_id: Map<str, u64> = []
+    pub leaf: str = ""
+    pub name: str = ""
+    /// Whether the file already holds the header and every entry.
+    pub flushed: bool = false
+    pub parent_file: str = ""
+}
+
+/// `--<path>--` with separators and colons replaced by dashes, pi's per-directory folder.
+pub fn session_dir_name(cwd: str) -> str {
+    let trimmed: str = if cwd.starts_with("/") { cwd[1..].clone() } else { cwd.clone() }
+    let safe: str = std.text.replace(std.text.replace(std.text.replace(trimmed, "/", "-"), "\\", "-"), ":", "-")
+    "--$safe--"
+}
+
+pub fn session_dir_for(sessions_root: str, cwd: str) -> str {
+    std.path.join(sessions_root, session_dir_name(cwd))
+}
+
+pub fn new_session(dir: str, cwd: str) -> Session needs { std.sys.Random, std.sys.Clock } {
+    let id: str = uuid_v7()
+    let file: str = if dir.len() == 0 {
+        ""
+    } else {
+        let stamp: str = std.text.replace(std.text.replace(iso_ms(now_ms()), ":", "-"), ".", "-")
+        std.path.join(dir, "${stamp}_$id.jsonl")
+    }
+    Session { id, cwd: cwd.clone(), file }
+}
+
+/// The directory holding `path` ("." for a bare name).
+pub fn parent_dir(path: str) -> str {
+    let b: [u8] = path
+    let i: u64 = b.len()
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    if i == 0 { "." } else if i == 1 { "/" } else { path[0..i - 1].clone() }
+}
+
+pub struct SessionError {
+    pub message: str
+}
+
+pub fn parse_session(path: str, text: str) -> Session fails { SessionError } {
+    let session: Session = Session { id: "", cwd: "", file: path.clone(), flushed: true }
+    let lines: Vec<str> = std.text.split(text, "\n")
+    let header_seen: bool = false
+    for line in lines {
+        if line.len() == 0 { continue }
+        let doc: std.json.Value = match j_parse(line) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        let kind: str = j_str_or(doc, "type", "")
+        if !header_seen {
+            if kind != "session" { fail SessionError { message: "$path is not a session file" } }
+            header_seen = true
+            session.id = j_str_or(doc, "id", "")
+            session.cwd = j_str_or(doc, "cwd", "")
+            session.parent_file = j_str_or(doc, "parentSession", "")
+            continue
+        }
+        let id: str = j_str_or(doc, "id", "")
+        if id.len() == 0 { continue }
+        let parent: str = j_str_or(doc, "parentId", "")
+        if kind == "session_info" { session.name = j_str_or(doc, "name", "") }
+        session.by_id.insert(id.clone(), session.entries.len())
+        session.leaf = id.clone()
+        session.entries.push(new_entry(id, parent, kind, line))
+    }
+    if !header_seen { fail SessionError { message: "$path is empty" } }
+    session
+}
+
+pub fn open_session(path: str) -> Session needs { std.sys.Fs } fails { SessionError } {
+    match read_text_file(path) {
+        .Some(text) => parse_session(path, text)?,
+        .None => fail SessionError { message: "Cannot read session file $path" },
+    }
+}
+
+/// Session files in `dir`, newest name first (names start with the creation time).
+pub fn list_session_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    try {
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.name.ends_with(".jsonl") { names.push(entry.name.clone()) }
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    names.sort_by { a, b => b.cmp(a) }
+    let out: Vec<str> = []
+    for n in names { out.push(std.path.join(dir, n)) }
+    out
+}
+
+/// The first line of a session file.
+pub fn session_header(s: Session) -> str needs { std.sys.Clock } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "session")
+    w.field_u64("version", 3)
+    w.field_str("id", s.id)
+    w.field_str("timestamp", iso_ms(now_ms()))
+    w.field_str("cwd", s.cwd)
+    if s.parent_file.len() > 0 { w.field_str("parentSession", s.parent_file) }
+    w.end_object()
+    w.finish()
+}
+
+priv fn append_lines(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(path))?
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write the session file $path"),
+    }
+}
+
+/// Writes pending entries. Like pi, nothing is written until the first assistant reply.
+priv fn flush_entry(mut s: Session, line: str, is_assistant: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if s.file.len() == 0 { return }
+    if s.flushed {
+        append_lines(s.file, "$line\n")
+        return
+    }
+    if !is_assistant { return }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(session_header(s))
+    out.push_byte('\n')
+    for e in s.entries {
+        out.push_str(e.line)
+        out.push_byte('\n')
+    }
+    append_lines(s.file, out.to_str() ?? "")
+    s.flushed = true
+}
+
+priv fn new_entry_id(s: Session) -> str needs { std.sys.Random, std.sys.Clock } {
+    loop {
+        let id: str = random_hex(4)
+        if !s.by_id.contains(id) { break id }
+    }
+}
+
+/// Appends an entry whose type-specific fields `body` writes.
+pub fn Session.append(
+    mut s: Session,
+    kind: str,
+    body: (mut std.json.Writer) -> (),
+    is_assistant: bool,
+) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let id: str = new_entry_id(s)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", kind)
+    w.field_str("id", id)
+    if s.leaf.len() > 0 {
+        w.field_str("parentId", s.leaf)
+    } else {
+        w.field_null("parentId")
+    }
+    w.field_str("timestamp", iso_ms(now_ms()))
+    body(mut w)
+    w.end_object()
+    let line: str = w.finish()
+    s.by_id.insert(id.clone(), s.entries.len())
+    s.entries.push(new_entry(id, s.leaf, kind, line))
+    s.leaf = id.clone()
+    flush_entry(mut s, line, is_assistant)
+    id
+}
+
+pub fn Session.append_message(mut s: Session, m: Message) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let is_assistant: bool = m.role == "assistant"
+    s.append("message", { mut w => {
+        w.key("message")
+        write_message(mut w, m)
+    } }, is_assistant)
+}
+
+pub fn Session.append_model_change(mut s: Session, provider: str, model: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("model_change", { mut w => {
+        w.field_str("provider", provider)
+        w.field_str("modelId", model)
+    } }, false)
+}
+
+pub fn Session.append_thinking(mut s: Session, level: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("thinking_level_change", { mut w => w.field_str("thinkingLevel", level) }, false)
+}
+
+pub fn Session.append_name(mut s: Session, name: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    s.name = name.clone()
+    let _ = s.append("session_info", { mut w => w.field_str("name", name) }, false)
+}
+
+pub fn Session.append_compaction(
+    mut s: Session,
+    summary: str,
+    first_kept: str,
+    tokens_before: u64,
+) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("compaction", { mut w => {
+        w.field_str("summary", summary)
+        w.field_str("firstKeptEntryId", first_kept)
+        w.field_u64("tokensBefore", tokens_before)
+    } }, false)
+}
+
+/// Entry positions from the root to the current leaf.
+pub fn Session.path(s: Session) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let id: str = s.leaf.clone()
+    while id.len() > 0 && out.len() <= s.entries.len() {
+        match s.by_id.get_view(id) {
+            .Some(i) => {
+                out.push(i)
+                id = s.entries[i].parent.clone()
+            },
+            .None => break,
+        }
+    }
+    out.reverse()
+    out
+}
+
+/// A message the model sees, with the entry it came from ("" for synthesized ones).
+pub struct ContextItem {
+    pub entry: str
+    pub message: Message
+}
+
+priv fn entry_message(e: Entry) -> Option<Message> {
+    let doc: std.json.Value = match j_parse(e.line) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if e.kind == "message" {
+        match doc.get_view("message") {
+            .Some(m) => .Some(parse_message(m)),
+            .None => .None,
+        }
+    } else if e.kind == "custom_message" {
+        let m: Message = Message { role: "user" }
+        if doc.get_view("content") is .Some(c) { m.content = parse_content(c) }
+        .Some(m)
+    } else if e.kind == "branch_summary" {
+        let summary: str = j_str_or(doc, "summary", "")
+        .Some(Message { role: "user", content: [text_block("The following is a summary of a branch that this conversation came back from:\n\n<summary>\n$summary\n</summary>")] })
+    } else {
+        .None
+    }
+}
+
+pub fn compaction_message(summary: str) -> Message {
+    Message {
+        role: "user",
+        content: [text_block("The conversation history before this point was compacted into the following summary:\n\n<summary>\n$summary\n</summary>")],
+    }
+}
+
+/// A message kept across a compaction. Its thinking blocks were signed over history that is
+/// gone, and its token counts no longer describe the context.
+priv fn after_compaction(m: Message) -> Message {
+    let content: Vec<Block> = []
+    for b in m.content {
+        if b.kind != "thinking" { content.push(b.clone()) }
+    }
+    let out: Message = m.clone_message()
+    out.content = content
+    out.usage = Usage {}
+    out
+}
+
+/// The messages to send, with their entry ids.
+pub fn Session.context(s: Session) -> Vec<ContextItem> {
+    let path: Vec<u64> = s.path()
+    let compaction: Option<u64> = .None
+    for k in 0..path.len() {
+        if s.entries[path[k]].kind == "compaction" { compaction = .Some(k) }
+    }
+    let out: Vec<ContextItem> = []
+    let start: u64 = 0
+    if compaction is .Some(k) {
+        let e: view Entry = s.entries[path[k]]
+        let summary: str = ""
+        let first_kept: str = ""
+        if j_parse(e.line) is .Some(doc) {
+            summary = j_str_or(doc, "summary", "")
+            first_kept = j_str_or(doc, "firstKeptEntryId", "")
+        }
+        out.push(ContextItem { entry: "", message: compaction_message(summary) })
+        let from: u64 = k + 1
+        for j in 0..k {
+            if s.entries[path[j]].id == first_kept {
+                from = j
+                break
+            }
+        }
+        for j in from..k {
+            let kept: view Entry = s.entries[path[j]]
+            if kept.message is .Some(m) { out.push(ContextItem { entry: kept.id.clone(), message: after_compaction(m) }) }
+        }
+        start = k + 1
+    }
+    for k in start..path.len() {
+        let e: view Entry = s.entries[path[k]]
+        if e.message is .Some(m) { out.push(ContextItem { entry: e.id.clone(), message: m.clone_message() }) }
+    }
+    out
+}
+
+/// A new session holding only the path up to `entry`, as `/fork` and `/clone` do.
+pub fn Session.fork_at(s: Session, entry: str, dir: str) -> Session needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let child: Session = new_session(dir, s.cwd)
+    child.parent_file = s.file.clone()
+    let keep: Vec<u64> = []
+    let id: str = entry.clone()
+    while id.len() > 0 && keep.len() <= s.entries.len() {
+        match s.by_id.get_view(id) {
+            .Some(i) => {
+                keep.push(i)
+                id = s.entries[i].parent.clone()
+            },
+            .None => break,
+        }
+    }
+    keep.reverse()
+    let has_assistant: bool = false
+    for i in keep {
+        let e: view Entry = s.entries[i]
+        if e.kind == "message" && e.line.contains("\"role\":\"assistant\"") { has_assistant = true }
+        child.by_id.insert(e.id.clone(), child.entries.len())
+        child.entries.push(new_entry(e.id, e.parent, e.kind, e.line))
+        child.leaf = e.id.clone()
+    }
+    child.name = s.name.clone()
+    if has_assistant && child.file.len() > 0 {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        out.push_str(session_header(child))
+        out.push_byte('\n')
+        for e in child.entries {
+            out.push_str(e.line)
+            out.push_byte('\n')
+        }
+        append_lines(child.file, out.to_str() ?? "")
+        child.flushed = true
+    }
+    child
+}
+
+test "session folder names follow pi" {
+    assert session_dir_name("/Users/a/b") == "--Users-a-b--"
+}
+
+test "compaction keeps the summary and the recent entries" {
+    let text = r#"{"type":"session","version":3,"id":"s","cwd":"/x"}
+{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"one"}]}}
+{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"two"}]}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":"three"}}
+{"type":"compaction","id":"d","parentId":"c","summary":"S","firstKeptEntryId":"c"}
+{"type":"message","id":"e","parentId":"d","message":{"role":"assistant","content":[{"type":"text","text":"four"}]}}
+"#
+    let s = parse_session("", text)?
+    let items = s.context()
+    assert items.len() == 3
+    assert items[0].message.text().contains("S")
+    assert items[1].message.text() == "three"
+    assert items[2].entry == "e"
+}

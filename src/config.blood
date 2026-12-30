@@ -1,0 +1,436 @@
+/// Configuration: the agent directory, `settings.json`, `models.json`, `auth.json` and the
+/// provider keys in the environment. The file formats are pi's, so an existing pi setup can be
+/// pointed at with `PI_CODING_AGENT_DIR`.
+namespace pib;
+
+pub struct Model {
+    pub provider: str
+    pub id: str
+    pub name: str
+    pub api: str
+    pub base_url: str
+    pub api_key: str = ""
+    pub context_window: u64 = 200000
+    pub max_tokens: u64 = 32000
+    pub reasoning: bool = false
+    /// Dollars per million tokens.
+    pub cost_input: f64 = 0.0
+    pub cost_output: f64 = 0.0
+    pub cost_cache_read: f64 = 0.0
+    pub cost_cache_write: f64 = 0.0
+    pub headers: Vec<(str, str)> = []
+}
+
+pub struct Settings {
+    pub default_provider: str = ""
+    pub default_model: str = ""
+    pub default_thinking: str = "off"
+    pub compaction: bool = true
+    pub reserve_tokens: u64 = 16384
+    pub keep_recent_tokens: u64 = 20000
+    pub retry: bool = true
+    pub max_retries: u64 = 3
+    pub base_delay_ms: u64 = 2000
+}
+
+pub struct Config {
+    /// The configuration directory (`~/.pib` unless overridden).
+    pub dir: str
+    pub home: str
+    pub settings: Settings
+    pub models: Vec<Model>
+}
+
+pub fn env_get(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}
+
+/// `PIB_AGENT_DIR`, then pi's `PI_CODING_AGENT_DIR`, then `~/.pib`.
+pub fn agent_dir(home: str) -> str needs { std.sys.Env } {
+    let explicit: str = match env_get("PIB_AGENT_DIR") {
+        .Some(d) => d,
+        .None => env_get("PI_CODING_AGENT_DIR") ?? "",
+    }
+    if explicit.len() == 0 {
+        std.path.join(home, ".pib")
+    } else {
+        expand_home(explicit, home)
+    }
+}
+
+pub fn expand_home(path: str, home: str) -> str {
+    if path == "~" {
+        home.clone()
+    } else if path.starts_with("~/") {
+        std.path.join(home, path[2..].clone())
+    } else {
+        path.clone()
+    }
+}
+
+/// Reads a text file, or `.None` when it is missing or unreadable.
+pub fn read_text_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn load_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Stdio } {
+    match read_text_file(path) {
+        .Some(text) => match j_parse(strip_comments(text)) {
+            .Some(v) => .Some(v),
+            .None => {
+                std.sys.Stdio.eprintln("Warning: invalid JSON in $path, ignoring it")
+                .None
+            },
+        },
+        .None => .None,
+    }
+}
+
+/// pi accepts `//` line comments in its JSON files.
+pub fn strip_comments(text: str) -> str {
+    let b: [u8] = text
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len())
+    let in_string: bool = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if in_string {
+            out.push_byte(c)
+            if c == '\\' && i + 1 < b.len() {
+                out.push_byte(b[i + 1])
+                i += 2
+                continue
+            }
+            if c == '"' { in_string = false }
+            i += 1
+            continue
+        }
+        if c == '"' { in_string = true }
+        if c == '/' && i + 1 < b.len() && b[i + 1] == '/' {
+            while i < b.len() && b[i] != '\n' { i += 1 }
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out.to_str() ?? text.clone()
+}
+
+/// pi's value syntax: `$NAME` reads the environment, `!command` runs a command, anything else
+/// is literal.
+pub fn resolve_value(value: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if value.starts_with("!") {
+        let cmd: std.sys.Command = std.sys.command("/bin/sh")
+        std.sys.arg(mut cmd, "-c")
+        std.sys.arg(mut cmd, value[1..].clone())
+        try {
+            let out: std.sys.Output = std.sys.Process.run(cmd)?
+            out.stdout.trim()
+        } catch {
+            std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+                std.sys.Stdio.eprintln("Warning: could not run the key command")
+                ""
+            },
+        }
+    } else if value.starts_with("$$") {
+        value[1..].clone()
+    } else if value.starts_with("$") {
+        let name: str = if value.starts_with("$${") && value.ends_with("}") {
+            value[2..value.len() - 1].clone()
+        } else {
+            value[1..].clone()
+        }
+        env_get(name) ?? ""
+    } else {
+        value.clone()
+    }
+}
+
+/// A Claude model with its list price per million tokens (cache writes cost 1.25x the input).
+priv fn claude_model(id: str, name: str, input: f64, output: f64, cache_read: f64) -> Model {
+    Model {
+        provider: "anthropic",
+        id: id.clone(),
+        name: name.clone(),
+        api: "anthropic-messages",
+        base_url: "https://api.anthropic.com",
+        context_window: 1000000,
+        max_tokens: 64000,
+        reasoning: true,
+        cost_input: input,
+        cost_output: output,
+        cost_cache_read: cache_read,
+        cost_cache_write: input * 1.25,
+    }
+}
+
+priv fn openai_model(provider: str, id: str, name: str) -> Model {
+    Model {
+        provider: provider.clone(),
+        id: id.clone(),
+        name: name.clone(),
+        api: "openai-completions",
+        base_url: if provider == "openrouter" { "https://openrouter.ai/api/v1" } else { "https://api.openai.com/v1" },
+        reasoning: true,
+    }
+}
+
+pub fn builtin_models() -> Vec<Model> {
+    [
+        claude_model("claude-opus-5-6", "Claude Opus 5.6", 4.0, 20.0, 0.2),
+        claude_model("claude-sonnet-5-6", "Claude Sonnet 5.6", 2.0, 10.0, 0.1),
+        claude_model("claude-haiku-5-5", "Claude Haiku 5.5", 0.1, 0.5, 0.01),
+        openai_model("openai", "gpt-5.1", "GPT-5.1"),
+        openai_model("openrouter", "anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6 (OpenRouter)"),
+    ]
+}
+
+priv fn env_key_name(provider: str) -> str {
+    if provider == "anthropic" {
+        "ANTHROPIC_API_KEY"
+    } else if provider == "openai" {
+        "OPENAI_API_KEY"
+    } else if provider == "openrouter" {
+        "OPENROUTER_API_KEY"
+    } else if provider == "google" {
+        "GEMINI_API_KEY"
+    } else if provider == "groq" {
+        "GROQ_API_KEY"
+    } else if provider == "xai" {
+        "XAI_API_KEY"
+    } else if provider == "deepseek" {
+        "DEEPSEEK_API_KEY"
+    } else {
+        ""
+    }
+}
+
+priv fn headers_of(v: std.json.Value) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let out: Vec<(str, str)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values.get(i).as_str() is .Some(s) {
+                out.push((keys.get(i).clone(), resolve_value(s)))
+            }
+        }
+    }
+    out
+}
+
+priv fn model_from_json(
+    provider: str,
+    p: std.json.Value,
+    m: std.json.Value,
+) -> Option<Model> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let id: str = j_str_or(m, "id", "")
+    if id.len() == 0 { return .None }
+    let api: str = j_str_or(m, "api", j_str_or(p, "api", "openai-completions"))
+    let model: Model = Model {
+        provider: provider.clone(),
+        id: id.clone(),
+        name: j_str_or(m, "name", id),
+        api,
+        base_url: j_str_or(m, "baseUrl", j_str_or(p, "baseUrl", "")),
+        context_window: j_u64_or(m, "contextWindow", 128000),
+        max_tokens: j_u64_or(m, "maxTokens", 16384),
+        reasoning: j_bool_or(m, "reasoning", false),
+    }
+    if m.get_view("cost") is .Some(c) {
+        model.cost_input = j_f64(c, "input") ?? 0.0
+        model.cost_output = j_f64(c, "output") ?? 0.0
+        model.cost_cache_read = j_f64(c, "cacheRead") ?? 0.0
+        model.cost_cache_write = j_f64(c, "cacheWrite") ?? 0.0
+    }
+    if p.get_view("headers") is .Some(h) { model.headers = headers_of(h) }
+    if m.get_view("headers") is .Some(h) {
+        for pair in headers_of(h) { model.headers.push(pair.clone()) }
+    }
+    .Some(model)
+}
+
+/// The built-in models overlaid with `models.json`, plus keys from `auth.json` and the
+/// environment.
+priv fn load_models(dir: str) -> Vec<Model> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let models: Vec<Model> = builtin_models()
+    let keys: Map<str, str> = Map.new()
+    if load_json(std.path.join(dir, "models.json")) is .Some(doc) {
+        if doc.get_view("providers") is .Some(providers) && providers is .Object { keys: names, values } {
+            for i in 0..names.len() {
+                let name: str = names.get(i).clone()
+                let p: view std.json.Value = values.get(i)
+                if j_str(p, "apiKey") is .Some(k) { keys.insert(name.clone(), resolve_value(k)) }
+                if p.get_view("models") is .Some(list) && list.is_array() {
+                    models.retain({ m => m.provider != name })
+                    for j in 0..list.len() {
+                        if list.at_view(j) is .Some(mv) {
+                            if model_from_json(name, p, mv) is .Some(model) { models.push(model) }
+                        }
+                    }
+                } else if j_str(p, "baseUrl") is .Some(url) {
+                    for m in mut models {
+                        if m.provider == name { m.base_url = url.clone() }
+                    }
+                }
+            }
+        }
+    }
+    if load_json(std.path.join(dir, "auth.json")) is .Some(auth) && auth is .Object { keys: names, values } {
+        for i in 0..names.len() {
+            let entry: view std.json.Value = values.get(i)
+            if j_str(entry, "type") is .Some(t) && t == "api_key" {
+                if j_str(entry, "key") is .Some(k) { keys.insert(names.get(i).clone(), resolve_value(k)) }
+            }
+        }
+    }
+    for m in mut models {
+        if keys.get_view(m.provider) is .Some(k) {
+            m.api_key = k.to_owned()
+        } else {
+            let var_name: str = env_key_name(m.provider)
+            if var_name.len() > 0 { m.api_key = env_get(var_name) ?? "" }
+        }
+    }
+    models
+}
+
+priv fn load_settings(dir: str, cwd: str) -> Settings needs { std.sys.Fs, std.sys.Stdio } {
+    let s: Settings = Settings {}
+    apply_settings(mut s, std.path.join(dir, "settings.json"))
+    apply_settings(mut s, std.path.join(std.path.join(cwd, ".pi"), "settings.json"))
+    apply_settings(mut s, std.path.join(std.path.join(cwd, ".pib"), "settings.json"))
+    s
+}
+
+priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let doc: std.json.Value = match load_json(path) {
+        .Some(v) => v,
+        .None => return,
+    }
+    if j_str(doc, "defaultProvider") is .Some(v) { s.default_provider = v }
+    if j_str(doc, "defaultModel") is .Some(v) { s.default_model = v }
+    if j_str(doc, "defaultThinkingLevel") is .Some(v) { s.default_thinking = v }
+    if doc.get_view("compaction") is .Some(c) {
+        s.compaction = j_bool_or(c, "enabled", s.compaction)
+        s.reserve_tokens = j_u64_or(c, "reserveTokens", s.reserve_tokens)
+        s.keep_recent_tokens = j_u64_or(c, "keepRecentTokens", s.keep_recent_tokens)
+    }
+    if doc.get_view("retry") is .Some(r) {
+        s.retry = j_bool_or(r, "enabled", s.retry)
+        s.max_retries = j_u64_or(r, "maxRetries", s.max_retries)
+        s.base_delay_ms = j_u64_or(r, "baseDelayMs", s.base_delay_ms)
+    }
+}
+
+pub fn load_config(cwd: str) -> Config needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let home: str = env_get("HOME") ?? "/"
+    let dir: str = agent_dir(home)
+    Config {
+        settings: load_settings(dir, cwd),
+        models: load_models(dir),
+        home,
+        dir,
+    }
+}
+
+pub fn Model.clone_model(m: Model) -> Model {
+    let headers: Vec<(str, str)> = []
+    for h in m.headers { headers.push(h.clone()) }
+    Model {
+        provider: m.provider.clone(),
+        id: m.id.clone(),
+        name: m.name.clone(),
+        api: m.api.clone(),
+        base_url: m.base_url.clone(),
+        api_key: m.api_key.clone(),
+        context_window: m.context_window,
+        max_tokens: m.max_tokens,
+        reasoning: m.reasoning,
+        cost_input: m.cost_input,
+        cost_output: m.cost_output,
+        cost_cache_read: m.cost_cache_read,
+        cost_cache_write: m.cost_cache_write,
+        headers,
+    }
+}
+
+/// `sonnet:high` is the model `sonnet` at thinking level `high`. Any other suffix, as in
+/// `llama-3:free`, is part of the id.
+pub fn split_thinking(pattern: str) -> (str, str) {
+    for level in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        let suffix: str = ":$level"
+        if pattern.ends_with(suffix) && pattern.len() > suffix.len() {
+            return (pattern[0..pattern.len() - suffix.len()].clone(), level.clone())
+        }
+    }
+    (pattern.clone(), "")
+}
+
+test "a thinking level can follow the model" {
+    let (model, level) = split_thinking("anthropic/sonnet:high")
+    assert model == "anthropic/sonnet" && level == "high"
+    let (kept, none) = split_thinking("meta/llama-3:free")
+    assert kept == "meta/llama-3:free" && none == ""
+}
+
+/// Picks the model for `provider`/`pattern` as pi's flags do: `--model` may be `provider/id`, an
+/// exact id, or a substring of the id or name. Empty values fall back to the settings.
+pub fn select_model(config: Config, provider: str, pattern: str) -> Option<Model> {
+    let want_provider: str = provider.clone()
+    let want: str = pattern.clone()
+    if want.len() == 0 && want_provider.len() == 0 {
+        want_provider = config.settings.default_provider.clone()
+        want = config.settings.default_model.clone()
+    }
+    if want_provider.len() == 0 && want.contains("/") {
+        let pieces: std.text.Pair = std.text.split_once(want, "/") ?? std.text.Pair { before: "", after: "" }
+        for m in config.models {
+            if m.provider == pieces.before && m.id == pieces.after { return .Some(m.clone_model()) }
+        }
+    }
+    let matches: Vec<u64> = []
+    for i in 0..config.models.len() {
+        let m: view Model = config.models[i]
+        if want_provider.len() > 0 && m.provider != want_provider { continue }
+        if want.len() == 0 {
+            matches.push(i)
+            continue
+        }
+        if m.id == want { return .Some(m.clone_model()) }
+        if m.id.contains(want) || std.text.lower(m.name).contains(std.text.lower(want)) { matches.push(i) }
+    }
+    if want.len() == 0 && want_provider.len() == 0 {
+        for i in matches {
+            if config.models[i].api_key.len() > 0 { return .Some(config.models[i].clone_model()) }
+        }
+    }
+    if matches.len() > 0 { return .Some(config.models[matches[0]].clone_model()) }
+    if want.len() > 0 && want_provider.len() > 0 {
+        for m in config.models {
+            if m.provider == want_provider {
+                let custom: Model = m.clone_model()
+                custom.id = want.clone()
+                custom.name = want.clone()
+                return .Some(custom)
+            }
+        }
+    }
+    .None
+}
+
+test "comments are stripped outside strings only" {
+    assert strip_comments("{\"u\":\"http://x\"} // c\n") == "{\"u\":\"http://x\"} \n"
+}
+
+test "model selection understands provider slash id" {
+    let config: Config = Config { dir: "", home: "", settings: Settings {}, models: builtin_models() }
+    let m = select_model(config, "", "anthropic/claude-opus-5-6")
+    assert m is .Some(_)
+    if m is .Some(v) { assert v.id == "claude-opus-5-6" }
+    let sub = select_model(config, "openai", "")
+    assert sub is .Some(_)
+}

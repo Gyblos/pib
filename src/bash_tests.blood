@@ -1,0 +1,94 @@
+namespace pib;
+
+priv fn run_to_end(mut job: BashJob) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    while !job.done {
+        job.step(50_000_000)
+    }
+}
+
+priv fn run(command: str, timeout: f64) -> ToolOutput needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let job = start_bash("1", command, "/tmp", timeout, [("PI_MODEL", "m-1")])
+    run_to_end(mut job)
+    job.into_result()
+}
+
+test "bash captures merged output" {
+    provide { std.sys.Host } {
+        let r = run("echo out; echo err >&2", 0.0)
+        assert r.content[0].text == "out\nerr\n"
+        assert !r.is_error
+    }
+}
+
+test "bash reports the exit code and empty output" {
+    provide { std.sys.Host } {
+        let r = run("exit 3", 0.0)
+        assert r.content[0].text == "(no output)\n\nCommand exited with code 3"
+        assert r.is_error
+        assert run("true", 0.0).content[0].text == "(no output)"
+        assert run("sleep 5", 0.2).content[0].text == "Command timed out after 0.2 seconds"
+    }
+}
+
+test "bash truncates long output and keeps the full log" {
+    provide { std.sys.Host } {
+        let r = run("seq 1 3000", 0.0)
+        let text = r.content[0].text
+        assert text.starts_with("1001\n1002\n")
+        assert text.contains("[Showing lines 1001-3000 of 3000. Full output: ")
+        let path = j_str_or(j_parse(r.details) ?? .Null, "fullOutputPath", "")
+        let full = read_text_file(path) ?? ""
+        assert full.starts_with("1\n2\n3\n")
+        assert full.ends_with("2999\n3000\n")
+    }
+}
+
+test "bash kills the process tree on timeout" {
+    provide { std.sys.Host } {
+        let started = mono_ms()
+        let r = run("echo begin; sleep 30 & sleep 30", 0.3)
+        assert mono_ms() - started < 10000
+        assert r.content[0].text == "begin\n\n\nCommand timed out after 0.3 seconds"
+        assert r.is_error
+    }
+}
+
+test "a background process does not hold the result" {
+    provide { std.sys.Host } {
+        let started = mono_ms()
+        let r = run("sleep 5 & echo done", 0.0)
+        assert mono_ms() - started < 3000
+        assert r.content[0].text == "done\n"
+    }
+}
+
+test "bash exposes extra environment variables" {
+    provide { std.sys.Host } {
+        assert run("printf %s \"$$PI_MODEL\"", 0.0).content[0].text == "m-1"
+    }
+}
+
+test "several commands run at once" {
+    provide { std.sys.Host } {
+        let started = mono_ms()
+        let jobs: Vec<BashJob> = []
+        for i in 0u64..3 { jobs.push(start_bash("$i", "sleep 0.5; echo $i", "/tmp", 0.0, [])) }
+        loop {
+            let pending: u64 = 0
+            for i in 0..jobs.len() {
+                if !jobs[i].done {
+                    jobs[i].step(10_000_000)
+                    pending += 1
+                }
+            }
+            if pending == 0 { break }
+        }
+        assert mono_ms() - started < 1400
+        let out: Vec<str> = []
+        for job in move jobs {
+            out.push(job.into_result().content[0].text.clone())
+        }
+        assert out.len() == 3
+        assert out[2] == "2\n"
+    }
+}

@@ -1,0 +1,155 @@
+/// `-p` and `--mode json`: answer the messages given on the command line and exit.
+namespace pib;
+
+pub fn interrupted(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.try_recv(watcher)? is .Some(_)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// The text and images of `@file` arguments, in pi's `<file>` form.
+priv fn file_blocks(files: Vec<str>, cwd: str, home: str) -> (str, Vec<Block>) needs { std.sys.Fs } fails { SetupError } {
+    let text: str = ""
+    let images: Vec<Block> = []
+    for name in files {
+        let path: str = resolve_tool_path(name, cwd, home)
+        let output: ToolOutput = read_tool(path, .None, .None, cwd, home)
+        if output.is_error { fail SetupError { message: "Cannot attach $name" } }
+        let image: Option<u64> = .None
+        for i in 0..output.content.len() {
+            if output.content[i].kind == "image" { image = .Some(i) }
+        }
+        if image is .Some(i) {
+            images.push(output.content[i].clone())
+            text.push("<file name=\"$path\"></file>\n")
+        } else {
+            let content: str = read_text_file(path) ?? ""
+            text.push("<file name=\"$path\">\n$content\n</file>\n")
+        }
+    }
+    (text, images)
+}
+
+priv fn piped_input() -> str needs { std.sys.Stdio } {
+    if std.sys.Stdio.is_tty(0) { return "" }
+    try {
+        let bytes: std.bytes.Bytes = std.sys.Stdio.read_all_bytes(10000000)?
+        std.text.from_utf8_lossy(bytes.view_of())
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
+}
+
+/// Piped input and files go with the first message; the others follow one by one.
+pub fn prompts_of(o: Options, cwd: str, home: str) -> Vec<Message> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { SetupError } {
+    let (files, images) = file_blocks(o.files, cwd, home)?
+    let first: str = piped_input()
+    if first.len() > 0 && !first.ends_with("\n") { first.push("\n") }
+    first.push(files)
+    if o.messages.len() > 0 { first.push(o.messages[0]) }
+    let out: Vec<Message> = []
+    if first.len() > 0 || images.len() > 0 {
+        let message: Message = user_message(first, now_ms())
+        for image in images { message.content.push(image.clone()) }
+        out.push(message)
+    }
+    for i in 1..o.messages.len() { out.push(user_message(o.messages[i], now_ms())) }
+    out
+}
+
+/// Progress that text mode shows on stderr.
+priv fn notice(e: Event) needs { std.sys.Stdio } {
+    match e {
+        .RetryStart { attempt, max, delay_ms, error } => std.sys.Stdio.eprintln("Retrying ($attempt/$max) in ${delay_ms / 1000}s: $error"),
+        .CompactionStart { reason } => std.sys.Stdio.eprintln("Compacting the conversation ($reason)..."),
+        .CompactionEnd { error, .. } => if error.len() > 0 { std.sys.Stdio.eprintln(error) },
+        _ => {},
+    }
+}
+
+priv fn last_reply(session: Session) -> Option<Message> {
+    let found: Option<Message> = .None
+    for item in session.context() {
+        if item.message.role == "assistant" { found = .Some(item.message.clone_message()) }
+    }
+    found
+}
+
+pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals } {
+    let prompts: Vec<Message> = try {
+        prompts_of(o, cwd, config.home)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    if prompts.len() == 0 {
+        std.sys.Stdio.eprintln("Nothing to do: give a message, @file or piped input")
+        return 1
+    }
+    let agent: Agent = try {
+        open_agent(o, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    let json: bool = o.mode == "json"
+    if json {
+        let _ = out_line(session_header(agent.session))
+    }
+    let skills: Vec<Skill> = session_skills(o, config, cwd)
+    let templates: Vec<Template> = session_templates(o, config, cwd)
+    let code: u8 = 0
+    for prompt in prompts {
+        let message: Message = prompt.clone_message()
+        if message.content.len() > 0 && message.content[0].kind == "text" {
+            message.content[0].text = expand_template(expand_skill_command(message.content[0].text, skills), templates)
+        }
+        let _ = agent.send(message, "follow_up")
+        loop {
+            let events: Vec<Event> = agent.step(50000000)
+            for e in events {
+                if json {
+                    let line: str = event_json(e)
+                    if line.len() > 0 && !out_line(line) { code = 1 }
+                } else {
+                    notice(e)
+                }
+            }
+            if interrupted(watcher) {
+                agent.abort()
+                code = 130
+                if json {
+                    for e in agent.drain() {
+                        let line: str = event_json(e)
+                        if line.len() > 0 {
+                            let _ = out_line(line)
+                        }
+                    }
+                }
+            }
+            if code != 0 || !agent.busy() { break }
+        }
+        if code != 0 { break }
+    }
+    let session: Session = agent.close()
+    if !json && code == 0 {
+        if last_reply(session) is .Some(reply) {
+            if reply.stop_reason == "error" || reply.stop_reason == "aborted" {
+                let why: str = if reply.error_message.len() > 0 { reply.error_message.clone() } else { "Request ${reply.stop_reason}" }
+                std.sys.Stdio.eprintln(why)
+                code = 1
+            } else {
+                let _ = out_line(reply.text())
+            }
+        }
+    } else if json && code == 0 {
+        if last_reply(session) is .Some(reply) && reply.stop_reason == "error" { code = 1 }
+    }
+    code
+}

@@ -1,0 +1,157 @@
+/// The events of pi's JSON and RPC modes.
+namespace pib;
+
+priv fn write_messages(mut w: std.json.Writer, messages: Vec<Message>) {
+    w.begin_array()
+    for m in messages { write_message(mut w, m) }
+    w.end_array()
+}
+
+priv fn write_strings(mut w: std.json.Writer, list: Vec<str>) {
+    w.begin_array()
+    for s in list { w.str(s) }
+    w.end_array()
+}
+
+priv fn write_result(mut w: std.json.Writer, content: Vec<Block>, details: str) {
+    w.begin_object()
+    w.key("content")
+    write_content(mut w, content)
+    if details.len() > 0 {
+        w.key("details")
+        write_raw_object(mut w, details)
+    }
+    w.end_object()
+}
+
+priv fn write_assistant_event(mut w: std.json.Writer, d: Delta) {
+    w.begin_object()
+    w.field_str("type", d.kind)
+    w.field_u64("contentIndex", d.index)
+    if d.kind == "toolcall_start" {
+        w.field_str("id", d.id)
+        w.field_str("toolName", d.name)
+    } else if d.kind == "toolcall_end" {
+        w.key("toolCall")
+        write_block(mut w, Block { kind: "toolCall", id: d.id.clone(), name: d.name.clone(), text: d.text.clone() })
+    } else if d.kind.ends_with("_delta") {
+        w.field_str("delta", d.text)
+    } else if d.kind.ends_with("_end") {
+        w.field_str("content", d.text)
+    }
+    w.end_object()
+}
+
+/// One event as a JSON object, or "" for events that are not part of the protocol.
+pub fn event_json(e: Event) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    match e {
+        .AgentStart => w.field_str("type", "agent_start"),
+        .TurnStart => w.field_str("type", "turn_start"),
+        .MessageStart { message } => {
+            w.field_str("type", "message_start")
+            w.key("message")
+            write_message(mut w, message)
+        },
+        .MessageUpdate { delta, usage } => {
+            w.field_str("type", "message_update")
+            w.key("usage")
+            write_usage(mut w, usage)
+            w.key("assistantMessageEvent")
+            write_assistant_event(mut w, delta)
+        },
+        .MessageEnd { message } => {
+            w.field_str("type", "message_end")
+            w.key("message")
+            write_message(mut w, message)
+        },
+        .ToolStart { id, name, args } => {
+            w.field_str("type", "tool_execution_start")
+            w.field_str("toolCallId", id)
+            w.field_str("toolName", name)
+            w.key("args")
+            write_raw_object(mut w, args)
+        },
+        .ToolUpdate { id, name, args, partial } => {
+            w.field_str("type", "tool_execution_update")
+            w.field_str("toolCallId", id)
+            w.field_str("toolName", name)
+            w.key("args")
+            write_raw_object(mut w, args)
+            w.key("partialResult")
+            let content: Vec<Block> = [text_block(partial)]
+            write_result(mut w, content, "")
+        },
+        .ToolEnd { id, name, content, details, is_error, duration_ms } => {
+            w.field_str("type", "tool_execution_end")
+            w.field_str("toolCallId", id)
+            w.field_str("toolName", name)
+            w.key("result")
+            write_result(mut w, content, details)
+            w.field_bool("isError", is_error)
+            w.field_u64("durationMs", duration_ms)
+        },
+        .TurnEnd { message, results } => {
+            w.field_str("type", "turn_end")
+            w.key("message")
+            write_message(mut w, message)
+            w.key("toolResults")
+            write_messages(mut w, results)
+        },
+        .AgentEnd { messages, will_retry } => {
+            w.field_str("type", "agent_end")
+            w.key("messages")
+            write_messages(mut w, messages)
+            w.field_bool("willRetry", will_retry)
+        },
+        .Settled { aborted } => {
+            w.field_str("type", "agent_settled")
+            w.field_bool("aborted", aborted)
+        },
+        .QueueUpdate { steering, follow_up } => {
+            w.field_str("type", "queue_update")
+            w.key("steering")
+            write_strings(mut w, steering)
+            w.key("followUp")
+            write_strings(mut w, follow_up)
+        },
+        .CompactionStart { reason } => {
+            w.field_str("type", "compaction_start")
+            w.field_str("reason", reason)
+        },
+        .CompactionEnd { reason, summary, first_kept, tokens_before, aborted, will_retry, error } => {
+            w.field_str("type", "compaction_end")
+            w.field_str("reason", reason)
+            w.key("result")
+            if summary.len() > 0 {
+                w.begin_object()
+                w.field_str("summary", summary)
+                w.field_str("firstKeptEntryId", first_kept)
+                w.field_u64("tokensBefore", tokens_before)
+                w.end_object()
+            } else {
+                w.null()
+            }
+            w.field_bool("aborted", aborted)
+            w.field_bool("willRetry", will_retry)
+            if error.len() > 0 { w.field_str("errorMessage", error) }
+        },
+        .RetryStart { attempt, max, delay_ms, error } => {
+            w.field_str("type", "auto_retry_start")
+            w.field_u64("attempt", attempt)
+            w.field_u64("maxAttempts", max)
+            w.field_u64("delayMs", delay_ms)
+            w.field_str("errorMessage", error)
+        },
+        .RetryEnd { success, attempt, error } => {
+            w.field_str("type", "auto_retry_end")
+            w.field_bool("success", success)
+            w.field_u64("attempt", attempt)
+            if error.len() > 0 { w.field_str("finalError", error) }
+        },
+        .ExternalCall { .. } => return "",
+    }
+    w.end_object()
+    w.finish()
+}

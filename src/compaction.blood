@@ -1,0 +1,147 @@
+/// Context compaction: deciding where to cut and building the summarization request.
+namespace pib;
+
+pub const SUMMARY_SYSTEM: str = "You are a context summarization assistant. Read the conversation between a user and an AI coding assistant and produce a structured summary in the exact format requested. Do not continue the conversation and do not answer questions found in it. Output only the summary."
+
+priv const SUMMARY_REQUEST: str = "The messages above are a conversation to summarize. Write a checkpoint that another model will use to continue the work, in this exact format:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nKeep each section concise. Preserve exact file paths, function names and error messages."
+
+/// A rough count: four characters to a token, a fixed cost per image.
+pub fn estimate_tokens(m: Message) -> u64 {
+    let chars: u64 = 0
+    for b in m.content {
+        if b.kind == "image" { chars += 4800 } else { chars += b.text.len() }
+        if b.kind == "toolCall" { chars += b.name.len() }
+    }
+    (chars + 3) / 4
+}
+
+/// Tokens in the context: the last reply's own count plus an estimate of what came after.
+pub fn context_tokens(items: Vec<ContextItem>) -> u64 {
+    let from: u64 = 0
+    let total: u64 = 0
+    for i in 0..items.len() {
+        let m: view Message = items[i].message
+        if m.role == "assistant" && m.stop_reason != "error" && m.stop_reason != "aborted" && m.usage.total_tokens() > 0 {
+            total = m.usage.total_tokens()
+            from = i + 1
+        }
+    }
+    for i in from..items.len() { total += estimate_tokens(items[i].message) }
+    total
+}
+
+/// The first item to keep so that about `keep` tokens of recent history stay verbatim, or
+/// `.None` when there is nothing older to summarize. A tool result never starts the kept part.
+pub fn cut_point(items: Vec<ContextItem>, keep: u64) -> Option<u64> {
+    let total: u64 = 0
+    let at: u64 = items.len()
+    while at > 0 && total < keep {
+        at -= 1
+        total += estimate_tokens(items[at].message)
+    }
+    while at > 0 && at < items.len() && items[at].message.role == "toolResult" { at -= 1 }
+    let oldest: u64 = if items.len() > 0 && items[0].entry.len() == 0 { 1 } else { 0 }
+    if at <= oldest || at >= items.len() { return .None }
+    .Some(at)
+}
+
+priv fn clip(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end: u64 = limit
+    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
+    "${text[0..end]}\n[... ${text.len() - end} more characters truncated]"
+}
+
+priv fn serialize(mut out: std.bytes.Bytes, m: Message) {
+    if m.role == "assistant" {
+        let calls: Vec<str> = []
+        for b in m.content {
+            if b.kind == "text" { out.push_str("[Assistant]: ${b.text}\n\n") }
+            if b.kind == "thinking" && b.text.len() > 0 { out.push_str("[Assistant thinking]: ${clip(b.text, 2000)}\n\n") }
+            if b.kind == "toolCall" { calls.push("${b.name}(${clip(b.text, 500)})") }
+        }
+        if calls.len() > 0 { out.push_str("[Assistant tool calls]: ${std.text.join(calls, "; ")}\n\n") }
+    } else if m.role == "toolResult" {
+        out.push_str("[Tool result]: ${clip(m.text(), 2000)}\n\n")
+    } else {
+        out.push_str("[User]: ${m.text()}\n\n")
+    }
+}
+
+priv fn tagged(text: str, tag: str) -> Vec<str> {
+    let open: str = "<$tag>\n"
+    let start: u64 = find_at(text, open, 0) ?? return []
+    let from: u64 = start + open.len()
+    let end: u64 = find_at(text, "\n</$tag>", from) ?? return []
+    std.text.split(text[from..end].clone(), "\n")
+}
+
+priv fn add_unique(mut list: Vec<str>, value: str) {
+    if value.len() == 0 { return }
+    for v in list {
+        if v == value { return }
+    }
+    list.push(value.clone())
+}
+
+/// `<read-files>` and `<modified-files>` blocks, carried across compactions.
+pub fn file_notes(history: Vec<Message>) -> str {
+    let read: Vec<str> = []
+    let modified: Vec<str> = []
+    for m in history {
+        if m.role == "user" {
+            let text: str = m.text()
+            for p in tagged(text, "read-files") { add_unique(mut read, p) }
+            for p in tagged(text, "modified-files") { add_unique(mut modified, p) }
+        }
+        for b in m.content {
+            if b.kind != "toolCall" { continue }
+            let args: std.json.Value = j_parse(b.text) ?? .Null
+            let path: str = j_str_or(args, "path", "")
+            if b.name == "read" { add_unique(mut read, path) }
+            if b.name == "write" || b.name == "edit" { add_unique(mut modified, path) }
+        }
+    }
+    let only_read: Vec<str> = []
+    for p in read {
+        if !modified.contains(p) { only_read.push(p.clone()) }
+    }
+    let out: str = ""
+    if only_read.len() > 0 { out.push("\n\n<read-files>\n${std.text.join(only_read, "\n")}\n</read-files>") }
+    if modified.len() > 0 { out.push("\n\n<modified-files>\n${std.text.join(modified, "\n")}\n</modified-files>") }
+    out
+}
+
+/// The single user message that asks for the summary of `history`.
+pub fn summary_prompt(history: Vec<Message>, instructions: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("<conversation>\n")
+    for m in history { serialize(mut out, m) }
+    out.push_str("</conversation>\n\n")
+    out.push_str(SUMMARY_REQUEST)
+    if instructions.len() > 0 { out.push_str("\n\nAdditional focus: $instructions") }
+    out.to_str() ?? ""
+}
+
+priv fn item(entry: str, role: str, text: str) -> ContextItem {
+    ContextItem { entry: entry.clone(), message: Message { role: role.clone(), content: [text_block(text)] } }
+}
+
+test "the cut keeps recent turns and never starts at a tool result" {
+    let long: str = std.text.repeat("x", 400)
+    let items: Vec<ContextItem> = [item("", "user", "summary"), item("a", "user", long), item("b", "assistant", long), item("c", "toolResult", long), item("d", "assistant", "done")]
+    assert cut_point(items, 50) is .Some(2)
+    assert cut_point(items, 100000) is .None
+    assert cut_point([item("a", "user", "hi")], 1) is .None
+}
+
+test "file notes survive compaction" {
+    let history: Vec<Message> = [
+        user_message("<read-files>\nold.txt\n</read-files>", 1),
+        Message { role: "assistant", content: [
+            Block { kind: "toolCall", name: "read", text: r#"{"path":"a.txt"}"# },
+            Block { kind: "toolCall", name: "edit", text: r#"{"path":"b.txt"}"# },
+        ] },
+    ]
+    assert file_notes(history) == "\n\n<read-files>\nold.txt\na.txt\n</read-files>\n\n<modified-files>\nb.txt\n</modified-files>"
+}

@@ -1,0 +1,69 @@
+/// The tools that let a session start and talk to other sessions. The hub runs them; a session
+/// only advertises them and forwards the calls.
+namespace pib;
+
+/// Marks a request from a session to the hub inside pi's extension-UI protocol.
+pub const HUB_PREFIX: str = "pib-hub:"
+
+pub fn thread_specs() -> Vec<ToolSpec> {
+    [
+        ToolSpec {
+            name: "thread_spawn",
+            description: "Start a thread: a separate agent session that works on one task in parallel with you. Returns immediately with the thread id. Its final report arrives as a message when it finishes, or call thread_wait to block until then. The thread does not see this conversation unless context is \"fork\", so give it a complete, self-contained task. Use worktree: true when threads may edit the same files.",
+            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"What the thread must do, with all the context it needs"},"name":{"type":"string","description":"Short name shown in the UI"},"context":{"type":"string","enum":["fresh","fork"],"description":"fresh (default) starts from the task only; fork starts from a copy of this conversation"},"model":{"type":"string","description":"Model for the thread, optionally with a thinking level as in sonnet:high (default: the same as yours)"},"cwd":{"type":"string","description":"Working directory (default: yours)"},"worktree":{"type":"boolean","description":"Run in a new git worktree on its own branch"}},"required":["task"]}"#,
+            snippet: "Start a parallel thread (a separate agent session) for one task",
+            guidelines: [
+                "Use thread_spawn for independent subtasks that can run in parallel (investigating several areas, long test runs, separate changes). Do small things yourself.",
+                "A thread knows nothing about this conversation unless context is \"fork\": write its task with the file paths and goals it needs.",
+                "After spawning, continue other work or call thread_wait. Never guess a thread's results.",
+            ],
+        },
+        ToolSpec {
+            name: "thread_send",
+            description: "Send a message to a thread (by id or name) or to your parent (\"parent\"). steer is delivered after its current tool calls, follow_up when it would stop; an idle thread starts on it right away.",
+            schema: r#"{"type":"object","properties":{"to":{"type":"string","description":"Thread id, thread name, or parent"},"message":{"type":"string"},"mode":{"type":"string","enum":["steer","follow_up"],"description":"Default: steer"}},"required":["to","message"]}"#,
+            snippet: "Send a message to a thread or to your parent",
+        },
+        ToolSpec {
+            name: "thread_list",
+            description: "List the threads with their status, current activity and task.",
+            schema: r#"{"type":"object","properties":{}}"#,
+            snippet: "List threads and their status",
+        },
+        ToolSpec {
+            name: "thread_read",
+            description: "Read the latest messages and tool calls of a thread, to check its progress or details of its report.",
+            schema: r#"{"type":"object","properties":{"id":{"type":"string","description":"Thread id or name"},"entries":{"type":"number","description":"How many messages to show (default 10)"}},"required":["id"]}"#,
+            snippet: "Read what a thread has said and done",
+        },
+        ToolSpec {
+            name: "thread_wait",
+            description: "Wait until threads finish and return their final reports. Waits for all your threads unless ids are given. Returns early on timeout or when the user sends you a message.",
+            schema: r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Thread ids or names (default: all your threads)"},"timeout_seconds":{"type":"number","description":"Give up after this long (default 600)"}}}"#,
+            snippet: "Wait for threads and get their reports",
+        },
+        ToolSpec {
+            name: "thread_stop",
+            description: "Stop a thread and the threads it started. Its work so far stays in its session file.",
+            schema: r#"{"type":"object","properties":{"id":{"type":"string","description":"Thread id or name"}},"required":["id"]}"#,
+            snippet: "Stop a thread",
+        },
+    ]
+}
+
+/// Environment variables the hub passes to the sessions it starts. Commands the model runs don't
+/// get them, so a `pib` started from `bash` is its own session.
+pub fn hub_variable(name: str) -> bool {
+    name == "PIB_HUB" || name == "PIB_DEPTH" || name == "PIB_MAX_DEPTH" || name == "PIB_THREAD_ID" || name == "PIB_THREAD_NAME" || name == "PIB_API_KEY"
+}
+
+pub fn thread_tool_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for t in thread_specs() { names.push(t.name.clone()) }
+    names
+}
+
+/// Added to the system prompt of a thread.
+pub fn thread_prompt(id: str, name: str) -> str {
+    "You are thread \"$name\" ($id), started by another agent session to carry out one task. Work autonomously: do not ask questions, make reasonable assumptions and state them. Your last message is sent to your parent as your report, so end with a concise, complete summary of what you did, what you found and which files you changed."
+}

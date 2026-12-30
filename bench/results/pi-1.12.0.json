@@ -1,0 +1,63 @@
+{
+ "version": {
+  "wall_ms": 182.0,
+  "cpu_ms": 211.9,
+  "rss_mb": 126.0,
+  "min_wall_ms": 175.9,
+  "runs": 10
+ },
+ "one_turn": {
+  "wall_ms": 263.4,
+  "cpu_ms": 321.2,
+  "rss_mb": 142.1,
+  "min_wall_ms": 255.5,
+  "runs": 7,
+  "first_request_ms": 247.7
+ },
+ "stream_20k": {
+  "wall_ms": 472.6,
+  "cpu_ms": 661.6,
+  "rss_mb": 233.6,
+  "min_wall_ms": 468.9,
+  "runs": 7
+ },
+ "read_x30": {
+  "wall_ms": 601.0,
+  "cpu_ms": 715.6,
+  "rss_mb": 280.2,
+  "min_wall_ms": 587.1,
+  "runs": 7,
+  "ms_per_call": 10.73,
+  "result_bytes": 51258
+ },
+ "bash_x30": {
+  "wall_ms": 472.2,
+  "cpu_ms": 585.4,
+  "rss_mb": 178.7,
+  "min_wall_ms": 459.3,
+  "runs": 7,
+  "ms_per_call": 6.8,
+  "result_bytes": 3
+ },
+ "resume_large": {
+  "wall_ms": 302.8,
+  "cpu_ms": 375.1,
+  "rss_mb": 152.0,
+  "min_wall_ms": 292.1,
+  "runs": 7,
+  "first_request_ms": 286.7,
+  "session_mb": 1.08,
+  "history_messages": 803
+ },
+ "rpc_ready": {
+  "ready_ms": 252.7,
+  "idle_rss_mb": 133.5,
+  "runs": 7
+ },
+ "parallel": {
+  "wall_ms": 1824.1,
+  "peak_rss_mb": 1290.3,
+  "agents": 8,
+  "runs": 3
+ }
+}

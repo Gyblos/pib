@@ -1,0 +1,102 @@
+/// Wall-clock milliseconds, ISO timestamps and random identifiers.
+namespace pib;
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ns: i64 = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { (ns / 1_000_000).to_u64() }
+}
+
+pub fn mono_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000
+}
+
+priv fn pad(mut out: str, value: u64, width: u64) {
+    let digits: str = "$value"
+    let n: u64 = digits.len()
+    while n < width {
+        out.push("0")
+        n += 1
+    }
+    out.push(digits)
+}
+
+/// JavaScript's `toISOString()` form: `2026-01-02T03:04:05.678Z`.
+pub fn iso_ms(ms: u64) -> str {
+    let secs: u64 = ms / 1000
+    let days: u64 = secs / 86400
+    let rest: u64 = secs % 86400
+    let d: std.time.Date = std.time.civil_from_days(days.to_i64())
+    let out: str = ""
+    pad(mut out, d.year.to_u64(), 4)
+    out.push("-")
+    pad(mut out, d.month.to_u64(), 2)
+    out.push("-")
+    pad(mut out, d.day.to_u64(), 2)
+    out.push("T")
+    pad(mut out, rest / 3600, 2)
+    out.push(":")
+    pad(mut out, (rest % 3600) / 60, 2)
+    out.push(":")
+    pad(mut out, rest % 60, 2)
+    out.push(".")
+    pad(mut out, ms % 1000, 3)
+    out.push("Z")
+    out
+}
+
+priv const HEX: str = "0123456789abcdef"
+
+pub fn hex_byte(mut out: str, b: u8) {
+    let hi: u64 = (b / 16).to_u64()
+    let lo: u64 = (b % 16).to_u64()
+    out.push(HEX[hi..hi + 1])
+    out.push(HEX[lo..lo + 1])
+}
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random, std.sys.Clock } {
+    try {
+        std.sys.Random.bytes(n)?
+    } catch {
+        std.os.Errno { .. } => {
+            let out: Vec<u8> = []
+            let seed: u64 = std.sys.Clock.now()
+            for i in 0..n {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(i + 1)
+                out.push((seed >> 33).to_u8())
+            }
+            out
+        },
+    }
+}
+
+pub fn random_hex(n: u64) -> str needs { std.sys.Random, std.sys.Clock } {
+    let out: str = ""
+    for b in random_bytes(n) { hex_byte(mut out, b) }
+    out
+}
+
+/// A time-ordered UUID (version 7), as pi uses for session ids.
+pub fn uuid_v7() -> str needs { std.sys.Random, std.sys.Clock } {
+    let ms: u64 = now_ms()
+    let r: Vec<u8> = random_bytes(10)
+    let bytes: Vec<u8> = []
+    for i in 0..6 {
+        let shift: u64 = (5 - i) * 8
+        bytes.push((ms >> shift).to_u8())
+    }
+    bytes.push(0x70 | (r[0] & 0x0F))
+    bytes.push(r[1])
+    bytes.push(0x80 | (r[2] & 0x3F))
+    for i in 3..10 { bytes.push(r[i]) }
+    let out: str = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        hex_byte(mut out, bytes[i])
+    }
+    out
+}
+
+test "iso timestamps match javascript" {
+    assert iso_ms(0) == "1970-01-01T00:00:00.000Z"
+    assert iso_ms(1_700_000_000_123) == "2023-11-14T22:13:20.123Z"
+}

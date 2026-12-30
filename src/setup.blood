@@ -1,0 +1,241 @@
+/// Turns the options into a ready agent: session, model, thinking level, tools and prompt.
+namespace pib;
+
+pub struct SetupError {
+    pub message: str
+}
+
+pub fn session_folder(o: Options, config: Config, cwd: str) -> str needs { std.sys.Env } {
+    if o.session_dir.len() > 0 { return expand_home(o.session_dir, config.home) }
+    if env_get("PI_CODING_AGENT_SESSION_DIR") is .Some(d) { return expand_home(d, config.home) }
+    session_dir_for(std.path.join(config.dir, "sessions"), cwd)
+}
+
+/// The session file whose name carries the id (or a prefix of it).
+priv fn find_session(dir: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    for file in list_session_files(dir) {
+        if file.contains("_$id") { return .Some(file.clone()) }
+    }
+    .None
+}
+
+priv fn open_existing(path: str) -> Session needs { std.sys.Fs } fails { SetupError } {
+    try {
+        open_session(path)?
+    } catch {
+        SessionError { message } => fail SetupError { message },
+    }
+}
+
+pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { SetupError } {
+    if o.no_session { return new_session("", cwd) }
+    let dir: str = session_folder(o, config, cwd)
+    if o.session.len() > 0 {
+        let wanted: str = expand_home(o.session, config.home)
+        if wanted.contains("/") || wanted.ends_with(".jsonl") {
+            let path: str = if wanted.starts_with("/") { wanted.clone() } else { std.path.join(cwd, wanted) }
+            if read_text_file(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
+            let fresh: Session = new_session(dir, cwd)
+            fresh.file = path
+            return fresh
+        }
+        match find_session(dir, wanted) {
+            .Some(path) => return open_existing(path)?,
+            .None => fail SetupError { message: "No session matches \"$wanted\" in $dir" },
+        }
+    }
+    if o.continue_last || o.resume {
+        for file in list_session_files(dir) { return open_existing(file)? }
+    }
+    new_session(dir, cwd)
+}
+
+/// The provider, model and thinking level a resumed session last used ("" when unknown).
+pub fn session_choices(s: Session) -> (str, str, str) {
+    let provider: str = ""
+    let model: str = ""
+    let thinking: str = ""
+    for i in s.path() {
+        let e: view Entry = s.entries[i]
+        if e.kind != "model_change" && e.kind != "thinking_level_change" && e.kind != "message" { continue }
+        let doc: std.json.Value = match j_parse(e.line) {
+            .Some(v) => v,
+            .None => continue,
+        }
+        if e.kind == "model_change" {
+            provider = j_str_or(doc, "provider", provider)
+            model = j_str_or(doc, "modelId", model)
+        } else if e.kind == "thinking_level_change" {
+            thinking = j_str_or(doc, "thinkingLevel", thinking)
+        } else if doc.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "assistant" {
+            provider = j_str_or(m, "provider", provider)
+            model = j_str_or(m, "model", model)
+        }
+    }
+    (provider, model, thinking)
+}
+
+priv fn official_url(url: str) -> bool {
+    url.starts_with("https://api.anthropic.com") || url.starts_with("https://api.openai.com") || url.starts_with("https://openrouter.ai")
+}
+
+priv fn key_hint(provider: str) -> str {
+    if provider == "anthropic" {
+        "ANTHROPIC_API_KEY"
+    } else if provider == "openai" {
+        "OPENAI_API_KEY"
+    } else if provider == "openrouter" {
+        "OPENROUTER_API_KEY"
+    } else {
+        "its environment variable"
+    }
+}
+
+pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs { std.sys.Env } fails { SetupError } {
+    let provider: str = o.provider.clone()
+    let pattern: str = o.model.clone()
+    if provider.len() == 0 && pattern.len() == 0 {
+        let (used_provider, used_model, _) = session_choices(session)
+        if used_model.len() > 0 && select_model(config, used_provider, used_model) is .Some(_) {
+            provider = used_provider
+            pattern = used_model
+        }
+    }
+    let model: Model = match select_model(config, provider, pattern) {
+        .Some(m) => m,
+        .None => fail SetupError { message: "No model matches --provider \"$provider\" --model \"$pattern\" (see pib --list-models)" },
+    }
+    if o.api_key.len() > 0 {
+        model.api_key = o.api_key.clone()
+    } else if o.mode == "rpc" && env_get("PIB_API_KEY") is .Some(key) {
+        model.api_key = key
+    }
+    if model.api_key.len() == 0 && official_url(model.base_url) {
+        fail SetupError { message: "No API key for ${model.provider}: set ${key_hint(model.provider)} or add it to ${config.dir}/auth.json" }
+    }
+    model
+}
+
+pub fn chosen_tools(o: Options) -> Vec<ToolSpec> fails { SetupError } {
+    let all: Vec<ToolSpec> = [read_spec(), bash_spec(), edit_spec(), write_spec()]
+    let none: Vec<ToolSpec> = []
+    if o.no_tools { return none }
+    if o.tools.len() == 0 { return all }
+    let out: Vec<ToolSpec> = []
+    let names: Vec<str> = std.text.split(o.tools, ",")
+    for name in names {
+        let wanted: str = name.trim()
+        if wanted.len() == 0 { continue }
+        let found: bool = false
+        for t in all {
+            if t.name == wanted {
+                out.push(t.clone())
+                found = true
+            }
+        }
+        if !found { fail SetupError { message: "Unknown tool \"$wanted\" (available: read, bash, edit, write)" } }
+    }
+    out
+}
+
+/// A prompt option may name a file to read.
+priv fn text_or_file(value: str, cwd: str, home: str) -> str needs { std.sys.Fs } {
+    if value.len() > 4096 || value.contains("\n") { return value.clone() }
+    let path: str = resolve_tool_path(value, cwd, home)
+    read_text_file(path) ?? value.clone()
+}
+
+priv fn first_file(paths: Vec<str>) -> str needs { std.sys.Fs } {
+    for p in paths {
+        if read_text_file(p) is .Some(text) { return text }
+    }
+    ""
+}
+
+priv fn prompt_files(cwd: str, dir: str, name: str) -> Vec<str> {
+    [
+        std.path.join(std.path.join(cwd, ".pib"), name),
+        std.path.join(std.path.join(cwd, ".pi"), name),
+        std.path.join(dir, name),
+    ]
+}
+
+/// The skills available to the session.
+/// Explicit `--prompt-template` paths, then the project's and the user's `prompts` folders.
+pub fn session_templates(o: Options, config: Config, cwd: str) -> Vec<Template> needs { std.sys.Fs } {
+    let out: Vec<Template> = []
+    for path in o.prompt_templates { add_templates(mut out, resolve_tool_path(path, cwd, config.home)) }
+    if !o.no_prompt_templates {
+        add_templates(mut out, std.path.join(cwd, ".pib/prompts"))
+        add_templates(mut out, std.path.join(cwd, ".pi/prompts"))
+        add_templates(mut out, std.path.join(config.dir, "prompts"))
+    }
+    out
+}
+
+pub fn session_skills(o: Options, config: Config, cwd: str) -> Vec<Skill> needs { std.sys.Fs } {
+    let none: Vec<Skill> = []
+    if o.no_skills { return none }
+    load_skills(cwd, config.home, config.dir)
+}
+
+pub fn build_system_prompt(o: Options, config: Config, cwd: str, tools: Vec<ToolSpec>) -> str needs { std.sys.Fs, std.sys.Env } {
+    let custom: str = if o.system_prompt.len() > 0 {
+        text_or_file(o.system_prompt, cwd, config.home)
+    } else {
+        first_file(prompt_files(cwd, config.dir, "SYSTEM.md"))
+    }
+    let append: Vec<str> = []
+    let from_file: str = first_file(prompt_files(cwd, config.dir, "APPEND_SYSTEM.md"))
+    if from_file.len() > 0 { append.push(from_file) }
+    for a in o.append_system_prompt { append.push(text_or_file(a, cwd, config.home)) }
+    if env_get("PIB_THREAD_ID") is .Some(id) { append.push(thread_prompt(id, env_get("PIB_THREAD_NAME") ?? id)) }
+    let no_files: Vec<ContextFile> = []
+    let parts: PromptParts = PromptParts {
+        cwd: cwd.clone(),
+        custom,
+        append: std.text.join(append, "\n\n"),
+        context_files: if o.no_context_files { no_files } else { load_context_files(cwd, config.dir) },
+        skills: session_skills(o, config, cwd),
+    }
+    system_prompt(parts, tools)
+}
+
+priv fn hub_depth(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
+    let text: str = env_get(name) ?? return fallback
+    try {
+        std.text.parse_u64(text)?
+    } catch {
+        _ => fallback,
+    }
+}
+
+/// The agent for one session. Under a hub it also gets the thread tools; at the deepest level
+/// it gets all but `thread_spawn`.
+pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } fails { SetupError } {
+    let session: Session = open_or_create_session(o, config, cwd)?
+    let model: Model = choose_model(config, o, session)?
+    let (_, _, used_thinking) = session_choices(session)
+    let thinking: str = if o.thinking.len() > 0 {
+        o.thinking.clone()
+    } else if used_thinking.len() > 0 {
+        used_thinking
+    } else {
+        config.settings.default_thinking.clone()
+    }
+    let tools: Vec<ToolSpec> = chosen_tools(o)?
+    let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
+    let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
+    if under_hub && !o.no_tools {
+        for t in thread_specs() {
+            if can_spawn || t.name != "thread_spawn" { tools.push(t.clone()) }
+        }
+    }
+    let system: str = build_system_prompt(o, config, cwd, tools)
+    let settings: Settings = config.settings.clone()
+    let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
+    agent.thinking = thinking.clone()
+    if under_hub { agent.external = thread_tool_names() }
+    if o.name.len() > 0 && agent.session.name != o.name { agent.session.append_name(o.name) }
+    agent
+}

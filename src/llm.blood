@@ -1,0 +1,952 @@
+/// Talks to the model providers: builds the request for OpenAI-style chat completions or
+/// Anthropic messages, and turns the streamed reply into deltas and a finished message.
+namespace pib;
+
+/// A piece of a reply as it arrives. `kind` is `text_start`, `text_delta` or `text_end`, and
+/// the same three for `thinking_` and `toolcall_`.
+pub struct Delta {
+    pub kind: str
+    /// Position of the block in the message's content.
+    pub index: u64
+    /// The new text; on `_end`, the whole block (for tool calls, the arguments).
+    pub text: str = ""
+    pub id: str = ""
+    pub name: str = ""
+}
+
+priv struct Slot {
+    key: u64
+    at: u64
+    open: bool
+}
+
+/// Rebuilds a reply from its server-sent events. It does no I/O.
+pub struct Assembler {
+    pub api: str
+    pub message: Message
+    pub deltas: Vec<Delta> = []
+    /// The provider said the reply is over.
+    pub finished: bool = false
+    priv line: std.bytes.Bytes
+    priv data: str = ""
+    priv slots: Vec<Slot> = []
+}
+
+pub fn new_assembler(model: Model) -> Assembler {
+    Assembler {
+        api: model.api.clone(),
+        message: Message { role: "assistant", api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone() },
+        line: std.bytes.Bytes.new(),
+    }
+}
+
+/// Consumes bytes of the event stream, in pieces of any size.
+pub fn Assembler.feed(mut a: Assembler, bytes: [u8]) {
+    let n: u64 = bytes.len()
+    let start: u64 = 0
+    for i in 0..n {
+        if bytes[i] == '\n' {
+            a.line.push_bytes(bytes[start..i])
+            sse_end_line(mut a)
+            start = i + 1
+        }
+    }
+    a.line.push_bytes(bytes[start..n])
+}
+
+priv fn sse_end_line(mut a: Assembler) {
+    let n: u64 = a.line.len()
+    if n == 0 || (n == 1 && a.line.byte(0) == '\r') {
+        a.line.clear()
+        dispatch(mut a)
+        return
+    }
+    let end: u64 = if a.line.byte(n - 1) == '\r' { n - 1 } else { n }
+    let text: str = std.text.from_utf8_lossy(a.line.view_range(0, end))
+    a.line.clear()
+    if text.starts_with("data:") {
+        let from: u64 = if text.starts_with("data: ") { 6 } else { 5 }
+        if a.data.len() > 0 { a.data.push("\n") }
+        a.data.push(text[from..])
+    }
+}
+
+priv fn dispatch(mut a: Assembler) {
+    if a.data.len() == 0 { return }
+    let data: str = std.mem.replace(mut a.data, "")
+    if data == "[DONE]" {
+        a.finished = true
+        return
+    }
+    let doc: std.json.Value = match j_parse(data) {
+        .Some(v) => v,
+        .None => return,
+    }
+    if a.api == "anthropic-messages" { anthropic_event(mut a, doc) } else { openai_chunk(mut a, doc) }
+}
+
+/// The delta family of a block kind.
+priv fn family(kind: str) -> str {
+    if kind == "toolCall" { "toolcall" } else { kind.clone() }
+}
+
+priv fn find_slot(a: Assembler, key: u64) -> Option<u64> {
+    for s in a.slots {
+        if s.key == key { return .Some(s.at) }
+    }
+    .None
+}
+
+priv fn open_block(mut a: Assembler, key: u64, move block: Block) -> u64 {
+    let at: u64 = a.message.content.len()
+    let kind: str = family(block.kind)
+    let id: str = block.id.clone()
+    let name: str = block.name.clone()
+    a.message.content.push(block)
+    a.slots.push(Slot { key, at, open: true })
+    if kind != "fallback" { a.deltas.push(Delta { kind: "${kind}_start", index: at, id, name }) }
+    at
+}
+
+priv fn append_to(mut a: Assembler, at: u64, piece: str) {
+    if piece.len() == 0 { return }
+    let kind: str = family(a.message.content[at].kind)
+    a.message.content[at].text.push(piece)
+    a.deltas.push(Delta { kind: "${kind}_delta", index: at, text: piece.clone() })
+}
+
+priv fn close_block(mut a: Assembler, at: u64) {
+    for i in 0..a.slots.len() {
+        if a.slots[i].at != at || !a.slots[i].open { continue }
+        a.slots[i].open = false
+        if a.message.content[at].kind == "fallback" { return }
+        if a.message.content[at].kind == "toolCall" && a.message.content[at].text.len() == 0 {
+            a.message.content[at].text = "{}"
+        }
+        let kind: str = family(a.message.content[at].kind)
+        let id: str = a.message.content[at].id.clone()
+        let name: str = a.message.content[at].name.clone()
+        let text: str = a.message.content[at].text.clone()
+        a.deltas.push(Delta { kind: "${kind}_end", index: at, text, id, name })
+    }
+}
+
+/// Closes the open blocks of `kind`, or every open block when `kind` is empty.
+priv fn close_open(mut a: Assembler, kind: str) {
+    for at in 0..a.message.content.len() {
+        if kind.len() == 0 || a.message.content[at].kind == kind { close_block(mut a, at) }
+    }
+}
+
+priv fn set_stop(mut a: Assembler, reason: str, error: str) {
+    a.message.stop_reason = reason.clone()
+    if error.len() > 0 { a.message.error_message = error.clone() }
+}
+
+priv fn anthropic_usage(mut u: Usage, v: std.json.Value) {
+    if j_u64(v, "input_tokens") is .Some(n) { u.input = n }
+    if j_u64(v, "output_tokens") is .Some(n) { u.output = n }
+    if j_u64(v, "cache_read_input_tokens") is .Some(n) { u.cache_read = n }
+    if j_u64(v, "cache_creation_input_tokens") is .Some(n) { u.cache_write = n }
+}
+
+priv fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
+    let kind: str = j_str_or(doc, "type", "")
+    let index: u64 = j_u64_or(doc, "index", 0)
+    if kind == "message_start" {
+        if doc.get_view("message") is .Some(m) {
+            if m.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+            if j_str(m, "model") is .Some(id) { a.message.model = id }
+        }
+    } else if kind == "content_block_start" {
+        let block: view std.json.Value = match doc.get_view("content_block") {
+            .Some(b) => b,
+            .None => return,
+        }
+        let block_type: str = j_str_or(block, "type", "")
+        if block_type == "text" {
+            let at: u64 = open_block(mut a, index, Block { kind: "text" })
+            append_to(mut a, at, j_str_or(block, "text", ""))
+        } else if block_type == "thinking" {
+            let at: u64 = open_block(mut a, index, Block { kind: "thinking", signature: j_str_or(block, "signature", "") })
+            append_to(mut a, at, j_str_or(block, "thinking", ""))
+        } else if block_type == "redacted_thinking" {
+            let _ = open_block(mut a, index, Block { kind: "thinking", name: "redacted", text: "[Reasoning redacted]", signature: j_str_or(block, "data", "") })
+        } else if block_type == "tool_use" {
+            let _ = open_block(mut a, index, Block { kind: "toolCall", id: j_str_or(block, "id", ""), name: j_str_or(block, "name", "") })
+        } else if block_type == "fallback" {
+            let _ = open_block(mut a, index, Block { kind: "fallback", text: block.encode() })
+        }
+    } else if kind == "content_block_delta" {
+        let delta: view std.json.Value = match doc.get_view("delta") {
+            .Some(d) => d,
+            .None => return,
+        }
+        let at: u64 = match find_slot(a, index) {
+            .Some(i) => i,
+            .None => return,
+        }
+        let delta_type: str = j_str_or(delta, "type", "")
+        if delta_type == "text_delta" {
+            append_to(mut a, at, j_str_or(delta, "text", ""))
+        } else if delta_type == "thinking_delta" {
+            append_to(mut a, at, j_str_or(delta, "thinking", ""))
+        } else if delta_type == "signature_delta" {
+            a.message.content[at].signature.push(j_str_or(delta, "signature", ""))
+        } else if delta_type == "input_json_delta" {
+            append_to(mut a, at, j_str_or(delta, "partial_json", ""))
+        }
+    } else if kind == "content_block_stop" {
+        if find_slot(a, index) is .Some(at) { close_block(mut a, at) }
+    } else if kind == "message_delta" {
+        if doc.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+        if doc.get_view("delta") is .Some(d) {
+            if j_str(d, "stop_reason") is .Some(reason) {
+                if reason == "end_turn" || reason == "stop_sequence" || reason == "pause_turn" {
+                    set_stop(mut a, "stop", "")
+                } else if reason == "tool_use" {
+                    set_stop(mut a, "toolUse", "")
+                } else if reason == "max_tokens" || reason == "model_context_window_exceeded" {
+                    set_stop(mut a, "length", "")
+                } else if reason == "refusal" {
+                    set_stop(mut a, "error", "The model declined this request (stop_reason: refusal)")
+                } else {
+                    set_stop(mut a, "error", "The response stopped with stop_reason: $reason")
+                }
+            }
+        }
+    } else if kind == "message_stop" {
+        a.finished = true
+    } else if kind == "error" {
+        let message: str = "Provider error"
+        if doc.get_view("error") is .Some(e) {
+            message = "${j_str_or(e, "type", "error")}: ${j_str_or(e, "message", "")}"
+        }
+        set_stop(mut a, "error", message)
+        a.finished = true
+    }
+}
+
+priv fn openai_usage(mut u: Usage, v: std.json.Value) {
+    let prompt: u64 = j_u64_or(v, "prompt_tokens", 0)
+    let cached: u64 = j_u64_or(v, "prompt_cache_hit_tokens", 0)
+    if v.get_view("prompt_tokens_details") is .Some(d) { cached = j_u64_or(d, "cached_tokens", cached) }
+    if cached > prompt { cached = prompt }
+    u.input = prompt - cached
+    u.cache_read = cached
+    u.output = j_u64_or(v, "completion_tokens", 0)
+}
+
+/// Appends to the open block with `key`, opening it first if needed.
+priv fn openai_piece(mut a: Assembler, key: u64, kind: str, piece: str) {
+    if piece.len() == 0 { return }
+    let at: u64 = match find_slot(a, key) {
+        .Some(i) => i,
+        .None => {
+            if kind == "text" { close_open(mut a, "thinking") }
+            open_block(mut a, key, Block { kind: kind.clone() })
+        },
+    }
+    append_to(mut a, at, piece)
+}
+
+priv fn openai_chunk(mut a: Assembler, doc: std.json.Value) {
+    if doc.get_view("error") is .Some(e) && !e.is_null() {
+        set_stop(mut a, "error", j_str_or(e, "message", e.encode()))
+        a.finished = true
+        return
+    }
+    if doc.get_view("usage") is .Some(u) && u.is_object() { openai_usage(mut a.message.usage, u) }
+    let choice: view std.json.Value = match doc.get_view("choices") {
+        .Some(list) => match list.at_view(0) {
+            .Some(c) => c,
+            .None => return,
+        },
+        .None => return,
+    }
+    if choice.get_view("delta") is .Some(delta) {
+        let reasoning: str = j_str_or(delta, "reasoning_content", j_str_or(delta, "reasoning", ""))
+        openai_piece(mut a, 1, "thinking", reasoning)
+        openai_piece(mut a, 0, "text", j_str_or(delta, "content", ""))
+        if delta.get_view("tool_calls") is .Some(calls) && calls.is_array() {
+            for i in 0..calls.len() {
+                let call: view std.json.Value = match calls.at_view(i) {
+                    .Some(c) => c,
+                    .None => continue,
+                }
+                let key: u64 = 100 + j_u64_or(call, "index", i)
+                let name: str = ""
+                let arguments: str = ""
+                if call.get_view("function") is .Some(f) {
+                    name = j_str_or(f, "name", "")
+                    arguments = j_str_or(f, "arguments", "")
+                }
+                let at: u64 = match find_slot(a, key) {
+                    .Some(found) => found,
+                    .None => {
+                        close_open(mut a, "thinking")
+                        close_open(mut a, "text")
+                        let id: str = j_str_or(call, "id", "")
+                        if id.len() == 0 { id = "call_${a.message.content.len()}" }
+                        open_block(mut a, key, Block { kind: "toolCall", id, name })
+                    },
+                }
+                append_to(mut a, at, arguments)
+            }
+        }
+    }
+    if j_str(choice, "finish_reason") is .Some(reason) {
+        close_open(mut a, "")
+        let calls: bool = false
+        for b in a.message.content {
+            if b.kind == "toolCall" { calls = true }
+        }
+        if reason == "length" {
+            set_stop(mut a, "length", "")
+        } else if reason == "tool_calls" || reason == "function_call" || (reason == "stop" && calls) {
+            set_stop(mut a, "toolUse", "")
+        } else if reason == "stop" || reason == "end_turn" {
+            set_stop(mut a, "stop", "")
+        } else {
+            set_stop(mut a, "error", "The response stopped with finish_reason: $reason")
+        }
+    }
+}
+
+/// Ends the reply: dispatches a trailing event, closes blocks, and marks a reply that never
+/// said why it stopped as an error.
+pub fn Assembler.complete(mut a: Assembler) {
+    if a.line.len() > 0 { sse_end_line(mut a) }
+    dispatch(mut a)
+    close_open(mut a, "")
+    if a.message.stop_reason.len() == 0 {
+        set_stop(mut a, "error", "The response ended before it was complete")
+    }
+}
+
+/// The tool calls a reply asks to run: those after the last fallback boundary.
+pub fn Message.tool_calls(m: Message) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in m.content {
+        if b.kind == "fallback" { out.clear() }
+        if b.kind == "toolCall" { out.push(b.clone()) }
+    }
+    out
+}
+
+priv fn flush_unanswered(mut out: Vec<Message>, mut pending: Vec<(str, str)>) {
+    for call in pending {
+        out.push(Message {
+            role: "toolResult",
+            tool_call_id: call.0.clone(),
+            tool_name: call.1.clone(),
+            content: [text_block("No result provided")],
+            is_error: true,
+        })
+    }
+    pending.clear()
+}
+
+/// Drops what a fallback model's reply must not echo: thinking and calls before the boundary.
+priv fn trim_before_fallback(mut m: Message) {
+    let boundary: Option<u64> = .None
+    for i in 0..m.content.len() {
+        if m.content[i].kind == "fallback" { boundary = .Some(i) }
+    }
+    let at: u64 = boundary ?? return
+    let kept: Vec<Block> = []
+    for i in 0..m.content.len() {
+        let b: view Block = m.content[i]
+        if i < at && (b.kind == "thinking" || b.kind == "toolCall") { continue }
+        kept.push(b.to_owned())
+    }
+    m.content = kept
+}
+
+/// The history as the providers accept it: failed replies are left out with their results,
+/// and calls that never got a result get one.
+pub fn api_history(messages: Vec<Message>) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let pending: Vec<(str, str)> = []
+    for m in messages {
+        if m.role == "assistant" {
+            flush_unanswered(mut out, mut pending)
+            if m.stop_reason == "error" || m.stop_reason == "aborted" { continue }
+            let kept: Message = m.clone_message()
+            trim_before_fallback(mut kept)
+            for b in kept.content {
+                if b.kind == "toolCall" { pending.push((b.id.clone(), b.name.clone())) }
+            }
+            out.push(kept)
+        } else if m.role == "toolResult" {
+            let found: Option<u64> = .None
+            for i in 0..pending.len() {
+                if pending[i].0 == m.tool_call_id { found = .Some(i) }
+            }
+            if found is .Some(i) {
+                try {
+                    let _ = pending.remove(i)?
+                } catch {
+                    std.NotFound { .. } => {},
+                }
+                out.push(m.clone_message())
+            }
+        } else {
+            flush_unanswered(mut out, mut pending)
+            out.push(m.clone_message())
+        }
+    }
+    flush_unanswered(mut out, mut pending)
+    out
+}
+
+/// One request, ready to send.
+pub struct LlmRequest {
+    pub url: str
+    pub headers: Vec<(str, str)>
+    pub body: str
+}
+
+/// Whether the model thinks even when the request does not ask for it.
+priv fn always_thinks(id: str) -> bool {
+    id.contains("opus-5") || id.contains("sonnet-5") || id.contains("haiku-5") || id.contains("fable") || id.contains("mythos")
+}
+
+/// Older Claude models take a thinking token budget instead of an effort level.
+priv fn takes_budget(id: str) -> bool {
+    id.contains("claude-3") || id.contains("haiku-4") || id.contains("sonnet-4-5") || id.contains("opus-4-5") || id.contains("opus-4-1")
+}
+
+priv fn thinking_budget(level: str) -> u64 {
+    if level == "minimal" {
+        1024
+    } else if level == "low" {
+        2048
+    } else if level == "medium" {
+        8192
+    } else {
+        16384
+    }
+}
+
+priv fn effort_of(level: str) -> str {
+    if level == "minimal" { "low" } else { level.clone() }
+}
+
+priv fn write_schema(mut w: std.json.Writer, schema: str) {
+    try {
+        w.raw(schema)?
+    } catch {
+        std.json.Bad { .. } => {
+            w.begin_object()
+            w.end_object()
+        },
+    }
+}
+
+priv fn write_data_url(mut w: std.json.Writer, b: Block) {
+    w.begin_object()
+    w.field_str("type", "image_url")
+    w.key("image_url")
+    w.begin_object()
+    w.field_str("url", "data:${b.mime};base64,${b.text}")
+    w.end_object()
+    w.end_object()
+}
+
+priv fn write_openai_user(mut w: std.json.Writer, content: Vec<Block>) {
+    w.begin_object()
+    w.field_str("role", "user")
+    w.key("content")
+    if content.len() == 1 && content[0].kind == "text" {
+        w.str(content[0].text)
+    } else {
+        w.begin_array()
+        for b in content {
+            if b.kind == "text" {
+                w.begin_object()
+                w.field_str("type", "text")
+                w.field_str("text", b.text)
+                w.end_object()
+            } else if b.kind == "image" {
+                write_data_url(mut w, b)
+            }
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+priv fn write_openai_assistant(mut w: std.json.Writer, m: Message) {
+    let text: str = m.text()
+    let calls: Vec<Block> = m.tool_calls()
+    if text.len() == 0 && calls.len() == 0 { return }
+    w.begin_object()
+    w.field_str("role", "assistant")
+    if text.len() > 0 { w.field_str("content", text) } else { w.field_null("content") }
+    if calls.len() > 0 {
+        w.key("tool_calls")
+        w.begin_array()
+        for c in calls {
+            w.begin_object()
+            w.field_str("id", c.id)
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", c.name)
+            w.field_str("arguments", c.text)
+            w.end_object()
+            w.end_object()
+        }
+        w.end_array()
+    }
+    w.end_object()
+}
+
+/// Images returned by tools can only be sent in a user message after the tool messages.
+priv fn flush_tool_images(mut w: std.json.Writer, mut images: Vec<Block>) {
+    if images.len() == 0 { return }
+    let content: Vec<Block> = [text_block("Attached image(s) from tool result:")]
+    for b in images { content.push(b.clone()) }
+    write_openai_user(mut w, content)
+    images.clear()
+}
+
+priv fn openai_body(model: Model, system: str, history: Vec<Message>, tools: Vec<ToolSpec>, thinking: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.id)
+    w.key("messages")
+    w.begin_array()
+    if system.len() > 0 {
+        w.begin_object()
+        w.field_str("role", "system")
+        w.field_str("content", system)
+        w.end_object()
+    }
+    let images: Vec<Block> = []
+    for m in history {
+        if m.role != "toolResult" { flush_tool_images(mut w, mut images) }
+        if m.role == "assistant" {
+            write_openai_assistant(mut w, m)
+        } else if m.role == "toolResult" {
+            w.begin_object()
+            w.field_str("role", "tool")
+            w.field_str("tool_call_id", m.tool_call_id)
+            let text: str = m.text()
+            let has_image: bool = false
+            for b in m.content {
+                if b.kind == "image" {
+                    images.push(b.clone())
+                    has_image = true
+                }
+            }
+            w.field_str("content", if text.trim().len() > 0 { text } else if has_image { "(see attached image)" } else { "(no tool output)" })
+            w.end_object()
+        } else {
+            write_openai_user(mut w, m.content)
+        }
+    }
+    flush_tool_images(mut w, mut images)
+    w.end_array()
+    w.field_bool("stream", true)
+    w.key("stream_options")
+    w.begin_object()
+    w.field_bool("include_usage", true)
+    w.end_object()
+    let limit: str = if model.base_url.contains("api.openai.com") { "max_completion_tokens" } else { "max_tokens" }
+    w.field_u64(limit, model.max_tokens)
+    if tools.len() > 0 {
+        w.key("tools")
+        w.begin_array()
+        for t in tools {
+            w.begin_object()
+            w.field_str("type", "function")
+            w.key("function")
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.description)
+            w.key("parameters")
+            write_schema(mut w, t.schema)
+            w.end_object()
+            w.end_object()
+        }
+        w.end_array()
+    }
+    if model.reasoning && thinking != "off" && thinking.len() > 0 {
+        if model.base_url.contains("openrouter") {
+            w.key("reasoning")
+            w.begin_object()
+            w.field_str("effort", effort_of(thinking))
+            w.end_object()
+        } else {
+            w.field_str("reasoning_effort", effort_of(thinking))
+        }
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_cache_mark(mut w: std.json.Writer) {
+    w.key("cache_control")
+    w.begin_object()
+    w.field_str("type", "ephemeral")
+    w.end_object()
+}
+
+/// A text or image block of a user turn or a tool result.
+priv fn write_anthropic_input(mut w: std.json.Writer, b: Block, mark: bool) {
+    w.begin_object()
+    if b.kind == "image" {
+        w.field_str("type", "image")
+        w.key("source")
+        w.begin_object()
+        w.field_str("type", "base64")
+        w.field_str("media_type", b.mime)
+        w.field_str("data", b.text)
+        w.end_object()
+    } else {
+        w.field_str("type", "text")
+        w.field_str("text", b.text)
+    }
+    if mark { write_cache_mark(mut w) }
+    w.end_object()
+}
+
+priv fn write_user_blocks(mut w: std.json.Writer, m: Message, mark: bool) {
+    if m.role == "toolResult" {
+        w.begin_object()
+        w.field_str("type", "tool_result")
+        w.field_str("tool_use_id", m.tool_call_id)
+        w.key("content")
+        w.begin_array()
+        let wrote: bool = false
+        for b in m.content {
+            if b.kind == "image" || (b.kind == "text" && b.text.len() > 0) {
+                write_anthropic_input(mut w, b, false)
+                wrote = true
+            }
+        }
+        if !wrote { write_anthropic_input(mut w, text_block("(no tool output)"), false) }
+        w.end_array()
+        w.field_bool("is_error", m.is_error)
+        if mark { write_cache_mark(mut w) }
+        w.end_object()
+        return
+    }
+    let last: u64 = 0
+    for i in 0..m.content.len() {
+        let b: view Block = m.content[i]
+        if b.kind == "image" || (b.kind == "text" && b.text.trim().len() > 0) { last = i }
+    }
+    for i in 0..m.content.len() {
+        let b: view Block = m.content[i]
+        if b.kind == "image" || (b.kind == "text" && b.text.trim().len() > 0) {
+            write_anthropic_input(mut w, b, mark && i == last)
+        }
+    }
+}
+
+/// Whether a thinking block can go back to the API: it must be signed by this provider.
+priv fn replays(m: Message, model: Model, b: Block) -> bool {
+    b.signature.len() > 0 && m.api == "anthropic-messages" && m.provider == model.provider
+}
+
+priv fn has_reply_content(m: Message, model: Model) -> bool {
+    for b in m.content {
+        if b.kind == "toolCall" || b.kind == "fallback" { return true }
+        if b.kind == "text" && b.text.trim().len() > 0 { return true }
+        if b.kind == "thinking" && replays(m, model, b) { return true }
+    }
+    false
+}
+
+priv fn write_anthropic_assistant(mut w: std.json.Writer, m: Message, model: Model) {
+    if !has_reply_content(m, model) { return }
+    w.begin_object()
+    w.field_str("role", "assistant")
+    w.key("content")
+    w.begin_array()
+    for b in m.content {
+        if b.kind == "text" {
+            if b.text.trim().len() > 0 { write_anthropic_input(mut w, b, false) }
+        } else if b.kind == "thinking" {
+            if replays(m, model, b) {
+                w.begin_object()
+                if b.name == "redacted" {
+                    w.field_str("type", "redacted_thinking")
+                    w.field_str("data", b.signature)
+                } else {
+                    w.field_str("type", "thinking")
+                    w.field_str("thinking", b.text)
+                    w.field_str("signature", b.signature)
+                }
+                w.end_object()
+            }
+        } else if b.kind == "toolCall" {
+            w.begin_object()
+            w.field_str("type", "tool_use")
+            w.field_str("id", b.id)
+            w.field_str("name", b.name)
+            w.key("input")
+            let object: bool = match j_parse(b.text) {
+                .Some(v) => v.is_object(),
+                .None => false,
+            }
+            if object {
+                write_raw_object(mut w, b.text)
+            } else {
+                w.begin_object()
+                w.end_object()
+            }
+            w.end_object()
+        } else if b.kind == "fallback" {
+            write_schema(mut w, b.text)
+        }
+    }
+    w.end_array()
+    w.end_object()
+}
+
+priv fn anthropic_body(model: Model, system: str, history: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, official: bool) -> str {
+    let budget: u64 = if thinking != "off" && thinking.len() > 0 && takes_budget(model.id) { thinking_budget(thinking) } else { 0 }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model.id)
+    w.field_u64("max_tokens", if budget >= model.max_tokens { budget + 4096 } else { model.max_tokens })
+    w.field_bool("stream", true)
+    if system.len() > 0 {
+        w.key("system")
+        w.begin_array()
+        write_anthropic_input(mut w, text_block(system), true)
+        w.end_array()
+    }
+    w.key("messages")
+    w.begin_array()
+    let last_input: u64 = history.len()
+    for i in 0..history.len() {
+        if history[i].role != "assistant" { last_input = i }
+    }
+    let in_user: bool = false
+    for i in 0..history.len() {
+        let m: view Message = history[i]
+        if m.role == "assistant" {
+            if !has_reply_content(m, model) { continue }
+            if in_user {
+                w.end_array()
+                w.end_object()
+                in_user = false
+            }
+            write_anthropic_assistant(mut w, m, model)
+        } else {
+            if !in_user {
+                w.begin_object()
+                w.field_str("role", "user")
+                w.key("content")
+                w.begin_array()
+                in_user = true
+            }
+            write_user_blocks(mut w, m, i == last_input)
+        }
+    }
+    if in_user {
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    if tools.len() > 0 {
+        w.key("tools")
+        w.begin_array()
+        for t in tools {
+            w.begin_object()
+            w.field_str("name", t.name)
+            w.field_str("description", t.description)
+            w.key("input_schema")
+            write_schema(mut w, t.schema)
+            if official { w.field_bool("eager_input_streaming", true) }
+            w.end_object()
+        }
+        w.end_array()
+    }
+    let asked: bool = thinking != "off" && thinking.len() > 0 && model.reasoning
+    if budget > 0 {
+        w.key("thinking")
+        w.begin_object()
+        w.field_str("type", "enabled")
+        w.field_u64("budget_tokens", budget)
+        w.end_object()
+    } else if !takes_budget(model.id) && (asked || (official && always_thinks(model.id))) {
+        w.key("thinking")
+        w.begin_object()
+        w.field_str("type", "adaptive")
+        if asked { w.field_str("display", "summarized") }
+        if official {
+            w.key("block_binding")
+            w.begin_object()
+            w.field_str("prefix_mismatch_behavior", "drop_block")
+            w.end_object()
+        }
+        w.end_object()
+        if asked {
+            w.key("output_config")
+            w.begin_object()
+            w.field_str("effort", effort_of(thinking))
+            w.end_object()
+        }
+    }
+    if official && has_server_fallback(model.id) { w.field_str("fallbacks", "default") }
+    w.end_object()
+    w.finish()
+}
+
+/// The models for which the API can retry a declined request on another model.
+priv fn has_server_fallback(id: str) -> bool {
+    id.contains("opus-5") || id.contains("sonnet-5-5") || id.contains("sonnet-5-6") || id.contains("fable-5")
+}
+
+priv fn join_url(base: str, path: str) -> str {
+    let trimmed: str = if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base.clone() }
+    "$trimmed$path"
+}
+
+/// Builds the request that asks `model` to continue `messages`.
+pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str) -> LlmRequest {
+    let history: Vec<Message> = api_history(messages)
+    let headers: Vec<(str, str)> = []
+    if model.api == "anthropic-messages" {
+        let official: bool = model.base_url.starts_with("https://api.anthropic.com")
+        headers.push(("x-api-key", model.api_key.clone()))
+        headers.push(("anthropic-version", if official { "2026-10-21" } else { "2023-06-01" }))
+        let betas: Vec<str> = []
+        if official && has_server_fallback(model.id) { betas.push("server-side-fallback-2026-07-01") }
+        if official && !takes_budget(model.id) { betas.push("thinking-binding-controls-2026-08-01") }
+        if betas.len() > 0 { headers.push(("anthropic-beta", std.text.join(betas, ","))) }
+        headers.push(("content-type", "application/json"))
+        headers.push(("accept", "text/event-stream"))
+        for h in model.headers { headers.push(h.clone()) }
+        let url: str = if model.base_url.ends_with("/v1") { join_url(model.base_url, "/messages") } else { join_url(model.base_url, "/v1/messages") }
+        LlmRequest { url, headers, body: anthropic_body(model, system, history, tools, thinking, official) }
+    } else {
+        if model.api_key.len() > 0 { headers.push(("authorization", "Bearer ${model.api_key}")) }
+        headers.push(("content-type", "application/json"))
+        headers.push(("accept", "text/event-stream"))
+        for h in model.headers { headers.push(h.clone()) }
+        LlmRequest {
+            url: join_url(model.base_url, "/chat/completions"),
+            headers,
+            body: openai_body(model, system, history, tools, thinking),
+        }
+    }
+}
+
+/// Fills the dollar amounts of `u` from the model's prices per million tokens.
+pub fn price_usage(model: Model, mut u: Usage) {
+    let long: bool = model.id.contains("haiku-5-5") && u.input + u.cache_read + u.cache_write > 100000
+    let tier: f64 = if long { 5.0 } else { 1.0 }
+    u.cost_input = u.input.to_f64() * model.cost_input * tier / 1000000.0
+    u.cost_output = u.output.to_f64() * model.cost_output * tier / 1000000.0
+    u.cost_cache_read = u.cache_read.to_f64() * model.cost_cache_read * tier / 1000000.0
+    u.cost_cache_write = u.cache_write.to_f64() * model.cost_cache_write * tier / 1000000.0
+}
+
+/// How long a reply may be silent before it is abandoned.
+const IDLE_LIMIT_MS: u64 = 600000
+
+/// One streaming request in progress.
+pub struct LlmStream {
+    pub http: HttpStream
+    pub asm: Assembler
+    pub done: bool = false
+    priv model: Model
+    priv error_body: std.bytes.Bytes
+    priv quiet_since: u64 = 0
+}
+
+pub fn start_llm(model: Model, request: LlmRequest) -> LlmStream needs { std.sys.Net, std.sys.Dns, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    LlmStream {
+        http: http_post(request.url, request.headers, request.body),
+        asm: new_assembler(model),
+        model: model.clone_model(),
+        error_body: std.bytes.Bytes.new(),
+        quiet_since: mono_ms(),
+    }
+}
+
+priv fn http_error_message(status: u64, body: [u8]) -> str {
+    let text: str = std.text.from_utf8_lossy(body)
+    if j_parse(text) is .Some(doc) {
+        if doc.get_view("error") is .Some(e) {
+            if e.as_str() is .Some(s) { return "$status $s" }
+            let kind: str = j_str_or(e, "type", j_str_or(e, "code", "error"))
+            return "$status $kind: ${j_str_or(e, "message", "")}"
+        }
+        if j_str(doc, "message") is .Some(m) { return "$status $m" }
+    }
+    let shown: str = text.trim()
+    if shown.len() == 0 { return "$status status code (no body)" }
+    "$status $shown"
+}
+
+priv fn settle(mut s: LlmStream) {
+    s.done = true
+    let status: u64 = s.http.status
+    if status != 0 && (status < 200 || status >= 300) {
+        set_stop(mut s.asm, "error", http_error_message(status, s.error_body.view_of()))
+    } else if s.http.error.len() > 0 && !s.asm.finished && s.asm.message.stop_reason.len() == 0 {
+        set_stop(mut s.asm, "error", s.http.error)
+    }
+    s.asm.complete()
+    price_usage(s.model, mut s.asm.message.usage)
+}
+
+/// Reads once, waiting at most `wait_ns`, and returns the deltas that arrived.
+pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    if s.done { return [] }
+    if s.http.poll(wait_ns) { s.quiet_since = mono_ms() }
+    let status: u64 = s.http.status
+    if s.http.body.len() > 0 {
+        if status >= 200 && status < 300 {
+            s.asm.feed(s.http.body.view_of())
+        } else {
+            s.error_body.push_bytes(s.http.body.view_of())
+        }
+        s.http.body.clear()
+    }
+    if s.asm.finished || s.http.done {
+        settle(mut s)
+    } else if mono_ms() > s.quiet_since + IDLE_LIMIT_MS {
+        set_stop(mut s.asm, "error", "The provider stopped responding")
+        settle(mut s)
+    }
+    std.mem.replace(mut s.asm.deltas, [])
+}
+
+/// Whether the failure is worth sending again: rate limits, overload and lost connections.
+pub fn is_retryable(error: str) -> bool {
+    if is_overflow(error) { return false }
+    let text: str = std.text.lower(error)
+    if text.contains("insufficient_quota") || text.contains("billing") || text.contains("credit balance") { return false }
+    for code in ["408 ", "409 ", "429 ", "500 ", "502 ", "503 ", "504 ", "529 "] {
+        if text.starts_with(code) { return true }
+    }
+    for mark in ["overloaded", "rate_limit", "rate limit", "api_error", "connection", "ended before", "stopped responding", "timeout", "timed out"] {
+        if text.contains(mark) { return true }
+    }
+    false
+}
+
+/// Whether the request did not fit the model's context window.
+pub fn is_overflow(error: str) -> bool {
+    let text: str = std.text.lower(error)
+    for mark in ["prompt is too long", "context_length_exceeded", "maximum context length", "context window", "too many tokens", "exceed context limit", "request_too_large"] {
+        if text.contains(mark) { return true }
+    }
+    text.starts_with("413 ")
+}
+
+/// The reply, once `done`. Releases the connection.
+pub fn LlmStream.finish(move s: LlmStream) -> Message needs { std.sys.Process, std.sys.Net, std.sys.Fs } {
+    let LlmStream { http, asm, done: _, model: _, error_body: _, quiet_since: _ } = move s
+    http.close()
+    asm.message.clone_message()
+}
