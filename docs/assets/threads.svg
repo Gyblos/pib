@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-label="pib running threads: one line for each, with a strip that shows what it has been doing">
-<rect width="960" height="500" rx="10" fill="#0a0a0a" stroke="#4b1a26"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 480" width="960" height="480" role="img" aria-label="pib running threads: one line for each, with a strip that shows what it has been doing">
+<rect width="960" height="480" rx="10" fill="#0a0a0a" stroke="#4b1a26"/>
 <circle cx="22" cy="22" r="6" fill="#dc1f3a"/>
 <circle cx="42" cy="22" r="6" fill="#ff5e90"/>
 <circle cx="62" cy="22" r="6" fill="#ffb8cc"/>
@@ -25,79 +25,93 @@
 <text x="22.0" y="187" fill="#d3b3e0" textLength="8.4">◆</text>
 <text x="38.8" y="187" fill="#d3b3e0" font-weight="700" textLength="42.0">speed</text>
 <text x="106.0" y="187" fill="#f2e9ea" textLength="310.8">Measure total() with a million prices</text>
-<text x="22.0" y="207" fill="#8fe0c0" textLength="8.4">✓</text>
-<text x="38.8" y="207" fill="#8fe0c0" font-weight="700" textLength="33.6">docs</text>
-<text x="106.0" y="207" fill="#ab959f" textLength="109.2">3.2s · $0.001</text>
-<text x="232.0" y="207" fill="#f2e9ea" textLength="470.4">README.md explains both functions, with an example each.</text>
-<text x="22.0" y="227" fill="#fbdcc8" textLength="8.4">◆</text>
-<text x="38.8" y="227" fill="#fbdcc8" font-weight="700" textLength="25.2">api</text>
-<text x="106.0" y="227" fill="#f2e9ea" textLength="310.8">See who calls total() with a discount</text>
-<text x="433.6" y="227" fill="#ab959f" textLength="33.6">fast</text>
-<text x="22.0" y="267" fill="#ff93ae" textLength="8.4">◆</text>
-<text x="38.8" y="267" fill="#ff93ae" textLength="50.4">review</text>
-<rect x="106.0" y="265" width="25.2" height="4" fill="#a3425c"/>
-<rect x="131.2" y="255" width="84.0" height="14" fill="#e8294a"/>
-<rect x="215.2" y="265" width="8.4" height="4" fill="#a3425c"/>
-<rect x="223.6" y="255" width="16.8" height="14" fill="#e8294a"/>
-<text x="257.2" y="267" fill="#ab959f" textLength="201.6">Run sh check.sh review 3</text>
-<text x="475.6" y="267" fill="#ab959f" textLength="33.6">3.4s</text>
-<text x="22.0" y="287" fill="#f3cf7c" textLength="8.4">◆</text>
-<text x="38.8" y="287" fill="#f3cf7c" textLength="42.0">tests</text>
-<rect x="106.0" y="285" width="8.4" height="4" fill="#a3425c"/>
-<rect x="114.4" y="275" width="126.0" height="14" fill="#e8294a"/>
-<text x="257.2" y="287" fill="#ab959f" textLength="193.2">Run sh check.sh tests 2</text>
-<text x="467.2" y="287" fill="#ab959f" textLength="33.6">3.3s</text>
-<text x="22.0" y="307" fill="#ff8a70" textLength="8.4">◆</text>
-<text x="38.8" y="307" fill="#ff8a70" textLength="42.0">types</text>
-<rect x="106.0" y="305" width="16.8" height="4" fill="#a3425c"/>
-<rect x="122.8" y="295" width="117.6" height="14" fill="#e8294a"/>
-<text x="257.2" y="307" fill="#ab959f" textLength="193.2">Run sh check.sh types 4</text>
+<text x="22.0" y="227" fill="#ff93ae" textLength="67.2">◆ review</text>
+<path d="M108.1 227.5h4.2" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M116.5 223.5h4.2M116.5 227.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M124.9 227.5h4.2" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M133.3 215.5h105.0M133.3 219.5h105.0M133.3 223.5h105.0M133.3 227.5h105.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="257.2" y="227" fill="#9b828d" textLength="84.0">Run sh che</text>
+<text x="341.2" y="227" fill="#af7a88" textLength="8.4">c</text>
+<text x="349.6" y="227" fill="#c37384" textLength="8.4">k</text>
+<text x="358.0" y="227" fill="#d76c80" textLength="8.4">.</text>
+<text x="366.4" y="227" fill="#eb657c" textLength="8.4">s</text>
+<text x="374.8" y="227" fill="#ff5e78" textLength="8.4">h</text>
+<text x="391.6" y="227" fill="#ffd5d4" textLength="8.4">r</text>
+<text x="400.0" y="227" fill="#fff3ec" textLength="25.2">evi</text>
+<text x="425.2" y="227" fill="#ffd5d4" textLength="8.4">e</text>
+<text x="433.6" y="227" fill="#ffa8b2" textLength="8.4">w</text>
+<text x="450.4" y="227" fill="#eb657c" textLength="8.4">3</text>
+<text x="475.6" y="227" fill="#ab959f" textLength="33.6">3.4s</text>
+<text x="22.0" y="247" fill="#f3cf7c" textLength="58.8">◆ tests</text>
+<path d="M108.1 243.5h4.2M108.1 247.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M116.5 235.5h37.8M116.5 239.5h37.8M116.5 243.5h37.8M116.5 247.5h37.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M158.5 247.5h4.2" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M166.9 235.5h71.4M166.9 239.5h71.4M166.9 243.5h71.4M166.9 247.5h71.4" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="257.2" y="247" fill="#9b828d" textLength="109.2">Run sh check.</text>
+<text x="366.4" y="247" fill="#af7a88" textLength="8.4">s</text>
+<text x="374.8" y="247" fill="#c37384" textLength="8.4">h</text>
+<text x="391.6" y="247" fill="#eb657c" textLength="8.4">t</text>
+<text x="400.0" y="247" fill="#ff5e78" textLength="8.4">e</text>
+<text x="408.4" y="247" fill="#ffa8b2" textLength="8.4">s</text>
+<text x="416.8" y="247" fill="#ffd5d4" textLength="8.4">t</text>
+<text x="425.2" y="247" fill="#fff3ec" textLength="25.2">s 2</text>
+<text x="467.2" y="247" fill="#ab959f" textLength="33.6">3.4s</text>
+<text x="22.0" y="267" fill="#8fe0c0" textLength="50.4">◆ docs</text>
+<path d="M108.1 267.5h12.6" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M124.9 263.5h4.2M124.9 267.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M133.3 267.5h12.6" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M150.1 255.5h37.8M150.1 259.5h37.8M150.1 263.5h37.8M150.1 267.5h37.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M192.1 267.5h12.6" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M208.9 263.5h4.2M208.9 267.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M217.3 259.5h21.0M217.3 263.5h21.0M217.3 267.5h21.0" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="257.2" y="267" fill="#9b828d" textLength="134.4">writing a change</text>
+<text x="408.4" y="267" fill="#ab959f" textLength="33.6">3.4s</text>
+<text x="22.0" y="287" fill="#ff8a70" textLength="58.8">◆ types</text>
+<path d="M108.1 287.5h4.2" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M116.5 283.5h4.2M116.5 287.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M124.9 275.5h113.4M124.9 279.5h113.4M124.9 283.5h113.4M124.9 287.5h113.4" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="257.2" y="287" fill="#9b828d" textLength="159.6">Run sh check.sh typ</text>
+<text x="416.8" y="287" fill="#af7a88" textLength="8.4">e</text>
+<text x="425.2" y="287" fill="#c37384" textLength="8.4">s</text>
+<text x="442.0" y="287" fill="#eb657c" textLength="8.4">4</text>
+<text x="467.2" y="287" fill="#ab959f" textLength="33.6">3.4s</text>
+<text x="22.0" y="307" fill="#d3b3e0" textLength="58.8">◆ speed</text>
+<path d="M108.1 303.5h4.2M108.1 307.5h4.2" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M116.5 295.5h121.8M116.5 299.5h121.8M116.5 303.5h121.8M116.5 307.5h121.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="257.2" y="307" fill="#9b828d" textLength="176.4">Run sh check.sh speed</text>
+<text x="442.0" y="307" fill="#af7a88" textLength="8.4">5</text>
 <text x="467.2" y="307" fill="#ab959f" textLength="33.6">3.3s</text>
-<text x="22.0" y="327" fill="#d3b3e0" textLength="8.4">◆</text>
-<text x="38.8" y="327" fill="#d3b3e0" textLength="42.0">speed</text>
-<rect x="106.0" y="325" width="8.4" height="4" fill="#a3425c"/>
-<rect x="114.4" y="315" width="126.0" height="14" fill="#e8294a"/>
-<text x="257.2" y="327" fill="#ab959f" textLength="193.2">Run sh check.sh speed 5</text>
-<text x="467.2" y="327" fill="#ab959f" textLength="33.6">3.3s</text>
-<text x="22.0" y="347" fill="#fbdcc8" textLength="8.4">◆</text>
-<text x="38.8" y="347" fill="#fbdcc8" textLength="25.2">api</text>
-<rect x="232.0" y="345" width="8.4" height="4" fill="#a3425c"/>
-<text x="257.2" y="347" fill="#ab959f" textLength="67.2">thinking</text>
-<text x="341.2" y="347" fill="#ab959f" textLength="33.6">0.1s</text>
-<text x="22.0" y="367" fill="#ff5e90" textLength="8.4">⠋</text>
-<text x="38.8" y="367" fill="#ff7088" textLength="8.4">W</text>
-<text x="47.2" y="367" fill="#ffe3da" textLength="8.4">a</text>
-<text x="55.6" y="367" fill="#ff7088" textLength="16.8">it</text>
-<text x="72.4" y="367" fill="#c4506a" textLength="16.8">in</text>
-<text x="89.2" y="367" fill="#8a5f6d" textLength="126.0">g for 5 threads</text>
-<text x="232.0" y="367" fill="#ab959f" textLength="33.6">3.4s</text>
+<text x="38.8" y="327" fill="#ab959f" textLength="302.4">… 1 in the queue · Tab for the board</text>
+<text x="22.0" y="347" fill="#ff5e90" textLength="8.4">⠹</text>
+<text x="38.8" y="347" fill="#9b828d" textLength="176.4">Waiting for 6 threads</text>
+<text x="232.0" y="347" fill="#ab959f" textLength="33.6">3.4s</text>
+<rect x="22.0" y="372" width="8.4" height="20" fill="#2b1620"/>
+<rect x="30.4" y="372" width="907.2" height="20" fill="#2b1620"/>
+<rect x="22.0" y="372" width="4.2" height="20" fill="#ff4258"/>
 <rect x="22.0" y="392" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="392" width="907.2" height="20" fill="#2b1620"/>
+<rect x="30.4" y="392" width="8.4" height="20" fill="#2b1620"/>
+<rect x="38.8" y="392" width="529.2" height="20" fill="#2b1620"/>
+<rect x="568.0" y="392" width="369.6" height="20" fill="#2b1620"/>
 <rect x="22.0" y="392" width="4.2" height="20" fill="#ff4258"/>
+<text x="38.8" y="407" fill="#6e5a64" textLength="529.2">Enter steers it · Alt+Enter waits for the end · Escape stops it</text>
 <rect x="22.0" y="412" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="412" width="8.4" height="20" fill="#2b1620"/>
-<rect x="38.8" y="412" width="529.2" height="20" fill="#2b1620"/>
-<rect x="568.0" y="412" width="369.6" height="20" fill="#2b1620"/>
+<rect x="30.4" y="412" width="907.2" height="20" fill="#2b1620"/>
 <rect x="22.0" y="412" width="4.2" height="20" fill="#ff4258"/>
-<text x="38.8" y="427" fill="#6e5a64" textLength="529.2">Enter steers it · Alt+Enter waits for the end · Escape stops it</text>
 <rect x="22.0" y="432" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="432" width="907.2" height="20" fill="#2b1620"/>
+<rect x="30.4" y="432" width="8.4" height="20" fill="#2b1620"/>
+<rect x="38.8" y="432" width="42.0" height="20" fill="#2b1620"/>
+<rect x="80.8" y="432" width="50.4" height="20" fill="#2b1620"/>
+<rect x="131.2" y="432" width="16.8" height="20" fill="#2b1620"/>
+<rect x="148.0" y="432" width="50.4" height="20" fill="#2b1620"/>
+<rect x="198.4" y="432" width="420.0" height="20" fill="#2b1620"/>
+<rect x="618.4" y="432" width="310.8" height="20" fill="#2b1620"/>
+<rect x="929.2" y="432" width="8.4" height="20" fill="#2b1620"/>
 <rect x="22.0" y="432" width="4.2" height="20" fill="#ff4258"/>
-<rect x="22.0" y="452" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="452" width="8.4" height="20" fill="#2b1620"/>
-<rect x="38.8" y="452" width="42.0" height="20" fill="#2b1620"/>
-<rect x="80.8" y="452" width="50.4" height="20" fill="#2b1620"/>
-<rect x="131.2" y="452" width="16.8" height="20" fill="#2b1620"/>
-<rect x="148.0" y="452" width="50.4" height="20" fill="#2b1620"/>
-<rect x="198.4" y="452" width="420.0" height="20" fill="#2b1620"/>
-<rect x="618.4" y="452" width="310.8" height="20" fill="#2b1620"/>
-<rect x="929.2" y="452" width="8.4" height="20" fill="#2b1620"/>
-<rect x="22.0" y="452" width="4.2" height="20" fill="#ff4258"/>
-<text x="38.8" y="467" fill="#6e5a64" textLength="42.0">demo/</text>
-<text x="80.8" y="467" fill="#ab959f" textLength="50.4">strong</text>
-<text x="148.0" y="467" fill="#dc5269" textLength="50.4">medium</text>
-<text x="618.4" y="467" fill="#ab959f" textLength="176.4">3.8k of 200k · $0.156</text>
-<text x="820.0" y="467" fill="#ab959f" textLength="109.2">~/shop · main</text>
-<rect x="22.0" y="482" width="16.8" height="2" fill="#ff4258"/>
-<rect x="38.8" y="482" width="898.8" height="1" fill="#6e5a64"/>
+<text x="38.8" y="447" fill="#6e5a64" textLength="42.0">demo/</text>
+<text x="80.8" y="447" fill="#ab959f" textLength="50.4">strong</text>
+<text x="148.0" y="447" fill="#dc5269" textLength="50.4">medium</text>
+<text x="618.4" y="447" fill="#ab959f" textLength="176.4">3.8k of 200k · $0.159</text>
+<text x="820.0" y="447" fill="#ab959f" textLength="109.2">~/shop · main</text>
+<rect x="22.0" y="462" width="16.8" height="2" fill="#ff4258"/>
+<rect x="38.8" y="462" width="898.8" height="1" fill="#6e5a64"/>
 </g></svg>

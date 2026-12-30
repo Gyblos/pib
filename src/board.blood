@@ -111,15 +111,7 @@ priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) ->
         if p.id != t.id { continue }
         for (doing, ms) in p.totals(if t.ended_ms > 0 && !t.status.unfinished() { t.ended_ms } else { now }) {
             if ms < 100 { continue }
-            let what: str = match doing {
-                .Thinking => "thinking",
-                .Writing => "writing",
-                .Reading => "reading",
-                .Editing => "editing",
-                .Running => "running",
-                _ => "waiting",
-            }
-            times.push("${doing.look()}${doing.bar()}$PLAIN$DIM $what ${elapsed_text(ms)}$PLAIN")
+            times.push("${doing.look()}${doing.bar()}$PLAIN$DIM ${doing.name()} ${elapsed_text(ms)}$PLAIN")
         }
     }
     if times.len() > 0 { out.push(" ${std.text.join(times, "  ")}") }
@@ -171,7 +163,10 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
     let head: str = " $ROSE$ICON_SWARM$PLAIN ${BOLD}Threads$PLAIN   $sum"
     let taken: u64 = text_width(without_codes(head, ""))
     if width > taken + right.len() + 1 { head.push("${std.text.repeat(" ", width - taken - right.len())}$DIM$right$PLAIN") }
-    let lines: Vec<str> = [head, ""]
+    let lines: Vec<str> = [head]
+    let legend: str = doing_legend(width - 1)
+    if legend.len() > 0 { lines.push(" $legend") }
+    if legend.len() == 0 || height > 24 { lines.push("") }
 
     // Names, strips, and what each one is doing.
     let names: u64 = 6
@@ -192,7 +187,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let strip: str = strip_of(ui, t.id, from, to, cells)
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
-        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(t) }
+        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, t) }
         let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)}${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
         if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
         line.push("$DIM${std.text.repeat(" ", if took.len() < 8 { 8 - took.len() } else { 0 })}$took${std.text.repeat(" ", if cost.len() < 8 { 8 - cost.len() } else { 0 })}$cost$PLAIN")

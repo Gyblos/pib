@@ -52,9 +52,20 @@ The bar at its left has the color of the session that gets what you type. Inside
 
 ### The board of threads
 
-`/threads`, or Tab in an empty box, shows every session on one line of time: who is thinking, writing, reading, editing or running a command, for how long, and what each one costs. Below is the chosen one in detail, with its report when it is done.
+`/threads`, or Tab in an empty box, shows every session on one line of time: who is thinking, writing, reading, editing or running a command, for how long, and what each one costs. It is not a progress bar: it goes from when they started to now, and each mark is what the session did then. Below is the chosen one in detail, with its report when it is done.
 
 ![The board of threads: every session on one line of time, and the chosen one in detail](assets/board.svg)
+
+| Mark | What it did |
+|---|---|
+| `⣀` grey | Thought |
+| `⠶` white | Wrote an answer, or gave work to a thread |
+| `⣤` violet | Read or searched files |
+| `⣶` gold | Wrote a change to a file |
+| `⣿` red | Ran a command |
+| `·` | Waited for its threads |
+
+What took most of a stretch of time gets its mark. Something brief, such as reading a file, gets one too, so that it shows.
 
 | Key | What it does |
 |---|---|

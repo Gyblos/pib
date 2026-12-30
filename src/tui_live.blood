@@ -54,11 +54,13 @@ fn thread_mark(t: Thread) -> str {
 }
 
 /// What a thread is up to, in words.
-fn thread_doing(t: Thread) -> str {
+fn thread_doing(ui: Ui, t: Thread) -> str {
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for its threads" }
     if t.status != .Running { return t.status.text() }
-    if t.activity.len() > 0 { one_line(tool_doing(t.activity)) } else { "thinking" }
+    if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
+    let doing: Doing = doing_now(ui, t.id)
+    if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
 }
 
 fn padded(text: str, width: u64) -> str {
@@ -118,7 +120,7 @@ priv fn ui_crew(ui: Ui, h: Hub, now: u64, width: u64) -> Vec<str> {
         let used: u64 = names + cells + took.len() + 9
         let line: str = "${thread_mark(t)}${thread_ink(t.id)}${padded(one_line(t.name), names)}$PLAIN  "
         if cells > 0 { line.push("${strip_of(ui, t.id, from, now, cells)}  ") }
-        let doing: str = cut_text(thread_doing(t), if width > used + 8 { width - used } else { 8 })
+        let doing: str = cut_text(thread_doing(ui, t), if width > used + 8 { width - used } else { 8 })
         line.push("${if t.status == .Running { shimmer(doing, ui.light + 3 * n) } else { "$DIM$doing" }}$DIM  $took$PLAIN")
         out.push(line)
     }
@@ -142,7 +144,8 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     if t.activity == "compacting" { return "Summarizing the older part" }
     if t.activity == "retrying" { return "Trying again" }
     if ui.running.len() > 0 { return "Working" }
-    if doing_now(ui, t.id) == .Writing { "Writing" } else { "Thinking" }
+    let doing: Doing = doing_now(ui, t.id)
+    if doing == .Editing { "Writing a change" } else if doing == .Writing { "Writing" } else { "Thinking" }
 }
 
 /// The line inside the box: the model and how much it thinks, then how full its context is, what

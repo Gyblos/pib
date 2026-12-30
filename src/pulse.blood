@@ -2,7 +2,7 @@
 /// thinks, who works, who waits, and where the time went.
 namespace pib;
 
-/// From lowest to highest: the more it touches, the taller it is.
+/// The more it touches, the more it fills its mark.
 @derive(Copy, Eq)
 enum Doing { Nothing, Waiting, Thinking, Writing, Reading, Editing, Running }
 
@@ -35,6 +35,8 @@ fn tool_kind(name: str) -> Doing {
     if name == "edit" || name == "write" { return .Editing }
     if name == "read" || name == "grep" || name == "find" || name == "ls" || name == "thread_read" || name == "thread_list" { return .Reading }
     if name == "thread_wait" { return .Waiting }
+    // To give work to a thread, or to stop it, is to write to it.
+    if name.starts_with("thread_") { return .Writing }
     .Running
 }
 
@@ -54,32 +56,64 @@ fn Doing.bar(d: Doing) -> str {
     match d {
         .Nothing => " ",
         .Waiting => "·",
-        .Thinking => "▂",
-        .Writing => "▃",
-        .Reading => "▄",
-        .Editing => "▆",
-        .Running => "▇",
+        .Thinking => "⣀",
+        .Writing => "⠶",
+        .Reading => "⣤",
+        .Editing => "⣶",
+        .Running => "⣿",
     }
 }
 
+fn Doing.name(d: Doing) -> str {
+    match d {
+        .Nothing => "",
+        .Waiting => "waiting",
+        .Thinking => "thinking",
+        .Writing => "writing",
+        .Reading => "reading",
+        .Editing => "editing",
+        .Running => "running",
+    }
+}
+
+/// What each mark means, in a line of `width` at most: nothing when it does not fit.
+fn doing_legend(width: u64) -> str {
+    let kinds: [Doing; 6] = [.Thinking, .Writing, .Reading, .Editing, .Running, .Waiting]
+    let parts: Vec<str> = []
+    let used: u64 = 0
+    for d in kinds {
+        parts.push("${d.look()}${d.bar()}$PLAIN$DIM ${d.name()}$PLAIN")
+        used += d.name().len() + 5
+    }
+    if used > width { return "" }
+    std.text.join(parts, "   ")
+}
+
+/// Marks made of dots leave air between them in any font: solid blocks looked like a progress bar.
 /// `cells` marks for the time between `from` and `to`: each one is what took most of its share.
+/// Reading a file takes no time, so what was done there and would not show gets a mark too, but never
+/// two in a row, so that they don't hide the rest.
 fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str {
     let out: str = ""
     let kinds: [Doing; 7] = [.Nothing, .Waiting, .Thinking, .Writing, .Reading, .Editing, .Running]
     let n: u64 = p.moments.len()
     let k: u64 = 0
     let before: Doing = .Nothing
+    let brief: bool = false
     for c in 0..cells {
         let start: u64 = from + (to - from) * c / cells
         let end: u64 = from + (to - from) * (c + 1) / cells
         let spent: [u64; 7] = [0, 0, 0, 0, 0, 0, 0]
-        while k + 1 < n && p.moments[k + 1].at <= start { k += 1 }
+        while k + 1 < n && p.moments[k + 1].at < start { k += 1 }
         let j: u64 = k
+        let did: u64 = 0
         while j < n && p.moments[j].at < end {
             let s: u64 = if p.moments[j].at > start { p.moments[j].at } else { start }
             let e: u64 = if j + 1 < n && p.moments[j + 1].at < end { p.moments[j + 1].at } else { end }
             for x in 0..7 {
-                if kinds[x] == p.moments[j].doing && e > s { spent[x] += e - s }
+                if kinds[x] != p.moments[j].doing { continue }
+                if e > s { spent[x] += e - s }
+                if x > 3 && x > did && p.moments[j].at >= start { did = x }
             }
             j += 1
         }
@@ -89,6 +123,8 @@ fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str {
             let (a, b) = (if x > 2 { spent[x] * 2 } else { spent[x] }, if most > 2 { spent[most] * 2 } else { spent[most] })
             if a > b { most = x }
         }
+        brief = !brief && most < 4 && did > 0
+        if brief { most = did }
         if kinds[most] != before { out.push(kinds[most].look()) }
         before = kinds[most]
         out.push(before.bar())
@@ -109,12 +145,21 @@ fn Pulse.totals(p: Pulse, now: u64) -> Vec<(Doing, u64)> {
 }
 
 test "a strip shows what took most of each moment" {
+    assert tool_kind("thread_spawn") == .Writing && tool_kind("thread_read") == .Reading && tool_kind("bash") == .Running
     let p: Pulse = Pulse { id: "t1" }
     p.mark(100, .Thinking)
     p.mark(200, .Running)
     p.mark(250, .Running)
     p.mark(300, .Nothing)
-    assert without_codes(p.strip(0, 400, 4), "") == " ▂▇ "
-    assert without_codes(p.strip(100, 300, 2), "") == "▂▇"
+    assert without_codes(p.strip(0, 400, 4), "") == " ⣀⣿ "
+    assert without_codes(p.strip(100, 300, 2), "") == "⣀⣿"
+    let q: Pulse = Pulse { id: "t2" }
+    q.mark(0, .Thinking)
+    for at in [100u64, 210, 320] {
+        q.mark(at, .Reading)
+        q.mark(at, .Thinking)
+    }
+    assert without_codes(q.strip(0, 600, 6), "") == "⣀⣤⣀⣤⣀⣀"
+    assert without_codes(doing_legend(80), "").starts_with("⣀ thinking   ⠶ writing") && doing_legend(40) == ""
     assert p.totals(400)[4].1 == 100 && p.totals(400)[0].1 == 100
 }

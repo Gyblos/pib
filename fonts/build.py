@@ -97,6 +97,19 @@ def build(style, source, weight, folder):
             parse_path(f"M{x0} {y0}L{x1} {y0}L{x1} {y1}L{x0} {y1}Z", part.getPen())
             shape = op(shape, part, PathOp.UNION)
         made[code] = (f"pib.u{code:04X}", glyph(shape, Transform()))
+    # The dots of what a session does and of the wheel that turns, with the same air on all sides.
+    places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
+    bottom, step, r = font["OS/2"].sCapHeight * -0.12, font["OS/2"].sCapHeight * 1.2 / 3, cell * 0.155
+    for mark in "⣀⠶⣤⣶⣿⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏":
+        shape = Path()
+        for bit, (column, row) in enumerate(places):
+            if (ord(mark) - 0x2800) >> bit & 1:
+                x, y = cell * (0.27 + 0.46 * column), bottom + step * (3 - row)
+                part = Path()
+                parse_path(f"M{x - r} {y}a{r} {r} 0 1 0 {2 * r} 0a{r} {r} 0 1 0 {-2 * r} 0Z", part.getPen())
+                part.convertConicsToQuads()
+                shape = op(shape, part, PathOp.UNION)
+        made[ord(mark)] = (f"pib.u{ord(mark):04X}", glyph(shape, Transform()))
     order = font.getGlyphOrder() + [name for name, _ in made.values()]
     for code, (name, shape) in made.items():
         font["glyf"][name] = shape

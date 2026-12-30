@@ -547,7 +547,7 @@ def test_tui_board(box):
     t.send(main + ENTER)
     see(r"◆ slow[\s\S]*◆ stuck[\s\S]*Waiting for 2 threads")
     t.send(TAB)
-    see(r"Threads +2 working[\s\S]*main[\s\S]*❯ ◆ +slow .*[▂▇].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
+    see(r"Threads +2 working[\s\S]*⣀ thinking +⠶ writing +⣤ reading +⣶ editing +⣿ running[\s\S]*main[\s\S]*❯ ◆ +slow .*[⣀⣿].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
     assert "Both are back" not in t.screen.text() and "/help" not in t.screen.text(), t.screen.text()
     t.send("m")
     see(r"Tell slow ❯")

@@ -70,11 +70,11 @@ priv const INKS: str = "910|#ff4258|#c8142f|91
 971|#ff5e78|#d62f4c|91
 972|#ff4258|#c8142f|91
 973|#dc1f3a|#a00d24|31
-980|#a3425c|#d68a9d|31
-981|#fff3ec|#8f5a44|97
-982|#c79bd6|#8d57a4|35
-983|#ff93ae|#e0557c|95
-984|#e8294a|#c8142f|91"
+980|#8f7682|#a08b95|2
+981|#fff3ec|#3d0610|97
+982|#c08fe0|#7c4693|35
+983|#f3cf7c|#b07d00|33
+984|#ff3352|#c8142f|91"
 
 priv const BANDS: str = "920|#2b1620|#fbedf0
 921|#13291f|#dcf4e7
@@ -228,6 +228,12 @@ priv fn simple_char(c: u32) -> str {
     if c == 0x00B7 || c == 0x2026 { return "." }
     if c == 0x21B3 || c == 0x2192 { return ">" }
     if c >= 0x2581 && c <= 0x2588 { return ["_", "_", "-", "-", "=", "=", "#", "#"][(c - 0x2581).to_u64()].clone() }
+    // The marks of what a session does, and then the dots that turn.
+    if c == 0x28C0 { return "_" }
+    if c == 0x2836 { return "-" }
+    if c == 0x28E4 { return "=" }
+    if c == 0x28F6 { return "+" }
+    if c == 0x28FF { return "#" }
     if c >= 0x2800 && c <= 0x28FF { return "*" }
     if c == 0x2191 { return "^" }
     if c == 0x2193 { return "v" }

@@ -145,7 +145,10 @@ priv fn ui_follow(mut ui: Ui, h: Hub, i: u64, kind: str, data: std.json.Value) n
     if kind == "message_update" {
         if data.get_view("assistantMessageEvent") is .Some(part) {
             let what: str = j_str_or(part, "type", "")
-            if what == "text_start" { ui_pulse(mut ui, h, i, .Writing) } else if what == "thinking_start" { ui_pulse(mut ui, h, i, .Thinking) }
+            if what == "text_start" { ui_pulse(mut ui, h, i, .Writing) } else if what == "thinking_start" { ui_pulse(mut ui, h, i, .Thinking) } else if what == "toolcall_start" {
+                // Most of the time of a change goes in writing it, not in saving it.
+                ui_pulse(mut ui, h, i, if tool_kind(j_str_or(part, "toolName", "")) == .Editing { .Editing } else { .Thinking })
+            }
         }
     } else if kind == "tool_execution_start" {
         ui_pulse(mut ui, h, i, tool_kind(j_str_or(data, "toolName", "")))
