@@ -76,11 +76,11 @@ priv fn tree_node(entry: std.json.Value, mut calls: Map<str, str>) -> TreeNode {
         let said: str = brief(node.whole, 400)
         if role == "user" {
             node.head = "user: "
-            node.style = CYAN.clone()
+            node.style = GLOW.clone()
             node.text = said
         } else if role == "assistant" {
             node.head = "assistant: "
-            node.style = GREEN.clone()
+            node.style = GOOD.clone()
             if m.get_view("content") is .Some(content) {
                 for b in parse_content(content) {
                     if b.kind == "toolCall" { calls.insert(b.id.clone(), call_line(b.name, j_parse(b.text) ?? .Null)) }
@@ -108,11 +108,11 @@ priv fn tree_node(entry: std.json.Value, mut calls: Map<str, str>) -> TreeNode {
     } else if kind == "compaction" {
         node.text = "[compaction: ${(j_u64_or(entry, "tokensBefore", 0) + 500) / 1000}k tokens]"
         node.whole = j_str_or(entry, "summary", "")
-        node.style = MAGENTA.clone()
+        node.style = ROSE.clone()
     } else if kind == "branch_summary" {
         node.whole = j_str_or(entry, "summary", "")
         node.head = "[branch summary]: "
-        node.style = YELLOW.clone()
+        node.style = WARN.clone()
         node.text = brief(node.whole, 400)
     } else if kind == "custom_message" {
         if entry.get_view("content") is .Some(content) { node.whole = content_said(content) }
@@ -303,7 +303,7 @@ fn TreeView.choices(t: TreeView) -> Vec<Choice> {
         let mark: str = if n.label.len() > 0 { "[${n.label}] " } else { "" }
         if t.times && n.label.len() > 0 && n.labeled_at.len() >= 16 { mark.push("${n.labeled_at[0..10]} ${n.labeled_at[11..16]} ") }
         let grey: str = if n.style.len() == 0 && n.kind != "user" { DIM.clone() } else { "" }
-        out.push(Choice { id: n.id.clone(), text: "${n.head}${n.text}", lead: row.lead.clone(), mark, style: if n.kind == "user" { CYAN.clone() } else { grey } })
+        out.push(Choice { id: n.id.clone(), text: "${n.head}${n.text}", lead: row.lead.clone(), mark, style: if n.kind == "user" { GLOW.clone() } else { grey } })
     }
     out
 }

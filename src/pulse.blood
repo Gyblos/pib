@@ -1,0 +1,120 @@
+/// What a session did, moment by moment. Drawn as a strip, a swarm can be read at a glance: who
+/// thinks, who works, who waits, and where the time went.
+namespace pib;
+
+/// From lowest to highest: the more it touches, the taller it is.
+@derive(Copy, Eq)
+enum Doing { Nothing, Waiting, Thinking, Writing, Reading, Editing, Running }
+
+@derive(Copy)
+struct Moment {
+    at: u64
+    doing: Doing
+}
+
+struct Pulse {
+    id: str
+    moments: Vec<Moment> = []
+}
+
+fn Pulse.mark(mut p: Pulse, at: u64, doing: Doing) {
+    let n: u64 = p.moments.len()
+    if n > 0 && p.moments[n - 1].doing == doing { return }
+    p.moments.push(Moment { at, doing })
+    // Old moments lose detail, not their place in time.
+    if p.moments.len() > 4000 {
+        let kept: Vec<Moment> = []
+        for k in 0..p.moments.len() {
+            if k % 2 == 0 || k > 3000 { kept.push(p.moments[k]) }
+        }
+        p.moments = kept
+    }
+}
+
+fn tool_kind(name: str) -> Doing {
+    if name == "edit" || name == "write" { return .Editing }
+    if name == "read" || name == "grep" || name == "find" || name == "ls" || name == "thread_read" || name == "thread_list" { return .Reading }
+    if name == "thread_wait" { return .Waiting }
+    .Running
+}
+
+fn Doing.look(d: Doing) -> str {
+    match d {
+        .Nothing => PLAIN.clone(),
+        .Waiting => FAINT.clone(),
+        .Thinking => ink(80),
+        .Writing => ink(81),
+        .Reading => ink(82),
+        .Editing => ink(83),
+        .Running => ink(84),
+    }
+}
+
+fn Doing.bar(d: Doing) -> str {
+    match d {
+        .Nothing => " ",
+        .Waiting => "·",
+        .Thinking => "▂",
+        .Writing => "▃",
+        .Reading => "▄",
+        .Editing => "▆",
+        .Running => "▇",
+    }
+}
+
+/// `cells` marks for the time between `from` and `to`: each one is what took most of its share.
+fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str {
+    let out: str = ""
+    let kinds: [Doing; 7] = [.Nothing, .Waiting, .Thinking, .Writing, .Reading, .Editing, .Running]
+    let n: u64 = p.moments.len()
+    let k: u64 = 0
+    let before: Doing = .Nothing
+    for c in 0..cells {
+        let start: u64 = from + (to - from) * c / cells
+        let end: u64 = from + (to - from) * (c + 1) / cells
+        let spent: [u64; 7] = [0, 0, 0, 0, 0, 0, 0]
+        while k + 1 < n && p.moments[k + 1].at <= start { k += 1 }
+        let j: u64 = k
+        while j < n && p.moments[j].at < end {
+            let s: u64 = if p.moments[j].at > start { p.moments[j].at } else { start }
+            let e: u64 = if j + 1 < n && p.moments[j + 1].at < end { p.moments[j + 1].at } else { end }
+            for x in 0..7 {
+                if kinds[x] == p.moments[j].doing && e > s { spent[x] += e - s }
+            }
+            j += 1
+        }
+        let most: u64 = 0
+        for x in 1..7 {
+            // Work is short beside thinking and waiting, so it counts double to be seen.
+            let (a, b) = (if x > 2 { spent[x] * 2 } else { spent[x] }, if most > 2 { spent[most] * 2 } else { spent[most] })
+            if a > b { most = x }
+        }
+        if kinds[most] != before { out.push(kinds[most].look()) }
+        before = kinds[most]
+        out.push(before.bar())
+    }
+    "$out$PLAIN"
+}
+
+/// How long it did each thing, as `Doing` goes.
+fn Pulse.totals(p: Pulse, now: u64) -> Vec<(Doing, u64)> {
+    let out: Vec<(Doing, u64)> = [(.Thinking, 0), (.Writing, 0), (.Reading, 0), (.Editing, 0), (.Running, 0), (.Waiting, 0)]
+    for k in 0..p.moments.len() {
+        let end: u64 = if k + 1 < p.moments.len() { p.moments[k + 1].at } else { now }
+        for x in 0..out.len() {
+            if out[x].0 == p.moments[k].doing && end > p.moments[k].at { out[x] = (out[x].0, out[x].1 + end - p.moments[k].at) }
+        }
+    }
+    out
+}
+
+test "a strip shows what took most of each moment" {
+    let p: Pulse = Pulse { id: "t1" }
+    p.mark(100, .Thinking)
+    p.mark(200, .Running)
+    p.mark(250, .Running)
+    p.mark(300, .Nothing)
+    assert without_codes(p.strip(0, 400, 4), "") == " ▂▇ "
+    assert without_codes(p.strip(100, 300, 2), "") == "▂▇"
+    assert p.totals(400)[4].1 == 100 && p.totals(400)[0].1 == 100
+}

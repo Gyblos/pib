@@ -671,8 +671,15 @@ pub fn text_width(text: str) -> u64 {
 /// Splits one line into screen lines of at most `width` columns, at a space when there is one in
 /// the second half.
 pub fn wrap_text(line: str, width: u64) -> Vec<str> {
-    let limit: u64 = if width < 8 { 8 } else { width }
     let out: Vec<str> = []
+    for (from, to) in wrap_places(line, width) { out.push(line[from..to].clone()) }
+    out
+}
+
+/// Where each screen line starts and ends in `line`.
+fn wrap_places(line: str, width: u64) -> Vec<(u64, u64)> {
+    let limit: u64 = if width < 8 { 8 } else { width }
+    let out: Vec<(u64, u64)> = []
     let start: u64 = 0
     let used: u64 = 0
     let space: u64 = 0
@@ -680,13 +687,22 @@ pub fn wrap_text(line: str, width: u64) -> Vec<str> {
     for (i, c) in line.char_indices() {
         let cp: u32 = c
         let w: u64 = char_width(cp)
+        if used + w > limit && cp == 32 {
+            // The line is full right where a word ends.
+            out.push((start, i))
+            start = i + 1
+            used = 0
+            space = start
+            after_space = 0
+            continue
+        }
         if used + w > limit {
             if space > start && space - start > limit / 3 {
-                out.push(line[start..space].clone())
+                out.push((start, space))
                 start = space + 1
                 used -= after_space
             } else {
-                out.push(line[start..i].clone())
+                out.push((start, i))
                 start = i
                 used = 0
             }
@@ -697,7 +713,7 @@ pub fn wrap_text(line: str, width: u64) -> Vec<str> {
             after_space = used
         }
     }
-    out.push(line[start..].clone())
+    out.push((start, line.len()))
     out
 }
 

@@ -1,0 +1,398 @@
+/// Markdown for the terminal, a line at a time as the reply arrives. Only a table waits until it is
+/// whole, because its columns depend on every row.
+namespace pib;
+
+/// Where in a reply the next line falls.
+struct MarkdownFlow {
+    /// The mark that closes the block of code we are in; "" outside one.
+    fence: str = ""
+    code: Tongue = Tongue {}
+    open: u8 = 0
+    /// The rows of the table that is arriving.
+    table: Vec<str> = []
+    /// Whether to write where links lead, for a terminal that can't follow them.
+    urls: bool = false
+}
+
+priv const HEADING: str = "\u{1b}[902m\u{1b}[910m"
+priv const LINK: str = "\u{1b}[904m\u{1b}[916m"
+priv const CODE_INK: str = "\u{1b}[917m"
+
+// ---------------------------------------------------------------------------------------------
+// Inside a line
+
+priv fn letter_byte(b: [u8], at: u64) -> bool {
+    at < b.len() && ((b[at] >= 'a' && b[at] <= 'z') || (b[at] >= 'A' && b[at] <= 'Z') || (b[at] >= '0' && b[at] <= '9') || b[at] >= 128)
+}
+
+priv fn blank_byte(b: [u8], at: u64) -> bool { at >= b.len() || b[at] == 32 }
+
+/// Whether what `mark` opens at `at` closes later on.
+priv fn closes(text: str, mark: str, at: u64) -> bool {
+    let b: [u8] = text
+    let from: u64 = at
+    loop {
+        let end: u64 = find_at(text, mark, from) ?? return false
+        // `**` is not the end of `*`.
+        let double: bool = mark.len() == 1 && end + 1 < b.len() && b[end + 1] == b[end]
+        if end > at && b[end - 1] != 32 && !double && (mark != "_" || !letter_byte(b, end + 1)) { return true }
+        from = end + (if double { 2 } else { 1 })
+    }
+}
+
+priv fn safe_link(url: str) -> bool {
+    for start in ["https://", "http://", "mailto:", "file://"] {
+        if url.starts_with(start) { return !url.contains(" ") }
+    }
+    false
+}
+
+/// The pieces of a line of Markdown.
+fn inline_spans(text: str, base: str, urls: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let b: [u8] = text
+    let n: u64 = b.len()
+    let plain: str = ""
+    let (strong, slanted, gone) = ("", "", false)
+    let i: u64 = 0
+    loop {
+        let look: str = "$base${if strong.len() > 0 { BOLD } else { "" }}${if slanted.len() > 0 { ITALIC } else { "" }}${if gone { STRIKE } else { "" }}"
+        if i >= n {
+            if plain.len() > 0 { out.push(span(look, plain)) }
+            break
+        }
+        let c: u8 = b[i]
+        if c == 92 && i + 1 < n && b[i + 1] < 128 && !letter_byte(b, i + 1) && b[i + 1] != 32 {
+            plain.push(text[i + 1..i + 2])
+            i += 2
+            continue
+        }
+        let here: str = ""
+        let made: Vec<Span> = []
+        let next: u64 = i
+        if c == '`' {
+            let run: u64 = 1
+            while i + run < n && b[i + run] == '`' { run += 1 }
+            let mark: str = std.text.repeat("`", run)
+            match find_at(text, mark, i + run) {
+                .Some(end) => {
+                    let inside: str = text[i + run..end].clone()
+                    made.push(span("$base$CODE_INK", if inside.trim().len() > 0 && run > 1 { inside.trim() } else { inside }))
+                    next = end + run
+                },
+                .None => here = mark,
+            }
+        } else if c == '*' || c == '_' || c == '~' {
+            let double: bool = i + 1 < n && b[i + 1] == c
+            let mark: str = if double { text[i..i + 2].clone() } else { text[i..i + 1].clone() }
+            let after: u64 = i + mark.len()
+            let on: str = if c == '~' { if gone { "~~" } else { "" } } else if double { strong.clone() } else { slanted.clone() }
+            let ends: bool = on == mark && i > 0 && b[i - 1] != 32 && (mark != "_" || !letter_byte(b, after))
+            let starts: bool = on.len() == 0 && !blank_byte(b, after) && (c != '_' || i == 0 || !letter_byte(b, i - 1)) && closes(text, mark, after)
+            if (c == '~' && !double) || !(ends || starts) {
+                here = mark
+            } else {
+                if plain.len() > 0 { out.push(span(look, plain)) }
+                plain = ""
+                let value: str = if ends { "" } else { mark.clone() }
+                if c == '~' { gone = !ends } else if double { strong = value } else { slanted = value }
+                i = after
+                continue
+            }
+        } else if c == '[' || (c == '!' && i + 1 < n && b[i + 1] == '[') {
+            let open: u64 = if c == '[' { i + 1 } else { i + 2 }
+            if find_at(text, "](", open) is .Some(middle) && find_at(text, ")", middle) is .Some(end) && !text[open..middle].contains("[") {
+                let url: str = text[middle + 2..end].trim().clone()
+                let cut: u64 = find_at(url, " ", 0) ?? url.len()
+                url = url[0..cut].clone()
+                let label: str = text[open..middle].clone()
+                for s in inline_spans(label, "$look$LINK", false) { made.push(Span { link: if safe_link(url) { url.clone() } else { "" }, ..s.clone() }) }
+                if url != label && (urls || !safe_link(url)) { made.push(span("$look$DIM", " ($url)")) }
+                next = end + 1
+            }
+        } else if (c == 'h' && (text[i..].starts_with("https://") || text[i..].starts_with("http://")) && (i == 0 || !letter_byte(b, i - 1))) || (c == '<' && text[i..].starts_with("<http")) {
+            let from: u64 = if c == '<' { i + 1 } else { i }
+            let end: u64 = from
+            while end < n && b[end] > 32 && b[end] != '<' && b[end] != '>' && b[end] != '"' && b[end] != '`' { end += 1 }
+            next = if c == '<' && end < n && b[end] == '>' { end + 1 } else { end }
+            if c != '<' {
+                while end > from && (b[end - 1] == '.' || b[end - 1] == ',' || b[end - 1] == ')' || b[end - 1] == ':' || b[end - 1] == ';' || b[end - 1] == '*' || b[end - 1] == '!' || b[end - 1] == '?') { end -= 1 }
+                next = end
+            }
+            let url: str = text[from..end].clone()
+            made.push(Span { text: url.clone(), look: "$look$LINK", link: url })
+        }
+        if made.len() > 0 {
+            if plain.len() > 0 { out.push(span(look, plain)) }
+            plain = ""
+            for s in made { out.push(s.clone()) }
+            i = next
+            continue
+        }
+        if here.len() == 0 {
+            let size: u64 = if c < 128 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 }
+            here = text[i..i + size].clone()
+        }
+        plain.push(here)
+        i += here.len()
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tables
+
+priv fn table_cells(row: str) -> Vec<str> {
+    let text: str = row.trim().clone()
+    if text.starts_with("|") { text = text[1..].clone() }
+    if text.ends_with("|") && !text.ends_with("\\|") { text = text[0..text.len() - 1].clone() }
+    let out: Vec<str> = []
+    let cell: str = ""
+    let (code, escaped) = (false, false)
+    for ch in text.chars() {
+        let c: u32 = ch
+        if c == '`' { code = !code }
+        if c == '|' && !code && !escaped {
+            out.push(cell.trim().clone())
+            cell = ""
+        } else {
+            if escaped && c != '|' { cell.push("\\") }
+            if c != 92 { std.text.push_char(mut cell, ch) }
+        }
+        escaped = c == 92 && !escaped
+    }
+    out.push(cell.trim().clone())
+    out
+}
+
+priv fn is_divider(row: str) -> bool {
+    if !row.contains("-") { return false }
+    for cell in table_cells(row) {
+        if cell.len() == 0 { return false }
+        let bytes: [u8] = cell
+        for c in bytes {
+            if c != '-' && c != ':' { return false }
+        }
+    }
+    true
+}
+
+priv fn table_lines(rows: Vec<str>, width: u64, urls: bool) -> Vec<str> {
+    if rows.len() < 2 || !is_divider(rows[1]) {
+        let out: Vec<str> = []
+        for r in rows {
+            for line in say_spans(inline_spans(r, "", urls), "", "", width) { out.push(line.clone()) }
+        }
+        return out
+    }
+    let sides: Vec<str> = table_cells(rows[1])
+    let columns: u64 = sides.len()
+    let cells: Vec<Vec<Vec<Span>>> = []
+    let widths: Vec<u64> = []
+    for _ in 0..columns { widths.push(1) }
+    for k in 0..rows.len() {
+        if k == 1 { continue }
+        let found: Vec<str> = table_cells(rows[k])
+        let row: Vec<Vec<Span>> = []
+        for c in 0..columns {
+            let spans: Vec<Span> = inline_spans(if c < found.len() { found[c] } else { "" }, if k == 0 { BOLD } else { "" }, urls)
+            let w: u64 = text_width(spans_text(spans))
+            if w > widths[c] { widths[c] = w }
+            row.push(spans)
+        }
+        cells.push(row)
+    }
+    // Too wide: the widest columns give way.
+    let between: u64 = 3 * (columns - 1) + 2
+    loop {
+        let total: u64 = between
+        let widest: u64 = 0
+        for c in 0..columns {
+            total += widths[c]
+            if widths[c] > widths[widest] { widest = c }
+        }
+        if total <= width || widths[widest] <= 8 { break }
+        let over: u64 = total - width
+        widths[widest] = if over < 4 && widths[widest] > 8 + over { widths[widest] - over } else if widths[widest] > 12 { widths[widest] - 4 } else { 8 }
+    }
+    let out: Vec<str> = []
+    for k in 0..cells.len() {
+        let wrapped: Vec<Vec<Vec<Span>>> = []
+        let height: u64 = 1
+        for c in 0..columns {
+            let parts: Vec<Vec<Span>> = wrap_spans(cells[k][c], widths[c])
+            if parts.len() > height { height = parts.len() }
+            wrapped.push(parts)
+        }
+        for r in 0..height {
+            let line: str = " "
+            for c in 0..columns {
+                if c > 0 { line.push("$FAINT │ $PLAIN") }
+                let part: Vec<Span> = if r < wrapped[c].len() { wrapped[c][r].clone() } else { [] }
+                let used: u64 = text_width(spans_text(part))
+                let free: u64 = if widths[c] > used { widths[c] - used } else { 0 }
+                let left: u64 = if sides[c].ends_with(":") { if sides[c].starts_with(":") { free / 2 } else { free } } else { 0 }
+                line.push("${std.text.repeat(" ", left)}${spans_line(part)}${if c + 1 < columns { std.text.repeat(" ", free - left) } else { "" }}")
+            }
+            out.push(line)
+        }
+        if k == 0 {
+            let rule: str = FAINT.clone()
+            for c in 0..columns {
+                if c > 0 { rule.push("┼") }
+                rule.push(std.text.repeat("─", widths[c] + 2))
+            }
+            out.push("$rule$PLAIN")
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lines
+
+priv fn indent_of(line: str) -> u64 { std.text.skip_bytes(line, 0, { c => c == 32 }) }
+
+/// How long the mark of a list is at the start of `text`: `- ` is 2, `12. ` is 4, no list is 0.
+priv fn list_mark(text: str) -> u64 {
+    if text.starts_with("- ") || text.starts_with("* ") || text.starts_with("+ ") { return 2 }
+    let digits: u64 = std.text.skip_bytes(text, 0, { c => c >= '0' && c <= '9' })
+    if digits > 0 && digits < 5 && (text[digits..].starts_with(". ") || text[digits..].starts_with(") ")) { digits + 2 } else { 0 }
+}
+
+priv fn is_rule(text: str) -> bool {
+    let flat: str = std.text.replace(text, " ", "")
+    flat.len() >= 3 && (flat == std.text.repeat("-", flat.len()) || flat == std.text.repeat("*", flat.len()) || flat == std.text.repeat("_", flat.len()))
+}
+
+priv fn code_lines(mut f: MarkdownFlow, line: str, width: u64) -> Vec<str> {
+    let spans: Vec<Span> = highlight(line, f.code, mut f.open)
+    say_spans(spans, "  ", "  ", if width > 10 { width - 2 } else { 8 })
+}
+
+priv fn text_lines(line: str, width: u64, urls: bool) -> Vec<str> {
+    let indent: u64 = indent_of(line)
+    let text: str = line[indent..].trim_end()
+    if text.len() == 0 { return [""] }
+    let level: u64 = std.text.skip_bytes(text, 0, { c => c == '#' })
+    if level > 0 && level < 7 && text[level..].starts_with(" ") {
+        let title: str = text[level..].trim().clone()
+        let look: str = if level == 1 { "$HEADING$UNDERLINE" } else if level < 4 { HEADING.clone() } else { BOLD.clone() }
+        return say_spans(inline_spans(title, look, urls), "", "", width)
+    }
+    if is_rule(text) { return ["$FAINT${std.text.repeat("─", if width < 60 { width } else { 60 })}$PLAIN"] }
+    if text.starts_with(">") {
+        let depth: u64 = 0
+        while text.starts_with(">") {
+            text = text[1..].trim_start()
+            depth += 1
+        }
+        let bar: str = "$FAINT${std.text.repeat("│ ", depth)}$PLAIN"
+        return say_spans(inline_spans(text, "$DIM$ITALIC", urls), bar, bar, if width > 2 * depth + 8 { width - 2 * depth } else { 8 })
+    }
+    let margin: u64 = if indent > width / 2 { width / 2 } else { indent }
+    let mark: u64 = list_mark(text)
+    if mark == 0 {
+        let space: str = std.text.repeat(" ", margin)
+        return say_spans(inline_spans(text, "", urls), space, space, width - margin)
+    }
+    let lead: str = if mark == 2 { "•" } else { text[0..mark - 1].clone() }
+    let body: str = text[mark..].trim_start()
+    let look: str = ""
+    if body.starts_with("[ ] ") || body.starts_with("[x] ") || body.starts_with("[X] ") {
+        let done: bool = !body.starts_with("[ ] ")
+        lead = if done { "☑" } else { "☐" }
+        if done { look = DIM.clone() }
+        body = body[4..].clone()
+    }
+    let hang: u64 = margin + text_width(lead) + 1
+    say_spans(inline_spans(body, look, urls), "${std.text.repeat(" ", margin)}$ACCENT$lead$PLAIN ", std.text.repeat(" ", hang), if width > hang + 8 { width - hang } else { 8 })
+}
+
+/// The screen lines of a finished line of the reply.
+fn MarkdownFlow.line(mut f: MarkdownFlow, line: str, width: u64) -> Vec<str> {
+    let text: str = line.trim().clone()
+    if f.fence.len() > 0 {
+        if text.starts_with(f.fence) && std.text.replace(text, f.fence[0..1], "").len() == 0 {
+            f.fence = ""
+            return []
+        }
+        return code_lines(mut f, line, width)
+    }
+    let out: Vec<str> = []
+    if text.starts_with("|") {
+        f.table.push(text)
+        return out
+    }
+    out = f.end(width)
+    if text.starts_with("```") || text.starts_with("~~~") {
+        let marks: u64 = std.text.skip_bytes(text, 0, { c => c == '`' || c == '~' })
+        let name: str = text[marks..].trim().clone()
+        if !name.contains("`") {
+            f.fence = text[0..marks].clone()
+            f.open = 0
+            f.code = tongue(name[0..find_at(name, " ", 0) ?? name.len()])
+            if name.len() > 0 { out.push("  $FAINT$name$PLAIN") }
+            return out
+        }
+    }
+    for l in text_lines(line, width, f.urls) { out.push(l.clone()) }
+    out
+}
+
+/// The lines of the table that was waiting, once nothing more comes.
+fn MarkdownFlow.end(mut f: MarkdownFlow, width: u64) -> Vec<str> {
+    if f.table.len() == 0 { return [] }
+    table_lines(std.mem.replace(mut f.table, []), width, f.urls)
+}
+
+/// What to show of a line that is still arriving, with the table that waits.
+fn MarkdownFlow.peek(f: MarkdownFlow, partial: str, width: u64) -> Vec<str> {
+    let now: MarkdownFlow = f.clone()
+    let mark: str = partial.trim().clone()
+    // A mark on its own may still become something else.
+    let early: bool = f.fence.len() == 0 && (mark.starts_with("```") || mark == "-" || mark == "*" || mark == "**" || mark == "#" || mark == "|")
+    let out: Vec<str> = if early || partial.len() == 0 { [] } else { now.line(partial, width) }
+    for l in now.end(width) { out.push(l.clone()) }
+    out
+}
+
+/// A whole text at once.
+fn markdown_lines(text: str, width: u64, urls: bool) -> Vec<str> {
+    let f: MarkdownFlow = MarkdownFlow { urls }
+    let out: Vec<str> = []
+    for line in std.text.split(plain_text(text), "\n") {
+        for l in f.line(line, width) { out.push(l.clone()) }
+    }
+    for l in f.end(width) { out.push(l.clone()) }
+    out
+}
+
+/// Styles as letters, to read them in a test.
+priv fn shown_marks(text: str, width: u64) -> str {
+    let out: str = std.text.join(markdown_lines(text, width, false), "\n")
+    for (code, name) in [(PLAIN, ""), (SOFT, "}"), (BOLD, "b{"), (ITALIC, "i{"), (UNDERLINE, "u{"), (STRIKE, "s{"), (ACCENT, "A{"), (DIM, "D{"), (FAINT, ""), (MAUVE, "B{"), (ROSE, "c{")] {
+        out = std.text.replace(out, code, name)
+    }
+    out
+}
+
+test "text inside a line" {
+    assert shown_marks("a **b _c_** and `d*e*` f*g", 80) == "a b{b }b{i{c} and c{d*e*} f*g"
+    assert shown_marks("snake_case_name, 2 * 3 * 4, \\*no\\*, ~~old~~", 80) == "snake_case_name, 2 * 3 * 4, *no*, s{old}"
+    assert shown_marks("**open", 80) == "**open"
+    assert shown_marks("see [the *docs*](https://x.y/z).", 80) == "see \u{1b}]8;;https://x.y/z\u{1b}\\u{B{the }\u{1b}]8;;\u{1b}\\\u{1b}]8;;https://x.y/z\u{1b}\\u{B{i{docs}\u{1b}]8;;\u{1b}\\."
+    assert shown_marks("[x](src/a.py)", 80) == "u{B{x}D{ (src/a.py)}"
+}
+
+test "lines of Markdown" {
+    assert shown_marks("## Title\n\n- one two three four\n  1. in\n- [x] done", 14) == "b{A{Title}\n\nA{• one two\n  three four\n  A{1. in\nA{☑ D{done}"
+    assert shown_marks("> said\n---", 20) == "│ D{i{said}\n────────────────────"
+    assert shown_marks("```\nx **y**\n```\nz", 20) == "  x **y**\nz"
+}
+
+test "a table has its columns" {
+    assert shown_marks("| Name | N |\n|---|--:|\n| a | 10 |\n| `b` | 2 |\nend", 40) == " b{Name} │  b{N}\n──────┼────\n a    │ 10\n c{b}    │  2\nend"
+    assert text_width(without_codes(markdown_lines("| A | B |\n|---|---|\n| one two three four five | six seven eight nine ten |", 30, false)[2], "")) <= 30
+    assert shown_marks("| not a table", 40) == "| not a table"
+}

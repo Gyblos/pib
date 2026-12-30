@@ -1,0 +1,318 @@
+/// What the interface prints and never touches again: messages, tools that have finished, and what
+/// the threads did. It goes into the terminal's own scrollback.
+namespace pib;
+
+/// What has happened since the user last spoke, for the line that sums it up.
+struct Turn {
+    tools: u64 = 0
+    /// Path, lines added and lines removed.
+    files: Vec<(str, u64, u64)> = []
+    cost: f64 = 0.0
+}
+
+fn ui_line(mut ui: Ui, line: str) {
+    ui.above.push(line.clone())
+    ui.spaced = line.len() == 0
+    ui.compact = false
+    ui.dirty = true
+}
+
+/// Starts a new block: one blank line, never two.
+fn ui_blank(mut ui: Ui) {
+    if !ui.spaced { ui_line(mut ui, "") }
+}
+
+/// How wide the text can be.
+fn ui_room(ui: Ui) -> u64 { if ui.width > 9 { ui.width - 1 } else { 8 } }
+
+/// Adds lines to the transcript, wrapped to the screen, the first one after `prefix`.
+fn ui_say(mut ui: Ui, style: str, prefix: str, text: str) {
+    let indent: str = std.text.repeat(" ", text_width(prefix))
+    let width: u64 = if ui.width > text_width(prefix) + 1 { ui.width - 1 - text_width(prefix) } else { 8 }
+    let first: bool = true
+    for line in std.text.split(plain_text(text), "\n") {
+        for part in wrap_text(line, width) {
+            let lead: str = if first { prefix.clone() } else { indent.clone() }
+            ui_line(mut ui, "$style$lead$part$PLAIN")
+            first = false
+        }
+    }
+}
+
+/// Adds a card. Those of one line go together, without a blank line between them.
+fn ui_card(mut ui: Ui, lines: Vec<str>) {
+    let small: bool = lines.len() == 1
+    if !(small && ui.compact) { ui_blank(mut ui) }
+    for line in lines { ui_line(mut ui, line) }
+    ui.compact = small
+}
+
+/// Before text: a blank line unless there is one.
+fn ui_part(mut ui: Ui) {
+    ui_flush(mut ui)
+    ui_blank(mut ui)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Replies
+
+/// The lines of a finished line of the reply.
+priv fn ui_reply_lines(mut ui: Ui, line: str) -> Vec<str> {
+    let width: u64 = ui_room(ui)
+    if ui.musing { return say_spans(inline_spans(line, "$DIM$ITALIC", false), "", "", width) }
+    ui.flow.line(line, width)
+}
+
+priv fn ui_print(mut ui: Ui, lines: Vec<str>) {
+    for line in lines {
+        if line.len() == 0 { ui_blank(mut ui) } else { ui_line(mut ui, line) }
+    }
+}
+
+/// Moves what is streaming into the transcript.
+fn ui_flush(mut ui: Ui) {
+    if ui.partial.len() > 0 {
+        let text: str = std.mem.replace(mut ui.partial, "")
+        let lines: Vec<str> = ui_reply_lines(mut ui, text)
+        ui_print(mut ui, lines)
+    }
+    let width: u64 = ui_room(ui)
+    let rest: Vec<str> = ui.flow.end(width)
+    ui_print(mut ui, rest)
+}
+
+fn ui_stream(mut ui: Ui, delta: str) {
+    ui.partial.push(plain_text(delta))
+    if ui.partial.contains("\n") {
+        let lines: Vec<str> = std.text.split(ui.partial, "\n")
+        ui.partial = lines[lines.len() - 1].clone()
+        for k in 0..lines.len() - 1 {
+            let shown: Vec<str> = ui_reply_lines(mut ui, lines[k])
+            ui_print(mut ui, shown)
+        }
+    }
+    ui.dirty = true
+}
+
+/// Starts a reply, or what the model thinks before it.
+fn ui_start_text(mut ui: Ui, musing: bool) {
+    ui_part(mut ui)
+    ui.musing = musing
+    ui.flow = MarkdownFlow { urls: ui.urls }
+}
+
+fn ui_echo_user(mut ui: Ui, m: Message) {
+    let text: str = m.text()
+    let images: u64 = 0
+    for b in m.content {
+        if b.kind == "image" { images += 1 }
+    }
+    if images > 0 { text.push(" [$images image(s)]") }
+    if text.starts_with("Report from thread \"") {
+        // Its line is already there, from when it finished.
+        let end: u64 = find_at(text, "\"", 20) ?? text.len()
+        ui_card(mut ui, ["$FAINT↳$PLAIN ${DIM}report of ${one_line(text[20..end])}, for the main session$PLAIN"])
+        return
+    }
+    if text.starts_with("Ran `") || text.starts_with("[Message from") {
+        let lines: Vec<str> = std.text.split(plain_text(text), "\n")
+        let shown: Vec<str> = []
+        for k in 0..lines.len() {
+            if k < 6 { shown.push("${if k == 0 { "$FAINT↳$PLAIN " } else { "  " }}$DIM${cut_text(lines[k], ui_room(ui) - 4)}$PLAIN") }
+        }
+        if lines.len() > 6 { shown.push("  $DIM… ${lines.len() - 6} more lines$PLAIN") }
+        ui_card(mut ui, shown)
+        return
+    }
+    ui_blank(mut ui)
+    let width: u64 = if ui.width > 12 { ui.width - 3 } else { 8 }
+    let lead: str = "$USER_BAND$ACCENT❯$SOFT$USER_BAND "
+    for line in std.text.split(plain_text(text), "\n") {
+        for part in wrap_text(line, width) {
+            ui_line(mut ui, "$lead$part$FILL")
+            lead = "$USER_BAND  "
+        }
+    }
+    ui_blank(mut ui)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+
+fn ui_place(ui: Ui) -> CardPlace {
+    CardPlace { width: ui_room(ui), cwd: ui.cwd.clone(), home: ui.home.clone(), whole: ui.expanded }
+}
+
+/// Takes what an edit changed into the sum of the turn.
+priv fn ui_count_change(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
+    let args: std.json.Value = j_parse(call.args) ?? .Null
+    let path: str = near_path(resolve_tool_path(j_str_or(args, "path", ""), ui.cwd, ui.home), ui.cwd, ui.home)
+    let (added, removed): (u64, u64) = (0, 0)
+    if call.name == "write" {
+        added = line_count(j_str_or(args, "content", ""))
+    } else if j_parse(o.details) is .Some(d) {
+        for line in std.text.split(j_str_or(d, "diff", ""), "\n") {
+            if line.starts_with("+") { added += 1 } else if line.starts_with("-") { removed += 1 }
+        }
+    }
+    for k in 0..ui.turn.files.len() {
+        if ui.turn.files[k].0 == path {
+            ui.turn.files[k] = (path, ui.turn.files[k].1 + added, ui.turn.files[k].2 + removed)
+            return
+        }
+    }
+    ui.turn.files.push((path, added, removed))
+}
+
+/// The card of a tool that has finished. What the threads do has lines of its own.
+fn ui_tool_done(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
+    ui.turn.tools += 1
+    if (call.name == "edit" || call.name == "write") && !o.failed { ui_count_change(mut ui, call, o) }
+    if (call.name == "thread_spawn" || call.name == "thread_wait") && !o.failed && !ui.expanded { return }
+    let lines: Vec<str> = tool_card(call.name, j_parse(call.args) ?? .Null, o, ui_place(ui))
+    ui_flush(mut ui)
+    ui_card(mut ui, lines)
+    ui.last_tool = .Some((call.clone(), o.clone()))
+}
+
+/// Prints the last tool again, with all it gave.
+fn ui_show_last(mut ui: Ui) {
+    if ui.last_tool is .Some(last) {
+        let (call, o) = last.clone()
+        let lines: Vec<str> = tool_card(call.name, j_parse(call.args) ?? .Null, o, ui_place(ui))
+        ui_card(mut ui, lines)
+    }
+}
+
+/// The tool that is running under this id, taken off the live lines.
+fn ui_take_tool(mut ui: Ui, id: str) -> Option<ToolCall> {
+    for k in 0..ui.running.len() {
+        if ui.running[k].id == id { return .Some(ui.running.remove(k) ?? return .None) }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Threads
+
+/// Prints the threads that have started: one line each, or one for all when they are many.
+fn ui_print_started(mut ui: Ui, h: Hub) {
+    let list: Vec<u64> = std.mem.replace(mut ui.started, [])
+    if list.len() == 0 { return }
+    let width: u64 = ui_room(ui)
+    if list.len() > 6 {
+        let names: Vec<str> = []
+        for i in list { names.push(h.threads[i].name.clone()) }
+        let lines: Vec<str> = say_spans([span(BOLD, "${list.len()} threads"), span(DIM, "  ${one_line(std.text.join(names, ", "))}")], "$ROSE◆$PLAIN ", "  ", width - 2)
+        ui_card(mut ui, if lines.len() > 4 { [lines[0].clone(), lines[1].clone(), lines[2].clone(), "  $DIM…$PLAIN"] } else { lines })
+        return
+    }
+    for i in list {
+        let t: view Thread = h.threads[i]
+        let name: str = padded(one_line(t.name), name_columns(h))
+        let other: str = if t.model.len() > 0 && t.model != h.threads[0].model { last_part(t.model) } else { "" }
+        let notes: Vec<str> = []
+        if other.len() > 0 { notes.push(other) }
+        if t.branch.len() > 0 { notes.push(t.branch.clone()) }
+        let line: str = title_line("${thread_ink(t.id)}◆$PLAIN", [span("$BOLD${thread_ink(t.id)}", name), span("", "  ${one_line(brief(t.task, 200))}")], std.text.join(notes, " · "), width)
+        ui_card(mut ui, [line])
+    }
+}
+
+/// The first thing a report says, without its Markdown.
+priv fn gist(report: str) -> str {
+    for line in std.text.split(plain_text(report), "\n") {
+        let text: str = line.trim().clone()
+        let start: u64 = std.text.skip_bytes(text, 0, { c => c == '#' || c == ' ' || c == '-' || c == '>' })
+        let rest: str = spans_text(inline_spans(text[start..].clone(), "", false))
+        if rest.trim().len() > 0 && !rest.starts_with("```") { return rest }
+    }
+    ""
+}
+
+fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64, status: str) {
+    ui_print_started(mut ui, h)
+    let t: view Thread = h.threads[i]
+    let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
+    let mark: str = if status == "done" { "$GOOD✓$PLAIN" } else if status == "failed" { "$BAD✗$PLAIN" } else { "$DIM○$PLAIN" }
+    let facts: str = "  ${elapsed_text(ran)}${if t.cost >= 0.0005 { " · $$${money(t.cost)}" } else { "" }}"
+    let title: Vec<Span> = [span("$BOLD${thread_ink(t.id)}", padded(one_line(t.name), name_columns(h))), span(DIM, facts)]
+    if status == "done" {
+        title.push(span("", "  ${gist(t.report)}"))
+    } else {
+        title.push(span(if status == "failed" { BAD } else { DIM }, "  $status${if t.error.len() > 0 { ": ${one_line(t.error)}" } else { "" }}"))
+    }
+    let line: str = title_line(mark, title, "", ui_room(ui))
+    ui_flush(mut ui)
+    ui_card(mut ui, [line])
+}
+
+// ---------------------------------------------------------------------------------------------
+// The end of a turn, and the past
+
+/// Sums up a turn that used tools: how long, how much, and which files are different now.
+fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
+    let turn: Turn = std.mem.replace(mut ui.turn, Turn { cost: h.spent })
+    // A single quick step has said it all already.
+    if turn.tools == 0 || (turn.tools == 1 && turn.files.len() == 0 && took < 5000) { return }
+    let parts: Vec<str> = [elapsed_text(took), "${turn.tools} tool${if turn.tools == 1 { "" } else { "s" }}"]
+    let shown: u64 = 0
+    for (path, added, removed) in turn.files {
+        if shown < 3 { parts.push("$path $GOOD+$added$SOFT $BAD-$removed$SOFT$DIM") }
+        shown += 1
+    }
+    if shown > 3 { parts.push("${shown - 3} more files") }
+    if h.spent >= turn.cost + 0.0005 { parts.push("$$${money(h.spent - turn.cost)}") }
+    ui_blank(mut ui)
+    ui_line(mut ui, "$DIM${std.text.join(parts, " · ")}$PLAIN")
+}
+
+fn ui_history(mut ui: Ui, messages: std.json.Value) {
+    let n: u64 = j_len(messages)
+    let from: u64 = if n > 40 { n - 40 } else { 0 }
+    let calls: Vec<ToolCall> = []
+    if from > 0 { ui_say(mut ui, DIM, "", "… $from earlier messages") }
+    for k in from..n {
+        let m: Message = match messages.at_view(k) {
+            .Some(v) => parse_message(v),
+            .None => continue,
+        }
+        if m.role == "user" || (m.raw.len() > 0 && m.role != "system") {
+            ui_echo_user(mut ui, m)
+        } else if m.role == "assistant" {
+            for b in m.content {
+                if b.kind == "thinking" && b.text.trim().len() > 0 {
+                    ui_start_text(mut ui, true)
+                    ui_stream(mut ui, if ui.settings.hide_thinking { "Thinking…" } else { b.text.trim() })
+                    ui_flush(mut ui)
+                } else if b.kind == "text" {
+                    ui_start_text(mut ui, false)
+                    ui_stream(mut ui, b.text)
+                    ui_flush(mut ui)
+                } else if b.kind == "toolCall" {
+                    calls.push(ToolCall { id: b.id.clone(), name: b.name.clone(), args: b.text.clone() })
+                }
+            }
+            if m.stop_reason == "error" { ui_say(mut ui, BAD, "", "Error: ${m.error_message}") }
+        } else if m.role == "toolResult" {
+            let call: ToolCall = ToolCall { id: "", name: m.tool_name.clone(), args: "{}" }
+            for c in calls {
+                if c.id == m.tool_call_id { call = c.clone() }
+            }
+            ui_tool_done(mut ui, call, ToolOutcome { text: m.text(), details: m.details.clone(), failed: m.is_error, ms: m.duration_ms })
+        }
+    }
+    ui.musing = false
+    ui.turn = Turn { cost: ui.turn.cost }
+}
+
+/// The text of a tool result as the protocol carries it.
+fn ui_content_text(result: std.json.Value) -> str {
+    let out: str = ""
+    if result.get_view("content") is .Some(c) {
+        for b in parse_content(c) {
+            if b.kind == "text" { out.push(b.text) }
+        }
+    }
+    out
+}

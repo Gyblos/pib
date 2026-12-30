@@ -244,9 +244,9 @@ fn Menu.lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
     for k in first..last {
         let i: view MenuItem = m.items[k]
         let text: str = cut_text(one_line(i.text), if i.note.len() > 0 { widest } else { width - 4 })
-        let line: str = if k == m.at { "$CYAN> $text$PLAIN" } else { "  $text" }
+        let line: str = if k == m.at { "$ACCENT❯ $text$PLAIN" } else { "  $text" }
         if i.note.len() > 0 && width > widest + 8 { line.push("${std.text.repeat(" ", widest - text_width(text) + 2)}$DIM${cut_text(one_line(i.note), width - widest - 6)}$PLAIN") }
-        out.push(line)
+        out.push(if k == m.at { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }
     if n > rows { out.push("$DIM  (${m.at + 1}/$n)$PLAIN") }
     out

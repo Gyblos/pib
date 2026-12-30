@@ -31,7 +31,7 @@ flowchart LR
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` |
+| Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `spans` `markdown` `highlight` `cards` |
 | Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `bash` `edit` `search` `diff` `truncate` `ignore` |
@@ -110,7 +110,7 @@ The table above had one "half" and three "bad" before this step, and the tests f
 - **One brake for each provider**: when it says "slow down" to one thread, the others wait too, instead of each finding out.
 - **Short reports**: the parent gets a summary, and the full text stays in a file it can read. Otherwise 50 reports fill its context.
 - **Worktrees from start to end**: see what a thread changed, merge it or drop it.
-- **The board**: every thread with its state, cost and last action. Enter one, write to it, stop it.
+- **The board**: every thread with its state, cost and last action. Enter one, write to it, stop it. [Its first form is there](usage.md#the-board-of-threads).
 
 ### 3. Gyblos
 

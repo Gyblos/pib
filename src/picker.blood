@@ -1,15 +1,6 @@
 /// A list to choose from, which takes the place of the input box: typing narrows it down.
 namespace pib;
 
-const DIM: str = "\u{1b}[2m"
-const BOLD: str = "\u{1b}[1m"
-const RED: str = "\u{1b}[31m"
-const GREEN: str = "\u{1b}[32m"
-const YELLOW: str = "\u{1b}[33m"
-const CYAN: str = "\u{1b}[36m"
-const MAGENTA: str = "\u{1b}[35m"
-const PLAIN: str = "\u{1b}[0m"
-
 struct Choice {
     id: str
     text: str
@@ -194,20 +185,22 @@ fn one_line(text: str) -> str {
 /// What goes on screen in the place of the input box, and where the cursor is in it.
 fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
     let out: Vec<str> = []
-    out.push("$DIM--$PLAIN $BOLD${cut_text(p.title, width - 4)}$PLAIN")
+    let title: str = cut_text(p.title, width - 4)
+    let rest: u64 = if width > text_width(title) + 4 { width - text_width(title) - 4 } else { 0 }
+    out.push("$ACCENT──$SOFT $BOLD$title$SOFT $ACCENT${std.text.repeat("─", rest)}$PLAIN")
     if p.asking.len() > 0 {
         for line in std.text.split(p.asked, "\n") {
             for part in wrap_text(line, width - 2) { out.push("  $part") }
         }
         let (rows, row, column) = p.answer.drawn(width - 3)
         let at: u64 = out.len() + row
-        for k in 0..rows.len() { out.push("${if k == 0 { "> " } else { "  " }}${rows[k]}") }
-        out.push("$DIM  Enter to accept - Esc to go back$PLAIN")
+        for k in 0..rows.len() { out.push("${if k == 0 { "$ACCENT❯$PLAIN " } else { "  " }}${rows[k]}") }
+        out.push("$DIM  Enter to accept · Esc to go back$PLAIN")
         return (out, at, column + 2)
     }
     let (rows, _row, column) = p.search.drawn(100000)
     let field: u64 = out.len()
-    out.push("> ${cut_text(rows[0], width - 3)}")
+    out.push("$ACCENT❯$PLAIN ${if rows[0].len() == 0 && !p.own_search { "${FAINT}type to search$PLAIN" } else { cut_text(rows[0], width - 3) }}")
     let room: u64 = if p.kind == "tree" { if height > 14 { height - 8 } else { 6 } } else { if height > 24 { 12 } else if height > 14 { height - 10 } else { 5 } }
     let n: u64 = p.shown.len()
     let first: u64 = if n <= room || p.at < room / 2 { 0 } else if p.at + (room - room / 2) >= n { n - room } else { p.at - room / 2 }
@@ -233,19 +226,21 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         let left: u64 = if width > used + 8 { width - used } else { 8 }
         let note: str = one_line(c.note)
         let text: str = one_line(c.text)
+        // What was said has its Markdown, which here is only noise.
+        if p.kind == "tree" { text = spans_text(inline_spans(text, "", false)) }
         // The text goes first; the note has what is left.
         let text_room: u64 = if note.len() > 0 && text_width(text) + text_width(note) + 2 > left && left > 40 { left - (if text_width(note) + 2 < left / 3 { text_width(note) + 2 } else { left / 3 }) } else { left }
         text = cut_text(text, text_room)
-        let line: str = if chosen { "$CYAN> $PLAIN" } else { "  " }
-        line.push("$DIM$lead$PLAIN$YELLOW$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
+        let line: str = if chosen { "$ACCENT❯$PLAIN " } else { "  " }
+        line.push("$DIM$lead$PLAIN$WARN$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
         let rest: u64 = if left > text_width(text) + 3 { left - text_width(text) - 2 } else { 0 }
         if note.len() > 0 && rest > 3 { line.push("$DIM  ${cut_text(note, rest)}$PLAIN") }
-        out.push(line)
+        out.push(if chosen { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }
     if n == 0 { out.push("$DIM  ${if p.choices.len() == 0 { "Nothing here yet" } else { "Nothing fits" }}$PLAIN") }
     let foot: str = if n > 0 { "(${p.at + 1}/$n) ${p.help}" } else { p.help.clone() }
     for part in wrap_text(foot, if width > 6 { width - 2 } else { 8 }) { out.push("$DIM  $part$PLAIN") }
-    if p.warning.len() > 0 { out.push("$YELLOW  ${cut_text(p.warning, width - 2)}$PLAIN") }
+    if p.warning.len() > 0 { out.push("$WARN  ${cut_text(p.warning, width - 2)}$PLAIN") }
     (out, field, if column + 2 < width { column + 2 } else { width - 1 })
 }
 

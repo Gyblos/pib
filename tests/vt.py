@@ -10,6 +10,8 @@ class Screen:
         self.r, self.c = 0, 0      # cursor, relative to the view
         self.view = 0              # first line of the view; it only moves down
         self.buf = ""
+        self.kept = None
+        self.wraps = True
 
     def top(self):
         return self.view
@@ -21,8 +23,9 @@ class Screen:
         return self.lines[i]
 
     def put(self, ch):
-        if self.c >= self.cols:
+        if self.c >= self.cols and self.wraps:
             self.newline(); self.c = 0
+        self.c = min(self.c, self.cols - 1)
         line = self.line()
         while len(line) < self.c:
             line.append(" ")
@@ -41,7 +44,17 @@ class Screen:
         self.line()
 
     def csi(self, params, final):
-        if params.startswith("?"):
+        if params == "?1049" and final in "hl":
+            # A screen apart, and back to the one that was there.
+            if final == "h":
+                self.kept = (self.lines, self.view, self.r, self.c)
+                self.lines, self.view, self.r, self.c = [[]], 0, 0, 0
+            elif self.kept:
+                (self.lines, self.view, self.r, self.c), self.kept = self.kept, None
+            return
+        if params == "?7" and final in "hl":
+            self.wraps = final == "h"
+        if params[:1] and params[0] in "?<>":
             return
         n = [int(p) if p.isdigit() else 0 for p in params.split(";")] if params else [0]
         k = n[0] or 1
@@ -74,10 +87,15 @@ class Screen:
         while i < len(s):
             ch = s[i]
             if ch == "\x1b":
-                m = re.match(r"\x1b\[([0-9;?]*)([@-~])", s[i:])
+                m = re.match(r"\x1b\[([0-9;?<>]*)([@-~])", s[i:])
                 if m:
                     self.csi(m.group(1), m.group(2)); i += m.end(); continue
-                if len(s) - i < 8:
+                if s[i:i + 2] == "\x1b]":
+                    end = re.search(r"\x07|\x1b\\", s[i + 2:])
+                    if not end:
+                        break
+                    i += 2 + end.end(); continue
+                if len(s) - i < 2 or re.fullmatch(r"\x1b\[[0-9;?<>]*", s[i:]):
                     break  # incomplete
                 i += 2; continue
             if ch == "\r":
@@ -112,6 +130,7 @@ class Term:
         self.pid, self.fd = pid, fd
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         os.kill(pid, signal.SIGWINCH)
+        os.set_blocking(fd, False)
         self.status = None
 
     def pump(self, seconds):
@@ -148,7 +167,15 @@ class Term:
         return bool(re.search(pattern, self.screen.text(last)))
 
     def send(self, data, pause=0.05):
-        os.write(self.fd, data.encode() if isinstance(data, str) else data)
+        # As a terminal does, it keeps reading while it writes: else each could wait for the other.
+        left = data.encode() if isinstance(data, str) else data
+        while left:
+            try:
+                left = left[os.write(self.fd, left):]
+            except BlockingIOError:
+                self.pump(0.005)
+            if left and not self.pump(0):
+                break
         self.pump(pause)
 
     def reap(self):

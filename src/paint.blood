@@ -1,0 +1,305 @@
+/// Colors. The rest of the interface names what a piece of text is (`ACCENT`, `GOOD`, `ADDED_BAND`),
+/// and only `Theme.paint`, on the way to the terminal, knows which color that is there.
+namespace pib;
+
+// A name is a sequence no terminal uses: `ESC [ 9 n n m`. Text from outside can't have one, since
+// `plain_text` takes escape sequences out.
+const PLAIN: str = "\u{1b}[900m"
+/// Ends a style and keeps the band behind it.
+const SOFT: str = "\u{1b}[901m"
+const BOLD: str = "\u{1b}[902m"
+const ITALIC: str = "\u{1b}[903m"
+const UNDERLINE: str = "\u{1b}[904m"
+const STRIKE: str = "\u{1b}[905m"
+/// Fills the rest of the line with the band behind it.
+const FILL: str = "\u{1b}[K\u{1b}[900m"
+
+const ACCENT: str = "\u{1b}[910m"
+/// Second to the text.
+const DIM: str = "\u{1b}[911m"
+/// Lines and other things to look past.
+const FAINT: str = "\u{1b}[912m"
+const GOOD: str = "\u{1b}[913m"
+const BAD: str = "\u{1b}[914m"
+const WARN: str = "\u{1b}[915m"
+const MAUVE: str = "\u{1b}[916m"
+const ROSE: str = "\u{1b}[917m"
+const GLOW: str = "\u{1b}[918m"
+
+const USER_BAND: str = "\u{1b}[920m"
+const ADDED_BAND: str = "\u{1b}[921m"
+const REMOVED_BAND: str = "\u{1b}[922m"
+const ADDED_WORD: str = "\u{1b}[923m"
+const REMOVED_WORD: str = "\u{1b}[924m"
+const CHOSEN_BAND: str = "\u{1b}[925m"
+
+/// `name|dark|light|one of the 16 colors`, from 910. The reds, the rose, the cream, the gold and the
+/// mint are those of Blood's own site. What went wrong is orange: a red would look like all the rest.
+priv const INKS: str = "910|#ff4258|#c8142f|91
+911|#ab959f|#6f5b64|2
+912|#6e5a64|#b7a3ab|2
+913|#8fe0c0|#1d7a56|32
+914|#ff9a52|#b04c06|93
+915|#f3cf7c|#8a6200|33
+916|#d3b3e0|#7c4693|35
+917|#ff93ae|#b8295c|95
+918|#ff5e90|#cf2460|95
+930|#84717b|#8d7a83|2
+931|#a0697b|#9a6475|2
+932|#bd5f76|#a94a62|31
+933|#dc5269|#b8304b|31
+934|#f4475f|#c8142f|91
+935|#ff6a5a|#d62a1c|91
+936|#ff8f6b|#e03c10|93
+940|#ff93ae|#b8295c|95
+941|#f3cf7c|#8a6200|93
+942|#8fe0c0|#1d7a56|92
+943|#ff8a70|#c4401c|91
+944|#d3b3e0|#7c4693|35
+945|#fbdcc8|#7d5540|97
+946|#ff5e90|#cf2460|31
+947|#d9a273|#86542a|33
+950|#8f7a85|#85717a|2
+951|#ff5e78|#c2183a|91
+952|#ffb8a6|#a8431f|95
+953|#a5dcc3|#23704f|32
+954|#f3cf7c|#8a6200|33
+955|#d3b3e0|#7c4693|35
+956|#ff93ae|#b8295c|95
+960|#8a5f6d|#a3808c|2
+961|#c4506a|#c25a70|31
+962|#ff7088|#c8142f|91
+963|#ffe3da|#6d0a1a|97
+970|#ff93ae|#e0557c|95
+971|#ff5e78|#d62f4c|91
+972|#ff4258|#c8142f|91
+973|#dc1f3a|#a00d24|31
+980|#a3425c|#d68a9d|31
+981|#fff3ec|#8f5a44|97
+982|#c79bd6|#8d57a4|35
+983|#ff93ae|#e0557c|95
+984|#e8294a|#c8142f|91"
+
+priv const BANDS: str = "920|#2b1620|#fbedf0
+921|#13291f|#dcf4e7
+922|#40200f|#fde7d6
+923|#24583f|#a8e2c5
+924|#7a3f16|#f6c398
+925|#4b1a26|#f8d3da"
+
+/// How many colors a terminal has.
+@derive(Copy, Eq)
+enum Depth { None, Few, Many, All }
+
+struct Theme {
+    dark: bool
+    depth: Depth
+    /// Only characters that any terminal has.
+    simple: bool = false
+    /// What to send for each name from 900.
+    codes: Vec<str>
+}
+
+priv fn hex_pair(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let digit: fn(u8) -> u64 = { c => if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_u64() + 10 } }
+    digit(b[at]) * 16 + digit(b[at + 1])
+}
+
+/// The closest of the 256 colors: the cube, or the greys when it has no hue.
+priv fn close_color(r: u64, g: u64, b: u64) -> u64 {
+    let apart: fn(u64, u64) -> u64 = { x, y => if x > y { (x - y) * (x - y) } else { (y - x) * (y - x) } }
+    let step: fn(u64) -> u64 = { v => if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 } }
+    let level: fn(u64) -> u64 = { s => if s == 0 { 0 } else { 55 + s * 40 } }
+    let (x, y, z) = (step(r), step(g), step(b))
+    let cube: u64 = apart(level(x), r) + apart(level(y), g) + apart(level(z), b)
+    let mean: u64 = (r + g + b) / 3
+    let grey: u64 = if mean < 8 { 0 } else if mean > 238 { 23 } else { (mean - 3) / 10 }
+    let tone: u64 = 8 + grey * 10
+    if apart(tone, r) + apart(tone, g) + apart(tone, b) < cube { 232 + grey } else { 16 + 36 * x + 6 * y + z }
+}
+
+priv fn color_code(depth: Depth, hex: str, few: str, behind: bool) -> str {
+    let (r, g, b) = (hex_pair(hex, 1), hex_pair(hex, 3), hex_pair(hex, 5))
+    let lead: str = if behind { "48" } else { "38" }
+    match depth {
+        .None => "",
+        .Few => few.clone(),
+        .Many => "$lead;5;${close_color(r, g, b)}",
+        .All => "$lead;2;$r;$g;$b",
+    }
+}
+
+fn new_theme(dark: bool, depth: Depth, simple: bool) -> Theme {
+    let codes: Vec<str> = []
+    for _ in 0..100 { codes.push("") }
+    codes[0] = "0"
+    codes[1] = "22;23;24;29;39"
+    codes[2] = "1"
+    codes[3] = "3"
+    codes[4] = "4"
+    codes[5] = "9"
+    for line in std.text.split(INKS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        codes[(std.text.parse_u64(f[0]) ?? 900) - 900] = color_code(depth, if dark { f[1] } else { f[2] }, f[3], false)
+    }
+    for line in std.text.split(BANDS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        codes[(std.text.parse_u64(f[0]) ?? 900) - 900] = color_code(depth, if dark { f[1] } else { f[2] }, "", true)
+    }
+    // Without colors, what is chosen still has to show.
+    if depth == .None || depth == .Few { codes[25] = "7" }
+    Theme { dark, depth, simple, codes }
+}
+
+/// The name of a color by its number, for those that go in a series.
+fn ink(number: u64) -> str { "\u{1b}[${900 + number % 100}m" }
+
+/// The color of a thread, always the same for the same one.
+fn thread_ink(id: str) -> str {
+    let number: u64 = std.text.parse_u64(if id.starts_with("t") { id[1..].clone() } else { "0" }) ?? 0
+    if number == 0 { ACCENT.clone() } else { ink(40 + (number - 1) % 8) }
+}
+
+/// The color of a thinking level.
+fn level_ink(level: str) -> str {
+    let names: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    for k in 0..7 {
+        if names[k] == level { return ink(30 + k) }
+    }
+    ink(30)
+}
+
+/// `text` with a light that goes over it.
+fn shimmer(text: str, at: u64) -> str {
+    let out: str = ""
+    let n: u64 = text.len() + 12
+    let center: u64 = at % n
+    let place: u64 = 6
+    for ch in text.chars() {
+        let away: u64 = if place > center { place - center } else { center - place }
+        out.push(ink(if away == 0 { 63 } else if away <= 2 { 62 } else if away <= 4 { 61 } else { 60 }))
+        std.text.push_char(mut out, ch)
+        place += 1
+    }
+    out.push(PLAIN)
+    out
+}
+
+priv fn simple_char(c: u32) -> str {
+    if c == 0x276F { return ">" }                                              // the prompt
+    if c == 0x25CF || c == 0x25C6 || c == 0x2022 { return "*" }                 // dots and bullets
+    if c == 0x2713 || c == 0x2611 { return "+" }
+    if c == 0x2717 { return "x" }
+    if c == 0x25CB || c == 0x25C7 || c == 0x2610 { return "o" }
+    if c == 0x2502 || c == 0x258F { return "|" }
+    if c == 0x2500 || c == 0x2014 { return "-" }
+    if c == 0x253C || c == 0x2514 || c == 0x251C || c == 0x2534 { return "+" }
+    if c == 0x00B7 || c == 0x2026 { return "." }
+    if c == 0x21B3 || c == 0x2192 { return ">" }
+    if c == 0x25B0 { return "#" }
+    if c == 0x25B1 { return "." }
+    if c >= 0x2581 && c <= 0x2588 { return ["_", "_", "-", "-", "=", "=", "#", "#"][(c - 0x2581).to_u64()].clone() }
+    if c >= 0x2800 && c <= 0x28FF { return "*" }
+    if c == 0x2191 { return "^" }
+    if c == 0x2193 { return "v" }
+    if c == 0x21B5 { return "<" }
+    std.text.from_scalar(c)
+}
+
+/// `text` as the terminal has to get it.
+fn Theme.paint(t: Theme, text: str) -> str {
+    let source: str = text.clone()
+    if t.simple {
+        source = ""
+        for c: u32 in text.chars() { if c < 128 { std.text.push_scalar(mut source, c) } else { source.push(simple_char(c)) } }
+    }
+    let b: [u8] = source
+    let out: str = std.text.with_capacity(source.len() * 2)
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 5 < b.len() {
+        if !(b[i] == 27 && b[i + 1] == '[' && b[i + 2] == '9' && b[i + 5] == 'm') {
+            i += 1
+            continue
+        }
+        out.push(source[from..i])
+        let code: view str = t.codes[((b[i + 3] - '0').to_u64() * 10 + (b[i + 4] - '0').to_u64()) % 100]
+        if code.len() > 0 {
+            out.push("\u{1b}[")
+            out.push(code)
+            out.push("m")
+        }
+        i += 6
+        from = i
+    }
+    out.push(source[from..])
+    out
+}
+
+priv fn env_said(name: str) -> str needs { std.sys.Env } { env_get(name) ?? "" }
+
+/// How many colors this terminal has, from what it says of itself.
+fn color_depth() -> Depth needs { std.sys.Env } {
+    let term: str = env_said("TERM")
+    if env_said("NO_COLOR").len() > 0 || term == "dumb" { return .None }
+    let color: str = std.text.lower(env_said("COLORTERM"))
+    if color == "truecolor" || color == "24bit" { return .All }
+    for name in ["iTerm.app", "WezTerm", "ghostty", "vscode", "WarpTerminal", "Tabby", "Hyper"] {
+        if env_said("TERM_PROGRAM") == name { return .All }
+    }
+    for name in ["kitty", "ghostty", "alacritty", "wezterm", "foot", "direct"] {
+        if term.contains(name) { return .All }
+    }
+    if term.contains("256") { .Many } else { .Few }
+}
+
+/// Whether the terminal lacks the characters for lines and marks.
+fn few_characters() -> bool needs { std.sys.Env } {
+    let term: str = env_get("TERM") ?? ""
+    term == "linux" || term == "dumb" || env_get("PIB_ASCII") is .Some(_)
+}
+
+/// Whether a background is dark, from the answer to `OSC 11`: `11;rgb:1616/1818/1d1d`.
+fn dark_reply(text: str) -> Option<bool> {
+    let at: u64 = find_at(text, "rgb:", 0) ?? return .None
+    let parts: Vec<str> = std.text.split(std.text.lower(text[at + 4..]), "/")
+    if parts.len() < 3 { return .None }
+    let light: u64 = 0
+    let weight: [u64; 3] = [30, 59, 11]
+    for k in 0..3 {
+        let two: str = if parts[k].len() >= 2 { parts[k][0..2].clone() } else { return .None }
+        let pair: [u8] = two
+        for c in pair {
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+        }
+        light += hex_pair(two, 0) * weight[k]
+    }
+    .Some(light < 12800)
+}
+
+/// Whether to use the colors for a dark background: what the user chose (`theme`), else what the
+/// terminal said, else what `COLORFGBG` says. `light/dark` is pi's way to say "as the terminal".
+fn wants_dark(chosen: str, reply: Option<bool>) -> bool needs { std.sys.Env } {
+    if chosen == "dark" { return true }
+    if chosen == "light" { return false }
+    if reply is .Some(dark) { return dark }
+    let said: Vec<str> = std.text.split(env_get("COLORFGBG") ?? "", ";")
+    let behind: str = said[said.len() - 1].trim().clone()
+    !(behind == "7" || behind == "15")
+}
+
+test "a name becomes the color of the theme, or nothing" {
+    let all: Theme = new_theme(true, .All, false)
+    assert all.paint("a${BAD}b$PLAIN") == "a\u{1b}[38;2;255;154;82mb\u{1b}[0m"
+    assert new_theme(true, .None, false).paint("a${BAD}b$PLAIN") == "ab\u{1b}[0m"
+    assert new_theme(false, .Many, false).paint(GOOD) == "\u{1b}[38;5;29m"
+    assert new_theme(true, .Few, true).paint("${BAD}❯ é$PLAIN") == "\u{1b}[93m> é\u{1b}[0m"
+    assert all.paint("\u{1b}[2K\u{1b}[9") == "\u{1b}[2K\u{1b}[9"
+}
+
+test "the background says whether it is dark" {
+    assert dark_reply("11;rgb:1616/1818/1d1d") is .Some(d) && d
+    assert dark_reply("11;rgb:ffff/fdfd/f6f6") is .Some(d) && !d
+    assert dark_reply("11;?") is .None
+}

@@ -188,12 +188,24 @@ pub fn KeyReader.next(mut r: KeyReader, flush: bool) -> Option<Press> {
             let params: str = std.text.from_utf8_lossy(bytes[at + 1..end])
             let last: u8 = bytes[end]
             r.pending.consume(end + 1)
+            if params.len() == 0 && !alt && (last == 'I' || last == 'O') { return .Some(Press { key: if last == 'I' { "focus-in" } else { "focus-out" } }) }
             if last == '~' && params == "200" {
                 r.paste = .Some(std.bytes.Bytes.new())
                 return .Some(Press { key: "" })
             }
             let key: str = sequence_key(std.text.replace(params, "[", ""), last)
             return .Some(Press { text: if alt { "" } else { written_by(key) }, key: if alt && key.len() > 0 && !key.contains("alt+") { "alt+$key" } else { key } })
+        }
+        if c == ']' && n > 2 && bytes[2] >= '0' && bytes[2] <= '9' {
+            // The terminal answers a question: it ends with BEL or with an escape and a backslash.
+            for end in 3..n {
+                let long: bool = bytes[end] == 27 && end + 1 < n && bytes[end + 1] == 92
+                if !(bytes[end] == 7 || long) { continue }
+                let text: str = std.text.from_utf8_lossy(bytes[2..end])
+                r.pending.consume(if long { end + 2 } else { end + 1 })
+                return .Some(Press { key: "terminal-report", text })
+            }
+            if n < 200 { return .None }
         }
         if c == 'O' {
             let last: u8 = bytes[at + 1]

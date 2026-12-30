@@ -110,6 +110,8 @@ pub struct Settings {
     pub quiet: str = ""
     // How the interface behaves.
     pub hide_thinking: bool = false
+    /// `dark`, `light`, or anything else for what suits the terminal.
+    pub theme: str = "system"
     pub external_editor: str = ""
     /// Columns left free at both sides of the input box.
     pub editor_padding: u64 = 0
@@ -660,6 +662,7 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     if j_str(doc, "shellCommandPrefix") is .Some(v) { s.shell_prefix = v }
     if j_str(doc, "sessionDir") is .Some(v) { s.session_dir = v }
     s.skill_commands = j_bool_or(doc, "enableSkillCommands", s.skill_commands)
+    s.theme = j_str_or(doc, "theme", s.theme)
     s.hide_thinking = j_bool_or(doc, "hideThinkingBlock", s.hide_thinking)
     if j_str(doc, "externalEditor") is .Some(v) { s.external_editor = v }
     if j_u64(doc, "editorPaddingX") is .Some(v) { s.editor_padding = if v < 3 { v } else { 3 } }

@@ -78,13 +78,12 @@
   {
     "title": "Themes and the screen",
     "status": "later",
-    "text": "Themes, the full-screen mode, and fine control of what the terminal can do.",
+    "text": "Theme files (pib has its own colors, dark and light), the full-screen mode, and fine control of what the terminal can do.",
     "items": [
       "flags:--theme",
       "flags:--use-theme",
       "flags:--no-themes",
       "flags:--tui-mode",
-      "settings:theme",
       "settings:themes",
       "settings:terminal.*",
       "settings:tuiMode",

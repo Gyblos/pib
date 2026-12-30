@@ -1,0 +1,67 @@
+/// Text in pieces, each with its look, and how it wraps without breaking them.
+namespace pib;
+
+struct Span {
+    text: str
+    /// Color and weight, as `paint.blood` names them.
+    look: str = ""
+    /// Where it leads.
+    link: str = ""
+}
+
+fn span(look: str, text: str) -> Span { Span { text: text.clone(), look: look.clone() } }
+
+fn spans_text(spans: Vec<Span>) -> str {
+    let out: str = ""
+    for s in spans { out.push(s.text) }
+    out
+}
+
+/// The pieces as the terminal gets them. `behind` is a band that the looks must leave alone.
+fn spans_line(spans: Vec<Span>) -> str {
+    let out: str = ""
+    for s in spans {
+        if s.text.len() == 0 { continue }
+        if s.link.len() > 0 { out.push("\u{1b}]8;;${s.link}\u{1b}\\") }
+        out.push(s.look)
+        out.push(s.text)
+        if s.look.len() > 0 { out.push(SOFT) }
+        if s.link.len() > 0 { out.push("\u{1b}]8;;\u{1b}\\") }
+    }
+    out
+}
+
+/// The part of the pieces between two bytes of their text.
+fn cut_spans(spans: Vec<Span>, from: u64, to: u64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let at: u64 = 0
+    for s in spans {
+        let end: u64 = at + s.text.len()
+        let first: u64 = if from > at { from } else { at }
+        let last: u64 = if to < end { to } else { end }
+        if first < last { out.push(Span { text: s.text[first - at..last - at].clone(), look: s.look.clone(), link: s.link.clone() }) }
+        at = end
+    }
+    out
+}
+
+fn wrap_spans(spans: Vec<Span>, width: u64) -> Vec<Vec<Span>> {
+    let out: Vec<Vec<Span>> = []
+    for (from, to) in wrap_places(spans_text(spans), width) { out.push(cut_spans(spans, from, to)) }
+    out
+}
+
+/// The pieces in lines of `width` columns: `first` goes before the first one and `rest` before the
+/// others.
+fn say_spans(spans: Vec<Span>, first: str, rest: str, room: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in wrap_spans(spans, room) { out.push("${if out.len() == 0 { first } else { rest }}${spans_line(row)}") }
+    out
+}
+
+test "pieces keep their look when they wrap" {
+    let spans: Vec<Span> = [span("", "one two "), span("<", "three four"), span("", " five")]
+    let rows: Vec<Vec<Span>> = wrap_spans(spans, 10)
+    assert rows.len() == 3 && spans_text(rows[1]) == "three four" && rows[1][0].look == "<"
+    assert say_spans([span("", "one two three")], "* ", "  ", 8) == ["* one two", "  three"]
+}

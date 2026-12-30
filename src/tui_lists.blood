@@ -12,12 +12,12 @@ fn ui_ask(mut h: Hub, to: str, id: str, kind: str, fields: Vec<(str, str)>) need
 /// `ctrl+s` as a person reads it, and what it does.
 priv fn ui_key_help(ui: Ui, action: str, what: str) -> str {
     let keys: str = ui.bindings.shown(action)
-    if keys.len() > 0 { " - $keys $what" } else { "" }
+    if keys.len() > 0 { " · $keys $what" } else { "" }
 }
 
 fn ui_saved(mut ui: Ui, h: Hub, group: str, name: str, value: str) -> bool needs { std.sys.Fs } {
     let why: str = save_setting(h.config.dir, group, name, value)
-    if why.len() > 0 { ui_say(mut ui, RED, "", why) }
+    if why.len() > 0 { ui_say(mut ui, BAD, "", why) }
     why.len() == 0
 }
 
@@ -52,7 +52,7 @@ fn open_model(mut ui: Ui, h: Hub, search: str) {
     let scoped: bool = h.config.scope.len() > 0
     let p: Picker = new_picker("model", if scoped { "Model, among the chosen ones" } else { "Model" }, model_choices(h, scoped, h.threads[i].model), h.threads[i].model)
     p.before = if scoped { "scoped" } else { "all" }
-    p.help = "Enter to use it${ui_key_help(ui, "app.models.save", "to also start with it")}${if scoped { " - Tab for all of them" } else { "" }}"
+    p.help = "Enter to use it${ui_key_help(ui, "app.models.save", "to also start with it")}${if scoped { " · Tab for all of them" } else { "" }}"
     p.look_for(search)
     ui.picker = .Some(p)
 }
@@ -70,7 +70,7 @@ fn answer_levels(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { S
         if levels.contains(wanted) {
             use_level(mut ui, mut h, i, wanted)
         } else {
-            ui_say(mut ui, RED, "", "Unknown thinking level \"$wanted\". Available levels: ${std.text.join(levels, ", ")}.")
+            ui_say(mut ui, BAD, "", "Unknown thinking level \"$wanted\". Available levels: ${std.text.join(levels, ", ")}.")
         }
         return
     }
@@ -127,7 +127,7 @@ fn open_scope(mut ui: Ui, h: Hub) {
         ui.chosen_models = .Some(chosen)
     }
     let p: Picker = new_picker("scope", "Models to switch among${ui_key_help(ui, "app.model.cycleForward", "goes through them")}", scope_choices(ui, h), "")
-    p.help = "Enter to change${ui_key_help(ui, "app.models.enableAll", "all")}${ui_key_help(ui, "app.models.clearAll", "none")}${ui_key_help(ui, "app.models.toggleProvider", "the provider")}${ui_key_help(ui, "app.models.reorderUp", "or")}${ui_key_help(ui, "app.models.reorderDown", "to order them")}${ui_key_help(ui, "app.models.save", "to keep it for other sessions")} - Esc to finish"
+    p.help = "Enter to change${ui_key_help(ui, "app.models.enableAll", "all")}${ui_key_help(ui, "app.models.clearAll", "none")}${ui_key_help(ui, "app.models.toggleProvider", "the provider")}${ui_key_help(ui, "app.models.reorderUp", "or")}${ui_key_help(ui, "app.models.reorderDown", "to order them")}${ui_key_help(ui, "app.models.save", "to keep it for other sessions")} · Esc to finish"
     ui.picker = .Some(p)
 }
 
@@ -219,7 +219,7 @@ priv fn apply_scope(mut ui: Ui, mut h: Hub) needs { Sys } {
 /// With `starting`, pib ends if nothing is chosen, as pi does.
 fn open_resume(mut ui: Ui, h: Hub, search: str, starting: bool) needs { Sys } {
     if h.folder.len() == 0 {
-        ui_say(mut ui, RED, "", "This run keeps no sessions (--no-session)")
+        ui_say(mut ui, BAD, "", "This run keeps no sessions (--no-session)")
         return
     }
     ui.listed = SessionList { waiting: h.session_files() }
@@ -336,10 +336,6 @@ priv fn listed_order(l: SessionList, search: str) -> Vec<(u64, str)> {
     out
 }
 
-priv fn short_path(path: str, home: str) -> str {
-    if home.len() > 1 && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
-}
-
 fn fill_resume(ui: Ui, h: Hub, mut p: Picker) needs { std.sys.Clock } {
     let now: u64 = now_ms()
     let list: Vec<Choice> = []
@@ -350,13 +346,13 @@ fn fill_resume(ui: Ui, h: Hub, mut p: Picker) needs { std.sys.Clock } {
         if ui.listed.paths { note = "${if ui.listed.everywhere { short_path(c.path, h.config.home) } else { last_part(c.path) }} $note" }
         if c.path == h.threads[0].session_file { note.push(" (current)") }
         let text: str = if c.name.len() > 0 { c.name.clone() } else if c.first.trim().len() > 0 { c.first.clone() } else { "(no messages)" }
-        list.push(Choice { id: c.path.clone(), text, note, lead: lead.clone(), style: if c.name.len() > 0 { YELLOW } else { "" } })
+        list.push(Choice { id: c.path.clone(), text, note, lead: lead.clone(), style: if c.name.len() > 0 { WARN } else { "" } })
     }
     let kept: str = if p.at == 0 { "" } else { p.selected_id() }
     p.offer(list, kept)
     let reading: u64 = ui.listed.waiting.len()
     p.title = "Sessions of ${if ui.listed.everywhere { "all folders" } else { "this folder" }}, ${if ui.listed.order == "threaded" { "by origin" } else if ui.listed.order == "recent" { "the last used first" } else { "the closest first" }}${if ui.listed.named { ", only with a name" } else { "" }}${if reading > 0 { " (reading $reading more)" } else { "" }}"
-    p.help = "Enter to open - Tab for ${if ui.listed.everywhere { "this folder" } else { "all folders" }}${ui_key_help(ui, "app.session.toggleSort", "order")}${ui_key_help(ui, "app.session.toggleNamedFilter", "named")}${ui_key_help(ui, "app.session.togglePath", "path")}${ui_key_help(ui, "app.session.rename", "rename")}${ui_key_help(ui, "app.session.delete", "delete")}"
+    p.help = "Enter to open · Tab for ${if ui.listed.everywhere { "this folder" } else { "all folders" }}${ui_key_help(ui, "app.session.toggleSort", "order")}${ui_key_help(ui, "app.session.toggleNamedFilter", "named")}${ui_key_help(ui, "app.session.togglePath", "path")}${ui_key_help(ui, "app.session.rename", "rename")}${ui_key_help(ui, "app.session.delete", "delete")}"
 }
 
 priv fn resume_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
@@ -406,7 +402,7 @@ fn ui_reopen(mut ui: Ui, mut h: Hub, path: str) needs { Sys } {
             ui_say(mut ui, DIM, "  ", "It belongs to ${short_path(c.cwd, h.config.home)}: this is a copy of it in this folder")
         } catch {
             SessionError { message } => {
-                ui_say(mut ui, RED, "", message)
+                ui_say(mut ui, BAD, "", message)
                 return
             },
         }
@@ -425,7 +421,7 @@ priv fn ui_rename(mut ui: Ui, mut h: Hub, path: str, name: str) needs { Sys } {
             s.append_name(name)
         } catch {
             SessionError { message } => {
-                ui_say(mut ui, RED, "", message)
+                ui_say(mut ui, BAD, "", message)
                 return
             },
         }
@@ -525,7 +521,7 @@ priv fn tree_chosen(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
             let focus: str = ui.focus.clone()
             ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
         } else {
-            ui_say(mut ui, RED, "", "With --engine pi only your own messages can be chosen: pi has no way to ask it for the rest")
+            ui_say(mut ui, BAD, "", "With --engine pi only your own messages can be chosen: pi has no way to ask it for the rest")
         }
         return
     }
@@ -540,7 +536,7 @@ priv fn tree_chosen(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
         Choice { id: "own", text: "Summarize with custom prompt" },
     ], "no")
     p.before = id.clone()
-    p.help = "Enter to choose - Esc to go back to the tree"
+    p.help = "Enter to choose · Esc to go back to the tree"
     ui.picker = .Some(p)
 }
 
@@ -558,7 +554,7 @@ fn open_fork(mut ui: Ui, data: std.json.Value) {
     }
     let last: str = list[list.len() - 1].id.clone()
     let p: Picker = new_picker("fork", "A new session from before one of your messages", list, last)
-    p.help = "Enter to branch - Esc to stay"
+    p.help = "Enter to branch · Esc to stay"
     ui.picker = .Some(p)
 }
 
@@ -570,6 +566,7 @@ priv const SETTINGS_LIST: str = "compaction|Compact long conversations by themse
 steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
+theme|Colors|system dark light
 idle|How long a provider may be silent|30s 1m 2m 5m disabled
 images|Never send images|false true
 skills|Offer skills as commands|true false
@@ -588,6 +585,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "steering" { return order(s.steer_all) }
     if id == "followUp" { return order(s.follow_all) }
     if id == "thinking" { return "${s.hide_thinking}" }
+    if id == "theme" { return s.theme.clone() }
     if id == "images" { return "${s.tuning.no_images}" }
     if id == "skills" { return "${s.skill_commands}" }
     if id == "quiet" { return if s.quiet.len() > 0 { s.quiet.clone() } else { "false" } }
@@ -614,7 +612,7 @@ priv fn setting_choices(ui: Ui) -> Vec<Choice> {
 
 fn open_settings(mut ui: Ui) {
     let p: Picker = new_picker("settings", "Settings", setting_choices(ui), "")
-    p.help = "Enter or Space to change - Esc to finish - the rest is in settings.json"
+    p.help = "Enter or Space to change · Esc to finish · the rest is in settings.json"
     ui.picker = .Some(p)
 }
 
@@ -647,6 +645,13 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     }
     if id == "thinking" {
         if ui_saved(mut ui, h, "", "hideThinkingBlock", next) { ui.settings.hide_thinking = on }
+    } else if id == "theme" {
+        if ui_saved(mut ui, h, "", "theme", quoted) {
+            ui.settings.theme = next.clone()
+            ui.theme = new_theme(wants_dark(next, .None), ui.theme.depth, ui.theme.simple)
+            // The answer comes as a key, when it does.
+            if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
+        }
     } else if id == "images" {
         if ui_saved(mut ui, h, "images", "blockImages", next) {
             ui.settings.tuning.no_images = on

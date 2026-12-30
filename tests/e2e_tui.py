@@ -83,7 +83,7 @@ class Ui:
     def __init__(self, box, *args, **size):
         self.t = box.term("--no-threads", *args, **size)
         # The list of `--resume` takes the place of the line that names the model.
-        self.see(r"/help" if "--resume" in args else r"mock\w*/\S+ .*- /help")
+        self.see(r"/help" if "--resume" in args else r"mock\w*/\S+ ")
 
     def see(self, pattern, timeout=8, last=None):
         assert self.t.wait_for(pattern, timeout, last), f"no {pattern!r} in:\n{self.t.screen.text(35)}"
@@ -122,11 +122,11 @@ def test_tui_tree(box):
     ui.ask("plant corn")
     # Back to before the second message, which returns to the box.
     ui.do("/tree\r", r"Session tree[\s\S]*user: plant beans[\s\S]*user: plant corn")
-    ui.do(UP, r"> .*user: plant corn")
-    ui.do(ENTER, r"Summarize the branch[\s\S]*> No summary")
+    ui.do(UP, r"❯ .*user: plant corn")
+    ui.do(ENTER, r"Summarize the branch[\s\S]*❯ No summary")
     ui.do(ESC, r"Session tree")
     ui.do(ENTER, r"No summary")
-    ui.do(ENTER, r"Went on from the selected point[\s\S]*> plant corn")
+    ui.do(ENTER, r"Went on from the selected point[\s\S]*❯ plant corn")
     assert not entries(box, "branch_summary")
     ui.do(CTRL_C)
     ui.ask("plant peas")
@@ -168,9 +168,9 @@ def test_tui_tree_view(box):
     ui.do(KEY["app.tree.toggleLabelTimestamp"], r"\[start here\] \d{4}-\d\d-\d\d \d\d:\d\d")
     ui.do(KEY["app.tree.filter.labeledOnly"], r"\[labeled-only\][\s\S]*\(1/1\)")
     ui.do(KEY["app.tree.filter.all"], r"\[all\][\s\S]*label")
-    ui.do(KEY["app.tree.filter.cycleForward"], r"Session tree\n")
+    ui.do(KEY["app.tree.filter.cycleForward"], r"Session tree ─")
     ui.do(KEY["app.tree.filter.cycleBackward"], r"\[all\]")
-    ui.do(KEY["app.tree.filter.default"], r"Session tree\n")
+    ui.do(KEY["app.tree.filter.default"], r"Session tree ─")
     ui.do("second", r"\(2/2\)")
     ui.do(KEY["app.message.copy"], r"Copied the text")
     assert "second" in read(folder, "copied")
@@ -200,8 +200,8 @@ def test_tui_fork(box):
     ui.do("/fork\r", r"No messages to fork from")
     ui.ask("first")
     ui.ask("second")
-    ui.do("/fork\r", r"  first[\s\S]*> second")
-    ui.do(ENTER, r"Branched into a new session[\s\S]*> second")
+    ui.do("/fork\r", r"  first[\s\S]*❯ second")
+    ui.do(ENTER, r"Branched into a new session[\s\S]*❯ second")
     ui.do(CTRL_C)
     ui.ask("third")
     assert last_messages(box)[0::2] == ["first", "third"]
@@ -262,11 +262,11 @@ def test_tui_resume(box):
     ui.do("\x15re:x", r"Regular expressions are not supported")
     ui.do("\x15beans", r"\(1/1\)")
     ui.do(KEY["app.session.rename"], r"The new name of the session")
-    ui.do("Garden" + ENTER, r"> Garden")
+    ui.do("Garden" + ENTER, r"❯ Garden")
     assert json.loads(read(beans).splitlines()[-1])["name"] == "Garden"
     ui.do("\x15maize", r"\(1/1\)")
     ui.do(KEY["app.session.delete"], r'Delete "Maize"\?')
-    ui.do(ESC, r"> Maize")
+    ui.do(ESC, r"❯ Maize")
     ui.do(KEY["app.session.delete"], r"Delete")
     ui.do(ENTER, r"Nothing fits|Nothing here")
     assert not os.path.exists(corn) and os.listdir(os.path.join(folder, "bin")) == [os.path.basename(corn)]
@@ -276,7 +276,7 @@ def test_tui_resume(box):
     ui.do(KEY["app.session.deleteNoninvasive"], r'Delete "soon gone"')
     ui.do(ENTER)
     assert not os.path.exists(gone)
-    ui.do("gard", r"> Garden")
+    ui.do("gard", r"❯ Garden")
     ui.do(ENTER, r"Session reopened[\s\S]*They need a warm soil")
     ui.ask("and water?")
     assert last_messages(box)[0] == "plant beans"
@@ -295,17 +295,17 @@ def test_tui_resume(box):
 def test_tui_models(box):
     thinking_models(box)
     ui = Ui(box, "--model", "think-one")
-    ui.do(KEY["app.model.select"], r"Model\n[\s\S]*> ✓ think-one")
-    ui.do("two", r"> think-two")
+    ui.do(KEY["app.model.select"], r"Model ─[\s\S]*❯ ✓ think-one")
+    ui.do("two", r"❯ think-two")
     ui.do(ENTER, r"Model: mock/think-two")
     ui.do("/model one\r", r"\(1/1\)|\(1/\d\)")
     ui.do(KEY["app.models.save"], r"New sessions will start with it[\s\S]*Model: mock/think-one")
     assert json.loads(read(box.agent, "settings.json"))["defaultModel"] == "think-one"
-    ui.do(KEY["app.model.cycleForward"], r"Model: mock/think-two\s*\n[^/]*--")
-    ui.do("/model THINK-ONE\r", r"Model: mock/think-one\s*\n[^/]*--")
+    ui.do(KEY["app.model.cycleForward"], r"Model: mock/think-two\s*\n[^/]*──")
+    ui.do("/model THINK-ONE\r", r"Model: mock/think-one\s*\n[^/]*──")
     # A level: from the list, by name, and with the key.
     ui.do("/thinking\r", r"medium  default")
-    ui.do("low", r"> low")
+    ui.do("low", r"❯ low")
     ui.do(KEY["app.thinking.save"], r"Thinking: low")
     assert json.loads(read(box.agent, "settings.json"))["defaultThinkingLevel"] == "low"
     ui.do("/thinking lots\r", r'Unknown thinking level "lots"\. Available levels: off, minimal')
@@ -332,7 +332,7 @@ def test_tui_scoped_models(box):
     ui.do(KEY["app.model.cycleBackward"], r"think-one[\s\S]*Model: mock/think-two")
     # The list of models starts with the chosen ones.
     ui.do("/model\r", r"among the chosen ones[\s\S]*\(1/2\)")
-    ui.do(TAB, r"Model\n[\s\S]*\(\d/[3-9]\)")
+    ui.do(TAB, r"Model ─[\s\S]*\(\d/[3-9]\)")
     ui.do(ESC)
     ui.do("/scoped-models\r", r"\[x\]")
     ui.do(KEY["app.models.enableAll"])
@@ -348,7 +348,7 @@ def test_tui_settings(box):
         for _ in range(times):
             ui.do(ENTER)
 
-    ui.do("/settings\r", r"Settings\n")
+    ui.do("/settings\r", r"Settings ─")
     ui.do(" ", r"conversations by themselves +false")
     change("while it works")
     change("Hide what")
@@ -361,7 +361,7 @@ def test_tui_settings(box):
     change("sides of the box", 2)
     change("Suggestions", 1)
     ui.do(ESC)
-    ui.do("x", r"\n  > x\n")
+    ui.do("x", r"\n  ❯ x\n")
     now = json.loads(read(box.agent, "settings.json"))
     expected = {
         "compaction": {"enabled": False}, "steeringMode": "all", "hideThinkingBlock": True, "httpIdleTimeoutMs": 0,
@@ -418,7 +418,7 @@ def test_tui_clipboard_elsewhere(box):
     ui.do("/copy\r", r"Copied last agent message")
     assert read(folder, "copied-x") == "noted: hello"
     box.write("text", "pasted\nlines", folder)
-    ui.do(KEY["app.clipboard.pasteImage"], r"> pasted\n  lines")
+    ui.do(KEY["app.clipboard.pasteImage"], r"❯ pasted\n  lines")
     ui.do(CTRL_C)
     ui.do("/share\r", r"Upload")
     ui.do(ENTER, r"not signed in")
@@ -437,7 +437,7 @@ def test_tui_clipboard_elsewhere(box):
     # The rest of a key may take as long as the variable says.
     ui.do("ab")
     ui.do(ESC)
-    ui.do("[Dc", r"> acb\n")
+    ui.do("[Dc", r"❯ acb\n")
     ui.leave()
 
 
@@ -445,9 +445,116 @@ def test_tui_long_line(box):
     """A line cut to the screen stays on one line, dots included."""
     ui = Ui(box)
     ui.do(scn(call("bash", command="printf 'x%.0s' $(seq 300)"), say("cut")) + ENTER, r"cut\s*\n")
-    shown = [line for line in ui.t.screen.text().split("\n") if re.match(r"  x+\.*$", line)]
-    assert len(shown) == 1 and shown[0].endswith("x...") and len(shown[0]) < 110, shown
+    shown = [line for line in ui.t.screen.text().split("\n") if re.match(r"  │ x+", line)]
+    assert len(shown) == 1 and shown[0].endswith("x…") and len(shown[0]) < 110, shown
     ui.leave()
+
+
+def test_tui_markdown(box):
+    """A reply has its headings, lists, tables and code, and none of the marks."""
+    ui = Ui(box)
+    text = "## Plan\n\nUse **bold** and `code`.\n\n| Name | Size |\n|---|--:|\n| one | 10 |\n| two | 2 |\n\n- [x] done\n- next\n\n```python\ndef f(x):\n    return x  # **kept**\n```\nThe end."
+    ui.do(scn(say(text)) + ENTER, r"The end\.\n")
+    shown = ui.t.screen.text()
+    shown = shown[shown.index("SCN>>"):]
+    for line in ("\nPlan\n", "\nUse bold and code.\n", "\n Name │ Size\n──────┼──────\n one  │   10\n two  │    2\n", "\n☑ done\n• next\n", "\n  def f(x):\n      return x  # **kept**\n"):
+        assert line in shown, (line, shown)
+    ui.leave()
+
+
+def test_tui_change(box):
+    """An edit shows its lines with their numbers, and the turn ends with what it changed."""
+    box.write("a.py", "one = 1\ntwo = 2\nthree = 3\n")
+    ui = Ui(box)
+    edit = call("edit", path="a.py", edits=[{"oldText": "two = 2", "newText": "two = 22\nmore = 0"}])
+    ui.do(scn(edit, call("bash", command="exit 3"), say("changed")) + ENTER, r"changed\s*\n")
+    ui.see(r"Edit a\.py  \+2 -1\n  1   one = 1\n  2 - two = 2\n  2 \+ two = 22\n  3 \+ more = 0\n  \d   three = 3\n")
+    ui.see(r"Run exit 3  exit 3")
+    ui.see(r"2 tools · a\.py \+2 -1")
+    ui.leave()
+
+
+def test_tui_colors(box):
+    """The colors suit the terminal: its background, how many it has, or none at all."""
+    def drawn(answer="", **env):
+        box.env.pop("COLORTERM", None)
+        box.env.pop("COLORFGBG", None)
+        saved = dict(box.env)
+        box.env.update(env)
+        t = box.term("--no-threads")
+        if answer:
+            while b"]11;?" not in t.raw and t.pump(0.01):
+                pass
+            t.send(answer, 0)
+        assert t.wait_for(r"mock/", 8), t.screen.text()
+        t.send("typed", 0.2)
+        assert "❯ typed" in t.screen.text() or env.get("TERM") == "linux", t.screen.text()
+        t.send("\x03\x04")
+        assert t.close() == 0, t.status
+        box.env = saved
+        return t.raw.decode()
+
+    dark, light = "38;2;171;149;159", "38;2;111;91;100"
+    assert dark in drawn(COLORTERM="truecolor")
+    assert light in drawn("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c", COLORTERM="truecolor")
+    assert light in drawn(COLORTERM="truecolor", COLORFGBG="0;15")
+    assert "38;5;" in drawn() and "38;2;" not in drawn()
+    assert "38;" not in drawn(NO_COLOR="1")
+    plain = drawn(TERM="linux")
+    assert "38;" not in plain and ">\x1b[0m typed" in plain and "\u276f" not in plain
+    settings(box, theme="light")
+    assert light in drawn(COLORTERM="truecolor")
+
+
+def test_tui_board(box):
+    """The board shows every thread; from it you can write to one, stop one and go into one."""
+    slow = scn(call("bash", command="echo first; sleep 1.5"), say("**slow** is over"))
+    stuck = scn(call("bash", command="sleep 40"), say("never"))
+    main = scn({"parallel": [call("thread_spawn", task=slow, name="slow"), call("thread_spawn", task=stuck, name="stuck")]}, call("thread_wait"), say("Both are back."))
+    t = box.term()
+    see = lambda pattern: t.wait_for(pattern, 10) or (_ for _ in ()).throw(AssertionError(f"no {pattern!r} in:\n{t.screen.text()}"))
+    see(r"/help")
+    t.send("/threads\r")
+    see(r"No threads yet")
+    t.send(main + ENTER)
+    see(r"◆ slow[\s\S]*◆ stuck[\s\S]*Waiting for 2 threads")
+    t.send(TAB)
+    see(r"Threads +2 working[\s\S]*main[\s\S]*❯ ◆ +slow .*[▂▇].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
+    assert "Both are back" not in t.screen.text() and "/help" not in t.screen.text(), t.screen.text()
+    t.send("m")
+    see(r"Tell slow ❯")
+    t.send("also this" + ENTER)
+    t.send(DOWN)
+    see(r"❯ ◆ +stuck[\s\S]*── stuck ─")
+    t.send("s")
+    see(r"Stop stuck and the threads under it\?")
+    t.send("x")
+    see(r"m message")
+    t.send("s" + ENTER)
+    see(r"○ +stuck .*stopped")
+    t.send(UP)
+    see(r"1 done · 1 stopped[\s\S]*── slow ─[\s\S]*slow is over|── slow ─[\s\S]*noted: also this")
+    assert [q for q in box.mock.requests() if "also this" in (q.get("lastUser") or "")], "the message never reached the thread"
+    t.send(ENTER)
+    see(r"── thread t1 · slow · done ─[\s\S]*/main to go back")
+    t.send("/main\r")
+    see(r"── main session ─[\s\S]*Both are back\.")
+    t.send("\x03\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_many_threads(box):
+    """Twenty threads that start together take a line or two, and never more than six live ones."""
+    task = scn(call("bash", command="sleep 1"), say("fine"))
+    main = scn({"parallel": [call("thread_spawn", task=task, name=f"job-{k}") for k in range(20)]}, call("thread_wait"), say("All of them."))
+    t = box.term("--max-threads", "12", rows=60)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(main + ENTER)
+    assert t.wait_for(r"◆ 1?\d threads  job-0, job-1[\s\S]*… 6 more at work, 8 in the queue · Tab for the board", 10), t.screen.text()
+    assert t.wait_for(r"\nAll of them\.", 20), t.screen.text()
+    assert len(re.findall(r"✓ job-\d+ .*fine", t.screen.text())) == 20, t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
 
 
 def test_tui_menu(box):
@@ -455,30 +562,30 @@ def test_tui_menu(box):
     box.write("docs/other file.md", "x")
     box.write("src/guard.c", "x")
     ui = Ui(box)
-    ui.do("/mo", r"> /model +choose the model")
-    ui.do(TAB, r"> /model\n[\s\S]*mock/mock-model")
+    ui.do("/mo", r"❯ /model +choose the model")
+    ui.do(TAB, r"❯ /model\n[\s\S]*mock/mock-model")
     ui.do(CTRL_C)
-    ui.do("/se", r"> /se\n> /session|> /settings")
+    ui.do("/se", r"❯ /se\n❯ /session|❯ /settings")
     ui.do(ESC)
     assert "tokens and cost" not in ui.t.screen.text(12)
     ui.do("\x15/", r"\(1/2\d\)")
-    ui.do(DOWN + DOWN + UP, r"> /go")
+    ui.do(DOWN + DOWN + UP, r"❯ /go")
     ui.do(KEY["tui.select.pageDown"], r"\(7/2\d\)")
-    ui.do(KEY["tui.select.pageUp"], r"> /go")
+    ui.do(KEY["tui.select.pageUp"], r"❯ /go")
     # Enter runs what is selected.
     ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")
     ui.do("/hotkeys\r", r"In /tree[\s\S]*In lists[\s\S]*In /tree")
     # Files, by their name.
-    ui.do("see @gui", r"> guide\.md +docs/guide\.md")
-    ui.do(ENTER, r"> see @docs/guide\.md\n")
+    ui.do("see @gui", r"❯ guide\.md +docs/guide\.md")
+    ui.do(ENTER, r"❯ see @docs/guide\.md\n")
     ui.do("and @other" + TAB, r'and @"docs/other file\.md"\n')
     ui.do(CTRL_C)
-    ui.do("look docs/gu" + TAB, r"> look docs/guide\.md")
+    ui.do("look docs/gu" + TAB, r"❯ look docs/guide\.md")
     ui.do(CTRL_C)
-    ui.do("look do" + TAB, r"> look docs/\n[\s\S]*guide\.md[\s\S]*other file\.md")
+    ui.do("look do" + TAB, r"❯ look docs/\n[\s\S]*guide\.md[\s\S]*other file\.md")
     ui.do(ESC)
     ui.do(CTRL_C)
-    ui.do("/trust y" + DOWN + ENTER, r"> /trust yes\n")
+    ui.do("/trust y" + DOWN + ENTER, r"❯ /trust yes\n")
     ui.do(CTRL_C)
     # Words after the name of a command that isn't one are for nobody.
     ui.do("/nothing\r", r"Unknown command /nothing")
@@ -492,32 +599,32 @@ def test_tui_more_keys(box):
     tool = call("bash", command="for i in 1 2 3 4 5 6 7 8 9; do echo line-$i; done")
     ui.do(scn(tool, say("counted")) + ENTER, r"counted\s*\n")
     assert "line-1\n" not in ui.t.screen.text()
-    ui.do(KEY["app.tools.expand"], r"Tool output: expanded\n\s+line-1\n")
+    ui.do(KEY["app.tools.expand"], r"Tool output: expanded\n[\s\S]*│ line-1\n")
     ui.do(KEY["app.tools.expand"], r"Tool output: collapsed")
     ui.do(KEY["app.thinking.toggle"], r"Thinking blocks: hidden")
     ui.do(KEY["app.thinking.toggle"], r"Thinking blocks: visible")
     ui.do(KEY["app.message.copy"], r"Copied last agent message")
     assert read(folder, "copied") == "counted"
     # What waits comes back to the box, by a key or by stopping.
-    ui.do(scn(call("bash", command="sleep 20"), say("never")) + ENTER, r"\* bash sleep 20")
+    ui.do(scn(call("bash", command="sleep 20"), say("never")) + ENTER, r"Run sleep 20")
     ui.do("more of this" + ENTER, r"queued: more of this")
-    ui.do(KEY["app.message.dequeue"], r"Restored 1 queued message to editor[\s\S]*> more of this")
+    ui.do(KEY["app.message.dequeue"], r"Restored 1 queued message to editor[\s\S]*❯ more of this")
     ui.do(ENTER, r"queued: more of this")
     ui.do("typing")
-    ui.do(ESC, r"> more of this\n\s*\n  typing")
-    ui.see(r"Command aborted")
+    ui.do(ESC, r"❯ more of this\n\s*\n  typing")
+    ui.see(r"sleep 20  stopped")
     ui.do(CTRL_C)
     ui.do(KEY["app.message.dequeue"], r"No queued messages to restore")
     # A command of the user's stops too.
     ui.do("!echo began; sleep 20" + ENTER)
     ui.do(ESC, r"(?i)began|cancel|exit code")
     ui.do("!half")
-    ui.do(ESC, r"\n>\n")
+    ui.do(ESC, r"\n❯ Ask for")
     # The clipboard: files, an image, a text.
     box.write("board", "files\n/tmp/a b.txt\n/tmp/c.txt", folder)
-    ui.do(KEY["app.clipboard.pasteImage"], r"> /tmp/a b\.txt\n  /tmp/c\.txt")
+    ui.do(KEY["app.clipboard.pasteImage"], r"❯ /tmp/a b\.txt\n  /tmp/c\.txt")
     ui.do(CTRL_C + "!cat ")
-    ui.do(KEY["app.clipboard.pasteImage"], r"> !cat '/tmp/a b\.txt' '/tmp/c\.txt'")
+    ui.do(KEY["app.clipboard.pasteImage"], r"❯ !cat '/tmp/a b\.txt' '/tmp/c\.txt'")
     ui.do(CTRL_C)
     box.write("board", "image", folder)
     ui.do(KEY["app.clipboard.pasteImage"], r"pib-clipboard-\w+\.png")
@@ -527,13 +634,13 @@ def test_tui_more_keys(box):
     os.chmod(editor, 0o755)
     settings(box, externalEditor=f"{editor} 0")
     ui.do("/reload\r", r"Read the settings")
-    ui.do("make it loud" + KEY["app.editor.external"], r"> MAKE IT LOUD")
+    ui.do("make it loud" + KEY["app.editor.external"], r"❯ MAKE IT LOUD")
     settings(box, externalEditor=f"{editor} 3")
     ui.do(CTRL_C + "/reload\r", r"Read the settings[\s\S]*Read the settings")
-    ui.do("stay" + KEY["app.editor.external"], r"ended with an error \(3\)[\s\S]*> stay\n")
+    ui.do("stay" + KEY["app.editor.external"], r"ended with an error \(3\)[\s\S]*❯ stay\n")
     ui.do(CTRL_C)
     # A backslash before Enter is a new line, wherever the cursor is.
-    ui.do("one\\\rtwo", r"> one\n  two")
+    ui.do("one\\\rtwo", r"❯ one\n  two")
     ui.leave()
 
 
@@ -547,13 +654,13 @@ def test_tui_bindings(box):
     ui.do("one" + ENTER + "two\x11", r"noted:\s*one\s+two")
     assert last_messages(box) == ["one\ntwo"]
     ui.do("\x0c")
-    assert "Model\n" not in ui.t.screen.text(12)
+    assert "Model ─" not in ui.t.screen.text(12)
     ui.do("\x19", r"Session tree")
     ui.do(ESC)
     ui.do("\x1bOP", r"before one of your messages")
     ui.do(ESC)
-    ui.do("draft\x1bOS", r"> one\n  two\n")
-    ui.do("\x1b[15~", r"> draft\n")
+    ui.do("draft\x1bOS", r"❯ one\n  two\n")
+    ui.do("\x1b[15~", r"❯ draft\n")
     ui.do(CTRL_C + "\x1bOR", r"Sessions of this folder")
     ui.do(ESC)
     ui.do("\x1bOQ", r"New session")
@@ -575,7 +682,7 @@ def test_tui_suspend(box):
     t.send("echo in-$((1+1))-between\r")
     assert t.wait_for(r"in-2-between", 5), t.screen.text()
     t.send("fg\r", 0.3)
-    assert t.wait_for(r"> half a thought", 5), t.screen.text()
+    assert t.wait_for(r"❯ half a thought", 5), t.screen.text()
     t.send(" and more\r")
     assert t.wait_for(r"noted:\s*half a thought and more", 8), t.screen.text()
     t.send(CTRL_D)

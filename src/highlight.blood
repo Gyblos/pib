@@ -1,0 +1,208 @@
+/// Colors for code: words, strings, numbers and comments, one line at a time. It does not parse
+/// any language; it knows how each one writes those four things.
+namespace pib;
+
+const CODE_COMMENT: str = "\u{1b}[950m"
+const CODE_WORD: str = "\u{1b}[951m"
+const CODE_CALL: str = "\u{1b}[952m"
+const CODE_STRING: str = "\u{1b}[953m"
+const CODE_NUMBER: str = "\u{1b}[954m"
+const CODE_TYPE: str = "\u{1b}[955m"
+const CODE_NAME: str = "\u{1b}[956m"
+
+/// `names|comment|what else|its words`. What else: `b` for `/* */`, `t` for `"""`, `q` for
+/// strings between backticks, `k` for keys before a colon or an equals sign, `u` for words in any case.
+priv const TONGUES: str = r##"py python pyi|#|t|and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return self True try while with yield
+js jsx ts tsx mjs cjs javascript typescript|//|bq|abstract any as async await boolean break case catch class const constructor continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let namespace never new null number of private protected public readonly return satisfies set static string super switch this throw true try type typeof undefined unknown var void while with yield
+go golang|//|bq|append any bool break byte case chan const continue default defer else error fallthrough false float64 for func go goto if import int int64 interface len make map new nil package range return rune select string struct switch true type uint64 var
+rs rust|//|b|as async await bool break const continue crate dyn else enum extern false fn for i32 i64 if impl in let loop match mod move mut pub ref return self Self static str struct super trait true type u32 u64 u8 unsafe use usize where while
+blood|//|b|as assert bool break catch const continue else enum extern f64 fail fails false fn for i64 if in is let linear loop match move mut namespace needs priv provide pub return service str struct test true try type u32 u64 u8 view while
+c h cc cpp cxx hpp java cs csharp kt kotlin swift scala dart zig php|//|b|abstract auto bool boolean break byte case catch char class const constexpr continue data default delete do double else enum export extends extension extern false final finally float for foreach friend func fun goto guard if implements import in init inline int interface internal is lateinit let long match mutable namespace new nil null nullptr object operator override package private protected protocol public readonly record return sealed short signed sizeof static string struct super switch template this throw throws trait true try typedef typename union unsigned using val var virtual void volatile when where while yield
+rb ruby|#||alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo require rescue retry return self super then true undef unless until when while yield
+sh bash zsh shell fish console|#||case do done elif else esac exit export fi for function if in local readonly return set shift source then trap unset until while
+sql|--|bu|add all alter and as asc begin between by case check column commit constraint create cross default delete desc distinct drop else end exists foreign from full group having if in index inner insert into is join key left like limit not null offset on or order outer primary references returning right rollback select set table then union unique update values view when where with
+lua hs haskell|--||and break case data do else elseif end false for function if import in let local module nil not of or repeat return then true type until where while
+json jsonc json5|//|bk|true false null
+yaml yml|#|k|true false null yes no
+toml ini cfg conf env properties|#|k|true false
+css scss less|//|bk|important media import from to and not
+html xml svg vue|||
+dockerfile docker make makefile|#||ADD ARG CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL RUN SHELL USER VOLUME WORKDIR ifeq ifdef else endif include"##
+
+struct Tongue {
+    /// "" when the language is not known.
+    name: str = ""
+    comment: str = ""
+    extras: str = ""
+    /// Between spaces, to look for ` word `.
+    words: str = ""
+}
+
+/// The language called `name`, or the one of a file that ends so.
+fn tongue(name: str) -> Tongue {
+    let wanted: str = std.text.lower(name.trim())
+    if wanted.len() == 0 || wanted.contains("|") { return Tongue {} }
+    for line in std.text.split(TONGUES, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        if !" ${f[0]} ".contains(" $wanted ") { continue }
+        return Tongue { name: wanted, comment: f[1].clone(), extras: f[2].clone(), words: " ${f[3]} " }
+    }
+    if wanted == "diff" || wanted == "patch" { return Tongue { name: "diff" } }
+    Tongue {}
+}
+
+fn tongue_of(path: str) -> Tongue {
+    let name: str = last_part(path)
+    let dot: u64 = std.text.rfind(name, ".") ?? return tongue(name)
+    tongue(name[dot + 1..])
+}
+
+priv fn word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 128
+}
+
+/// Where a string that starts before `at` ends, after its closing mark.
+priv fn string_end(line: str, at: u64, mark: u8) -> Option<u64> {
+    let b: [u8] = line
+    let i: u64 = at
+    while i < b.len() {
+        if b[i] == 92 {
+            i += 2
+            continue
+        }
+        if b[i] == mark { return .Some(i + 1) }
+        i += 1
+    }
+    .None
+}
+
+/// The pieces of a line of code. `open` is what the line before left open: 0 nothing, 1 a comment,
+/// 2 and 3 a string of three quotes, 4 one of backticks.
+fn highlight(line: str, t: Tongue, mut open: u8) -> Vec<Span> {
+    if t.name.len() == 0 { return [span("", line)] }
+    if t.name == "diff" {
+        let look: str = if line.starts_with("+") { GOOD } else if line.starts_with("-") { BAD } else if line.starts_with("@@") { GLOW } else { "" }
+        return [span(look, line)]
+    }
+    let out: Vec<Span> = []
+    let b: [u8] = line
+    let n: u64 = b.len()
+    let i: u64 = 0
+    let from: u64 = 0
+    let keys: bool = t.extras.contains("k")
+    let marks: [str; 5] = ["", "*/", "\"\"\"", "'''", "`"]
+    if open > 0 {
+        let end: Option<u64> = find_at(line, marks[open.to_u64()], 0)
+        let look: str = if open == 1 { CODE_COMMENT } else { CODE_STRING }
+        match end {
+            .Some(at) => {
+                i = at + marks[open.to_u64()].len()
+                from = i
+                out.push(span(look, line[0..i].clone()))
+                open = 0
+            },
+            .None => return [span(look, line)],
+        }
+    }
+    while i < n {
+        let c: u8 = b[i]
+        let start: u64 = i
+        let look: str = ""
+        if t.comment.len() > 0 && line[i..].starts_with(t.comment) && (t.comment != "#" || i == 0 || b[i - 1] == 32) {
+            i = n
+            look = CODE_COMMENT.clone()
+        } else if t.extras.contains("b") && line[i..].starts_with("/*") {
+            look = CODE_COMMENT.clone()
+            match find_at(line, "*/", i + 2) {
+                .Some(at) => i = at + 2,
+                .None => {
+                    i = n
+                    open = 1
+                },
+            }
+        } else if t.extras.contains("t") && (line[i..].starts_with("\"\"\"") || line[i..].starts_with("'''")) {
+            look = CODE_STRING.clone()
+            match find_at(line, line[i..i + 3], i + 3) {
+                .Some(at) => i = at + 3,
+                .None => {
+                    open = if c == '"' { 2 } else { 3 }
+                    i = n
+                },
+            }
+        } else if c == '"' || c == 39 || (c == '`' && t.extras.contains("q")) {
+            // An apostrophe alone, as in a lifetime, is not a string.
+            match string_end(line, i + 1, c) {
+                .Some(end) => {
+                    i = end
+                    look = CODE_STRING.clone()
+                    let after: str = line[end..].trim_start()
+                    if keys && after.starts_with(":") { look = CODE_CALL.clone() }
+                },
+                .None => if c == '`' {
+                    i = n
+                    open = 4
+                    look = CODE_STRING.clone()
+                } else {
+                    i += 1
+                },
+            }
+        } else if c >= '0' && c <= '9' {
+            while i < n && (word_byte(b[i]) || (b[i] == '.' && i + 1 < n && b[i + 1] >= '0' && b[i + 1] <= '9')) { i += 1 }
+            look = CODE_NUMBER.clone()
+        } else if word_byte(c) || (keys && c == '-') {
+            while i < n && (word_byte(b[i]) || (keys && b[i] == '-')) { i += 1 }
+            let word: str = line[start..i].clone()
+            let after: str = line[i..].trim_start()
+            let known: str = if t.extras.contains("u") { std.text.lower(word) } else { word.clone() }
+            if keys && line[0..start].trim_view().len() == 0 && (after.starts_with(":") || after.starts_with("=")) {
+                look = CODE_CALL.clone()
+            } else if t.words.contains(" $known ") {
+                look = CODE_WORD.clone()
+            } else if after.starts_with("(") && line[i..].starts_with("(") {
+                look = CODE_CALL.clone()
+            } else if c >= 'A' && c <= 'Z' && !keys {
+                look = CODE_TYPE.clone()
+            }
+        } else if c == '$' && i + 1 < n && (word_byte(b[i + 1]) || b[i + 1] == '{') {
+            i += 1
+            if b[i] == '{' { i = (find_at(line, "}", i) ?? (n - 1)) + 1 } else { while i < n && word_byte(b[i]) { i += 1 } }
+            look = CODE_NAME.clone()
+        } else {
+            i += 1
+        }
+        if look.len() > 0 {
+            if from < start { out.push(span("", line[from..start].clone())) }
+            out.push(span(look, line[start..i].clone()))
+            from = i
+        }
+    }
+    if from < n { out.push(span("", line[from..].clone())) }
+    out
+}
+
+priv fn looks(line: str, name: str, open: u8) -> str {
+    let state: u8 = open
+    let out: str = ""
+    let names: [(str, str); 7] = [(CODE_COMMENT, "c"), (CODE_WORD, "w"), (CODE_CALL, "f"), (CODE_STRING, "s"), (CODE_NUMBER, "n"), (CODE_TYPE, "t"), (CODE_NAME, "v")]
+    for s in highlight(line, tongue(name), mut state) {
+        let kind: str = ""
+        for k in 0..7 {
+            if names[k].0 == s.look { kind = names[k].1.clone() }
+        }
+        out.push(if kind.len() > 0 { "<$kind ${s.text}>" } else { s.text })
+    }
+    if state > 0 { out.push(" +$state") }
+    out
+}
+
+test "code gets its colors" {
+    assert looks("def total(a): return 2.5  # done", "py", 0) == "<w def> <f total>(a): <w return> <n 2.5>  <c # done>"
+    assert looks("x = \"a \\\" # b\" + 'c'", "python", 0) == "x = <s \"a \\\" # b\"> + <s 'c'>"
+    assert looks("text \"\"\" more", "py", 0) == "text <s \"\"\" more> +2"
+    assert looks("end */ let x", "ts", 1) == "<c end */> <w let> x"
+    assert looks("  \"a\": [1, true]", "json", 0) == "  <f \"a\">: [<n 1>, <w true>]"
+    assert looks("name-of: x", "yaml", 0) == "<f name-of>: x"
+    assert looks("echo $$HOME/x é", "sh", 0) == "echo <v $$HOME>/x é"
+    assert looks("fn f<'a>(x: &'a str)", "rust", 0) == "<w fn> f<<s 'a>(x: &'>a <w str>)"
+    assert looks("anything 1", "klingon", 0) == "anything 1"
+}

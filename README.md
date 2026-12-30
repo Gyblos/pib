@@ -6,7 +6,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 
 [Quick start](#quick-start) · [Threads](#threads) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
-![pib starts three threads to check the tests, the docs and the error handling of a small project, waits for them and sums up what to fix](docs/assets/threads.svg)
+![pib with several threads at work: one line for each, with a strip that shows what it has been doing](docs/assets/threads.svg)
 
 <sub>The real interface, driven by a scripted model.</sub>
 
@@ -76,7 +76,7 @@ Just ask: "use threads to check the tests, the docs and the error handling". The
 
 | Command | What it does |
 |---|---|
-| `/threads` | List the threads |
+| `/threads`, or Tab | See all the threads on one [board](docs/usage.md#the-board-of-threads) |
 | `/go <name>` | Watch a thread and talk to it (`/main` to return) |
 | `/stop <name>` | Stop a thread |
 

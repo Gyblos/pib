@@ -1,0 +1,297 @@
+/// The board of threads: a screen of its own with every session on one line of time. Each strip
+/// shows what a thread did and when; below is the chosen one in detail.
+namespace pib;
+
+struct Board {
+    /// The chosen session.
+    chosen: str = "main"
+    /// The first row on screen.
+    top: u64 = 0
+    /// What the line at the bottom asks: `message`, `stop`, or "" for nothing.
+    asking: str = ""
+    answer: Editor
+}
+
+/// The sessions, each one after the one that started it.
+fn board_order(h: Hub) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let k: u64 = 0
+    // Children go right after their parent, in the order they started.
+    while k < out.len() {
+        let parent: str = h.threads[out[k]].id.clone()
+        let children: Vec<u64> = []
+        for i in 1..h.threads.len() {
+            if h.threads[i].parent == parent { children.push(i) }
+        }
+        let next: Vec<u64> = []
+        for j in 0..k + 1 { next.push(out[j]) }
+        for c in children { next.push(c) }
+        for j in k + 1..out.len() { next.push(out[j]) }
+        out = next
+        k += 1
+    }
+    out
+}
+
+/// The stretch of time to show: from the first thread that matters until now, or until the last one
+/// ended. Then where the first one starts in it, and how long they took in all.
+priv fn board_span(h: Hub, now: u64) -> (u64, u64, u64, u64) {
+    let (first, last): (u64, u64) = (now, 0)
+    let working: bool = false
+    for t in h.threads {
+        if t.id == "main" || t.started_ms == 0 { continue }
+        if t.started_ms < first { first = t.started_ms }
+        if t.status.unfinished() { working = true }
+        if t.ended_ms > last { last = t.ended_ms }
+    }
+    let to: u64 = if working || last <= first { now } else { last }
+    // A moment before, to see what started them.
+    let from: u64 = if first > 500 { first - 500 } else { 0 }
+    (from, if to > from + 4000 { to } else { from + 4000 }, if first > from { first - from } else { 0 }, if to > first { to - first } else { 0 })
+}
+
+/// `0s        15s        30s` over `width` columns, with the zero `lead` milliseconds from the start.
+priv fn time_scale(length: u64, lead: u64, width: u64) -> str {
+    let steps: [u64; 14] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200]
+    let step: u64 = 7200
+    for s in steps {
+        if s * 1000 * width / length >= 10 {
+            step = s
+            break
+        }
+    }
+    let out: str = ""
+    let used: u64 = 0
+    let at: u64 = 0
+    loop {
+        let column: u64 = (lead + at * 1000) * width / length
+        let text: str = if at == 0 { "0" } else if at < 60 { "${at}s" } else if at % 60 == 0 { "${at / 60}m" } else { "${at / 60}m${at % 60}s" }
+        if column + text.len() > width { break }
+        out.push("${std.text.repeat(" ", column - used)}$text")
+        used = column + text.len()
+        at += step
+    }
+    out
+}
+
+priv fn board_sum(h: Hub) -> str {
+    let kinds: [(ThreadStatus, str, str); 6] = [(.Running, "working", WARN), (.Waiting, "waiting", DIM), (.Queued, "in the queue", DIM), (.Done, "done", GOOD), (.Failed, "failed", BAD), (.Stopped, "stopped", DIM)]
+    let parts: Vec<str> = []
+    for (status, name, look) in kinds {
+        let n: u64 = 0
+        for t in h.threads {
+            if t.id != "main" && t.status == status { n += 1 }
+        }
+        if n > 0 { parts.push("$look$n $name$PLAIN") }
+    }
+    std.text.join(parts, "$FAINT · $PLAIN")
+}
+
+/// The chosen session in detail, in `room` lines.
+priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) -> Vec<str> {
+    let t: view Thread = h.threads[i]
+    let name: str = if i == 0 { "main session" } else { one_line(t.name) }
+    let hue: str = thread_ink(t.id)
+    let out: Vec<str> = ["$hue── $BOLD$name$SOFT$hue ${std.text.repeat("─", if width > text_width(name) + 4 { width - text_width(name) - 4 } else { 0 })}$PLAIN"]
+    if t.task.len() > 0 {
+        let lines: Vec<str> = wrap_text(one_line(t.task), width - 2)
+        for k in 0..lines.len() {
+            if k < 2 { out.push(" ${lines[k]}${if k == 1 && lines.len() > 2 { "$DIM …$PLAIN" } else { "" }}") }
+        }
+    }
+    let facts: Vec<str> = []
+    if t.model.len() > 0 { facts.push("$DIM${last_part(t.model)}$PLAIN") }
+    if t.thinking.len() > 0 && t.thinking != "off" { facts.push("${level_ink(t.thinking)}${t.thinking}$PLAIN") }
+    if t.context_tokens > 0 { facts.push(gauge(t.context_tokens, h.window_of(t.model))) }
+    facts.push("$DIM${t.tool_calls} tool${if t.tool_calls == 1 { "" } else { "s" }}$PLAIN")
+    if t.branch.len() > 0 { facts.push("$DIM${t.branch}$PLAIN") }
+    out.push(" ${std.text.join(facts, "  ")}")
+    let times: Vec<str> = []
+    for p in ui.pulses {
+        if p.id != t.id { continue }
+        for (doing, ms) in p.totals(if t.ended_ms > 0 && !t.status.unfinished() { t.ended_ms } else { now }) {
+            if ms < 100 { continue }
+            let what: str = match doing {
+                .Thinking => "thinking",
+                .Writing => "writing",
+                .Reading => "reading",
+                .Editing => "editing",
+                .Running => "running",
+                _ => "waiting",
+            }
+            times.push("${doing.look()}${doing.bar()}$PLAIN$DIM $what ${elapsed_text(ms)}$PLAIN")
+        }
+    }
+    if times.len() > 0 { out.push(" ${std.text.join(times, "  ")}") }
+    if t.error.len() > 0 { out.push(" $BAD${cut_text(one_line(t.error), width - 2)}$PLAIN") }
+    if out.len() + 2 > room { return out }
+    out.push("")
+    let left: u64 = room - out.len()
+    if i > 0 && t.status == .Done && t.report.len() > 0 {
+        let lines: Vec<str> = markdown_lines(t.report, width - 2, ui.urls)
+        for k in 0..lines.len() {
+            if k + 1 == left && lines.len() > left {
+                out.push(" $DIM… ${ui.bindings.shown("tui.select.confirm")} to read it all$PLAIN")
+                break
+            }
+            out.push(" ${lines[k]}")
+        }
+        return out
+    }
+    let from: u64 = if t.log.len() > left { t.log.len() - left } else { 0 }
+    for k in from..t.log.len() {
+        let line: str = one_line(t.log[k])
+        if line.starts_with("tool: ") {
+            let what: str = tool_doing(line[6..])
+            out.push(" $FAINT●$PLAIN ${cut_text(what, width - 4)}")
+        } else if line.starts_with("assistant: ") {
+            out.push(" $DIM  ${cut_text(line[11..].clone(), width - 4)}$PLAIN")
+        } else if line.starts_with("error") {
+            out.push(" $BAD● ${cut_text(line, width - 4)}$PLAIN")
+        } else {
+            out.push(" $ACCENT❯$PLAIN ${cut_text(if line.starts_with("user: ") { line[6..].clone() } else { line }, width - 4)}")
+        }
+    }
+    out
+}
+
+/// The whole screen, and where the cursor goes when there is something to type.
+fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
+    let width: u64 = ui_room(ui)
+    let height: u64 = if ui.height > 8 { ui.height } else { 8 }
+    let order: Vec<u64> = board_order(h)
+    let at: u64 = 0
+    for k in 0..order.len() {
+        if h.threads[order[k]].id == b.chosen { at = k }
+    }
+    let (from, to, lead, took_all) = board_span(h, now)
+    let spent: str = if h.spent >= 0.0005 { "$$${money(h.spent)}  " } else { "" }
+    let right: str = "$spent${elapsed_text(took_all)}"
+    let sum: str = board_sum(h)
+    let head: str = " $ROSE◆$PLAIN ${BOLD}Threads$PLAIN   $sum"
+    let taken: u64 = text_width(without_codes(head, ""))
+    if width > taken + right.len() + 1 { head.push("${std.text.repeat(" ", width - taken - right.len())}$DIM$right$PLAIN") }
+    let lines: Vec<str> = [head, ""]
+
+    // Names, strips, and what each one is doing.
+    let names: u64 = 6
+    for i in order {
+        let w: u64 = text_width(one_line(h.threads[i].name)) + h.threads[i].depth * 2
+        if w > names { names = if w > 22 { 22 } else { w } }
+    }
+    let doing: u64 = if width > 150 { 48 } else if width > 90 { width / 3 } else if width > 60 { 20 } else { 0 }
+    let tail: u64 = 17
+    let cells: u64 = if width > names + doing + tail + 14 { width - names - doing - tail - 8 } else { 6 }
+    lines.push("${std.text.repeat(" ", names + 6)}$FAINT${time_scale(to - from, lead, cells)}$PLAIN")
+    let room: u64 = if order.len() + 14 <= height { order.len() } else if height > 22 { height / 2 - 3 } else { height / 3 }
+    let first: u64 = if at < room / 2 || order.len() <= room { 0 } else if at + (room - room / 2) >= order.len() { order.len() - room } else { at - room / 2 }
+    for k in first..first + room {
+        if k >= order.len() { break }
+        let t: view Thread = h.threads[order[k]]
+        let name: str = "${std.text.repeat("  ", t.depth)}${one_line(if t.id == "main" { "main" } else { t.name })}"
+        let strip: str = strip_of(ui, t.id, from, to, cells)
+        let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
+        let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
+        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(t) }
+        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${thread_mark(t)} ${thread_ink(t.id)}${padded(name, names)}$PLAIN $strip "
+        if doing > 0 { line.push("${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN") }
+        line.push("$DIM${std.text.repeat(" ", if took.len() < 8 { 8 - took.len() } else { 0 })}$took${std.text.repeat(" ", if cost.len() < 8 { 8 - cost.len() } else { 0 })}$cost$PLAIN")
+        lines.push(if k == at { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
+    }
+    if order.len() > room { lines.push("$DIM     ${at + 1} of ${order.len()}$PLAIN") }
+    lines.push("")
+    let below: u64 = if height > lines.len() + 2 { height - lines.len() - 2 } else { 0 }
+    for line in board_detail(ui, h, order[at], now, width, below) {
+        if lines.len() + 2 < height { lines.push(line.clone()) }
+    }
+    while lines.len() + 1 < height { lines.push("") }
+    let chosen: str = one_line(h.threads[order[at]].name)
+    if b.asking == "message" {
+        let lead: str = " Tell $chosen ❯ "
+        let (rows, _row, column) = b.answer.drawn(100000)
+        lines.push("$ACCENT${lead}$PLAIN${cut_text(rows[0], if width > text_width(lead) + 2 { width - text_width(lead) - 1 } else { 1 })}")
+        let place: u64 = text_width(lead) + column
+        return (lines, lines.len() - 1, if place < width { place } else { width - 1 })
+    }
+    if b.asking == "stop" {
+        let ask: str = if width > text_width(chosen) + 75 { "Stop $chosen and the threads under it?" } else { "Stop $chosen?" }
+        lines.push(" $WARN$ask$PLAIN$DIM  ${ui.bindings.shown("tui.select.confirm")} stops · any other key goes back$PLAIN")
+        return (lines, 0, 0)
+    }
+    let (enter, tab): (str, str) = (ui.bindings.shown("tui.select.confirm"), ui.bindings.shown("tui.input.tab"))
+    let help: str = " ↑↓ choose · $enter opens · m message · s stop · $tab goes back"
+    if text_width(help) > width { help = " $enter opens · m message · s stop · $tab back" }
+    lines.push("$DIM$help$PLAIN")
+    (lines, 0, 0)
+}
+
+/// Opens the board, on the thread that was on screen or on the first one.
+fn open_board(mut ui: Ui, h: Hub) needs { std.sys.Stdio } {
+    let chosen: str = if ui.focus != "main" || h.threads.len() < 2 { ui.focus.clone() } else { h.threads[1].id.clone() }
+    ui.menu = .None
+    ui.board = .Some(Board { chosen, answer: Editor {} })
+    // Without wrapping, a line that is too long cannot move the others.
+    ui_write("\u{1b}[?1049h\u{1b}[?7l\u{1b}[?25l")
+    ui.dirty = true
+}
+
+fn close_board(mut ui: Ui) needs { std.sys.Stdio } {
+    ui.board = .None
+    ui_write("\u{1b}[?7h\u{1b}[?1049l")
+    ui.dirty = true
+}
+
+/// A key while the board is open. Returns the session to go to, if it is time to.
+fn board_key(mut ui: Ui, mut h: Hub, key: Press) -> Option<u64> needs { Sys } {
+    let b: Board = std.mem.replace(mut ui.board, .None) ?? return .None
+    let keys: view Bindings = ui.bindings
+    let order: Vec<u64> = board_order(h)
+    let at: u64 = 0
+    for k in 0..order.len() {
+        if h.threads[order[k]].id == b.chosen { at = k }
+    }
+    let i: u64 = order[at]
+    if b.asking == "stop" {
+        if keys.has("tui.select.confirm", key.key) { let _ = h.stop(b.chosen) }
+        b.asking = ""
+    } else if b.asking == "message" {
+        if keys.has("tui.select.cancel", key.key) {
+            b.asking = ""
+        } else if keys.has("tui.select.confirm", key.key) {
+            let text: str = b.answer.text.trim().clone()
+            let none: Vec<Block> = []
+            if text.len() > 0 { let _ = h.prompt(b.chosen, text, none, "steer") }
+            b.asking = ""
+        } else {
+            let _ = b.answer.field_key(keys, key)
+        }
+    } else if keys.has("tui.select.up", key.key) {
+        b.chosen = h.threads[order[if at == 0 { order.len() - 1 } else { at - 1 }]].id.clone()
+    } else if keys.has("tui.select.down", key.key) {
+        b.chosen = h.threads[order[if at + 1 >= order.len() { 0 } else { at + 1 }]].id.clone()
+    } else if keys.has("tui.select.pageUp", key.key) {
+        b.chosen = h.threads[order[if at > 10 { at - 10 } else { 0 }]].id.clone()
+    } else if keys.has("tui.select.pageDown", key.key) {
+        b.chosen = h.threads[order[if at + 10 < order.len() { at + 10 } else { order.len() - 1 }]].id.clone()
+    } else if keys.has("tui.select.confirm", key.key) {
+        close_board(mut ui)
+        return .Some(i)
+    } else if keys.has("tui.select.cancel", key.key) || keys.has("tui.input.tab", key.key) || key.text == "q" {
+        close_board(mut ui)
+        return .None
+    } else if key.text == "m" {
+        b.asking = "message"
+        b.answer = Editor {}
+    } else if key.text == "s" && i > 0 && h.threads[i].status.unfinished() {
+        b.asking = "stop"
+    }
+    ui.board = .Some(b)
+    .None
+}
+
+test "the scale fits its strip" {
+    assert time_scale(10000, 0, 40) == "0                   5s"
+    assert time_scale(60000, 0, 60).starts_with("0         10s")
+    assert time_scale(4000, 0, 6).len() <= 6
+    assert time_scale(10000, 500, 40) == "  0                   5s"
+}

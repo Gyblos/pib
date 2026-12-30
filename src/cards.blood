@@ -1,0 +1,325 @@
+/// What a tool did, in a few lines: what it was about, how it went, and the part worth seeing.
+namespace pib;
+
+/// A tool at work, until its card goes into the transcript.
+struct ToolCall {
+    id: str
+    name: str
+    args: str
+    since: u64 = 0
+    /// The last thing it has written.
+    line: str = ""
+}
+
+/// How a finished tool went.
+struct ToolOutcome {
+    text: str = ""
+    details: str = ""
+    failed: bool = false
+    ms: Option<u64> = .None
+}
+
+/// Where a card is drawn.
+struct CardPlace {
+    width: u64
+    cwd: str = ""
+    home: str = ""
+    /// Show all there is.
+    whole: bool = false
+}
+
+fn short_path(path: str, home: str) -> str {
+    if home.len() > 1 && path == home { return "~" }
+    if home.len() > 1 && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+/// A path as a person would say it from `cwd`.
+fn near_path(path: str, cwd: str, home: str) -> str {
+    if cwd.len() > 1 && path.starts_with("$cwd/") { return path[cwd.len() + 1..].clone() }
+    short_path(path, home)
+}
+
+priv fn tool_verb(name: str) -> str {
+    for (tool, verb) in [("bash", "Run"), ("read", "Read"), ("edit", "Edit"), ("write", "Write"), ("grep", "Search"), ("find", "Find"), ("ls", "List"), ("thread_send", "Tell"), ("thread_read", "Look at"), ("thread_stop", "Stop"), ("thread_list", "List threads"), ("thread_spawn", "Start thread"), ("thread_wait", "Wait for threads")] {
+        if tool == name { return verb.clone() }
+    }
+    name.clone()
+}
+
+/// What a tool is doing, for a line that says it while it does.
+fn tool_doing(activity: str) -> str {
+    let at: u64 = find_at(activity, " ", 0) ?? activity.len()
+    let name: str = activity[0..at].clone()
+    let rest: str = activity[at..].trim().clone()
+    let verb: str = tool_verb(name)
+    if rest.len() > 0 { "$verb $rest" } else { verb }
+}
+
+/// The first line of a card, in pieces: the verb and what it is about.
+fn card_title(name: str, args: std.json.Value, place: CardPlace) -> Vec<Span> {
+    let out: Vec<Span> = [span(BOLD, tool_verb(name))]
+    if name == "bash" {
+        let script: str = plain_text(j_str_or(args, "command", "")).trim().clone()
+        let lines: Vec<str> = std.text.split(script, "\n")
+        let open: u8 = 0
+        out.push(span("", " "))
+        for s in highlight(lines[0], tongue("sh"), mut open) { out.push(s.clone()) }
+        if lines.len() > 1 { out.push(span(DIM, " … ${lines.len() - 1} more line${if lines.len() > 2 { "s" } else { "" }}")) }
+        return out
+    }
+    if name == "read" || name == "write" || name == "edit" {
+        let path: str = one_line(j_str_or(args, "path", ""))
+        let whole: str = resolve_tool_path(path, place.cwd, place.home)
+        out.push(span("", " "))
+        out.push(Span { text: near_path(whole, place.cwd, place.home), link: if whole.contains(" ") { "" } else { "file://$whole" } })
+        return out
+    }
+    let about: str = one_line(tool_summary(name, args))
+    if about.len() > 0 { out.push(span("", " $about")) }
+    out
+}
+
+/// The title with what came of it, cut to one line.
+fn title_line(mark: str, title: Vec<Span>, note: str, width: u64) -> str {
+    let room: u64 = if width > text_width(note) + 14 { width - text_width(note) - 5 } else { 10 }
+    let text: str = spans_text(title)
+    let line: str = "$mark "
+    if text_width(text) <= room {
+        line.push(spans_line(title))
+    } else {
+        let end: u64 = cut_text(text, room).len()
+        line.push(spans_line(cut_spans(title, 0, if end > 3 { end - 3 } else { 0 })))
+        line.push("$DIM…$PLAIN")
+    }
+    if note.len() > 0 { line.push("$DIM  $note$PLAIN") }
+    line
+}
+
+// ---------------------------------------------------------------------------------------------
+// Changes
+
+struct DiffLine {
+    sign: u8
+    number: str
+    text: str
+}
+
+/// The lines of what `edit_details` keeps: `+ 10 text`.
+priv fn diff_rows(text: str) -> Vec<DiffLine> {
+    let out: Vec<DiffLine> = []
+    for line in std.text.split(plain_text(text), "\n") {
+        if line.trim() == "..." {
+            out.push(DiffLine { sign: '.', number: "", text: "" })
+            continue
+        }
+        if line.len() < 3 { continue }
+        let b: [u8] = line
+        let from: u64 = std.text.skip_bytes(line, 1, { c => c == 32 })
+        let end: u64 = std.text.skip_bytes(line, from, { c => c >= '0' && c <= '9' })
+        out.push(DiffLine { sign: b[0], number: line[from..end].clone(), text: if end < line.len() { line[end + 1..].clone() } else { "" } })
+    }
+    out
+}
+
+/// The bytes that change between two lines: how many are the same at the start and at the end.
+priv fn same_ends(a: str, b: str) -> (u64, u64) {
+    let x: [u8] = a
+    let y: [u8] = b
+    let most: u64 = if x.len() < y.len() { x.len() } else { y.len() }
+    let head: u64 = 0
+    while head < most && x[head] == y[head] { head += 1 }
+    while head > 0 && !(a.is_char_boundary(head) && b.is_char_boundary(head)) { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && x[x.len() - 1 - tail] == y[y.len() - 1 - tail] { tail += 1 }
+    while tail > 0 && !(a.is_char_boundary(a.len() - tail) && b.is_char_boundary(b.len() - tail)) { tail -= 1 }
+    (head, tail)
+}
+
+/// The pieces of a changed line over its band, with the words that changed over a stronger one.
+priv fn changed_spans(line: str, t: Tongue, band: str, word: str, head: u64, tail: u64) -> Vec<Span> {
+    let open: u8 = 0
+    let spans: Vec<Span> = highlight(line, t, mut open)
+    let end: u64 = line.len() - tail
+    let out: Vec<Span> = []
+    let parts: [(u64, u64, str); 3] = [(0, head, band.clone()), (head, end, word.clone()), (end, line.len(), band.clone())]
+    for (from, to, behind) in parts {
+        for s in cut_spans(spans, from, to) { out.push(Span { look: "$behind${s.look}", ..s.clone() }) }
+    }
+    out
+}
+
+/// A change with its line numbers. Also how many lines it adds and removes.
+fn diff_card(diff: str, path: str, place: CardPlace) -> (Vec<str>, u64, u64) {
+    let rows: Vec<DiffLine> = diff_rows(diff)
+    // The empty line after the end of a file says nothing.
+    while rows.len() > 0 && rows[rows.len() - 1].sign == ' ' && rows[rows.len() - 1].text.len() == 0 { let _ = rows.pop() ?? break }
+    let t: Tongue = tongue_of(path)
+    let (added, removed, digits): (u64, u64, u64) = (0, 0, 1)
+    for r in rows {
+        if r.sign == '+' { added += 1 }
+        if r.sign == '-' { removed += 1 }
+        if r.number.len() > digits { digits = r.number.len() }
+    }
+    let out: Vec<str> = []
+    let room: u64 = if place.width > digits + 16 { place.width - digits - 6 } else { 10 }
+    let space: str = std.text.repeat(" ", digits)
+    let limit: u64 = if place.whole { 100000 } else { 40 }
+    let i: u64 = 0
+    while i < rows.len() && out.len() < limit {
+        let r: view DiffLine = rows[i]
+        if r.sign == '.' {
+            if out.len() > 0 { out.push("  $FAINT$space ⋮$PLAIN") }
+            i += 1
+            continue
+        }
+        if r.sign != '-' && r.sign != '+' {
+            let open: u8 = 0
+            let lead: str = "  $FAINT${std.text.repeat(" ", digits - r.number.len())}${r.number}$PLAIN   "
+            for line in say_spans(highlight(r.text, t, mut open), lead, "  $space   ", room) { out.push(line.clone()) }
+            i += 1
+            continue
+        }
+        // A run of lines out and the lines that come in for them.
+        let gone: u64 = i
+        while gone < rows.len() && rows[gone].sign == '-' { gone += 1 }
+        let come: u64 = gone
+        while come < rows.len() && rows[come].sign == '+' { come += 1 }
+        let paired: bool = gone - i == come - gone
+        for k in i..come {
+            let l: view DiffLine = rows[k]
+            let out_line: bool = k < gone
+            let head: u64 = l.text.len()
+            let tail: u64 = 0
+            if paired {
+                let other: u64 = if out_line { k + (gone - i) } else { k - (gone - i) }
+                let (h, e) = same_ends(l.text, rows[other].text)
+                let most: u64 = if l.text.len() > rows[other].text.len() { l.text.len() } else { rows[other].text.len() }
+                // Lines with little in common read better whole.
+                if (h + e) * 3 > most {
+                    head = h
+                    tail = e
+                }
+            }
+            let band: str = if out_line { REMOVED_BAND } else { ADDED_BAND }
+            let sign: str = if out_line { "$BAD-" } else { "$GOOD+" }
+            let lead: str = "  $band$FAINT${std.text.repeat(" ", digits - l.number.len())}${l.number} $SOFT$band$sign$SOFT$band "
+            let spans: Vec<Span> = changed_spans(l.text, t, band, if out_line { REMOVED_WORD } else { ADDED_WORD }, head, tail)
+            for line in say_spans(spans, lead, "  $band$space   ", room) { out.push("$line$band$FILL") }
+        }
+        i = come
+    }
+    if i < rows.len() { out.push("  $DIM… ${rows.len() - i} more lines$PLAIN") }
+    (out, added, removed)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cards
+
+priv fn plural(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else if what.ends_with("ch") { "es" } else { "s" }}" }
+
+/// Lines of output behind a bar, the last ones or the first.
+priv fn barred(text: str, limit: u64, last: bool, place: CardPlace, look: str) -> Vec<str> {
+    let lines: Vec<str> = std.text.split(plain_text(text), "\n")
+    let n: u64 = lines.len()
+    let shown: u64 = if place.whole || n <= limit { n } else { limit }
+    let from: u64 = if last { n - shown } else { 0 }
+    let out: Vec<str> = []
+    let more: str = "  $FAINT│ $PLAIN$DIM… ${n - shown} ${if last { "earlier" } else { "more" }} line${if n - shown == 1 { "" } else { "s" }}$PLAIN"
+    if n > shown && last { out.push(more.clone()) }
+    let room: u64 = if place.width > 14 { place.width - 4 } else { 10 }
+    for k in from..from + shown {
+        if place.whole {
+            for part in wrap_text(lines[k], room) { out.push("  $FAINT│ $PLAIN$look$part$PLAIN") }
+        } else {
+            out.push("  $FAINT│ $PLAIN$look${cut_text(lines[k], room)}$PLAIN")
+        }
+    }
+    if n > shown && !last { out.push(more) }
+    out
+}
+
+/// What `bash` returned, without the line that says how it ended, and that end in short.
+priv fn command_end(text: str) -> (str, str) {
+    let trimmed: str = text.trim_end()
+    let at: u64 = std.text.rfind(trimmed, "\n") ?? 0
+    let last: str = trimmed[at..].trim().clone()
+    let start: str = trimmed[0..at].trim_end()
+    if last.starts_with("Command exited with code ") { return (start, "exit ${last[25..]}") }
+    if last.starts_with("Command timed out") { return (start, "out of time") }
+    if last == "Command aborted" { return (start, "stopped") }
+    (trimmed, "")
+}
+
+/// The card of a finished tool.
+fn tool_card(name: str, args: std.json.Value, o: ToolOutcome, place: CardPlace) -> Vec<str> {
+    let title: Vec<Span> = card_title(name, args, place)
+    let mark: str = if o.failed { "$BAD●$PLAIN" } else { "$GOOD●$PLAIN" }
+    let took: str = if o.ms is .Some(ms) && ms >= 100 { elapsed_text(ms) } else { "" }
+    let text: str = o.text.trim_end()
+    let body: Vec<str> = []
+    let note: str = ""
+    if name == "bash" {
+        let (output, end) = command_end(text)
+        note = if end.len() > 0 && took.len() > 0 { "$end · $took" } else { "$end$took" }
+        if output.trim().len() > 0 && output != "(no output)" { body = barred(output, 6, true, place, DIM) }
+    } else if o.failed {
+        body = barred(text.trim(), 8, false, place, BAD)
+    } else if name == "read" {
+        let range: str = ""
+        if j_u64(args, "offset") is .Some(from) { range = " from $from" }
+        note = if text.len() == 0 && o.text.len() == 0 { "" } else { "${plural(line_count(text), "line")}$range" }
+        if place.whole { body = barred(text, 0, false, place, DIM) }
+    } else if name == "edit" {
+        let diff: str = match j_parse(o.details) {
+            .Some(d) => j_str_or(d, "diff", ""),
+            .None => "",
+        }
+        let (lines, added, removed) = diff_card(diff, j_str_or(args, "path", ""), place)
+        body = lines
+        note = "$SOFT$GOOD+$added $BAD-$removed"
+    } else if name == "write" {
+        let content: str = plain_text(j_str_or(args, "content", ""))
+        let lines: Vec<str> = std.text.split(content.trim_end(), "\n")
+        note = plural(line_count(content), "line")
+        let t: Tongue = tongue_of(j_str_or(args, "path", ""))
+        let open: u8 = 0
+        let limit: u64 = if place.whole { lines.len() } else { 6 }
+        for k in 0..lines.len() {
+            if k >= limit {
+                body.push("  $FAINT│ $PLAIN$DIM… ${lines.len() - limit} more lines$PLAIN")
+                break
+            }
+            let room: u64 = if place.width > 14 { place.width - 4 } else { 10 }
+            for part in say_spans(highlight(lines[k], t, mut open), "  $FAINT│ $PLAIN", "  $FAINT│ $PLAIN", room) { body.push(part.clone()) }
+        }
+    } else if name == "grep" || name == "find" || name == "ls" {
+        let none: bool = text.starts_with("No ") || text == "(empty directory)"
+        note = if none { text.clone() } else { plural(line_count(text), if name == "grep" { "match" } else { "entry" }) }
+        note = std.text.replace(note, "entrys", "entries")
+        if !none { body = barred(text, 4, false, place, DIM) }
+    } else if text.trim().len() > 0 {
+        body = barred(text.trim(), 4, false, place, DIM)
+    }
+    let out: Vec<str> = [title_line(mark, title, note, place.width)]
+    for line in body { out.push(line.clone()) }
+    out
+}
+
+test "a change shows its lines, their numbers and the words that change" {
+    let place: CardPlace = CardPlace { width: 60 }
+    let (lines, added, removed) = diff_card("     ...\n   9 a\n- 10 return sub - off\n+ 10 return sub * off\n  11 b", "x.txt", place)
+    assert added == 1 && removed == 1 && lines.len() == 4
+    assert without_codes(lines[1], "") == "  10 - return sub - off"
+    assert lines[2].contains("$ADDED_WORD*")
+    assert same_ends("añb", "aéb").0 == 1
+}
+
+test "cards say how it went" {
+    let place: CardPlace = CardPlace { width: 60, cwd: "/w", home: "/h" }
+    let card: fn(str, str, str, bool) -> str = { name, args, text, failed => without_codes(std.text.join(tool_card(name, j_parse(args) ?? .Null, ToolOutcome { text: text.clone(), failed, ms: .Some(1500) }, CardPlace { width: 60, cwd: "/w", home: "/h" }), "\n"), "") }
+    assert card("bash", r#"{"command":"make\ntest"}"#, "a\nb\n\nCommand exited with code 2", true) == "● Run make … 1 more line  exit 2 · 1.5s\n  │ a\n  │ b"
+    assert card("read", r#"{"path":"/h/x.py"}"#, "a\nb", false) == "● Read ~/x.py  2 lines"
+    assert card("grep", r#"{"pattern":"x"}"#, "a:1: x", false) == "● Search /x/ in .  1 match\n  │ a:1: x"
+    assert near_path("/w/src/a", "/w", "/h") == "src/a"
+    assert text_width(without_codes(title_line("●", [span("", std.text.repeat("x", 90))], "2 lines", 60), "")) <= 60
+}

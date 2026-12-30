@@ -84,6 +84,7 @@ class Mock:
 
 class Sandbox:
     def __init__(self, name, window=200_000, settings=None, https=None, mock=(), price=None):
+        self.terms = []
         self.root = os.path.realpath(tempfile.mkdtemp(prefix=f"pib-e2e-{name}-"))
         self.agent = os.path.join(self.root, "agent")
         self.work = os.path.join(self.root, "work")
@@ -148,9 +149,13 @@ class Sandbox:
         return out
 
     def term(self, *args, rows=40, cols=110):
-        return Term([PIB, *args], env=self.env, cwd=self.work, rows=rows, cols=cols)
+        self.terms.append(Term([PIB, *args], env=self.env, cwd=self.work, rows=rows, cols=cols))
+        return self.terms[-1]
 
     def close(self, ok):
+        for t in self.terms:
+            if t.status is None:
+                t.close(0)
         self.mock.stop()
         if ok:
             shutil.rmtree(self.root, ignore_errors=True)
@@ -474,7 +479,7 @@ def test_search_interrupted(box):
     t = box.term("--tools", "grep")
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send(scn(call("grep", pattern="one", glob="*.txt"), say("over")) + "\r")
-    assert t.wait_for(r"grep .*/one/ in \. \(\*\.txt\)", 10), t.screen.text()
+    assert t.wait_for(r"Search /one/ in \. \(\*\.txt\)", 10), t.screen.text()
     time.sleep(0.3)
     t.send("\x1b")
     assert t.wait_for(r"Operation aborted", 10), t.screen.text()
@@ -1596,11 +1601,11 @@ def test_tui_keys(box):
         assert said == expected, f"{name}: sent {said!r}, not {expected!r}"
     # "tui.input.tab" completes a command, and "app.interrupt" stops the model.
     t.send("/comp\t")
-    assert t.wait_for(r"> /compact", 5), t.screen.text(10)
+    assert t.wait_for(r"❯ /compact", 5), t.screen.text(10)
     t.send("\x03" + scn(call("bash", command="sleep 30"), say("not reached")) + "\r")
     assert t.wait_for(r"sleep 30", 5), t.screen.text(10)
     t.send("\x1b")
-    assert t.wait_for(r"(?i)aborted|interrupted", 5), t.screen.text(10)
+    assert t.wait_for(r"sleep 30 +stopped", 5), t.screen.text(10)
     # "app.message.followUp" waits for the whole task to end.
     t.send(scn(call("bash", command="sleep 0.5"), say("task over")) + "\r")
     assert t.wait_for(r"sleep 0\.5", 5), t.screen.text(10)
@@ -1627,7 +1632,7 @@ def test_tui_startup(box):
         return text
 
     text = shown(typed="/skill:t\t")
-    assert "Model scope: think-one:low, think-two" in text and "pib 0" in text and "> /skill:tidy-up" in text, text
+    assert "Model scope: think-one:low, think-two" in text and "pib 0" in text and "❯ /skill:tidy-up" in text, text
     text = shown(quietStartup="header", enableSkillCommands=False, typed="/skill:t\t")
     assert "Model scope" not in text and "pib 0" in text and "tidy-up" not in text, text
     assert "pib 0" not in shown(quietStartup=True)

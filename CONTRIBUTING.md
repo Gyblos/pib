@@ -98,7 +98,9 @@ interface or -p --threads
 | `src/watch.blood` | Waiting for every session and the keyboard at once |
 | `src/thread_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
-| `src/tui.blood`, `src/editor.blood` | Interactive UI |
+| `src/tui*.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), and the box, keys and lists |
+| `src/board.blood`, `src/pulse.blood` | The board of threads, and what each one did and when |
+| `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `bench/` | Benchmarks against pi: [weight of the program, many agents, builds and tasks solved](docs/performance.md) |
 | `bench/mock-llm.mjs`, `tests/` | Mock model and tests |

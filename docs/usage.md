@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -8,7 +8,7 @@
 
 | Command | What it does |
 |---|---|
-| `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | List the threads, talk to one, come back, stop one |
+| `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
 | `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
 | `/scoped-models` | Choose the models that Ctrl+P goes through |
 | `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
@@ -32,6 +32,7 @@ The keys are pi's; `/hotkeys` lists them all.
 |---|---|
 | Enter, Alt+Enter | Send. While the agent works: after the current tool calls, or when it stops |
 | Shift+Enter, Ctrl+J, `\` and Enter | Add a line |
+| Tab, in an empty box | The [board of threads](#the-board-of-threads), once there are some |
 | Esc | Stop. What was waiting to be sent comes back to the box. Twice in an empty box: `/tree` |
 | Alt+Up | Take back what is waiting |
 | Ctrl+C twice, Ctrl+D, Ctrl+Z | Quit, quit when the box is empty, go to the shell until `fg` |
@@ -44,6 +45,30 @@ The keys are pi's; `/hotkeys` lists them all.
 ```json
 { "app.session.tree": "ctrl+y", "tui.input.newLine": ["shift+enter", "ctrl+j"], "app.suspend": [] }
 ```
+
+### The board of threads
+
+`/threads`, or Tab in an empty box, shows every session on one line of time: who is thinking, writing, reading, editing or running a command, for how long, and what each one costs. Below is the chosen one in detail, with its report when it is done.
+
+![The board of threads: every session on one line of time, and the chosen one in detail](assets/board.svg)
+
+| Key | What it does |
+|---|---|
+| Up, Down | Choose a session |
+| Enter | Go into it |
+| `m` | Send it a message |
+| `s` | Stop it and the threads under it. It asks first |
+| Tab, Esc, `q` | Back to the chat |
+
+### Colors and fonts
+
+The colors are the reds of Blood, for dark and for light backgrounds. pib asks the terminal which one it has; `/settings` → Colors, or `"theme": "dark"` or `"light"` in `settings.json`, decides it for good. Green is what went well and orange what failed, so that a failure is never one more red.
+
+Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
+
+The font is the one of your terminal: a program can't choose it. Any monospaced font works. Good ones are [Roboto Mono](https://fonts.google.com/specimen/Roboto+Mono), [JetBrains Mono](https://www.jetbrains.com/lp/mono/), [Geist Mono](https://vercel.com/font) and [IBM Plex Mono](https://www.ibm.com/plex/).
+
+When a long turn ends and you are in another window, the terminal rings. Its title says what pib is doing.
 
 ## Without the interface
 
@@ -102,6 +127,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
+| `theme` | The [colors](#colors-and-fonts): `system`, `dark` or `light` |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.

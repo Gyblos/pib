@@ -2,7 +2,7 @@
 namespace pib;
 
 /// `name|argument|what it does`.
-priv const COMMAND_LIST: str = "threads||list the threads
+priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
@@ -147,7 +147,7 @@ priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
 fn ui_copy(mut ui: Ui, text: str, done: str) needs { Sys } {
     let (why, sequence) = copy_text(text)
     if sequence.len() > 0 { ui_write(sequence) }
-    if why.len() > 0 { ui_say(mut ui, RED, "", why) } else { ui_say(mut ui, DIM, "  ", done) }
+    if why.len() > 0 { ui_say(mut ui, BAD, "", why) } else { ui_say(mut ui, DIM, "  ", done) }
 }
 
 /// A path as people write it after a command: maybe in quotes.
@@ -167,7 +167,7 @@ priv fn ui_export(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     }
     let i: u64 = h.find(focus) ?? return
     if h.threads[i].session_file.len() == 0 || !path_exists(h.threads[i].session_file) {
-        ui_say(mut ui, RED, "", "Nothing to export yet - start a conversation first")
+        ui_say(mut ui, BAD, "", "Nothing to export yet - start a conversation first")
         return
     }
     let why: str = try {
@@ -175,17 +175,17 @@ priv fn ui_export(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     } catch {
         SessionError { message } => message,
     }
-    if why.len() > 0 { ui_say(mut ui, RED, "", why) } else { ui_say(mut ui, DIM, "  ", "Session exported to: $path") }
+    if why.len() > 0 { ui_say(mut ui, BAD, "", why) } else { ui_say(mut ui, DIM, "  ", "Session exported to: $path") }
 }
 
 priv fn ui_import(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     let path: str = path_argument(wanted)
     if path.len() == 0 {
-        ui_say(mut ui, RED, "", "Usage: /import <path.jsonl>")
+        ui_say(mut ui, BAD, "", "Usage: /import <path.jsonl>")
         return
     }
     if h.folder.len() == 0 {
-        ui_say(mut ui, RED, "", "This run keeps no sessions (--no-session)")
+        ui_say(mut ui, BAD, "", "This run keeps no sessions (--no-session)")
         return
     }
     match import_session(resolve_tool_path(path, ui.cwd, h.config.home), h.folder) {
@@ -195,7 +195,7 @@ priv fn ui_import(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
             ui_say(mut ui, DIM, "  ", "Session imported from: $path")
             ui_ask(mut h, "main", "u-open", "switch_session", [("sessionPath", j_quote(file))])
         },
-        .Err(why) => ui_say(mut ui, RED, "", "Failed to import session: $why"),
+        .Err(why) => ui_say(mut ui, BAD, "", "Failed to import session: $why"),
     }
 }
 
@@ -212,13 +212,13 @@ priv fn ask_share(mut ui: Ui) {
 fn start_share(mut ui: Ui, mut h: Hub) needs { Sys } {
     let problem: str = gist_problem()
     if problem.len() > 0 {
-        ui_say(mut ui, RED, "", problem)
+        ui_say(mut ui, BAD, "", problem)
         return
     }
     let folder: str = match private_folder() {
         .Some(f) => f,
         .None => {
-            ui_say(mut ui, RED, "", "Cannot write a temporary file")
+            ui_say(mut ui, BAD, "", "Cannot write a temporary file")
             return
         },
     }
@@ -239,7 +239,7 @@ fn ui_share(mut ui: Ui, h: Hub, ready: bool) needs { Sys } {
                 if env_get("PI_SHARE_VIEWER_URL") is .Some(viewer) { ui_say(mut ui, "", "  ", "Share URL: $viewer#${last_part(url)}") }
                 ui_say(mut ui, "", "  ", "Gist: $url")
             },
-            .Err(why) => ui_say(mut ui, RED, "", why),
+            .Err(why) => ui_say(mut ui, BAD, "", why),
         }
     }
     drop_folder(folder)
@@ -258,7 +258,7 @@ fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
     ui.skills = if ui.settings.skill_commands { session_skills(h.options, h.config, ui.cwd) } else { [] }
     let (width, height) = (ui.width, ui.height)
     ui_measure(mut ui, width, height)
-    for problem in ui.bindings.problems.clone() { ui_say(mut ui, YELLOW, "", problem) }
+    for problem in ui.bindings.problems.clone() { ui_say(mut ui, WARN, "", problem) }
     if !std.mem.replace(mut ui.changed, false) { ui_say(mut ui, DIM, "  ", "Read the settings, models, keys, skills and prompts again") }
 }
 
@@ -282,24 +282,24 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/quit" || command == "/exit" {
         ui.quit = true
     } else if command == "/threads" {
-        ui_say(mut ui, DIM, "  ", h.describe_threads())
+        if h.threads.len() > 1 { open_board(mut ui, h) } else { ui_say(mut ui, DIM, "  ", "No threads yet. Ask for work that can be split, and the model starts them.") }
     } else if command == "/go" {
         match h.find(rest) {
             .Some(i) => ui_focus(mut ui, mut h, i),
-            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+            .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
         }
     } else if command == "/main" {
         ui_focus(mut ui, mut h, 0)
     } else if command == "/stop" {
         match h.find(rest) {
             .Some(i) => if i == 0 {
-                ui_say(mut ui, RED, "", "Esc interrupts the main session")
+                ui_say(mut ui, BAD, "", "Esc interrupts the main session")
             } else {
                 let id: str = h.threads[i].id.clone()
                 let count: u64 = h.stop(id)
                 ui_say(mut ui, DIM, "  ", "Stopped $count working thread(s)")
             },
-            .None => ui_say(mut ui, RED, "", "No thread \"$rest\" (see /threads)"),
+            .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
         }
     } else if command == "/abort" {
         h.abort(focus)
@@ -312,7 +312,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         if exact is .None && runs_pi(h.options) && rest.contains("/") { exact = .Some(rest.clone()) }
         if exact is .Some(name) { use_model(ui, mut h, name) } else { open_model(mut ui, h, rest) }
     } else if command == "/scoped-models" {
-        if runs_pi(h.options) { ui_say(mut ui, RED, "", "pi can't be told which models to switch among: start with --models") } else { open_scope(mut ui, h) }
+        if runs_pi(h.options) { ui_say(mut ui, BAD, "", "pi can't be told which models to switch among: start with --models") } else { open_scope(mut ui, h) }
     } else if command == "/thinking" {
         ui.wanted_level = rest.clone()
         ui_ask(mut h, focus, "u-levels", "get_available_thinking_levels", [])
@@ -321,6 +321,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/new" {
         h.forget_threads()
         ui.focus = "main"
+        ui.pulses = []
+        ui.started = []
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)
@@ -350,10 +352,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ask_share(mut ui)
     } else if command == "/reload" {
         if runs_pi(h.options) {
-            ui_say(mut ui, YELLOW, "", "pi can't be asked to read them again: its sessions keep the ones they have")
+            ui_say(mut ui, WARN, "", "pi can't be asked to read them again: its sessions keep the ones they have")
             ui_reload(mut ui, mut h)
         } else if ui_busy(ui, h) {
-            ui_say(mut ui, YELLOW, "", "Wait for the current response to finish before reloading.")
+            ui_say(mut ui, WARN, "", "Wait for the current response to finish before reloading.")
         } else {
             ui_ask(mut h, "main", "u-reload", "reload", [])
             if focus != "main" { ui_ask(mut h, focus, "u-reload-too", "reload", []) }
@@ -376,26 +378,26 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
     if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
-        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, RED, "", "Unknown command ${brief(text, 40)} (see /help)") }
+        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)") }
         return
     }
     let focus: str = ui.focus.clone()
     if text.starts_with("!") {
         let keep_out: bool = text.starts_with("!!")
         let script: str = text[if keep_out { 2 } else { 1 }..].clone()
-        ui_blank(mut ui)
-        ui_say(mut ui, BOLD, "$ ", script)
+        ui_flush(mut ui)
+        ui.running.push(ToolCall { id: "shell", name: "bash", args: "{\"command\":${j_quote(script)}}", since: mono_ms() })
         ui.shell = true
         ui_ask(mut h, focus, "u-shell", "bash", [("command", j_quote(script)), ("excludeFromContext", "$keep_out")])
         return
     }
     if h.capped.len() > 0 {
-        ui_say(mut ui, YELLOW, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
         ui.editor.set(text)
         return
     }
     let none: Vec<Block> = []
-    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, RED, "", "That thread is gone (/main to return)") }
+    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
 }
 
@@ -530,8 +532,7 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
         ui.expanded = !ui.expanded
         ui_say(mut ui, DIM, "  ", "Tool output: ${if ui.expanded { "expanded" } else { "collapsed" }}")
         // What is printed stays as it is, so the last one is printed again.
-        let last: ToolSaid = ui.last_tool.clone()
-        if ui.expanded && last.name.len() > 0 { ui_tool_result(mut ui, last.name, last.text, last.failed) }
+        if ui.expanded { ui_show_last(mut ui) }
     } else if name == "message.copy" {
         let _ = ui_command(mut ui, mut h, "/copy")
     } else if name == "message.followUp" {
@@ -547,7 +548,26 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
 }
 
 fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
+    if key.key == "terminal-report" {
+        if !(ui.settings.theme == "dark" || ui.settings.theme == "light") && dark_reply(key.text) is .Some(dark) {
+            ui.theme = new_theme(dark, ui.theme.depth, ui.theme.simple)
+            ui.dirty = true
+        }
+        return
+    }
+    if key.key == "focus-in" || key.key == "focus-out" {
+        ui.looking = key.key == "focus-in"
+        if ui.looking && ui.finished_away {
+            ui.finished_away = false
+            ui.dirty = true
+        }
+        return
+    }
     ui.dirty = true
+    if ui.board is .Some(_) {
+        if board_key(mut ui, mut h, key) is .Some(i) && h.threads[i].id != ui.focus { ui_focus(mut ui, mut h, i) }
+        return
+    }
     if ui.picker is .Some(_) {
         ui_pick(mut ui, mut h, key)
         return
@@ -571,7 +591,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
             return
         }
         if ui.bindings.has("tui.input.tab", key.key) {
-            ui_tab(mut ui, h)
+            if ui.editor.text.len() == 0 && h.threads.len() > 1 { open_board(mut ui, h) } else { ui_tab(mut ui, h) }
             return
         }
     }
