@@ -129,6 +129,8 @@ def selftest(exercises):
             if not untouched or solved:
                 bad += 1
                 print(f"FAIL {name}\n  untouched: {untouched}\n  solved: {solved}", flush=True)
+            else:
+                print(f"ok   {name}", flush=True)
     print(f"{len(exercises) - bad}/{len(exercises)} exercises reject the empty solution and accept the official one")
     return own and not bad
 

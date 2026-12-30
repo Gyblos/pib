@@ -15,4 +15,7 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends golang-go && rm -rf /var/lib/apt/lists/*
 RUN mv /home/node/pib/bin/pib /usr/local/bin/pib && rm -rf /home/node/pib && mkdir /work && chown node /work
 USER node
+# Compile Go's own library once, not in every run.
+RUN mkdir /tmp/warm && cd /tmp/warm && go mod init warm && printf 'package warm\nimport "testing"\nfunc TestNothing(t *testing.T) {}\n' > a_test.go \
+    && go build std && go test ./... && rm -rf /tmp/warm
 WORKDIR /work
