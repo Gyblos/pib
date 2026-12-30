@@ -487,6 +487,7 @@ fn bedrock_event(mut a: Assembler, kind: str, doc: std.json.Value) {
         if find_slot(a, key) is .Some(at) { close_block(mut a, at) }
     } else if kind == "messageStop" {
         let reason: str = j_str_or(doc, "stopReason", "")
+        a.message.raw_stop = reason.clone()
         if reason == "end_turn" || reason == "stop_sequence" {
             set_stop(mut a, "stop", "")
         } else if reason == "max_tokens" || reason == "model_context_window_exceeded" {

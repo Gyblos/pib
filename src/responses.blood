@@ -324,6 +324,7 @@ priv fn backfill_reasoning(mut a: Assembler, output: std.json.Value) {
 
 priv fn response_over(mut a: Assembler, r: std.json.Value) {
     a.finished = true
+    if j_str(r, "id") is .Some(id) { a.message.response_id = id }
     if r.get_view("output") is .Some(output) { backfill_reasoning(mut a, output) }
     if r.get_view("usage") is .Some(u) && u.is_object() {
         let input: u64 = j_u64_or(u, "input_tokens", 0)
@@ -337,12 +338,17 @@ priv fn response_over(mut a: Assembler, r: std.json.Value) {
         a.message.usage.cache_read = read
         a.message.usage.cache_write = written
         a.message.usage.output = j_u64_or(u, "output_tokens", 0)
+        a.message.usage.reasoning = .Some(match u.get_view("output_tokens_details") {
+            .Some(d) => j_u64_or(d, "reasoning_tokens", 0),
+            .None => 0,
+        })
     }
     let status: str = j_str_or(r, "status", "completed")
     let why: str = match r.get_view("incomplete_details") {
         .Some(d) => j_str_or(d, "reason", ""),
         .None => "",
     }
+    a.message.raw_stop = if why.len() > 0 { "$status.$why" } else { status.clone() }
     if status == "incomplete" {
         if why == "max_output_tokens" { set_stop(mut a, "length", "") } else { set_stop(mut a, "error", "Response incomplete: ${if why.len() > 0 { why } else { "no reason given" }}") }
     } else if status == "failed" || status == "cancelled" {
@@ -362,7 +368,9 @@ fn responses_event(mut a: Assembler, doc: std.json.Value) {
     let kind: str = j_str_or(doc, "type", "")
     let key: u64 = j_u64_or(doc, "output_index", 0)
     let nothing: std.json.Value = .Null
-    if kind == "response.output_item.added" || kind == "response.output_item.done" {
+    if kind == "response.created" {
+        if doc.get_view("response") is .Some(r) { a.message.response_id = j_str_or(r, "id", "") }
+    } else if kind == "response.output_item.added" || kind == "response.output_item.done" {
         let item: view std.json.Value = match doc.get_view("item") {
             .Some(v) => v,
             .None => nothing,
@@ -373,6 +381,7 @@ fn responses_event(mut a: Assembler, doc: std.json.Value) {
     } else if kind == "response.failed" {
         a.finished = true
         let why: str = "Unknown error (no error details in response)"
+        if doc.get_view("response") is .Some(r) { a.message.raw_stop = j_str_or(r, "status", "") }
         if doc.get_view("response") is .Some(r) && r.get_view("error") is .Some(e) && e.is_object() {
             why = "${j_str_or(e, "code", "unknown")}: ${j_str_or(e, "message", "no message")}"
         }

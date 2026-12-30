@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end tests for pib against the scripted mock LLM (no real model is ever called).
 
-usage: python3 tests/e2e.py [NAME ...]     (PIB=path overrides the binary under test)
+usage: python3 tests/e2e.py [NAME ...]     (PIB=path overrides the binary under test, JOBS=n how
+many run at once)
 
 The `pi_engine_*` tests drive a real pi (PI=path, else `pi` on PATH) against the mock and are
 skipped when there is none.
@@ -9,6 +10,7 @@ skipped when there is none.
 Needs node (for bench/mock-llm.mjs) and git. Each test gets its own throwaway HOME, agent
 directory and working directory; a failing test leaves them behind for inspection.
 """
+from concurrent.futures import ThreadPoolExecutor
 import base64, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,8 +57,9 @@ def make_certificate(folder):
 class Mock:
     def __init__(self, folder, flags=()):
         self.log = os.path.join(folder, "requests.jsonl")
+        self.raw = os.path.join(folder, "bodies.jsonl")
         self.proc = subprocess.Popen(
-            ["node", MOCK, "--port", "0", "--log", self.log, *flags], stdout=subprocess.PIPE, text=True
+            ["node", MOCK, "--port", "0", "--log", self.log, "--bodies", self.raw, *flags], stdout=subprocess.PIPE, text=True
         )
         self.port = int(self.proc.stdout.readline().split()[1])
 
@@ -65,6 +68,14 @@ class Mock:
             return []
         with open(self.log) as f:
             return [json.loads(line) for line in f]
+
+    def body(self, index=-1):
+        """A request as it was sent; the last one unless told otherwise."""
+        with open(self.raw) as f:
+            return [json.loads(line) for line in f][index]
+
+    def system(self, index=-1):
+        return self.body(index)["messages"][0]["content"]
 
     def stop(self):
         self.proc.kill()
@@ -298,6 +309,173 @@ def test_rpc(box):
     finally:
         signal.alarm(0)
         p.kill()
+
+
+def test_help_and_version(box):
+    text = box.pib("--help").stdout
+    assert text == box.pib("-h").stdout and "usage: pib" in text and "--append-system-prompt" in text
+    version = box.pib("--version").stdout
+    assert version == box.pib("-v").stdout and version.strip()[0].isdigit(), version
+    assert "--nonsense" in box.pib("--nonsense", check=None).stderr
+
+
+def test_prompt_options(box):
+    box.write("AGENTS.md", "Answer in verse.")
+    box.write("extra.txt", "Text from a file.")
+    box.write("skills/sums/SKILL.md", "---\nname: sums\ndescription: Adds numbers\n---\nAdd them.", box.agent)
+    run = lambda *args: (box.pib("--print", "--no-session", "--approve", *args, scn(say("ok"))), box.mock.system())[1]
+    plain = run()
+    assert "Answer in verse." in plain and "Adds numbers" in plain and box.work in plain
+    for flag in ("--no-context-files", "-nc"):
+        assert "Answer in verse." not in run(flag)
+    for flag in ("--no-skills", "-ns"):
+        assert "Adds numbers" not in run(flag)
+    own = run("--system-prompt", "Only this.")
+    assert "Only this." in own and "coding assistant" not in own and "Answer in verse." in own
+    added = run("--append-system-prompt", "And this.", "--append-system-prompt", "extra.txt")
+    assert "And this." in added and "Text from a file." in added and "coding assistant" in added
+    # pib is never online but for the model, so this changes nothing.
+    assert run("--offline") == plain
+
+
+def test_tool_options(box):
+    names = lambda *args: (box.pib("-p", "--no-session", *args, scn(say("ok"))), box.mock.requests()[-1]["tools"])[1]
+    assert names() == ["read", "bash", "edit", "write"]
+    assert names("--tools", "read,bash") == names("-t", "read, bash") == ["read", "bash"]
+    assert names("--no-tools") == names("-nt") == []
+    assert "Unknown tool" in box.pib("-p", "--tools", "read,none", "hi", check=1).stderr
+
+
+def test_template_option(box):
+    box.write("one/hail.md", "Hail $1!")
+    said = lambda *args: (box.pib("-p", "--no-session", *args), box.mock.requests()[-1]["lastUser"])[1]
+    assert said("--prompt-template", "one", "/hail Ada") == "Hail Ada!"
+    assert said("--prompt-template", "one/hail.md", "--no-prompt-templates", "/hail Ada") == "Hail Ada!"
+    assert said("/hail Ada") == "/hail Ada"
+
+
+def saved(folder):
+    return sorted(os.path.join(at, f) for at, _, files in os.walk(folder) for f in files if f.endswith(".jsonl"))
+
+
+def test_session_options(box):
+    folder = os.path.join(box.root, "elsewhere")
+    box.pib("-p", "--session-dir", folder, "--name", "First", scn(say("one")))
+    (first,) = saved(folder)
+    entries = [json.loads(line) for line in open(first)]
+    assert [e["type"] for e in entries[:4]] == ["session", "session_info", "model_change", "thinking_level_change"], entries
+    assert entries[1]["name"] == "First" and entries[2]["modelId"] == "mock-model" and entries[3]["thinkingLevel"] == "off"
+    box.pib("-p", "--session-dir", folder, scn(say("two")))
+    assert len(saved(folder)) == 2
+    # The latest is the second one. The first can be named by its file or by the start of its id.
+    count = lambda *args: (box.pib("-p", "--session-dir", folder, *args, scn(say("more"))), box.mock.requests()[-1]["messages"])[1]
+    assert count("--continue") == 3
+    assert count("--session", first) == 3 and count("--session", entries[0]["id"][:13]) in (3, 5)
+    assert len(saved(folder)) == 2
+    assert "No session matches" in box.pib("-p", "--session-dir", folder, "--session", "zzz", "hi", check=1).stderr
+    box.env["PI_CODING_AGENT_SESSION_DIR"] = os.path.join(box.root, "third")
+    box.pib("-p", scn(say("three")))
+    assert len(saved(box.env["PI_CODING_AGENT_SESSION_DIR"])) == 1
+
+
+def thinking_models(box):
+    """Two models that think, for what depends on that."""
+    models = json.load(open(os.path.join(box.agent, "models.json")))
+    base = models["providers"]["mock"]["models"][0]
+    models["providers"]["mock"]["models"] = [{**base, "id": f"think-{n}", "reasoning": True} for n in ("one", "two")]
+    box.write("models.json", models, box.agent)
+
+
+def test_thinking_levels(box):
+    thinking_models(box)
+    settings = {"defaultProvider": "mock", "defaultModel": "think-one", "defaultThinkingLevel": "low"}
+    box.write("settings.json", settings, box.agent)
+    level = lambda *args: (box.pib("-p", *args, scn(say("ok"))), box.mock.body().get("reasoning_effort"))[1]
+    assert level() == "low"
+    assert level("--thinking", "high") == "high"
+    assert level("--continue") == "high", "a session forgot its level"
+    assert level("--model", "think-two:medium") == "medium" and box.mock.body()["model"] == "think-two"
+    assert level("-c") == "medium" and box.mock.body()["model"] == "think-two", "a session forgot its model"
+
+
+def test_retry_settings(box):
+    p = box.pib("-p", "--no-session", "--mode", "json", scn({"status": 529, "times": 9}), check=None)
+    events = [json.loads(line) for line in p.stdout.splitlines()]
+    waits = [e["delayMs"] for e in events if e["type"] == "auto_retry_start"]
+    assert waits == [20, 40, 50, 50], waits
+    assert [e["success"] for e in events if e["type"] == "auto_retry_end"] == [False]
+    assert len(box.mock.requests()) == 5
+
+
+test_retry_settings.sandbox = {"settings": {"retry": {"maxRetries": 4, "baseDelayMs": 20, "maxAgentDelayMs": 50}}}
+
+
+def test_command_environment(box):
+    thinking_models(box)
+    names = ["PI_SESSION_ID", "PI_SESSION_FILE", "PI_PROVIDER", "PI_MODEL", "PI_REASONING_LEVEL"]
+    show = "; ".join(f'echo "$${name}"' for name in names).replace("$$", "$")
+    box.pib("-p", "--model", "think-one", "--thinking", "high", scn(call("bash", command=show), say("ok")))
+    told = results(box.mock.requests()).split("\n")
+    header = next(e for e in box.sessions() if e["type"] == "session")
+    assert told[0] == header["id"] and told[1].endswith(f"{header['id']}.jsonl") and told[2:5] == ["mock", "think-one", "high"], told
+
+
+def test_sessions_of_pi(box):
+    """A session that pi wrote: what its entries add to the context, and what they take out."""
+    def entry(n, kind, **fields):
+        stamp = f"2026-01-01T00:00:{n:02}.000Z"
+        return {"type": kind, "id": f"e{n}", "parentId": f"e{n - 1}" if n > 1 else None, "timestamp": stamp, **fields}
+
+    def user(n, text):
+        return entry(n, "message", message={"role": "user", "content": text, "timestamp": n})
+
+    def reply(n, text, stop="stop"):
+        usage = {"input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 2, "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
+        message = {"role": "assistant", "content": [{"type": "text", "text": text}], "api": "openai-completions", "provider": "mock", "model": "think-two", "usage": usage, "stopReason": stop, "timestamp": n}
+        return entry(n, "message", message=message)
+
+    thinking_models(box)
+    lines = [
+        {"type": "session", "version": 3, "id": "0199-pi", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": box.work},
+        entry(1, "model_change", provider="mock", modelId="think-one"),
+        entry(2, "thinking_level_change", thinkingLevel="high"),
+        entry(3, "message", message={"role": "system", "content": "pi's prompt", "sections": {}, "timestamp": 3}),
+        user(4, "first question"),
+        reply(5, "an attempt that failed"),
+        entry(6, "context_edit", targetId="e5", replacement=None),
+        reply(7, "a long answer"),
+        entry(8, "context_edit", targetId="e7", replacement={"content": [{"type": "text", "text": "a short answer"}]}),
+        entry(9, "custom_message", customType="note", content="from an extension", display=True),
+        entry(10, "branch_summary", fromId="e4", summary="what the other branch did"),
+        entry(11, "label", targetId="e4", label="start"),
+        entry(12, "custom", customType="state", data={"n": 1}),
+        entry(13, "session_info", name="Imported"),
+    ]
+    path = box.write("pi.jsonl", "".join(json.dumps(line) + "\n" for line in lines))
+    box.pib("-p", "--session", path, "last question")
+    body = box.mock.body()
+    texts = [m["content"] if isinstance(m["content"], str) else "".join(b["text"] for b in m["content"]) for m in body["messages"][1:]]
+    assert texts[:3] == ["first question", "a short answer", "from an extension"], texts
+    assert "what the other branch did" in texts[3] and texts[4:] == ["last question"], texts
+    assert body["model"] == "think-two" and body["reasoning_effort"] == "high", body
+    kept = [json.loads(line) for line in open(path)]
+    assert kept[: len(lines)] == lines, "the session of pi was changed"
+
+
+def test_rpc_settings_are_saved(box):
+    path = box.write("settings.json", {"packages": ["npm:x"], "retry": {"maxRetries": 7}, "defaultProvider": "mock"}, box.agent)
+    commands = [("set_steering_mode", {"mode": "all"}), ("set_follow_up_mode", {"mode": "all"}), ("set_auto_retry", {"enabled": False}), ("set_auto_compaction", {"enabled": False})]
+    lines = "".join(json.dumps({"type": kind, **more}) + "\n" for kind, more in commands)
+    box.pib("--mode", "rpc", stdin=lines)
+    expected = {"packages": ["npm:x"], "retry": {"maxRetries": 7, "enabled": False}, "defaultProvider": "mock", "steeringMode": "all", "followUpMode": "all", "compaction": {"enabled": False}}
+    assert json.load(open(path)) == expected, open(path).read()
+    # The next session starts with them.
+    state = json.loads(box.pib("--mode", "rpc", stdin='{"type":"get_state"}\n').stdout.splitlines()[0])["data"]
+    assert state["steeringMode"] == state["followUpMode"] == "all" and state["autoCompactionEnabled"] is False, state
+    # A file with comments is left alone.
+    box.write("settings.json", '{"defaultProvider": "mock" /* mine */}', box.agent)
+    assert "was not changed" in box.pib("--mode", "rpc", stdin=lines).stderr
+    assert "/* mine */" in open(path).read()
 
 
 def test_provider_without_a_key(box):
@@ -1022,6 +1200,90 @@ def test_tui_prompt_template(box):
     assert t.close() == 0, t.status
 
 
+def test_tui_session_commands(box):
+    thinking_models(box)
+    t = box.term("--model", "think-one", "--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+
+    def do(text, expected):
+        t.send(text + "\r")
+        assert t.wait_for(expected, 10), f"{text}: {t.screen.text(25)}"
+
+    do(scn(say("answer number one")), r"answer number one\s*\n")
+    do(scn(say("answer number two")), r"answer number two\s*\n")
+    do("/name Garden", r"Session named")
+    do("/session", r"Garden")
+    do("/model think-two", r"think-two")
+    do("/thinking high", r"Thinking: high")
+    do("/thinking", r"Thinking: (?!high)\w+")
+    do("/clone", r"Branched into a new session")
+    do("/tree", r"1\. .*number one[\s\S]*2\. .*number two")
+    do("/fork 2", r"Branched into a new session[\s\S]*Branched into a new session")
+    # The message comes back to the editor, to be changed and sent again.
+    assert t.wait_for(r"SCN>>", 5), t.screen.text(20)
+    t.send("\x03")
+    do(scn(say("answer number three")), r"answer number three\s*\n")
+    assert box.mock.requests()[-1]["messages"] == 3
+    do("/compact Keep the names", r"(?i)compact|summar")
+    assert t.wait_for(r"(?i)compacted|nothing to compact", 10), t.screen.text(20)
+    do("/new", r"New session")
+    do(scn(say("fresh start")), r"fresh start\s*\n")
+    assert box.mock.requests()[-1]["messages"] == 1
+    do("/resume", r"Garden")
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    t = box.term("--resume")
+    assert t.wait_for(r"Garden", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+# Keys of the editor by the names that pi gives them: what is typed, and what is sent afterwards.
+KEYS = {
+    "tui.editor.cursorLeft": ("ac\x1b[Db", "abc"),
+    "tui.editor.cursorRight": ("ab\x1b[D\x1b[D\x1b[Cx", "axb"),
+    "tui.editor.cursorWordLeft": ("one two\x1bbx", "one xtwo"),
+    "tui.editor.cursorWordRight": ("one two\x01\x1bfx", "onex two"),
+    "tui.editor.cursorLineStart": ("bc\x01a", "abc"),
+    "tui.editor.cursorLineEnd": ("ab\x01\x05c", "abc"),
+    "tui.editor.cursorUp": ("one\ntwo\x1b[Ax", "onex\ntwo"),
+    "tui.editor.cursorDown": ("one\ntwo\x1b[A\x1b[Bx", "one\ntwox"),
+    "tui.editor.deleteCharBackward": ("abx\x7fc", "abc"),
+    "tui.editor.deleteCharForward": ("xabc\x01\x1b[3~", "abc"),
+    "tui.editor.deleteWordBackward": ("one two\x17three", "one three"),
+    "tui.editor.deleteToLineStart": ("junk\x15abc", "abc"),
+    "tui.editor.deleteToLineEnd": ("abcjunk\x1b[D\x1b[D\x1b[D\x1b[D\x0b", "abc"),
+    "tui.input.newLine": ("a\x1b[13;2ub", "a\nb"),
+    "tui.input.submit": ("abc", "abc"),
+    "app.clear": ("junk\x03abc", "abc"),
+}
+
+
+def test_tui_keys(box):
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    for number, (name, (typed, expected)) in enumerate(KEYS.items(), 1):
+        t.send(typed + "\r")
+        assert t.wait_for(rf"(noted:[\s\S]*){{{number}}}", 5), f"{name}: {t.screen.text(15)}"
+        said = box.mock.requests()[-1]["lastUser"]
+        assert said == expected, f"{name}: sent {said!r}, not {expected!r}"
+    # "tui.input.tab" completes a command, and "app.interrupt" stops the model.
+    t.send("/comp\t")
+    assert t.wait_for(r"> /compact", 5), t.screen.text(10)
+    t.send("\x03" + scn(call("bash", command="sleep 30"), say("not reached")) + "\r")
+    assert t.wait_for(r"sleep 30", 5), t.screen.text(10)
+    t.send("\x1b")
+    assert t.wait_for(r"(?i)aborted|interrupted", 5), t.screen.text(10)
+    # "app.message.followUp" waits for the whole task to end.
+    t.send(scn(call("bash", command="sleep 0.5"), say("task over")) + "\r")
+    assert t.wait_for(r"sleep 0\.5", 5), t.screen.text(10)
+    t.send("and then\x1b\r")
+    assert t.wait_for(r"task over[\s\S]*noted:\s*and then", 8), t.screen.text(15)
+    # "app.exit"
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
 def test_tui_no_threads(box):
     t = box.term("--no-threads")
     assert t.wait_for(r"/help", 10), t.screen.text()
@@ -1063,19 +1325,23 @@ def main():
         print("skip pi_engine_*: no pi found (set PI=path)")
         tests = [(n, f) for n, f in tests if not n.startswith("pi_engine_")]
     failed = []
-    for name, test in tests:
+
+    def run(name, test):
         box = Sandbox(name, **getattr(test, "sandbox", {}))
         start = time.time()
         try:
             test(box)
         except Exception:
             failed.append(name)
-            print(f"FAIL {name}  ({box.root})")
-            traceback.print_exc()
+            print(f"FAIL {name}  ({box.root})\n{traceback.format_exc()}", flush=True)
             box.close(False)
         else:
-            print(f"ok   {name}  {time.time() - start:.1f}s")
+            print(f"ok   {name}  {time.time() - start:.1f}s", flush=True)
             box.close(True)
+
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
+        for one in [pool.submit(run, name, test) for name, test in tests]:
+            one.result()
     print(f"{len(tests) - len(failed)}/{len(tests)} passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed or not tests else 0)
 

@@ -7,24 +7,44 @@ pub struct ContextFile {
     pub content: str
 }
 
-pub struct Skill {
-    pub name: str
-    pub description: str
-    pub location: str
-}
-
-priv fn file_in(dir: str, names: [str; 2]) -> Option<ContextFile> needs { std.sys.Fs } {
-    for name in names {
+/// The instruction file of a folder: the first of these names that is there.
+priv fn file_in(dir: str) -> Option<ContextFile> needs { std.sys.Fs } {
+    for name in ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
         let path: str = std.path.join(dir, name)
-        if read_text_file(path) is .Some(content) { return .Some(ContextFile { path, content }) }
+        if read_text_file(path) is .Some(content) {
+            let text: str = if content.starts_with("\u{FEFF}") { content[3..].clone() } else { content }
+            return .Some(ContextFile { path, content: text })
+        }
     }
     .None
+}
+
+/// `path` taken from `dir`, with its links resolved.
+priv fn path_from(dir: str, path: str) -> str needs { std.sys.Fs } {
+    real_path(if path.starts_with("/") { path.clone() } else { std.path.join(dir, path) })
+}
+
+/// The main repository's instruction file, when `cwd` is in a worktree that lies inside it and has
+/// its own copy: reading both would say everything twice.
+priv fn shadowed_file(cwd: str) -> str needs { std.sys.Fs } {
+    let tree: str = repo_root(cwd) ?? return ""
+    let link: str = read_text_file(std.path.join(tree, ".git")) ?? return ""
+    if !link.starts_with("gitdir:") { return "" }
+    let own: str = path_from(tree, link[7..].trim())
+    let shared: str = read_text_file(std.path.join(own, "commondir")) ?? return ""
+    let common: str = path_from(own, shared.trim())
+    let main: str = parent_dir(common)
+    let here: str = real_path(tree)
+    if here == main || !within(here, main) || real_path(std.path.join(main, ".git")) != common { return "" }
+    match file_in(tree) {
+        .Some(f) => std.path.join(main, last_part(f.path)),
+        .None => "",
+    }
 }
 
 /// The global file from the agent directory, then one per directory from the root down to
 /// `cwd`. In a folder that is not trusted, only the ones in the agent directory and `home`.
 pub fn load_context_files(cwd: str, agent_dir: str, home: str, trusted: bool) -> Vec<ContextFile> needs { std.sys.Fs } {
-    let names: [str; 2] = ["AGENTS.md", "CLAUDE.md"]
     let dirs: Vec<str> = []
     let dir: str = cwd.clone()
     loop {
@@ -35,92 +55,21 @@ pub fn load_context_files(cwd: str, agent_dir: str, home: str, trusted: bool) ->
     }
     dirs.reverse()
     let out: Vec<ContextFile> = []
-    if file_in(agent_dir, names) is .Some(f) { out.push(f) }
+    let seen: Vec<str> = []
+    if file_in(agent_dir) is .Some(f) {
+        seen.push(real_path(f.path))
+        out.push(f)
+    }
+    let shadowed: str = shadowed_file(cwd)
     for d in dirs {
-        if d == agent_dir || !trusted && d != home { continue }
-        if file_in(d, names) is .Some(f) { out.push(f) }
-    }
-    out
-}
-
-/// The `key: value` pairs of a Markdown file's front matter. Folded values (`>` or `|`) are
-/// joined with spaces.
-pub fn frontmatter(text: str) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    let lines: Vec<str> = std.text.split(text, "\n")
-    if lines.len() == 0 || lines[0].trim() != "---" { return out }
-    for i in 1..lines.len() {
-        let line: str = lines[i].clone()
-        if line.trim() == "---" { break }
-        if line.starts_with(" ") || line.starts_with("\t") {
-            if out.len() > 0 {
-                let last: u64 = out.len() - 1
-                if out[last].1.len() > 0 { out[last].1.push(" ") }
-                out[last].1.push(line.trim())
-            }
-            continue
-        }
-        let colon: u64 = match find_at(line, ":", 0) {
-            .Some(c) => c,
-            .None => continue,
-        }
-        let key: str = line[0..colon].trim()
-        let value: str = line[colon + 1..].trim()
-        if value == ">" || value == "|" || value == ">-" || value == "|-" {
-            value = ""
-        } else if value.len() >= 2 && (value.starts_with("\"") && value.ends_with("\"") || value.starts_with("'") && value.ends_with("'")) {
-            value = value[1..value.len() - 1].clone()
-        }
-        out.push((key.clone(), value.clone()))
-    }
-    out
-}
-
-priv fn skill_from(path: str, fallback: str) -> Option<Skill> needs { std.sys.Fs } {
-    let text: str = read_text_file(path) ?? return .None
-    let name: str = fallback.clone()
-    let description: str = ""
-    for pair in frontmatter(text) {
-        if pair.0 == "name" { name = pair.1.clone() }
-        if pair.0 == "description" { description = pair.1.clone() }
-    }
-    if description.len() == 0 { return .None }
-    .Some(Skill { name, description, location: path.clone() })
-}
-
-priv fn add_skills(mut out: Vec<Skill>, dir: str) needs { std.sys.Fs } {
-    let entries: Vec<std.sys.DirEntry> = try {
-        std.sys.Fs.list(dir)?
-    } catch {
-        std.sys.IoError { .. } => return,
-    }
-    for e in entries {
-        if e.name.starts_with(".") { continue }
-        let found: Option<Skill> = if e.kind is .Dir || e.kind is .Symlink {
-            skill_from(std.path.join(std.path.join(dir, e.name), "SKILL.md"), e.name)
-        } else if e.name.ends_with(".md") {
-            skill_from(std.path.join(dir, e.name), e.name[0..e.name.len() - 3].clone())
-        } else {
-            .None
-        }
-        if found is .Some(skill) {
-            let known: bool = false
-            for k in out {
-                if k.name == skill.name { known = true }
-            }
-            if !known { out.push(skill) }
+        if !trusted && d != home { continue }
+        if file_in(d) is .Some(f) {
+            let real: str = real_path(f.path)
+            if seen.contains(real) || std.path.join(real_path(d), last_part(f.path)) == shadowed { continue }
+            seen.push(real)
+            out.push(f)
         }
     }
-}
-
-/// Project skills first, so they shadow global ones with the same name.
-pub fn load_skills(cwd: str, home: str, agent_dir: str, trusted: bool) -> Vec<Skill> needs { std.sys.Fs } {
-    let out: Vec<Skill> = []
-    for dir in [".pib/skills", ".pi/skills", ".agents/skills"] {
-        if trusted { add_skills(mut out, std.path.join(cwd, dir)) }
-    }
-    add_skills(mut out, std.path.join(agent_dir, "skills"))
-    add_skills(mut out, std.path.join(home, ".agents/skills"))
     out
 }
 
@@ -129,19 +78,6 @@ priv fn push_rule(mut rules: Vec<str>, rule: str) {
         if r == rule { return }
     }
     rules.push(rule.clone())
-}
-
-priv fn xml_escape(text: str) -> str {
-    std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
-}
-
-priv fn skills_section(skills: Vec<Skill>) -> str {
-    let out: str = "The following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md) and use that absolute path in tool commands.\n\n<available_skills>"
-    for s in skills {
-        out.push("\n  <skill>\n    <name>${xml_escape(s.name)}</name>\n    <description>${xml_escape(s.description)}</description>\n    <location>${xml_escape(s.location)}</location>\n  </skill>")
-    }
-    out.push("\n</available_skills>")
-    out
 }
 
 /// Inputs of the system prompt.
@@ -153,69 +89,70 @@ pub struct PromptParts {
     pub skills: Vec<Skill> = []
 }
 
-pub fn system_prompt(parts: PromptParts, tools: Vec<ToolSpec>) -> str {
-    let out: str = ""
-    if parts.custom.len() > 0 {
-        out.push(parts.custom)
-    } else {
-        out.push("You are a coding assistant running inside pib, a coding agent harness. Help users inspect files, run commands, and modify code.")
-        out.push("\n\nAvailable tools:")
-        if tools.len() == 0 { out.push("\n(none)") }
-        for t in tools { out.push("\n- ${t.name}: ${t.snippet}") }
-        out.push("\n\nAdditional tools may be available.")
-        out.push("\n\nRules:")
-        let rules: Vec<str> = []
-        let has_bash: bool = false
-        for t in tools {
-            if t.name == "bash" { has_bash = true }
-        }
-        if has_bash { push_rule(mut rules, "Use bash for file operations like ls, rg, find.") }
-        for t in tools {
-            for g in t.guidelines { push_rule(mut rules, g) }
-        }
-        push_rule(mut rules, "Be concise in your responses.")
-        push_rule(mut rules, "Show file paths clearly when working with files.")
-        for r in rules { out.push("\n- $r") }
-    }
-    if parts.append.len() > 0 {
-        out.push("\n\n")
-        out.push(parts.append)
-    }
-    if parts.context_files.len() > 0 {
-        out.push("\n\nProject-specific instructions and guidelines:")
-        for f in parts.context_files {
-            out.push("\n\n<project_instructions path=\"${f.path}\">\n${f.content.trim()}\n</project_instructions>")
-        }
-    }
-    let can_read: bool = false
+priv fn has_tool(tools: Vec<ToolSpec>, name: str) -> bool {
     for t in tools {
-        if t.name == "read" { can_read = true }
+        if t.name == name { return true }
     }
-    if parts.skills.len() > 0 && can_read {
-        out.push("\n\n")
-        out.push(skills_section(parts.skills))
+    false
+}
+
+priv fn tools_section(tools: Vec<ToolSpec>) -> str {
+    let out: str = ""
+    for t in tools { out.push("- ${t.name}: ${t.snippet}\n") }
+    if tools.len() == 0 { out.push("(none)\n") }
+    "$out\nAdditional tools may be available."
+}
+
+priv fn rules_section(tools: Vec<ToolSpec>) -> str {
+    let rules: Vec<str> = []
+    if has_tool(tools, "bash") && !has_tool(tools, "grep") && !has_tool(tools, "find") && !has_tool(tools, "ls") {
+        push_rule(mut rules, "Use bash for file operations like ls, rg, find")
     }
-    out.push("\n\nCurrent working directory: ${parts.cwd}")
+    for t in tools {
+        for g in t.guidelines { push_rule(mut rules, g) }
+    }
+    push_rule(mut rules, "Be concise in your responses")
+    push_rule(mut rules, "Show file paths clearly when working with files")
+    "- ${std.text.join(rules, "\n- ")}"
+}
+
+priv fn push_section(mut out: str, name: str, text: str) {
+    if text.len() > 0 { out.push("\n\n<$name>\n$text\n</$name>") }
+}
+
+/// Where the prompt names the model; `for_model` fills it in.
+priv const NO_MODEL: str = "\n\n<model>\n</model>"
+
+/// The prompt in pi's sections, still without the model's name.
+pub fn system_prompt(parts: PromptParts, tools: Vec<ToolSpec>) -> str {
+    let out: str = parts.custom.clone()
+    if out.len() == 0 {
+        out.push("You are a coding assistant running inside pib, a coding agent harness. Help users inspect files, run commands, and modify code.")
+        push_section(mut out, "tools", tools_section(tools))
+        push_section(mut out, "rules", rules_section(tools))
+    }
+    push_section(mut out, "addendum", parts.append)
+    if parts.context_files.len() > 0 {
+        let text: str = "Project-specific instructions and guidelines:"
+        for f in parts.context_files { text.push("\n\n<project_instructions path=\"${f.path}\">\n${f.content}\n</project_instructions>") }
+        push_section(mut out, "project_context", text)
+    }
+    let reader: str = if has_tool(tools, "read") { "read" } else if has_tool(tools, "bash") { "bash" } else { "" }
+    if reader.len() > 0 { push_section(mut out, "skills", skills_section(parts.skills, reader)) }
+    out.push(NO_MODEL)
+    push_section(mut out, "cwd", parts.cwd)
     out
 }
 
-/// Expands `/skill:name args` into the skill's instructions, as pi does.
-pub fn expand_skill_command(text: str, skills: Vec<Skill>) -> str needs { std.sys.Fs } {
-    if !text.starts_with("/skill:") { return text.clone() }
-    let space: u64 = find_at(text, " ", 0) ?? text.len()
-    let name: str = text[7..space].clone()
-    let args: str = if space < text.len() { text[space + 1..].trim() } else { "" }
-    for s in skills {
-        if s.name != name { continue }
-        let body: str = read_text_file(s.location) ?? return text.clone()
-        let out: str = "<skill name=\"${s.name}\" location=\"${s.location}\">\nReferences are relative to ${parent_dir(s.location)}.\n\n${strip_frontmatter(body).trim()}\n</skill>"
-        if args.len() > 0 {
-            out.push("\n\n")
-            out.push(args)
-        }
-        return out
+/// The prompt as `m` gets it. Some models reason far less when the prompt doesn't name them.
+pub fn for_model(prompt: str, m: Model) -> str {
+    let at: u64 = try {
+        std.text.rfind(prompt, NO_MODEL)?
+    } catch {
+        _ => return prompt.clone(),
     }
-    text.clone()
+    let who: str = if m.name == m.id { "provider: ${m.provider}" } else { "id: ${m.id}, provider: ${m.provider}" }
+    "${prompt[0..at]}\n\n<model>\nYou are powered by the model ${m.name} ($who).\n</model>${prompt[at + NO_MODEL.len()..]}"
 }
 
 /// A `/name` command written as a markdown file in a `prompts` directory.
@@ -223,9 +160,14 @@ pub struct Template {
     pub name: str
     pub description: str
     pub body: str
+    pub location: str = ""
+    /// `project`, `user`, or `temporary` for one named on the command line.
+    pub scope: str = "temporary"
+    /// The configuration folder it came from.
+    pub base: str = ""
 }
 
-priv fn add_template(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
+priv fn add_template(mut out: Vec<Template>, path: str, scope: str) needs { std.sys.Fs } {
     if !path.ends_with(".md") { return }
     let file: str = try {
         std.path.file_name(path)?
@@ -237,10 +179,8 @@ priv fn add_template(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
         if known.name == name { return }
     }
     let raw: str = read_text_file(path) ?? return
-    let unix: str = std.text.replace(std.text.replace(raw, "\r\n", "\n"), "\r", "\n")
-    let text: str = if unix.starts_with("\u{FEFF}") { unix[3..].clone() } else { unix.clone() }
-    let fenced: bool = text.starts_with("---") && find_at(text, "\n---", 3) is .Some(_)
-    let body: str = if fenced { strip_frontmatter(text).trim().clone() } else { text.clone() }
+    let text: str = plain_lines(raw)
+    let body: str = markdown_body(text)
     let description: str = ""
     for pair in frontmatter(text) {
         if pair.0 == "description" { description = pair.1.clone() }
@@ -253,21 +193,22 @@ priv fn add_template(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
             }
         }
     }
-    out.push(Template { name, description, body })
+    let folder: str = parent_dir(path)
+    out.push(Template { name, description, body, location: path.clone(), scope: scope.clone(), base: if scope == "temporary" { folder } else { parent_dir(folder) } })
 }
 
 /// Adds the template at `path`, or every `.md` file directly inside it.
-pub fn add_templates(mut out: Vec<Template>, path: str) needs { std.sys.Fs } {
+pub fn add_templates(mut out: Vec<Template>, path: str, scope: str) needs { std.sys.Fs } {
     let entries: Vec<std.sys.DirEntry> = try {
         std.sys.Fs.list(path)?
     } catch {
         std.sys.IoError { .. } => {
-            add_template(mut out, path)
+            add_template(mut out, path, scope)
             return
         },
     }
     for e in entries {
-        if !e.name.starts_with(".") { add_template(mut out, std.path.join(path, e.name)) }
+        if !e.name.starts_with(".") { add_template(mut out, std.path.join(path, e.name), scope) }
     }
 }
 
@@ -444,29 +385,13 @@ test "a template command expands and other text does not" {
     assert expand_template("see /review", templates) == "see /review"
 }
 
-priv fn strip_frontmatter(text: str) -> str {
-    if !text.starts_with("---") { return text.clone() }
-    match find_at(text, "\n---", 3) {
-        .Some(at) => {
-            let after: u64 = find_at(text, "\n", at + 4) ?? text.len()
-            text[after..].clone()
-        },
-        .None => text.clone(),
-    }
-}
-
-test "front matter values are read, folded ones joined" {
-    let pairs = frontmatter("---\nname: \"demo\"\ndescription: >\n  first\n  second\n---\nbody\n")
-    assert pairs.len() == 2
-    assert pairs[0].1 == "demo"
-    assert pairs[1].1 == "first second"
-    assert strip_frontmatter("---\na: 1\n---\nbody").trim() == "body"
-}
-
-test "the system prompt lists tools, rules and project files" {
-    let text = system_prompt(PromptParts { cwd: "/w", context_files: [ContextFile { path: "/w/AGENTS.md", content: "Be kind.\n" }] }, [bash_spec(), read_spec()])
-    assert text.contains("- bash: Execute bash commands")
-    assert text.contains("- Use bash for file operations like ls, rg, find.")
-    assert text.contains("<project_instructions path=\"/w/AGENTS.md\">\nBe kind.\n</project_instructions>")
-    assert text.ends_with("Current working directory: /w")
+test "the system prompt has pi's sections" {
+    let parts: PromptParts = PromptParts { cwd: "/w", append: "Be kind.", context_files: [ContextFile { path: "/w/AGENTS.md", content: "Be brief.\n" }] }
+    let text = system_prompt(parts, [bash_spec(), read_spec()])
+    assert text.contains("\n\n<tools>\n- bash: Execute bash commands")
+    assert text.contains("<rules>\n- Use bash for file operations like ls, rg, find\n")
+    assert text.contains("\n- Show file paths clearly when working with files\n</rules>\n\n<addendum>\nBe kind.\n</addendum>\n\n<project_context>\nProject-specific")
+    assert text.contains("<project_instructions path=\"/w/AGENTS.md\">\nBe brief.\n\n</project_instructions>\n</project_context>")
+    let named = for_model(text, Model { id: "m", name: "M One", provider: "p", api: "", base_url: "" })
+    assert named.ends_with("\n\n<model>\nYou are powered by the model M One (id: m, provider: p).\n</model>\n\n<cwd>\n/w\n</cwd>")
 }

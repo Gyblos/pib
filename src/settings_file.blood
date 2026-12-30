@@ -1,0 +1,109 @@
+/// Changes to the user's settings.json, which keep everything else in it.
+namespace pib;
+
+/// Writes one setting: `name`, or `group.name` when `group` is not "". `value` is JSON. Returns why
+/// it could not, or "".
+pub fn save_setting(dir: str, group: str, name: str, value: str) -> str needs { std.sys.Fs } {
+    // A link, as in a folder of dotfiles, stays a link.
+    let path: str = real_path(std.path.join(dir, "settings.json"))
+    let current: std.json.Value = .Null
+    if read_text_file(path) is .Some(text) && text.trim().len() > 0 {
+        match j_parse(text) {
+            .Some(doc) => current = doc,
+            // Comments would be lost, and a mistake would be hidden.
+            .None => return "$path has comments or is not valid JSON, so it was not changed",
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let keys: Vec<str> = if group.len() > 0 { [group.clone(), name.clone()] } else { [name.clone()] }
+    pretty_object(mut out, current, 0, keys, value)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, out.to_str() ?? "")?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: $kind",
+    }
+}
+
+priv fn new_line(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
+
+/// An object as `JSON.stringify(value, null, 2)` writes it. `path` names the field to set to
+/// `value`, through the objects that hold it; it is empty when nothing changes.
+priv fn pretty_object(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64, path: Vec<str>, value: str) {
+    let nothing: std.json.Value = .Null
+    let name: str = if path.len() > 0 { path[0].clone() } else { "" }
+    let found: bool = path.len() == 0
+    let first: bool = true
+    out.push_byte('{')
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !first { out.push_byte(',') }
+            first = false
+            new_line(mut out, depth + 1)
+            out.push_str(j_quote(keys.get(i)))
+            out.push_str(": ")
+            if path.len() > 0 && keys.get(i) == name {
+                found = true
+                set_field(mut out, values.get(i), depth + 1, path, value)
+            } else {
+                pretty_value(mut out, values.get(i), depth + 1)
+            }
+        }
+    }
+    if !found {
+        if !first { out.push_byte(',') }
+        first = false
+        new_line(mut out, depth + 1)
+        out.push_str(j_quote(name))
+        out.push_str(": ")
+        set_field(mut out, nothing, depth + 1, path, value)
+    }
+    if !first { new_line(mut out, depth) }
+    out.push_byte('}')
+}
+
+/// What the first field of `path` becomes, from the value it had.
+priv fn set_field(mut out: std.bytes.Bytes, old: std.json.Value, depth: u64, path: Vec<str>, value: str) {
+    if path.len() == 1 {
+        out.push_str(value)
+        return
+    }
+    let rest: Vec<str> = []
+    for i in 1..path.len() { rest.push(path[i].clone()) }
+    pretty_object(mut out, old, depth, rest, value)
+}
+
+priv fn pretty_value(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64) {
+    if v is .Object { .. } {
+        pretty_object(mut out, v, depth, [], "")
+    } else if v.is_array() && v.len() > 0 {
+        out.push_byte('[')
+        for i in 0..v.len() {
+            if i > 0 { out.push_byte(',') }
+            new_line(mut out, depth + 1)
+            if v.at_view(i) is .Some(item) { pretty_value(mut out, item, depth + 1) }
+        }
+        new_line(mut out, depth)
+        out.push_byte(']')
+    } else {
+        out.push_str(v.encode())
+    }
+}
+
+test "a changed setting leaves the rest as it was" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let doc: std.json.Value = j_parse(r#"{"packages":["a",{"b":[]}],"retry":{"enabled":true,"maxRetries":2},"big":12345678901,"half":0.5}"#) ?? .Null
+    pretty_object(mut out, doc, 0, ["retry", "enabled"], "false")
+    assert (out.to_str() ?? "") == "{\n  \"packages\": [\n    \"a\",\n    {\n      \"b\": []\n    }\n  ],\n  \"retry\": {\n    \"enabled\": false,\n    \"maxRetries\": 2\n  },\n  \"big\": 12345678901,\n  \"half\": 0.5\n}"
+}
+
+test "a new setting goes at the end" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let nothing: std.json.Value = .Null
+    pretty_object(mut out, nothing, 0, ["steeringMode"], "\"all\"")
+    assert (out.to_str() ?? "") == "{\n  \"steeringMode\": \"all\"\n}"
+}

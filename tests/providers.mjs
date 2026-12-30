@@ -45,7 +45,7 @@ const LEFT_OUT = ["github-copilot", "openai-codex"];
 
 // --- Conversations ---------------------------------------------------------------------------
 
-const usage = { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+const usage = { input: 5, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 10, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false } };
 const strict = { constrainedSampling: { type: "json_schema", strict: "prefer" } };
 const tools = [
   { name: "read", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string", description: "Path" }, limit: { type: "number" } }, required: ["path"] }, ...strict },
@@ -209,7 +209,7 @@ function replies(api) {
     ];
   }
   if (api === "pi-messages") {
-    const done = { reason: "toolUse", usage: { ...usage, input: 7, totalTokens: 12, cost: { ...usage.cost, input: 1, total: 1 } }, responseModel: "served" };
+    const done = { reason: "toolUse", usage: { ...usage, input: 7, totalTokens: 12, cost: { ...usage.cost, input: 1, total: 1, totalFromProvider: false } }, responseModel: "served" };
     return [
       sse([{ type: "start" }, { type: "thinking_start", contentIndex: 0 }, { type: "thinking_delta", contentIndex: 0, delta: "hm" }, { type: "thinking_end", contentIndex: 0, content: "hm", contentSignature: "sig" }, { type: "text_start", contentIndex: 1 }, { type: "text_delta", contentIndex: 1, delta: "hello" }, { type: "text_end", contentIndex: 1, content: "hello" }, { type: "toolcall_start", contentIndex: 2, id: "c1", toolName: "read" }, { type: "toolcall_delta", contentIndex: 2, delta: '{"path":"a"}' }, { type: "toolcall_end", contentIndex: 2, toolCall: { type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } } }, { type: "done", ...done }]),
       sse([{ type: "start" }, { type: "error", ...done, reason: "error", errorMessage: "broke" }]),

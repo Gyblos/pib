@@ -214,6 +214,7 @@ priv fn piece_of(mut a: Assembler, kind: str, text: str) {
 }
 
 fn mistral_event(mut a: Assembler, doc: std.json.Value) {
+    if a.message.response_id.len() == 0 { a.message.response_id = j_str_or(doc, "id", "") }
     if doc.get_view("usage") is .Some(u) && u.is_object() {
         let prompt: u64 = j_u64_or(u, "prompt_tokens", 0)
         let read: u64 = j_u64_or(u, "num_cached_tokens", 0)
@@ -256,6 +257,7 @@ fn mistral_event(mut a: Assembler, doc: std.json.Value) {
         }
     }
     if j_str(choice, "finish_reason") is .Some(reason) {
+        a.message.raw_stop = reason.clone()
         if reason == "stop" {
             set_stop(mut a, "stop", "")
         } else if reason == "length" || reason == "model_length" {

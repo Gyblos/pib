@@ -53,9 +53,15 @@ PI=/path/to/pi python3 tests/e2e.py
 PI=/path/to/pi python3 tests/parity.py  # the tools return the same as pi's
 blood build pib.probe.main -o bin/pib-probe
 node tests/providers.mjs /path/to/node_modules   # the requests to every model are the same as pi's
+node tests/edits.mjs /path/to/node_modules       # thousands of random edits end the same
+node tests/inventory.mjs /path/to/node_modules   # what pib lacks is written down
 ```
 
-The last one takes the `node_modules` folder where pi is installed. It makes both programs write their requests for the same conversations and read the same replies, without a network. Add a provider's name to check only that one, and `--show` for longer output. What pib does differently on purpose is listed in the test.
+The last three take the `node_modules` folder where pi is installed.
+
+`tests/providers.mjs` makes both programs write their requests for the same conversations and read the same replies, without a network. Add a provider's name to check only that one, and `--show` for longer output. What pib does differently on purpose is listed in the test.
+
+`tests/inventory.mjs` goes through everything pi has (options, commands, tools, settings, keys, RPC, environment variables) and looks for it in pib. It also has the same RPC conversation with both and compares every answer and event. It fails when something is missing or different and `tests/inventory.json` does not say so, when the note is no longer true, and when something is ported but no test uses it. After you port something, take it out of that file and run it with `--write`, which updates [Compatibility](docs/pi-compatibility.md). `--list` prints every item.
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
@@ -80,10 +86,11 @@ interface or -p --threads
 | `src/request.blood`, `src/history.blood`, `src/levels.blood`, `src/strict.blood` | What every request needs: headers, a history the model accepts, thinking levels, strict tools |
 | `src/anthropic.blood`, `src/openai_chat.blood`, `src/responses.blood`, `src/google.blood`, `src/mistral.blood`, `src/bedrock.blood`, `src/pi_messages.blood` | One module for each API: its requests and its replies |
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
-| `src/tools.blood`, `src/edit.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
+| `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
+| `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/thread_tools.blood`, `src/pi_engine.blood` | Threads |
-| `src/trust.blood`, `src/config.blood`, `src/setup.blood` | Project trust, configuration and session setup |
+| `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui.blood`, `src/editor.blood` | Interactive UI |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `bench/bench.py`, `bench/quality.py` | Benchmarks against pi: [weight of the program and tasks solved](docs/performance.md) |
@@ -106,7 +113,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - **Linux.** The tests pass on Ubuntu, but nobody has used the interface there for real work. Try it in your terminal and tell us what looks wrong.
 - **Providers.** Only Anthropic has been tried for real. If you have an account with [another one](docs/providers.md), try it and tell us how it went.
 - **The editor.** Completing file names and pasting images.
-- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported). `/export` and `/reload` are among the small ones.
+- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported-yet). `/export` and `/reload` are among the small ones.
 
 ## Pull requests
 

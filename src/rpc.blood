@@ -7,7 +7,9 @@ priv struct Shell {
     job: BashJob
     id: str
     command: str
-    exclude: bool
+    exclude: Option<bool>
+    /// How much of the output the client was told of.
+    seen: u64 = 0
 }
 
 priv struct Rpc {
@@ -102,6 +104,10 @@ priv fn history_of(agent: Agent) -> Vec<Message> {
     out
 }
 
+priv fn mode_name(all: bool) -> str {
+    if all { "all" } else { "one-at-a-time" }
+}
+
 priv fn state_data(r: Rpc, agent: Agent) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -110,8 +116,8 @@ priv fn state_data(r: Rpc, agent: Agent) -> str {
     w.field_str("thinkingLevel", agent.thinking)
     w.field_bool("isStreaming", agent.busy() && !agent.compacting())
     w.field_bool("isCompacting", agent.compacting())
-    w.field_str("steeringMode", "one-at-a-time")
-    w.field_str("followUpMode", "one-at-a-time")
+    w.field_str("steeringMode", mode_name(agent.settings.steer_all))
+    w.field_str("followUpMode", mode_name(agent.settings.follow_all))
     if agent.session.file.len() > 0 { w.field_str("sessionFile", agent.session.file) }
     w.field_str("sessionId", agent.session.id)
     if agent.session.name.len() > 0 { w.field_str("sessionName", agent.session.name) }
@@ -127,14 +133,17 @@ priv fn stats_data(agent: Agent) -> str {
     let assistants: u64 = 0
     let calls: u64 = 0
     let results: u64 = 0
+    let messages: u64 = 0
     let total: Usage = Usage {}
     for e in agent.session.entries {
-        if e.kind != "message" { continue }
+        if e.kind != "message" && e.kind != "usage" && e.kind != "compaction" && e.kind != "branch_summary" { continue }
         let doc: std.json.Value = j_parse(e.line) ?? .Null
+        if doc.get_view("usage") is .Some(u) { total.add(parse_usage(u)) }
         let m: Message = match doc.get_view("message") {
             .Some(v) => parse_message(v),
             .None => continue,
         }
+        messages += 1
         if m.role == "user" { users += 1 }
         if m.role == "toolResult" { results += 1 }
         if m.role == "assistant" {
@@ -142,10 +151,9 @@ priv fn stats_data(agent: Agent) -> str {
             for b in m.content {
                 if b.kind == "toolCall" { calls += 1 }
             }
-            total.add(m.usage)
         }
+        total.add(m.usage)
     }
-    let tokens: u64 = agent.context_size()
     let window: u64 = agent.model.context_window
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -155,7 +163,7 @@ priv fn stats_data(agent: Agent) -> str {
     w.field_u64("assistantMessages", assistants)
     w.field_u64("toolCalls", calls)
     w.field_u64("toolResults", results)
-    w.field_u64("totalMessages", users + assistants + results)
+    w.field_u64("totalMessages", messages)
     w.key("tokens")
     w.begin_object()
     w.field_u64("input", total.input)
@@ -167,21 +175,47 @@ priv fn stats_data(agent: Agent) -> str {
     w.field_f64("cost", total.cost_total())
     w.key("contextUsage")
     w.begin_object()
-    w.field_u64("tokens", tokens)
-    w.field_u64("contextWindow", window)
-    w.field_f64("percent", if window > 0 { tokens.to_f64() * 100.0 / window.to_f64() } else { 0.0 })
+    match agent.known_size() {
+        .Some(tokens) => {
+            w.field_u64("tokens", tokens)
+            w.field_u64("contextWindow", window)
+            w.field_f64("percent", if window > 0 { tokens.to_f64() * 100.0 / window.to_f64() } else { 0.0 })
+        },
+        .None => {
+            w.field_null("tokens")
+            w.field_u64("contextWindow", window)
+            w.field_null("percent")
+        },
+    }
     w.end_object()
     w.end_object()
     w.finish()
 }
 
-/// The user messages of the current branch, for `/fork`.
+/// The user's messages in the whole session, for `/fork`.
 pub fn fork_points(session: Session) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
-    for item in session.context() {
-        if item.entry.len() > 0 && item.message.role == "user" { out.push((item.entry.clone(), item.message.text())) }
+    for e in session.entries {
+        if e.said() is .Some(m) && m.role == "user" {
+            let text: str = joined(m)
+            if text.len() > 0 { out.push((e.id.clone(), text)) }
+        }
     }
     out
+}
+
+/// The text of the last reply. One that ended early or only called tools doesn't count unless it
+/// says something.
+priv fn last_text(session: Session) -> Option<str> {
+    let found: Option<str> = .None
+    for item in session.context() {
+        let m: view Message = item.message
+        if m.role != "assistant" { continue }
+        let text: str = joined(m).trim()
+        if m.stop_reason == "stop" || text.len() > 0 { found = .Some(text) }
+    }
+    if found is .Some(t) && t.len() == 0 { return .None }
+    found
 }
 
 priv fn write_node(mut w: std.json.Writer, session: Session, children: Map<str, Vec<u64>>, i: u64) {
@@ -258,9 +292,40 @@ priv fn prompt_message(r: Rpc, command: std.json.Value) -> Option<Message> needs
 }
 
 /// Replaces the session, keeping model and settings.
-priv fn switch_to(mut agent: Agent, move session: Session) needs { Sys } {
+/// Saves a setting for the next sessions too. One that can't be saved still counts for this process.
+priv fn keep_setting(r: Rpc, group: str, name: str, value: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let why: str = save_setting(r.config.dir, group, name, value)
+    if why.len() > 0 { std.sys.Stdio.eprintln("Warning: $why") }
+}
+
+/// Goes on with another session, with the model and the level that belong to it. Returns why it
+/// can't, or "".
+priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session) -> str needs { Sys } {
     agent.abort()
-    agent.session = session
+    publish(mut r, agent.drain())
+    let next: Agent = try {
+        agent_for(r.options, r.config, r.cwd, move session)?
+    } catch {
+        SetupError { message } => return message,
+    }
+    next.spent = agent.spent
+    next.max_cost = agent.max_cost
+    next.max_turns = agent.max_turns
+    let old: Agent = std.mem.replace(mut agent, move next)
+    let _ = old.close()
+    ""
+}
+
+/// Answers a command that changed the session, or could not.
+priv fn switched(mut r: Rpc, id: str, kind: str, why: str, text: Option<str>) needs { std.sys.Stdio } {
+    if why.len() > 0 {
+        refuse(mut r, id, kind, why)
+        return
+    }
+    ok(mut r, id, kind, field_object({ mut w => {
+        if text is .Some(t) { w.field_str("text", t) }
+        w.field_bool("cancelled", false)
+    } }))
 }
 
 priv fn start_shell(mut r: Rpc, agent: Agent, id: str, command: std.json.Value) needs { Sys } {
@@ -273,36 +338,51 @@ priv fn start_shell(mut r: Rpc, agent: Agent, id: str, command: std.json.Value) 
     }
     let env: Vec<(str, str)> = [("PI_SESSION_ID", agent.session.id.clone()), ("PI_SESSION_FILE", agent.session.file.clone())]
     let job: BashJob = start_bash("rpc", script, r.cwd, 0.0, env, r.config.settings.hidden_env)
-    r.shells.push(Shell { job, id: id.clone(), command: script, exclude: j_bool_or(command, "excludeFromContext", false) })
+    if job.done {
+        let output: ToolOutput = job.into_result()
+        refuse(mut r, id, "bash", output.content[0].text)
+        return
+    }
+    r.shells.push(Shell { job, id: id.clone(), command: script, exclude: j_bool(command, "excludeFromContext") })
 }
 
-priv fn shell_note(command: str, output: str, code: Option<i64>, cancelled: bool, file: str) -> str {
-    let text: str = "Ran `$command`\n"
-    if output.len() > 0 { text.push("```\n$output\n```") } else { text.push("(no output)") }
-    if cancelled {
-        text.push("\n\n(command cancelled)")
-    } else if code is .Some(c) && c != 0 {
-        text.push("\n\nCommand exited with code $c")
-    }
-    if file.len() > 0 { text.push("\n\n[Output truncated. Full output: $file]") }
-    text
+/// How a command of the user ended.
+priv struct Ran {
+    output: str
+    truncated: bool
+    code: Option<i64>
+    cancelled: bool
+    file: str
+    problem: str
+}
+
+priv fn write_ran(mut w: std.json.Writer, ran: Ran) {
+    w.field_str("output", ran.output)
+    if ran.code is .Some(c) { w.field_i64("exitCode", c) }
+    w.field_bool("cancelled", ran.cancelled)
+    w.field_bool("truncated", ran.truncated)
+    if ran.problem.len() == 0 && ran.file.len() > 0 { w.field_str("fullOutputPath", ran.file) }
+    if ran.problem.len() > 0 && ran.truncated { w.field_str("fullOutputError", ran.problem) }
 }
 
 priv fn finish_shell(mut r: Rpc, move shell: Shell, cancelled: bool) needs { Sys } {
-    let Shell { job, id, command, exclude } = move shell
-    let (output, _) = job.log.render("")
-    let code: Option<i64> = job.exit_code
-    let file: str = job.log.file.clone()
+    let Shell { job, id, command, exclude, seen: _ } = move shell
+    let (output, truncated) = job.log.plain()
+    let ran: Ran = Ran {
+        output,
+        truncated,
+        code: if cancelled { .None } else { job.exit_code },
+        cancelled,
+        file: job.log.file.clone(),
+        problem: job.log.file_error.clone(),
+    }
     let _ = job.into_result()
-    let data: str = field_object({ mut w => {
-        w.field_str("output", output)
-        if code is .Some(c) { w.field_i64("exitCode", c) }
-        w.field_bool("cancelled", cancelled)
-        w.field_bool("truncated", file.len() > 0)
-        if file.len() > 0 { w.field_str("fullOutputPath", file) }
-    } })
-    ok(mut r, id, "bash", data)
-    if !exclude { r.notes.push(user_message(shell_note(command, output, code, cancelled, file), now_ms())) }
+    ok(mut r, id, "bash", field_object({ mut w => write_ran(mut w, ran) }))
+    r.notes.push(own_message("bashExecution", now_ms(), { mut w => {
+        w.field_str("command", command)
+        write_ran(mut w, ran)
+        if exclude is .Some(v) { w.field_bool("excludeFromContext", v) }
+    } }))
 }
 
 priv fn step_shells(mut r: Rpc, wait: u64) needs { Sys } {
@@ -311,6 +391,15 @@ priv fn step_shells(mut r: Rpc, wait: u64) needs { Sys } {
     for s in move shells {
         let shell: Shell = s
         shell.job.step(wait / 4)
+        let (delta, bytes) = shell.job.log.since(shell.seen, shell.job.done)
+        shell.seen += bytes
+        if delta.len() > 0 {
+            say(mut r, field_object({ mut w => {
+                w.field_str("type", "bash_execution_update")
+                if shell.id.len() > 0 { w.field_str("id", shell.id) }
+                w.field_str("delta", delta)
+            } }))
+        }
         if shell.job.done {
             finish_shell(mut r, move shell, false)
         } else {
@@ -326,6 +415,18 @@ priv fn cancel_shells(mut r: Rpc) needs { Sys } {
         shell.job.kill("Command cancelled")
         finish_shell(mut r, move shell, true)
     }
+}
+
+/// Where a command comes from.
+priv fn write_source(mut w: std.json.Writer, path: str, scope: str, base: str) {
+    w.key("sourceInfo")
+    w.begin_object()
+    w.field_str("path", path)
+    w.field_str("source", if scope == "temporary" { "local" } else { "auto" })
+    w.field_str("scope", scope)
+    w.field_str("origin", "top-level")
+    w.field_str("baseDir", base)
+    w.end_object()
 }
 
 /// Handles one line of input.
@@ -377,6 +478,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         let _ = agent.send(message, behavior)
     } else if kind == "abort" {
         agent.abort()
+        publish(mut r, agent.drain())
         ok(mut r, id, kind, "")
     } else if kind == "clear_queue" {
         let (steering, follow_up) = agent.clear_queue()
@@ -403,12 +505,9 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     } else if kind == "get_session_stats" {
         ok(mut r, id, kind, stats_data(agent))
     } else if kind == "get_last_assistant_text" {
-        let last: Option<str> = .None
-        for m in history_of(agent) {
-            if m.role == "assistant" { last = .Some(m.text()) }
-        }
+        let last: Option<str> = last_text(agent.session)
         ok(mut r, id, kind, field_object({ mut w => {
-            if last is .Some(t) { w.field_str("text", t) } else { w.field_null("text") }
+            if last is .Some(t) { w.field_str("text", t) }
         } }))
     } else if kind == "set_model" {
         let provider: str = j_str_or(command, "provider", "")
@@ -424,6 +523,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
                     return
                 }
                 agent.set_model(m)
+                publish(mut r, agent.drain())
                 ok(mut r, id, kind, model_data(m))
             },
             .None => refuse(mut r, id, kind, "Model not found: $provider/$model_id"),
@@ -442,6 +542,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             if candidates[i].provider == agent.model.provider && candidates[i].id == agent.model.id { at = (i + 1) % candidates.len() }
         }
         agent.set_model(candidates[at])
+        publish(mut r, agent.drain())
         ok(mut r, id, kind, field_object({ mut w => {
             w.key("model")
             write_model(mut w, agent.model)
@@ -457,6 +558,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         } }))
     } else if kind == "set_thinking_level" {
         agent.set_thinking(j_str_or(command, "level", "off"))
+        publish(mut r, agent.drain())
         ok(mut r, id, kind, "")
     } else if kind == "cycle_thinking_level" {
         let levels: Vec<str> = thinking_levels(agent.model)
@@ -470,6 +572,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             if levels[i] == agent.thinking { next = levels[(i + 1) % levels.len()].clone() }
         }
         agent.set_thinking(next)
+        publish(mut r, agent.drain())
         ok(mut r, id, kind, field_object({ mut w => w.field_str("level", next) }))
     } else if kind == "get_available_thinking_levels" {
         ok(mut r, id, kind, field_object({ mut w => {
@@ -478,13 +581,29 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
             for level in thinking_levels(agent.model) { w.str(level) }
             w.end_array()
         } }))
-    } else if kind == "set_steering_mode" || kind == "set_follow_up_mode" {
+    } else if kind == "set_steering_mode" {
+        let all: bool = j_str_or(command, "mode", "") == "all"
+        agent.settings.steer_all = all
+        r.config.settings.steer_all = all
+        keep_setting(r, "", "steeringMode", if all { "\"all\"" } else { "\"one-at-a-time\"" })
+        ok(mut r, id, kind, "")
+    } else if kind == "set_follow_up_mode" {
+        let all: bool = j_str_or(command, "mode", "") == "all"
+        agent.settings.follow_all = all
+        r.config.settings.follow_all = all
+        keep_setting(r, "", "followUpMode", if all { "\"all\"" } else { "\"one-at-a-time\"" })
         ok(mut r, id, kind, "")
     } else if kind == "set_auto_compaction" {
-        agent.settings.compaction = j_bool_or(command, "enabled", true)
+        let on: bool = j_bool_or(command, "enabled", true)
+        agent.settings.compaction = on
+        r.config.settings.compaction = on
+        keep_setting(r, "compaction", "enabled", "$on")
         ok(mut r, id, kind, "")
     } else if kind == "set_auto_retry" {
-        agent.settings.retry = j_bool_or(command, "enabled", true)
+        let on: bool = j_bool_or(command, "enabled", true)
+        agent.settings.retry = on
+        r.config.settings.retry = on
+        keep_setting(r, "retry", "enabled", "$on")
         ok(mut r, id, kind, "")
     } else if kind == "set_max_cost" {
         // What this process may spend in all; without a number there is no limit.
@@ -500,11 +619,9 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         ok(mut r, id, kind, "")
     } else if kind == "compact" {
         agent.abort()
-        if agent.compact(j_str_or(command, "customInstructions", "")) {
-            r.compacting = .Some(id.clone())
-        } else {
-            refuse(mut r, id, kind, if agent.over_limit() { spending_text(agent.spent, agent.max_cost ?? 0.0) } else { "Nothing to compact (session too small)" })
-        }
+        let why: str = agent.compact(j_str_or(command, "customInstructions", ""))
+        publish(mut r, agent.drain())
+        if why.len() > 0 { refuse(mut r, id, kind, why) } else { r.compacting = .Some(id.clone()) }
     } else if kind == "bash" {
         start_shell(mut r, agent, id, command)
     } else if kind == "abort_bash" {
@@ -514,14 +631,14 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
         let session: Session = new_session(dir, r.cwd)
         session.parent_file = j_str_or(command, "parentSession", "")
-        switch_to(mut agent, move session)
-        ok(mut r, id, kind, field_object({ mut w => w.field_bool("cancelled", false) }))
+        let why: str = switch_to(mut r, mut agent, move session)
+        switched(mut r, id, kind, why, .None)
     } else if kind == "switch_session" {
         let path: str = j_str_or(command, "sessionPath", "")
         try {
             let session: Session = open_session(path)?
-            switch_to(mut agent, move session)
-            ok(mut r, id, kind, field_object({ mut w => w.field_bool("cancelled", false) }))
+            let why: str = switch_to(mut r, mut agent, move session)
+            switched(mut r, id, kind, why, .None)
         } catch {
             SessionError { message } => refuse(mut r, id, kind, message),
         }
@@ -531,10 +648,10 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         if kind == "fork" {
             let entry: str = j_str_or(command, "entryId", "")
             let known: bool = false
-            for point in fork_points(agent.session) {
-                if point.0 == entry {
+            for e in agent.session.entries {
+                if e.id == entry && e.said() is .Some(m) && m.role == "user" {
                     known = true
-                    text = point.1.clone()
+                    text = joined(m)
                 }
             }
             if !known {
@@ -548,11 +665,8 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         }
         let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
         let child: Session = agent.session.fork_at(at, dir)
-        switch_to(mut agent, move child)
-        ok(mut r, id, kind, field_object({ mut w => {
-            if kind == "fork" { w.field_str("text", text) }
-            w.field_bool("cancelled", false)
-        } }))
+        let why: str = switch_to(mut r, mut agent, move child)
+        switched(mut r, id, kind, why, if kind == "fork" { .Some(text) } else { .None })
     } else if kind == "get_fork_messages" {
         let points: Vec<(str, str)> = fork_points(agent.session)
         ok(mut r, id, kind, field_object({ mut w => {
@@ -569,7 +683,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     } else if kind == "get_entries" {
         match entries_data(agent.session, j_str_or(command, "since", "")) {
             .Some(data) => ok(mut r, id, kind, data),
-            .None => refuse(mut r, id, kind, "Entry not found"),
+            .None => refuse(mut r, id, kind, "Entry not found: ${j_str_or(command, "since", "")}"),
         }
     } else if kind == "get_tree" {
         ok(mut r, id, kind, tree_data(agent.session))
@@ -578,7 +692,8 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         if name.len() == 0 {
             refuse(mut r, id, kind, "Session name cannot be empty")
         } else {
-            agent.session.append_name(name)
+            agent.rename(name)
+            publish(mut r, agent.drain())
             ok(mut r, id, kind, "")
         }
     } else if kind == "get_commands" {
@@ -594,6 +709,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
                 w.field_str("name", t.name)
                 w.field_str("description", t.description)
                 w.field_str("source", "prompt")
+                write_source(mut w, t.location, t.scope, t.base)
                 w.end_object()
             }
             for s in skills {
@@ -601,7 +717,7 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
                 w.field_str("name", "skill:${s.name}")
                 w.field_str("description", s.description)
                 w.field_str("source", "skill")
-                w.field_str("path", s.location)
+                write_source(mut w, s.location, s.scope, s.base)
                 w.end_object()
             }
             w.end_array()
@@ -629,16 +745,14 @@ priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
             continue
         }
         say(mut r, event_json(e))
-        if e is .CompactionEnd { reason, summary, first_kept, tokens_before, error, aborted, .. } {
+        if e is .CompactionEnd { reason, result, error, aborted, .. } {
             if reason == "manual" && r.compacting is .Some(id) {
-                if summary.len() > 0 {
-                    ok(mut r, id, "compact", field_object({ mut w => {
-                        w.field_str("summary", summary)
-                        w.field_str("firstKeptEntryId", first_kept)
-                        w.field_u64("tokensBefore", tokens_before)
-                    } }))
+                if result is .Some(done) {
+                    let w: std.json.Writer = std.json.Writer.new()
+                    write_compacted(mut w, done)
+                    ok(mut r, id, "compact", w.finish())
                 } else {
-                    refuse(mut r, id, "compact", if aborted { "Compaction cancelled" } else { error.clone() })
+                    refuse(mut r, id, "compact", if aborted { "Compaction cancelled" } else { std.text.replace(error, "Compaction failed: ", "") })
                 }
                 r.compacting = .None
             }
@@ -701,7 +815,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
     let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, open: _ } = move r
     for s in move shells {
-        let Shell { job, id: _, command: _, exclude: _ } = move s
+        let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()
     }
 }

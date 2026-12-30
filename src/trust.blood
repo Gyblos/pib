@@ -6,7 +6,7 @@
 namespace pib;
 
 /// `path` with its symbolic links resolved, or as given when it cannot be.
-priv fn real_path(path: str) -> str needs { std.sys.Fs } {
+fn real_path(path: str) -> str needs { std.sys.Fs } {
     try {
         std.sys.Fs.resolve(path)?
     } catch {
@@ -27,16 +27,18 @@ pub fn project_resources(cwd: str, home_in: str, agent_dir_in: str, for_pi: bool
     let own: str = real_path(agent_dir_in)
     let here: str = real_path(cwd)
     let found: Vec<str> = []
+    let skills: Vec<str> = agents_skill_dirs(here, home)
     let dir: str = here.clone()
     let steps: u64 = 0
     loop {
         let prefix: str = if dir == here { "" } else if dir == "/" { "/" } else { "$dir/" }
         if dir != home && dir != own {
-            for name in ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"] {
-                if name == "AGENTS.override.md" && !for_pi { continue }
-                if path_exists(std.path.join(dir, name)) { found.push("$prefix$name") }
+            for name in ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] {
+                if !path_exists(std.path.join(dir, name)) { continue }
+                found.push("$prefix$name")
+                break
             }
-            if (dir == here || for_pi) && path_exists(std.path.join(dir, ".agents/skills")) { found.push("$prefix.agents/skills") }
+            if skills.contains(std.path.join(dir, ".agents/skills")) && path_exists(std.path.join(dir, ".agents/skills")) { found.push("$prefix.agents/skills") }
         }
         let up: str = parent_dir(dir)
         steps += 1

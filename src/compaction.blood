@@ -1,28 +1,153 @@
-/// Context compaction: deciding where to cut and building the summarization request.
+/// Context compaction: what to summarize, what to keep, and the requests for the summary. The
+/// prompts and the rules are pi's.
 namespace pib;
 
-pub const SUMMARY_SYSTEM: str = "You are a context summarization assistant. Read the conversation between a user and an AI coding assistant and produce a structured summary in the exact format requested. Do not continue the conversation and do not answer questions found in it. Output only the summary."
+pub const SUMMARY_SYSTEM: str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary."
 
-priv const SUMMARY_REQUEST: str = "The messages above are a conversation to summarize. Write a checkpoint that another model will use to continue the work, in this exact format:\n\n## Goal\n## Constraints & Preferences\n## Progress\n### Done\n### In Progress\n### Blocked\n## Key Decisions\n## Next Steps\n## Critical Context\n\nKeep each section concise. Preserve exact file paths, function names and error messages."
+priv const SUMMARY_REQUEST: str = r#"The messages above are a conversation to summarize. Create a structured context checkpoint summary that another LLM will use to continue the work.
+
+Use this EXACT format:
+
+## Goal
+[What is the user trying to accomplish? Can be multiple items if the session covers different tasks.]
+
+## Constraints & Preferences
+- [Any constraints, preferences, or requirements mentioned by user]
+- [Or "(none)" if none were mentioned]
+
+## Progress
+### Done
+- [x] [Completed tasks/changes]
+
+### In Progress
+- [ ] [Current work]
+
+### Blocked
+- [Issues preventing progress, if any]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale]
+
+## Next Steps
+1. [Ordered list of what should happen next]
+
+## Critical Context
+- [Any data, examples, or references needed to continue]
+- [Or "(none)" if not applicable]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages."#
+
+priv const UPDATE_REQUEST: str = r#"The messages above are NEW conversation messages to incorporate into the existing summary provided in <previous-summary> tags.
+
+Update the existing structured summary with new information. RULES:
+- PRESERVE all existing information from the previous summary
+- ADD new progress, decisions, and context from the new messages
+- UPDATE the Progress section: move items from "In Progress" to "Done" when completed
+- UPDATE "Next Steps" based on what was accomplished
+- PRESERVE exact file paths, function names, and error messages
+- If something is no longer relevant, you may remove it
+
+Use this EXACT format:
+
+## Goal
+[Preserve existing goals, add new ones if the task expanded]
+
+## Constraints & Preferences
+- [Preserve existing, add new ones discovered]
+
+## Progress
+### Done
+- [x] [Include previously done items AND newly completed items]
+
+### In Progress
+- [ ] [Current work - update based on progress]
+
+### Blocked
+- [Current blockers - remove if resolved]
+
+## Key Decisions
+- **[Decision]**: [Brief rationale] (preserve all previous, add new)
+
+## Next Steps
+1. [Update based on current state]
+
+## Critical Context
+- [Preserve important context, add new if needed]
+
+Keep each section concise. Preserve exact file paths, function names, and error messages."#
+
+priv const PREFIX_REQUEST: str = r#"The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
+
+Create a concise checkpoint of the user's request and the progress shown above. This checkpoint will be placed before the later messages so the conversation can continue with the necessary context.
+
+## Original Request
+[What did the user ask for?]
+
+## Progress So Far
+- [Key decisions and work completed in these messages]
+
+## Context Needed to Continue
+- [Information from these messages needed to understand the later work]
+
+Only summarize information explicitly present above. Do not infer or recreate later messages."#
+
+/// A finished compaction.
+pub struct Compacted {
+    pub summary: str
+    pub first_kept: str
+    pub tokens_before: u64
+    pub tokens_after: u64 = 0
+    pub usage: Usage = Usage {}
+    pub read: Vec<str> = []
+    pub modified: Vec<str> = []
+}
+
+/// `{"readFiles": [...], "modifiedFiles": [...]}`
+pub fn write_file_lists(mut w: std.json.Writer, c: Compacted) {
+    w.begin_object()
+    w.key("readFiles")
+    write_strings(mut w, c.read)
+    w.key("modifiedFiles")
+    write_strings(mut w, c.modified)
+    w.end_object()
+}
+
+pub fn write_compacted(mut w: std.json.Writer, c: Compacted) {
+    w.begin_object()
+    w.field_str("summary", c.summary)
+    w.field_str("firstKeptEntryId", c.first_kept)
+    w.field_u64("tokensBefore", c.tokens_before)
+    w.field_u64("estimatedTokensAfter", c.tokens_after)
+    w.key("usage")
+    write_usage(mut w, c.usage)
+    w.key("details")
+    write_file_lists(mut w, c)
+    w.end_object()
+}
 
 /// A rough count: four characters to a token, a fixed cost per image.
 pub fn estimate_tokens(m: Message) -> u64 {
+    if m.hidden { return 0 }
     let chars: u64 = 0
-    for b in m.content {
-        if b.kind == "image" { chars += 4800 } else { chars += b.text.len() }
-        if b.kind == "toolCall" { chars += b.name.len() }
+    if m.chars is .Some(n) {
+        chars = n
+    } else {
+        for b in m.content {
+            if b.kind == "image" { chars += 4800 } else { chars += js_len(b.text) }
+            if b.kind == "toolCall" { chars += b.name.len() }
+        }
     }
     (chars + 3) / 4
 }
 
-/// Tokens in the context: the last reply's own count plus an estimate of what came after.
-pub fn context_tokens(items: Vec<ContextItem>) -> u64 {
+/// Tokens in the context: the last reply's own count plus an estimate of what came after. Without a
+/// reply since the last compaction everything is estimated, the system prompt too.
+pub fn context_tokens(items: Vec<ContextItem>, system: str) -> u64 {
     let from: u64 = 0
-    let total: u64 = 0
+    let total: u64 = if items.len() > 0 { (js_len(system) + 3) / 4 } else { 0 }
     for i in 0..items.len() {
-        let m: view Message = items[i].message
-        if m.role == "assistant" && m.stop_reason != "error" && m.stop_reason != "aborted" && m.usage.total_tokens() > 0 {
-            total = m.usage.total_tokens()
+        if counted(items[i]) {
+            total = items[i].message.usage.total_tokens()
             from = i + 1
         }
     }
@@ -30,41 +155,131 @@ pub fn context_tokens(items: Vec<ContextItem>) -> u64 {
     total
 }
 
-/// The first item to keep so that about `keep` tokens of recent history stay verbatim, or
-/// `.None` when there is nothing older to summarize. A tool result never starts the kept part.
-pub fn cut_point(items: Vec<ContextItem>, keep: u64) -> Option<u64> {
+/// Whether `item` is a reply whose token count tells the size of the context.
+pub fn counted(item: ContextItem) -> bool {
+    let m: view Message = item.message
+    !item.kept && m.role == "assistant" && m.stop_reason != "error" && m.stop_reason != "aborted" && m.usage.total_tokens() > 0
+}
+
+/// Everything in the context, estimated.
+pub fn estimated_tokens(items: Vec<ContextItem>, system: str) -> u64 {
+    let total: u64 = (js_len(system) + 3) / 4
+    for item in items { total += estimate_tokens(item.message) }
+    total
+}
+
+/// What a compaction will do.
+pub struct CompactionPlan {
+    /// The messages to summarize, and the start of the turn that is cut in two.
+    pub history: Vec<Message> = []
+    pub prefix: Vec<Message> = []
+    pub first_kept: str = ""
+    /// The previous summary, which the new one updates.
+    pub previous: str = ""
+    pub read: Vec<str> = []
+    pub modified: Vec<str> = []
+}
+
+priv fn starts_turn(m: Message) -> bool {
+    m.role != "assistant" && m.role != "toolResult" && m.role != "system"
+}
+
+/// The first item to keep so that about `keep` tokens of recent history stay as they are. A tool
+/// result never starts the kept part: it goes with its call.
+priv fn cut_point(items: Vec<ContextItem>, start: u64, keep: u64) -> u64 {
+    let first: u64 = items.len()
+    let next: u64 = items.len()
     let total: u64 = 0
     let at: u64 = items.len()
-    while at > 0 && total < keep {
+    let cut: Option<u64> = .None
+    while at > start {
         at -= 1
-        total += estimate_tokens(items[at].message)
-    }
-    while at > 0 && at < items.len() && items[at].message.role == "toolResult" { at -= 1 }
-    let oldest: u64 = if items.len() > 0 && items[0].entry.len() == 0 { 1 } else { 0 }
-    if at <= oldest || at >= items.len() { return .None }
-    .Some(at)
-}
-
-priv fn clip(text: str, limit: u64) -> str {
-    if text.len() <= limit { return text.clone() }
-    let end: u64 = limit
-    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
-    "${text[0..end]}\n[... ${text.len() - end} more characters truncated]"
-}
-
-priv fn serialize(mut out: std.bytes.Bytes, m: Message) {
-    if m.role == "assistant" {
-        let calls: Vec<str> = []
-        for b in m.content {
-            if b.kind == "text" { out.push_str("[Assistant]: ${b.text}\n\n") }
-            if b.kind == "thinking" && b.text.len() > 0 { out.push_str("[Assistant thinking]: ${clip(b.text, 2000)}\n\n") }
-            if b.kind == "toolCall" { calls.push("${b.name}(${clip(b.text, 500)})") }
+        let m: view Message = items[at].message
+        if m.role != "toolResult" && m.role != "system" {
+            first = at
+            next = at
         }
-        if calls.len() > 0 { out.push_str("[Assistant tool calls]: ${std.text.join(calls, "; ")}\n\n") }
-    } else if m.role == "toolResult" {
-        out.push_str("[Tool result]: ${clip(m.text(), 2000)}\n\n")
-    } else {
-        out.push_str("[User]: ${m.text()}\n\n")
+        if cut is .Some(_) { continue }
+        let size: u64 = estimate_tokens(m)
+        total += size
+        if size > 0 && total >= keep { cut = .Some(if next < items.len() { next } else { at }) }
+    }
+    let found: u64 = cut ?? return first
+    // Only tool results fit: keep the call they answer.
+    if items[found].message.role == "toolResult" || items[found].message.role == "system" {
+        for back in 0..found - start {
+            let i: u64 = found - 1 - back
+            if items[i].message.role != "toolResult" && items[i].message.role != "system" { return i }
+        }
+    }
+    found
+}
+
+/// What to summarize so that about `keep` tokens stay, or why there is nothing to.
+pub fn plan_compaction(session: Session, items: Vec<ContextItem>, keep: u64) -> Result<CompactionPlan, str> {
+    if session.by_id.get_view(session.leaf) is .Some(i) && session.entries[i].kind == "compaction" { return .Err("Already compacted") }
+    let small: str = "Nothing to compact (session too small)"
+    let plan: CompactionPlan = CompactionPlan {}
+    let start: u64 = if items.len() > 0 && items[0].entry.len() == 0 { 1 } else { 0 }
+    let cut: u64 = cut_point(items, start, keep)
+    if cut >= items.len() { return .Err(small) }
+    plan.first_kept = session.kept_from(items[cut].entry)
+    // Where the turn that is cut in two begins.
+    let turn: u64 = cut
+    if !starts_turn(items[cut].message) {
+        for back in 0..cut - start {
+            if starts_turn(items[cut - 1 - back].message) {
+                turn = cut - 1 - back
+                break
+            }
+        }
+    }
+    for i in start..cut {
+        if items[i].message.role == "system" { continue }
+        let m: Message = items[i].message.clone_message()
+        if i < turn { plan.history.push(m) } else { plan.prefix.push(m) }
+    }
+    if plan.history.len() == 0 && plan.prefix.len() == 0 { return .Err(small) }
+    if start == 1 && session.last_compaction() is .Some(doc) {
+        plan.previous = j_str_or(doc, "summary", "")
+        if doc.get_view("details") is .Some(d) {
+            add_strings(mut plan.read, d.get_view("readFiles"))
+            add_strings(mut plan.modified, d.get_view("modifiedFiles"))
+        } else {
+            // A compaction of an older pib keeps the files in its summary only.
+            for p in tagged(plan.previous, "read-files") { add_unique(mut plan.read, p) }
+            for p in tagged(plan.previous, "modified-files") { add_unique(mut plan.modified, p) }
+        }
+    }
+    for m in plan.history { add_files(mut plan.read, mut plan.modified, m) }
+    for m in plan.prefix { add_files(mut plan.read, mut plan.modified, m) }
+    let modified: Vec<str> = std.mem.replace(mut plan.modified, [])
+    plan.read.retain({ p => !modified.contains(p) })
+    modified.sort_by { a, b => a.cmp(b) }
+    plan.read.sort_by { a, b => a.cmp(b) }
+    plan.modified = modified
+    .Ok(plan)
+}
+
+priv fn add_unique(mut list: Vec<str>, value: str) {
+    if value.len() > 0 && !list.contains(value) { list.push(value.clone()) }
+}
+
+priv fn add_strings(mut list: Vec<str>, values: Option<view std.json.Value>) {
+    if values is .Some(v) {
+        for i in 0..j_len(v) {
+            if v.at_view(i) is .Some(item) && item.as_str() is .Some(s) { add_unique(mut list, s) }
+        }
+    }
+}
+
+priv fn add_files(mut read: Vec<str>, mut modified: Vec<str>, m: Message) {
+    if m.role != "assistant" { return }
+    for b in m.content {
+        if b.kind != "toolCall" { continue }
+        let path: str = j_str_or(j_parse(b.text) ?? .Null, "path", "")
+        if b.name == "read" { add_unique(mut read, path) }
+        if b.name == "write" || b.name == "edit" { add_unique(mut modified, path) }
     }
 }
 
@@ -76,51 +291,86 @@ priv fn tagged(text: str, tag: str) -> Vec<str> {
     std.text.split(text[from..end].clone(), "\n")
 }
 
-priv fn add_unique(mut list: Vec<str>, value: str) {
-    if value.len() == 0 { return }
-    for v in list {
-        if v == value { return }
-    }
-    list.push(value.clone())
-}
-
-/// `<read-files>` and `<modified-files>` blocks, carried across compactions.
-pub fn file_notes(history: Vec<Message>) -> str {
-    let read: Vec<str> = []
-    let modified: Vec<str> = []
-    for m in history {
-        if m.role == "user" {
-            let text: str = m.text()
-            for p in tagged(text, "read-files") { add_unique(mut read, p) }
-            for p in tagged(text, "modified-files") { add_unique(mut modified, p) }
-        }
-        for b in m.content {
-            if b.kind != "toolCall" { continue }
-            let args: std.json.Value = j_parse(b.text) ?? .Null
-            let path: str = j_str_or(args, "path", "")
-            if b.name == "read" { add_unique(mut read, path) }
-            if b.name == "write" || b.name == "edit" { add_unique(mut modified, path) }
-        }
-    }
-    let only_read: Vec<str> = []
-    for p in read {
-        if !modified.contains(p) { only_read.push(p.clone()) }
-    }
+/// The files the summarized part read and changed, as the end of a summary.
+pub fn file_notes(read: Vec<str>, modified: Vec<str>) -> str {
     let out: str = ""
-    if only_read.len() > 0 { out.push("\n\n<read-files>\n${std.text.join(only_read, "\n")}\n</read-files>") }
+    if read.len() > 0 { out.push("\n\n<read-files>\n${std.text.join(read, "\n")}\n</read-files>") }
     if modified.len() > 0 { out.push("\n\n<modified-files>\n${std.text.join(modified, "\n")}\n</modified-files>") }
     out
 }
 
-/// The single user message that asks for the summary of `history`.
-pub fn summary_prompt(history: Vec<Message>, instructions: str) -> str {
+/// The first `limit` characters of a tool result, and how many are missing.
+priv fn clip(text: str, limit: u64) -> str {
+    let size: u64 = js_len(text)
+    if size <= limit { return text.clone() }
+    let b: [u8] = text
+    let end: u64 = 0
+    let seen: u64 = 0
+    while end < b.len() {
+        let wide: u64 = if b[end] >= 0xF0 { 2 } else if b[end] < 0x80 || b[end] >= 0xC0 { 1 } else { 0 }
+        if wide > 0 && seen + wide > limit { break }
+        seen += wide
+        end += 1
+    }
+    "${text[0..end]}\n\n[... ${size - limit} more characters truncated]"
+}
+
+/// `name(key="value", other=1)`
+priv fn call_text(b: Block) -> str {
+    let args: Vec<str> = []
+    if j_parse(b.text) is .Some(doc) && doc is .Object { keys, values } {
+        for i in 0..keys.len() { args.push("${keys.get(i)}=${values.get(i).encode()}") }
+    }
+    "${b.name}(${std.text.join(args, ", ")})"
+}
+
+/// The text blocks one after the other.
+fn joined(m: Message) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("<conversation>\n")
-    for m in history { serialize(mut out, m) }
-    out.push_str("</conversation>\n\n")
-    out.push_str(SUMMARY_REQUEST)
-    if instructions.len() > 0 { out.push_str("\n\nAdditional focus: $instructions") }
+    for b in m.content {
+        if b.kind == "text" { out.push_str(b.text) }
+    }
     out.to_str() ?? ""
+}
+
+/// The conversation as text, so that the model doesn't take it for one to go on with. Thinking is
+/// left out: what was said and done tells what happened.
+priv fn serialize(messages: Vec<Message>) -> str {
+    let parts: Vec<str> = []
+    for m in messages {
+        if m.hidden { continue }
+        if m.role == "assistant" {
+            let calls: Vec<str> = []
+            let speaks: bool = false
+            for b in m.content {
+                if b.kind == "text" { speaks = true }
+                if b.kind == "toolCall" { calls.push(call_text(b)) }
+            }
+            if speaks { parts.push("[Assistant]: ${m.text()}") }
+            if calls.len() > 0 { parts.push("[Assistant tool calls]: ${std.text.join(calls, "; ")}") }
+            continue
+        }
+        let text: str = joined(m)
+        if text.len() == 0 { continue }
+        parts.push(if m.role == "toolResult" { "[Tool result]: ${clip(text, 2000)}" } else { "[User]: $text" })
+    }
+    std.text.join(parts, "\n\n")
+}
+
+priv fn focus(instructions: str) -> str {
+    if instructions.len() > 0 { "\n\nAdditional focus: $instructions" } else { "" }
+}
+
+/// The message that asks for the summary of `history`, or for an update of `previous`.
+pub fn summary_prompt(history: Vec<Message>, previous: str, instructions: str) -> str {
+    let text: str = serialize(history)
+    if previous.len() == 0 { return "<conversation>\n$text\n</conversation>\n\n$SUMMARY_REQUEST${focus(instructions)}" }
+    "<conversation>\n$text\n</conversation>\n\n<previous-summary>\n$previous\n</previous-summary>\n\n$UPDATE_REQUEST${focus(instructions)}"
+}
+
+/// The message that asks for the summary of the start of a turn whose end is kept.
+pub fn prefix_prompt(prefix: Vec<Message>, instructions: str) -> str {
+    "# Conversation\n${serialize(prefix)}\n\n# Instructions\n$PREFIX_REQUEST${focus(instructions)}"
 }
 
 priv fn item(entry: str, role: str, text: str) -> ContextItem {
@@ -129,19 +379,37 @@ priv fn item(entry: str, role: str, text: str) -> ContextItem {
 
 test "the cut keeps recent turns and never starts at a tool result" {
     let long: str = std.text.repeat("x", 400)
-    let items: Vec<ContextItem> = [item("", "user", "summary"), item("a", "user", long), item("b", "assistant", long), item("c", "toolResult", long), item("d", "assistant", "done")]
-    assert cut_point(items, 50) is .Some(2)
-    assert cut_point(items, 100000) is .None
-    assert cut_point([item("a", "user", "hi")], 1) is .None
+    let items: Vec<ContextItem> = [item("", "compactionSummary", "summary"), item("a", "user", long), item("b", "assistant", long), item("c", "toolResult", long), item("d", "assistant", "done")]
+    assert cut_point(items, 1, 1) == 4
+    assert cut_point(items, 1, 50) == 4
+    assert cut_point(items, 1, 150) == 2
+    assert cut_point(items, 1, 100000) == 1
+    let last: Vec<ContextItem> = [item("a", "user", long), item("b", "assistant", long), item("c", "toolResult", long)]
+    assert cut_point(last, 0, 50) == 1
 }
 
-test "file notes survive compaction" {
-    let history: Vec<Message> = [
-        user_message("<read-files>\nold.txt\n</read-files>", 1),
-        Message { role: "assistant", content: [
-            Block { kind: "toolCall", name: "read", text: r#"{"path":"a.txt"}"# },
-            Block { kind: "toolCall", name: "edit", text: r#"{"path":"b.txt"}"# },
-        ] },
-    ]
-    assert file_notes(history) == "\n\n<read-files>\nold.txt\na.txt\n</read-files>\n\n<modified-files>\nb.txt\n</modified-files>"
+test "a turn is cut in two and the files are carried over" {
+    let session = parse_session("", r#"{"type":"session","version":3,"id":"s","cwd":"/x"}
+{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"old"}}
+{"type":"compaction","id":"b","parentId":"a","summary":"S","firstKeptEntryId":"c","details":{"readFiles":["old.txt","b.txt"],"modifiedFiles":[]}}
+{"type":"message","id":"c","parentId":"b","message":{"role":"user","content":"one"}}
+{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[{"type":"toolCall","id":"1","name":"edit","arguments":{"path":"b.txt","n":1}},{"type":"toolCall","id":"2","name":"read","arguments":{"path":"a.txt"}}]}}
+{"type":"message","id":"e","parentId":"d","message":{"role":"toolResult","toolCallId":"1","content":[{"type":"text","text":"ok"}]}}
+{"type":"model_change","id":"f","parentId":"e","provider":"p","modelId":"m"}
+{"type":"message","id":"g","parentId":"f","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
+"#)?
+    let plan = match plan_compaction(session, session.context(), 1) {
+        .Ok(p) => p,
+        .Err(_) => CompactionPlan {},
+    }
+    assert plan.history.len() == 0 && plan.prefix.len() == 3
+    assert plan.first_kept == "f" && plan.previous == "S"
+    assert file_notes(plan.read, plan.modified) == "\n\n<read-files>\na.txt\nold.txt\n</read-files>\n\n<modified-files>\nb.txt\n</modified-files>"
+    assert prefix_prompt(plan.prefix, "").starts_with("# Conversation\n[User]: one\n\n[Assistant tool calls]: edit(path=\"b.txt\", n=1); read(path=\"a.txt\")\n\n[Tool result]: ok\n\n# Instructions\n")
+    assert plan_compaction(session, session.context(), 100000) is .Err(_)
+}
+
+test "long tool results are cut at whole characters" {
+    assert clip("abc", 3) == "abc"
+    assert clip("ab\u{1F600}d", 3) == "ab\n\n[... 2 more characters truncated]"
 }

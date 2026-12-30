@@ -432,6 +432,11 @@ pub fn wrap_text(line: str, width: u64) -> Vec<str> {
 /// Text from outside made safe to print: no escape sequences or control characters, tabs
 /// expanded.
 pub fn plain_text(text: str) -> str {
+    without_codes(text, "    ")
+}
+
+/// `text` without terminal codes and other control characters, with tabs as `tab`.
+pub fn without_codes(text: str, tab: str) -> str {
     let out: str = ""
     let state: u8 = 0
     for ch in text.chars() {
@@ -452,7 +457,7 @@ pub fn plain_text(text: str) -> str {
         if c == 27 {
             state = 1
         } else if c == 9 {
-            out.push("    ")
+            out.push(tab)
         } else if c == 10 {
             out.push("\n")
         } else if c >= 32 && !(c >= 127 && c < 160) {

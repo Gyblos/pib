@@ -1,0 +1,296 @@
+[
+  {
+    "title": "Tools",
+    "status": "later",
+    "text": "`grep`, `find` and `ls`, and choosing tools with `--exclude-tools`, `--no-builtin-tools` or the `defaultTools` setting. `edit` does not find text that only matches after Unicode's NFKC normalization.",
+    "items": [
+      "tools:grep",
+      "tools:find",
+      "tools:ls",
+      "flags:--exclude-tools",
+      "flags:-xt",
+      "flags:--no-builtin-tools",
+      "flags:-nbt",
+      "settings:defaultTools"
+    ]
+  },
+  {
+    "title": "Message threads and cache warming",
+    "status": "later",
+    "text": "pib sends Anthropic the whole conversation with every request, and pi only what is new. Neither the longer cache nor keeping a cache warm is there either.",
+    "items": [
+      "settings:cacheWarming",
+      "settings:notices.*",
+      "environment:PI_CACHE_RETENTION",
+      "models:providers.*.*supportsMessageThreads",
+      "models:providers.*.*promptCache.*"
+    ]
+  },
+  {
+    "title": "Sessions",
+    "status": "later",
+    "text": "`--session-id`, `--fork`, `/export`, `/import`, `/share`, `/copy` and `--export`, the RPC command `export_html`, the `sessionDir` setting, compaction settings for one model, and labels in the tree.",
+    "items": [
+      "flags:--session-id",
+      "flags:--fork",
+      "flags:--export",
+      "commands:/export",
+      "commands:/import",
+      "commands:/share",
+      "commands:/copy",
+      "rpc:export_html",
+      "rpc fields:*answers export_html*",
+      "settings:sessionDir",
+      "settings:sessionShareDestination",
+      "settings:branchSummary.*",
+      "settings:compaction.modelOverrides.*",
+      "entries:label",
+      "environment:PI_SHARE_VIEWER_URL",
+      "keys:app.session.*",
+      "keys:app.tree.*",
+      "keys:app.message.copy",
+      "settings:treeFilterMode",
+      "settings:doubleEscapeAction"
+    ]
+  },
+  {
+    "title": "Choosing models",
+    "status": "later",
+    "text": "`--models`, `/scoped-models` and the `enabledModels` setting, a thinking level per model, and token budgets for thinking.",
+    "items": [
+      "flags:--models",
+      "commands:/scoped-models",
+      "settings:enabledModels",
+      "settings:modelThinkingLevels",
+      "settings:thinkingBudgets.*",
+      "keys:app.models.*",
+      "keys:app.model.*",
+      "keys:app.thinking.*"
+    ]
+  },
+  {
+    "title": "Describing models",
+    "status": "later",
+    "text": "A few fields of `models.json`: `oauth`, `inputLimits`, `samplingParams`, prices of generated images, and models that make images or classify.",
+    "items": [
+      "models:providers.*.oauth",
+      "models:providers.*.*inputLimits.*",
+      "models:providers.*.*samplingParams*",
+      "models:providers.*.*imageOutput",
+      "models:providers.*.imageModelOverrides.*",
+      "models:providers.*.classifierModelOverrides.*",
+      "models:providers.*.*compat.imageInput",
+      "models:providers.*.*compat.sendImageOptInHeader",
+      "models:providers.*.*requiresToolsWithToolHistory"
+    ]
+  },
+  {
+    "title": "Settings and resources",
+    "status": "later",
+    "text": "`/settings`, `/reload`, `/hotkeys`, `--skill` and `--verbose`, and the settings for the shell, the network, images (pib does not resize them) and where skills and prompts are.",
+    "items": [
+      "commands:/settings",
+      "commands:/reload",
+      "commands:/hotkeys",
+      "flags:--skill",
+      "flags:--verbose",
+      "settings:shellPath",
+      "settings:shellCommandPrefix",
+      "settings:httpProxy",
+      "settings:httpIdleTimeoutMs",
+      "settings:websocketConnectTimeoutMs",
+      "settings:transport",
+      "settings:retry.provider.*",
+      "settings:images.*",
+      "settings:prompts",
+      "settings:skills.*",
+      "settings:enableSkillCommands",
+      "settings:quietStartup",
+      "docs:keybindings.md",
+      "docs:shell-aliases.md"
+    ]
+  },
+  {
+    "title": "The editor",
+    "status": "later",
+    "text": "Completing file names, pasting images, undo, history search, an external editor, and choosing the keys (`keybindings.json`).",
+    "items": [
+      "keys:tui.*",
+      "keys:app.*",
+      "settings:externalEditor",
+      "settings:editorPaddingX",
+      "settings:autocompleteMaxVisible",
+      "settings:hideThinkingBlock",
+      "environment:VISUAL",
+      "environment:EDITOR",
+      "environment:PI_TUI_ESC_TIMEOUT"
+    ]
+  },
+  {
+    "title": "MCP",
+    "status": "later",
+    "text": "`/mcp`, `pib mcp` and `--no-mcp`.",
+    "items": [
+      "commands:/mcp",
+      "subcommands:mcp",
+      "flags:--no-mcp",
+      "docs:mcp.md",
+      "rpc fields:- answers get_commands*"
+    ]
+  },
+  {
+    "title": "Sign-in",
+    "status": "later",
+    "text": "`/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`).",
+    "items": [
+      "commands:/login",
+      "commands:/logout",
+      "subcommands:auth",
+      "settings:warnings.anthropicExtraUsage",
+      "environment:PI_RADIUS_GATEWAY",
+      "settings:radiusIntroShown",
+      "docs:subscriptions.md"
+    ]
+  },
+  {
+    "title": "Themes and the screen",
+    "status": "later",
+    "text": "Themes, the full-screen mode, and fine control of what the terminal can do.",
+    "items": [
+      "flags:--theme",
+      "flags:--use-theme",
+      "flags:--no-themes",
+      "flags:--tui-mode",
+      "settings:theme",
+      "settings:themes",
+      "settings:terminal.*",
+      "settings:tuiMode",
+      "settings:fullscreen*",
+      "settings:outputPad",
+      "settings:showHardwareCursor",
+      "settings:markdown.*",
+      "environment:PI_CLEAR_ON_SHRINK",
+      "environment:PI_HARDWARE_CURSOR",
+      "environment:PI_CLIPBOARD_OSC52",
+      "environment:PI_HYPERLINKS",
+      "environment:PI_PROGRAM_STATUS",
+      "environment:OSC7577_TOKEN",
+      "environment:PI_IMAGE_PROTOCOL",
+      "environment:PI_TRUE_COLOR",
+      "docs:themes.md",
+      "docs:terminal-setup.md"
+    ]
+  },
+  {
+    "title": "Local models",
+    "status": "later",
+    "text": "`/llama`, which manages a llama.cpp server. One that is already running works, through `models.json`.",
+    "items": [
+      "commands:/llama",
+      "docs:llama-cpp.md",
+      "docs:nvidia-rtx-llama-cpp.md"
+    ]
+  },
+  {
+    "title": "Code mode",
+    "status": "later",
+    "text": "Tools called from scripts that the model writes, with the structured results that they use, and searching for tools.",
+    "items": [
+      "settings:codemode.*",
+      "environment:PI_CODEMODE_MAX_WORKERS",
+      "docs:codemode.md",
+      "rpc fields:- events tool_execution_end * result.structuredContent*"
+    ]
+  },
+  {
+    "title": "Environment",
+    "status": "later",
+    "text": "The variables that tell a command that an agent runs it.",
+    "items": [
+      "environment:AI_AGENT",
+      "environment:PI_CODING_AGENT"
+    ]
+  },
+  {
+    "title": "TypeScript extensions",
+    "status": "never",
+    "text": "They need a JavaScript engine. `pib --engine pi` runs each session with pi itself, extensions included. The same goes for packages, custom providers, virtual models and the SDK.",
+    "items": [
+      "flags:--extension",
+      "flags:-e",
+      "flags:--no-extensions",
+      "flags:-ne",
+      "subcommands:install",
+      "subcommands:remove",
+      "subcommands:update",
+      "subcommands:list",
+      "settings:packages.*",
+      "settings:extensions",
+      "settings:npmCommand",
+      "environment:PI_PACKAGE_DIR",
+      "docs:extensions.md",
+      "docs:packages.md",
+      "docs:custom-provider.md",
+      "docs:virtual-models.md",
+      "docs:sdk.md",
+      "docs:tui.md",
+      "docs:rpc-extension-ui.md"
+    ]
+  },
+  {
+    "title": "Windows",
+    "status": "never",
+    "text": "The `powershell` tool, and pib on Windows without WSL.",
+    "items": [
+      "tools:powershell",
+      "docs:windows.md",
+      "docs:termux.md"
+    ]
+  },
+  {
+    "title": "pi's own upkeep",
+    "status": "never",
+    "text": "Its changelog, bug reports, update checks and usage statistics.",
+    "items": [
+      "commands:/bug",
+      "commands:/changelog",
+      "settings:lastChangelogVersion",
+      "settings:extensionChangelogVersions",
+      "settings:collapseChangelog",
+      "settings:selfUpdateCommand",
+      "settings:enableAnalytics",
+      "settings:trackingId",
+      "settings:deviceId",
+      "environment:PI_SKIP_VERSION_CHECK",
+      "environment:PI_SELF_UPDATE_COMMAND"
+    ]
+  },
+  {
+    "title": "The system prompt is not a message",
+    "status": "different",
+    "text": "pi stores its prompt and its tools as the first message of a session, and RPC clients see it. pib builds them for each request, and skips that message in sessions that pi wrote.",
+    "items": [
+      "rpc fields:- *message*system*",
+      "rpc fields:- answers get_* data.entries[message].message.*",
+      "rpc fields:- answers get_tree data.tree[].children[].entry.message.*",
+      "rpc fields:- answers get_entries after compacting data.entries[compaction].systemMessage.*"
+    ]
+  },
+  {
+    "title": "Always offline",
+    "status": "different",
+    "text": "pib never contacts anything but the model provider, so `PI_OFFLINE` has nothing to turn off. `--offline` is accepted.",
+    "items": [
+      "environment:PI_OFFLINE"
+    ]
+  },
+  {
+    "title": "Proxies",
+    "status": "different",
+    "text": "`HTTPS_PROXY` and the others are read by libcurl. As in curl, for plain HTTP the name has to be `http_proxy`.",
+    "items": [
+      "environment:HTTP_PROXY",
+      "environment:HTTPS_PROXY"
+    ]
+  }
+]

@@ -10,6 +10,8 @@ pub struct Usage {
     pub cost_output: f64 = 0.0
     pub cost_cache_read: f64 = 0.0
     pub cost_cache_write: f64 = 0.0
+    /// How many of the output tokens went into thinking, when the provider says so.
+    pub reasoning: Option<u64> = .None
     /// What the provider said it charged, which counts more than the sum of the prices.
     pub billed: Option<f64> = .None
 }
@@ -25,6 +27,7 @@ pub fn Usage.cost_total(u: Usage) -> f64 {
 pub fn Usage.add(mut u: Usage, v: Usage) {
     let total: f64 = u.cost_total() + v.cost_total()
     if u.billed is .Some(_) || v.billed is .Some(_) { u.billed = .Some(total) }
+    if u.reasoning is .Some(_) || v.reasoning is .Some(_) { u.reasoning = .Some((u.reasoning ?? 0) + (v.reasoning ?? 0)) }
     u.input += v.input
     u.output += v.output
     u.cache_read += v.cache_read
@@ -57,19 +60,34 @@ pub fn image_block(data: str, mime: str) -> Block {
 
 /// A message of any role. Fields that do not apply to the role stay empty.
 pub struct Message {
-    /// `user`, `assistant`, `toolResult`, `system` or `custom`.
+    /// `user`, `assistant` or `toolResult`; pi's others (`bashExecution`, `custom`, `system`,
+    /// `branchSummary` and `compactionSummary`) keep their form in `raw`.
     pub role: str
+    /// What the model gets.
     pub content: Vec<Block> = []
+    /// The message as stored, for the roles that have a form of their own.
+    pub raw: str = ""
+    /// The model doesn't get it.
+    pub hidden: bool = false
+    /// Its length for estimates, when it isn't that of the content.
+    pub chars: Option<u64> = .None
     pub timestamp: u64 = 0
     pub api: str = ""
     pub provider: str = ""
     pub model: str = ""
     /// The model that answered, when it isn't the one asked.
     pub response_model: str = ""
+    pub response_id: str = ""
+    /// The thinking level this reply was asked for.
+    pub level: str = ""
     /// The effort this reply was asked for, in the provider's words, when the history needs it.
     pub effort: str = ""
     pub usage: Usage = Usage {}
     pub stop_reason: str = ""
+    /// Why it stopped, in the provider's words.
+    pub raw_stop: str = ""
+    /// How long the reply or the tool took.
+    pub duration_ms: Option<u64> = .None
     pub error_message: str = ""
     pub tool_call_id: str = ""
     pub tool_name: str = ""
@@ -102,14 +120,21 @@ pub fn Message.clone_message(m: Message) -> Message {
     Message {
         role: m.role.clone(),
         content,
+        raw: m.raw.clone(),
+        hidden: m.hidden,
+        chars: m.chars,
         timestamp: m.timestamp,
         api: m.api.clone(),
         provider: m.provider.clone(),
         model: m.model.clone(),
         response_model: m.response_model.clone(),
+        response_id: m.response_id.clone(),
+        level: m.level.clone(),
         effort: m.effort.clone(),
         usage: m.usage.clone(),
         stop_reason: m.stop_reason.clone(),
+        raw_stop: m.raw_stop.clone(),
+        duration_ms: m.duration_ms,
         error_message: m.error_message.clone(),
         tool_call_id: m.tool_call_id.clone(),
         tool_name: m.tool_name.clone(),
@@ -143,11 +168,17 @@ pub fn write_raw_object(mut w: std.json.Writer, text: str) {
 }
 
 pub fn write_usage(mut w: std.json.Writer, u: Usage) {
+    usage_fields(mut w, u, u.billed is .Some(_) || u.total_tokens() > 0)
+}
+
+/// `known` tells whether the provider has counted anything, and with it who set the price.
+priv fn usage_fields(mut w: std.json.Writer, u: Usage, known: bool) {
     w.begin_object()
     w.field_u64("input", u.input)
     w.field_u64("output", u.output)
     w.field_u64("cacheRead", u.cache_read)
     w.field_u64("cacheWrite", u.cache_write)
+    if u.reasoning is .Some(n) { w.field_u64("reasoning", n) }
     w.field_u64("totalTokens", u.total_tokens())
     w.key("cost")
     w.begin_object()
@@ -156,7 +187,7 @@ pub fn write_usage(mut w: std.json.Writer, u: Usage) {
     w.field_f64("cacheRead", u.cost_cache_read)
     w.field_f64("cacheWrite", u.cost_cache_write)
     w.field_f64("total", u.cost_total())
-    if u.billed is .Some(_) { w.field_bool("totalFromProvider", true) }
+    if known { w.field_bool("totalFromProvider", u.billed is .Some(_)) }
     w.end_object()
     w.end_object()
 }
@@ -192,6 +223,10 @@ pub fn write_content(mut w: std.json.Writer, content: Vec<Block>) {
 }
 
 pub fn write_message(mut w: std.json.Writer, m: Message) {
+    if m.raw.len() > 0 {
+        write_raw_value(mut w, m.raw)
+        return
+    }
     w.begin_object()
     w.field_str("role", m.role)
     if m.role == "toolResult" {
@@ -205,10 +240,13 @@ pub fn write_message(mut w: std.json.Writer, m: Message) {
         w.field_str("provider", m.provider)
         w.field_str("model", m.model)
         if m.response_model.len() > 0 { w.field_str("responseModel", m.response_model) }
+        if m.response_id.len() > 0 { w.field_str("responseId", m.response_id) }
+        if m.level.len() > 0 { w.field_str("thinkingLevel", m.level) }
         if m.effort.len() > 0 { w.field_str("providerThinkingLevel", m.effort) }
         w.key("usage")
-        write_usage(mut w, m.usage)
+        usage_fields(mut w, m.usage, m.stop_reason != "pending" && (m.usage.billed is .Some(_) || m.usage.total_tokens() > 0))
         w.field_str("stopReason", m.stop_reason)
+        if m.raw_stop.len() > 0 { w.field_str("rawStopReason", m.raw_stop) }
         if m.error_message.len() > 0 { w.field_str("errorMessage", m.error_message) }
     }
     if m.role == "toolResult" {
@@ -218,6 +256,7 @@ pub fn write_message(mut w: std.json.Writer, m: Message) {
         }
         w.field_bool("isError", m.is_error)
     }
+    if m.duration_ms is .Some(ms) { w.field_u64("durationMs", ms) }
     w.field_u64("timestamp", m.timestamp)
     w.end_object()
 }
@@ -267,6 +306,7 @@ fn parse_usage(v: std.json.Value) -> Usage {
         output: j_u64_or(v, "output", 0),
         cache_read: j_u64_or(v, "cacheRead", 0),
         cache_write: j_u64_or(v, "cacheWrite", 0),
+        reasoning: j_u64(v, "reasoning"),
     }
     if v.get_view("cost") is .Some(c) {
         u.cost_input = j_f64(c, "input") ?? 0.0
@@ -278,7 +318,78 @@ fn parse_usage(v: std.json.Value) -> Usage {
     u
 }
 
+/// What pi's own kinds of message say to the model, before their length in tokens is estimated.
+priv const COMPACTED: str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n"
+priv const CAME_BACK: str = "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n"
+
+/// The result of a command the user ran, as the model reads it.
+priv fn bash_text(v: std.json.Value) -> str {
+    let text: str = "Ran `${j_str_or(v, "command", "")}`\n"
+    let output: str = j_str_or(v, "output", "")
+    if output.len() > 0 { text.push("```\n$output\n```") } else { text.push("(no output)") }
+    if j_bool_or(v, "cancelled", false) {
+        text.push("\n\n(command cancelled)")
+    } else if j_f64(v, "exitCode") is .Some(code) && code != 0.0 {
+        text.push("\n\nCommand exited with code ${code.to_i64()}")
+    }
+    if j_bool_or(v, "truncated", false) {
+        text.push(match j_str(v, "fullOutputPath") {
+            .Some(path) => "\n\n[Output truncated. Full output: $path]",
+            .None => match j_str(v, "fullOutputError") {
+                .Some(why) => "\n\n[Output truncated. Could not save the full output: $why]",
+                .None => "\n\n[Output truncated]",
+            },
+        })
+    }
+    text
+}
+
+/// A message of one of pi's own roles, or `.None` when `v` is an ordinary one.
+priv fn special_message(v: std.json.Value) -> Option<Message> {
+    let role: str = j_str_or(v, "role", "user")
+    let m: Message = Message { role: role.clone(), timestamp: j_u64_or(v, "timestamp", 0), raw: v.encode() }
+    if role == "bashExecution" {
+        m.content = [text_block(bash_text(v))]
+        m.hidden = j_bool_or(v, "excludeFromContext", false)
+        m.chars = .Some(js_len(j_str_or(v, "command", "")) + js_len(j_str_or(v, "output", "")))
+    } else if role == "custom" {
+        if v.get_view("content") is .Some(c) { m.content = parse_content(c) }
+    } else if role == "system" {
+        m.hidden = true
+    } else if role == "compactionSummary" || role == "branchSummary" {
+        let summary: str = j_str_or(v, "summary", "")
+        m.content = [text_block(if role == "branchSummary" { "$CAME_BACK$summary</summary>" } else { "$COMPACTED$summary\n</summary>" })]
+        m.chars = .Some(js_len(summary))
+    } else {
+        return .None
+    }
+    .Some(m)
+}
+
+/// Builds a message of one of pi's own roles; `body` writes its fields.
+pub fn own_message(role: str, now: u64, body: (mut std.json.Writer) -> ()) -> Message {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("role", role)
+    body(mut w)
+    w.field_u64("timestamp", now)
+    w.end_object()
+    parse_message(j_parse(w.finish()) ?? .Null)
+}
+
+/// The length JavaScript gives a string: UTF-16 units.
+pub fn js_len(text: str) -> u64 {
+    let b: [u8] = text
+    let n: u64 = 0
+    for c in b {
+        if c < 0x80 || c >= 0xC0 { n += 1 }
+        if c >= 0xF0 { n += 1 }
+    }
+    n
+}
+
 pub fn parse_message(v: std.json.Value) -> Message {
+    if special_message(v) is .Some(special) { return special }
     let m: Message = Message { role: j_str_or(v, "role", "user") }
     if v.get_view("content") is .Some(c) { m.content = parse_content(c) }
     m.timestamp = j_u64_or(v, "timestamp", 0)
@@ -286,9 +397,13 @@ pub fn parse_message(v: std.json.Value) -> Message {
     m.provider = j_str_or(v, "provider", "")
     m.model = j_str_or(v, "model", "")
     m.response_model = j_str_or(v, "responseModel", "")
+    m.response_id = j_str_or(v, "responseId", "")
+    m.level = j_str_or(v, "thinkingLevel", "")
     m.effort = j_str_or(v, "providerThinkingLevel", "")
     if v.get_view("usage") is .Some(u) { m.usage = parse_usage(u) }
     m.stop_reason = j_str_or(v, "stopReason", "")
+    m.raw_stop = j_str_or(v, "rawStopReason", "")
+    m.duration_ms = j_u64(v, "durationMs")
     m.error_message = j_str_or(v, "errorMessage", "")
     m.tool_call_id = j_str_or(v, "toolCallId", "")
     m.tool_name = j_str_or(v, "toolName", "")
@@ -325,4 +440,25 @@ test "redacted thinking keeps its mark through a session file" {
     write_block(mut w, Block { kind: "thinking", name: "redacted", text: "[Reasoning redacted]", signature: "opaque" })
     let back: Block = parse_block(j_parse(w.finish()) ?? .Null)
     assert back.name == "redacted" && back.signature == "opaque"
+}
+
+test "pi's own kinds of message reach the model as pi sends them" {
+    let ran = own_message("bashExecution", 7, { mut w => {
+        w.field_str("command", "ls")
+        w.field_str("output", "a\nb")
+        w.field_i64("exitCode", 2)
+        w.field_bool("cancelled", false)
+        w.field_bool("truncated", true)
+        w.field_str("fullOutputPath", "/tmp/x")
+    } })
+    assert ran.text() == "Ran `ls`\n```\na\nb\n```\n\nCommand exited with code 2\n\n[Output truncated. Full output: /tmp/x]"
+    assert !ran.hidden && ran.timestamp == 7 && ran.chars is .Some(5)
+    assert message_json(ran).contains(r#""role":"bashExecution","command":"ls""#)
+    let branch = own_message("branchSummary", 1, { mut w => w.field_str("summary", "S") })
+    assert branch.text().ends_with("<summary>\nS</summary>")
+    assert own_message("system", 1, { mut w => w.field_str("content", "x") }).hidden
+}
+
+test "lengths count as in JavaScript" {
+    assert js_len("a\u{E9}\u{20AC}\u{1F600}") == 5
 }

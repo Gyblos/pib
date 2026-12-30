@@ -1,5 +1,6 @@
-/// A second program, for `tests/providers.mjs` only: shows the request pib would send for a
-/// conversation and the message it makes of a reply, without a network.
+/// A second program, for `tests/providers.mjs` and `tests/edits.mjs` only: shows the request pib
+/// would send for a conversation and the message it makes of a reply, without a network, and what
+/// an edit does to a text.
 namespace pib;
 
 priv fn probe_tools(v: std.json.Value) -> Vec<ToolSpec> {
@@ -16,7 +17,23 @@ priv fn probe_tools(v: std.json.Value) -> Vec<ToolSpec> {
     out
 }
 
+priv fn probe_edit(doc: std.json.Value) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    try {
+        let edit: Edited = apply_edits(j_str_or(doc, "text", ""), parse_edits(doc), "f.txt")?
+        w.field_str("text", edit.text)
+        w.key("details")
+        write_raw_object(mut w, edit.details)
+    } catch {
+        ToolError { message } => w.field_str("error", message),
+    }
+    w.end_object()
+    w.finish()
+}
+
 priv fn probe_one(config: Config, doc: std.json.Value) -> str needs { Sys } {
+    if doc.get_view("edits") is .Some(_) { return probe_edit(doc) }
     let provider: str = j_str_or(doc, "provider", "")
     let id: str = j_str_or(doc, "model", "")
     let w: std.json.Writer = std.json.Writer.new()

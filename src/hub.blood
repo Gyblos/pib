@@ -46,6 +46,8 @@ pub struct Thread {
     pub thinking: str = ""
     pub session_file: str = ""
     pub session_id: str = ""
+    /// The name the user gave to its session.
+    pub title: str = ""
     pub worktree: str = ""
     pub branch: str = ""
     /// The last text the session wrote.
@@ -841,6 +843,7 @@ priv fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { S
         if doc.get_view("data") is .Some(data) {
             h.threads[i].session_file = j_str_or(data, "sessionFile", "")
             h.threads[i].session_id = j_str_or(data, "sessionId", "")
+            h.threads[i].title = j_str_or(data, "sessionName", "")
             h.threads[i].thinking = j_str_or(data, "thinkingLevel", "")
             if data.get_view("model") is .Some(m) {
                 h.threads[i].model = "${j_str_or(m, "provider", "")}/${j_str_or(m, "id", "")}"

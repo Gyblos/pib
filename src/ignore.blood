@@ -1,0 +1,107 @@
+/// The patterns of `.gitignore`, `.ignore` and `.fdignore` files, as pi applies them when it looks
+/// for skills.
+namespace pib;
+
+struct IgnoreRule {
+    /// Relative to the folder where the search started; without a slash it names a file anywhere.
+    pattern: str
+    negated: bool
+    only_dirs: bool
+}
+
+/// Whether `t[at..]` matches the glob `p[from..]`.
+priv fn glob_at(p: [u8], from: u64, t: [u8], at: u64) -> bool {
+    let i: u64 = from
+    let j: u64 = at
+    while i < p.len() {
+        if p[i] == '*' {
+            let deep: bool = i + 1 < p.len() && p[i + 1] == '*'
+            let next: u64 = if deep { i + 2 } else { i + 1 }
+            // `**/` may also stand for no folder at all.
+            if deep && next < p.len() && p[next] == '/' && glob_at(p, next + 1, t, j) { return true }
+            loop {
+                if glob_at(p, next, t, j) { return true }
+                if j == t.len() || (!deep && t[j] == '/') { return false }
+                j += 1
+            }
+        }
+        if j == t.len() { return false }
+        if p[i] == '[' {
+            let negated: bool = i + 1 < p.len() && (p[i + 1] == '!' || p[i + 1] == '^')
+            let k: u64 = if negated { i + 2 } else { i + 1 }
+            let first: u64 = k
+            let found: bool = false
+            while k < p.len() && (p[k] != ']' || k == first) {
+                if k + 2 < p.len() && p[k + 1] == '-' && p[k + 2] != ']' {
+                    if t[j] >= p[k] && t[j] <= p[k + 2] { found = true }
+                    k += 3
+                } else {
+                    if t[j] == p[k] { found = true }
+                    k += 1
+                }
+            }
+            if k < p.len() {
+                if found == negated || t[j] == '/' { return false }
+                i = k + 1
+                j += 1
+                continue
+            }
+        }
+        if p[i] == '?' {
+            if t[j] == '/' { return false }
+        } else {
+            if p[i] == '\\' && i + 1 < p.len() { i += 1 }
+            if p[i] != t[j] { return false }
+        }
+        i += 1
+        j += 1
+    }
+    j == t.len()
+}
+
+fn glob_match(pattern: str, text: str) -> bool {
+    glob_at(pattern, 0, text, 0)
+}
+
+/// Adds the rules in `text`, the contents of an ignore file in the folder `prefix` ("" or `a/b/`).
+fn add_ignore_rules(mut rules: Vec<IgnoreRule>, text: str, prefix: str) {
+    for raw in std.text.split(text, "\n") {
+        let line: str = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let negated: bool = line.starts_with("!")
+        let pattern: str = if negated || line.starts_with("\\!") || line.starts_with("\\#") { line[1..].clone() } else { line }
+        if line.starts_with("\\!") { pattern = line[2..].clone() }
+        if pattern.starts_with("/") { pattern = pattern[1..].clone() }
+        let only_dirs: bool = pattern.ends_with("/")
+        if only_dirs { pattern = pattern[0..pattern.len() - 1].clone() }
+        if pattern.len() == 0 { continue }
+        pattern = "$prefix$pattern"
+        if !pattern.contains("/") { pattern = "**/$pattern" }
+        rules.push(IgnoreRule { pattern, negated, only_dirs })
+    }
+}
+
+/// Whether the last rule about `path` leaves it out.
+fn is_ignored(rules: Vec<IgnoreRule>, path: str, is_dir: bool) -> bool {
+    let out: bool = false
+    for r in rules {
+        if (is_dir || !r.only_dirs) && glob_match(r.pattern, path) { out = !r.negated }
+    }
+    out
+}
+
+test "globs match as in a gitignore file" {
+    assert glob_match("*.md", "a.md") && !glob_match("*.md", "b/a.md")
+    assert glob_match("**/a.md", "a.md") && glob_match("**/a.md", "x/y/a.md")
+    assert glob_match("a/**/z", "a/z") && glob_match("a/**/z", "a/b/c/z")
+    assert glob_match("v?.[0-9]", "v1.2") && !glob_match("v?.[!0-9]", "v1.2")
+}
+
+test "later rules win and folder rules leave files alone" {
+    let rules: Vec<IgnoreRule> = []
+    add_ignore_rules(mut rules, "# note\ndrafts/\n*.md\n!keep.md\n", "")
+    add_ignore_rules(mut rules, "/old\n", "team/")
+    assert is_ignored(rules, "drafts", true) && !is_ignored(rules, "drafts", false)
+    assert is_ignored(rules, "a.md", false) && !is_ignored(rules, "keep.md", false)
+    assert is_ignored(rules, "team/old", true) && !is_ignored(rules, "old", true)
+}

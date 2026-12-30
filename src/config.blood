@@ -52,6 +52,10 @@ pub struct Settings {
     pub retry: bool = true
     pub max_retries: u64 = 3
     pub base_delay_ms: u64 = 2000
+    pub max_delay_ms: u64 = 60000
+    /// Deliver every queued message at once instead of one per turn.
+    pub steer_all: bool = false
+    pub follow_all: bool = false
     // The rest is read from the user's settings only, never from a project's.
     /// Dollars one run may spend, unless `--max-cost` says otherwise.
     pub max_cost: Option<f64> = .None
@@ -468,7 +472,10 @@ priv fn apply_settings(mut s: Settings, path: str) needs { std.sys.Fs, std.sys.S
         s.retry = j_bool_or(r, "enabled", s.retry)
         s.max_retries = j_u64_or(r, "maxRetries", s.max_retries)
         s.base_delay_ms = j_u64_or(r, "baseDelayMs", s.base_delay_ms)
+        s.max_delay_ms = j_u64_or(r, "maxAgentDelayMs", s.max_delay_ms)
     }
+    if j_str(doc, "steeringMode") is .Some(v) { s.steer_all = v == "all" }
+    if j_str(doc, "followUpMode") is .Some(v) { s.follow_all = v == "all" }
 }
 
 /// The user's configuration. The project's is added by `Config.use_project`.
@@ -605,8 +612,14 @@ pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
     let want_provider: str = std.text.lower(provider)
     let want: str = pattern.trim()
     if want.len() == 0 && want_provider.len() == 0 {
-        want_provider = config.settings.default_provider.clone()
-        want = config.settings.default_model.clone()
+        // As in pi, a default whose provider has no account gives way to one that has.
+        for m in config.models {
+            if m.provider == config.settings.default_provider {
+                want_provider = m.provider.clone()
+                want = config.settings.default_model.clone()
+                break
+            }
+        }
     }
     let pool: Vec<Model> = []
     for m in config.models {

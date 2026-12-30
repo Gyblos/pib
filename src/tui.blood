@@ -261,7 +261,7 @@ priv fn ui_history(mut ui: Ui, messages: std.json.Value) {
             .Some(v) => parse_message(v),
             .None => continue,
         }
-        if m.role == "user" {
+        if m.role == "user" || (m.raw.len() > 0 && m.role != "system") {
             ui_echo_user(mut ui, m)
         } else if m.role == "assistant" {
             for b in m.content {
@@ -479,8 +479,9 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) {
     }
 }
 
-priv fn ui_stats(mut ui: Ui, data: std.json.Value) {
+priv fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
     let text: str = "Session ${j_str_or(data, "sessionId", "")}"
+    if name.len() > 0 { text.push("\nName: $name") }
     if j_str(data, "sessionFile") is .Some(f) { text.push("\n$f") }
     text.push("\n${j_u64_or(data, "userMessages", 0)} user messages, ${j_u64_or(data, "assistantMessages", 0)} replies, ${j_u64_or(data, "toolCalls", 0)} tool calls")
     if data.get_view("tokens") is .Some(t) {
@@ -535,7 +536,8 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         h.threads[i].thinking = j_str_or(inner, "level", "off")
         ui_say(mut ui, DIM, "  ", "Thinking: ${h.threads[i].thinking}")
     } else if command == "get_session_stats" {
-        ui_stats(mut ui, inner)
+        let name: str = h.threads[i].title.clone()
+        ui_stats(mut ui, name, inner)
     } else if command == "new_session" {
         ui_say(mut ui, DIM, "  ", "New session")
         h.threads[i].context_tokens = 0
@@ -559,6 +561,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         ui_say(mut ui, DIM, "  ", if ui.forks.len() == 0 { "Nothing to branch from yet" } else { "/fork <number> branches from just before that message" })
     } else if command == "set_session_name" {
         ui_say(mut ui, DIM, "  ", "Session named")
+        ui_refresh_state(mut h, id)
     }
 }
 
@@ -640,7 +643,8 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
                 .Some(r) => if r.is_object() { ui_say(mut ui, DIM, "  ", "Compacted the conversation (it was ${token_text(j_u64_or(r, "tokensBefore", 0))} tokens)") },
                 .None => {},
             }
-            if j_str(e.data, "errorMessage") is .Some(why) { ui_say(mut ui, RED, "  ", why) }
+            // The answer to /compact says it too.
+            if j_str(e.data, "errorMessage") is .Some(why) && j_str_or(e.data, "reason", "") != "manual" { ui_say(mut ui, RED, "  ", why) }
         }
     } else if kind == "auto_retry_start" {
         ui_say(mut ui, YELLOW, "  ", "[${ui_thread_name(h, i)}] retrying (${j_u64_or(e.data, "attempt", 0)}/${j_u64_or(e.data, "maxAttempts", 0)}) in ${j_u64_or(e.data, "delayMs", 0) / 1000}s: ${brief(j_str_or(e.data, "errorMessage", ""), 300)}")

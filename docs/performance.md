@@ -9,7 +9,7 @@ It depends on what you mean, so here is each part with its evidence.
 | Does it solve tasks as well? | **About as well in small tasks**: 272 of 420 against pi's 280, a difference that can be chance. [Details](#does-it-solve-tasks-as-well). |
 | Is it cheaper? | **No.** The cost is the same. |
 | Does it do things pi doesn't? | Yes, [threads](threads.md). |
-| Does pi do things pib doesn't? | Yes, [quite a few](pi-compatibility.md#not-ported), and it is a mature program. |
+| Does pi do things pib doesn't? | Yes, [quite a few](pi-compatibility.md#not-ported-yet), and it is a mature program. |
 
 So pib is not better than pi in general. It is lighter, and in small tasks it works about as well for the same money.
 

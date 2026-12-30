@@ -62,7 +62,7 @@ Only Anthropic has been tried with its real service. For the others, a test buil
 
 pib differs from pi on purpose in a few things:
 
-- With Anthropic's own API it uses the current API version and `fallbacks: "default"`, and it does not use [message threads](pi-compatibility.md#not-ported) yet.
+- With Anthropic's own API it uses the current API version and `fallbacks: "default"`, and it does not use [message threads](pi-compatibility.md#not-ported-yet) yet.
 - It says that it is pib, not pi, and does not send the headers with which pi credits its site at OpenRouter and other routers.
 - With Radius, the list of models is the one in the catalog, not the one that the gateway publishes.
 

@@ -357,12 +357,14 @@ fn google_event(mut a: Assembler, doc: std.json.Value) {
         return
     }
     if doc.get_view("promptFeedback") is .Some(f) && j_str(f, "blockReason") is .Some(_) { set_stop(mut a, "error", blocked_text(f)) }
+    if a.message.response_id.len() == 0 { a.message.response_id = j_str_or(doc, "responseId", "") }
     if doc.get_view("usageMetadata") is .Some(u) {
         let prompt: u64 = j_u64_or(u, "promptTokenCount", 0)
         let read: u64 = j_u64_or(u, "cachedContentTokenCount", 0)
         a.message.usage.input = if prompt > read { prompt - read } else { 0 }
         a.message.usage.cache_read = read
         a.message.usage.output = j_u64_or(u, "candidatesTokenCount", 0) + j_u64_or(u, "thoughtsTokenCount", 0)
+        a.message.usage.reasoning = .Some(j_u64_or(u, "thoughtsTokenCount", 0))
     }
     let candidate: view std.json.Value = match doc.get_view("candidates") {
         .Some(list) => match list.at_view(0) {
@@ -382,6 +384,7 @@ fn google_event(mut a: Assembler, doc: std.json.Value) {
         }
     }
     if j_str(candidate, "finishReason") is .Some(reason) {
+        a.message.raw_stop = reason.clone()
         if reason == "STOP" {
             set_stop(mut a, if calls_tools(a.message) { "toolUse" } else { "stop" }, "")
         } else if reason == "MAX_TOKENS" || reason == "CONTINUATION" {

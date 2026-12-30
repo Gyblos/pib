@@ -14,8 +14,9 @@
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
 // A later user message without a script (a thread's report, a steer) is answered "noted".
 //
-// usage: node mock-llm.mjs [--port N] [--log FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
+// usage: node mock-llm.mjs [--port N] [--log FILE] [--bodies FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
 // (prints "listening <port>"). With a certificate it serves https: HTTP/2, or HTTP/1.1 only.
+// --bodies FILE keeps every request exactly as it came. --fail-summaries N refuses the first N summaries.
 // --idle closes connections left unused for that long. The log numbers the connections in "conn".
 
 import http from "node:http";
@@ -24,12 +25,14 @@ import https from "node:https";
 import fs from "node:fs";
 
 const argv = process.argv.slice(2);
+let summariesToFail = argv.includes("--fail-summaries") ? Number(argv[argv.indexOf("--fail-summaries") + 1]) : 0;
 const opt = (name, fallback) => {
 	const i = argv.indexOf(name);
 	return i === -1 ? fallback : argv[i + 1];
 };
 const port = Number(opt("--port", "0"));
 const logPath = opt("--log", "");
+const bodiesPath = opt("--bodies", "");
 const connections = new WeakMap(); // socket -> number
 let connectionCount = 0;
 const fails = new Map(); // script text -> times already failed
@@ -209,11 +212,12 @@ const handle = (req, res) => {
 			res.writeHead(400);
 			return res.end(String(error));
 		}
+		if (bodiesPath) fs.appendFileSync(bodiesPath, `${raw}\n`);
 		const messages = normalize(body, anthropic);
 		const summary = isSummaryRequest(body, anthropic);
 		// A summarization request quotes the conversation, scripts included: do not run them.
 		const { step, delay, k, key } = summary
-			? { step: { text: "## Goal\nmock summary of the conversation" }, delay: 0, k: -1, key: "" }
+			? summariesToFail-- > 0 ? { step: { status: 529 }, delay: 0, k: -1, key: "" } : { step: { text: "## Goal\nmock summary of the conversation" }, delay: 0, k: -1, key: "" }
 			: plan(messages);
 		if (logPath) {
 			const tail = [];

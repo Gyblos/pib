@@ -80,3 +80,9 @@ jobs:
         run: |
           blood build pib.probe.main -o bin/pib-probe
           node tests/providers.mjs "$RUNNER_TEMP/pi/node_modules"
+
+      - name: Same edits as pi
+        run: node tests/edits.mjs "$RUNNER_TEMP/pi/node_modules"
+
+      - name: Nothing of pi is missing without a note
+        run: node tests/inventory.mjs "$RUNNER_TEMP/pi/node_modules"

@@ -7,7 +7,7 @@ priv fn write_messages(mut w: std.json.Writer, messages: Vec<Message>) {
     w.end_array()
 }
 
-priv fn write_strings(mut w: std.json.Writer, list: Vec<str>) {
+fn write_strings(mut w: std.json.Writer, list: Vec<str>) {
     w.begin_array()
     for s in list { w.str(s) }
     w.end_array()
@@ -61,6 +61,11 @@ pub fn event_json(e: Event) -> str {
             w.key("assistantMessageEvent")
             write_assistant_event(mut w, delta)
         },
+        .EntryAppended { line } => {
+            w.field_str("type", "entry_appended")
+            w.key("entry")
+            write_raw_object(mut w, line)
+        },
         .MessageEnd { message } => {
             w.field_str("type", "message_end")
             w.key("message")
@@ -90,7 +95,7 @@ pub fn event_json(e: Event) -> str {
             w.key("result")
             write_result(mut w, content, details)
             w.field_bool("isError", is_error)
-            w.field_u64("durationMs", duration_ms)
+            if duration_ms is .Some(ms) { w.field_u64("durationMs", ms) }
         },
         .TurnEnd { message, results } => {
             w.field_str("type", "turn_end")
@@ -120,28 +125,40 @@ pub fn event_json(e: Event) -> str {
             w.field_str("type", "compaction_start")
             w.field_str("reason", reason)
         },
-        .CompactionEnd { reason, summary, first_kept, tokens_before, aborted, will_retry, error, usage } => {
+        .CompactionEnd { reason, result, aborted, will_retry, error, usage } => {
             w.field_str("type", "compaction_end")
             w.field_str("reason", reason)
-            w.key("result")
-            if summary.len() > 0 {
-                w.begin_object()
-                w.field_str("summary", summary)
-                w.field_str("firstKeptEntryId", first_kept)
-                w.field_u64("tokensBefore", tokens_before)
+            if result is .Some(done) {
+                w.key("result")
+                write_compacted(mut w, done)
+            } else if usage.total_tokens() > 0 {
                 w.key("usage")
                 write_usage(mut w, usage)
-                w.end_object()
-            } else {
-                w.null()
-                if usage.total_tokens() > 0 {
-                    w.key("usage")
-                    write_usage(mut w, usage)
-                }
             }
             w.field_bool("aborted", aborted)
             w.field_bool("willRetry", will_retry)
             if error.len() > 0 { w.field_str("errorMessage", error) }
+        },
+        .SummaryRetryScheduled { attempt, max, delay_ms, error } => {
+            w.field_str("type", "summarization_retry_scheduled")
+            w.field_u64("attempt", attempt)
+            w.field_u64("maxAttempts", max)
+            w.field_u64("delayMs", delay_ms)
+            w.field_str("errorMessage", error)
+        },
+        .SummaryRetryStart { reason } => {
+            w.field_str("type", "summarization_retry_attempt_start")
+            w.field_str("source", "compaction")
+            w.field_str("reason", reason)
+        },
+        .SummaryRetryDone => w.field_str("type", "summarization_retry_finished"),
+        .ThinkingChanged { level } => {
+            w.field_str("type", "thinking_level_changed")
+            w.field_str("level", level)
+        },
+        .NameChanged { name } => {
+            w.field_str("type", "session_info_changed")
+            w.field_str("name", name)
         },
         .RetryStart { attempt, max, delay_ms, error } => {
             w.field_str("type", "auto_retry_start")

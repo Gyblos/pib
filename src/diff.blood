@@ -1,0 +1,355 @@
+/// Line diffs in the two forms pi keeps with an edit: numbered lines to show, and a unified patch.
+/// The alignment is that of the `diff` package pi uses.
+namespace pib;
+
+/// Lines that both texts have (' '), that only the new one has ('+') or only the old one ('-').
+priv struct Part {
+    sign: u8
+    lines: Vec<str>
+}
+
+/// The way to a point of the edit graph, as a list that links back.
+priv struct Step {
+    count: u64
+    sign: u8
+    before: Option<u64>
+}
+
+priv struct Reach {
+    /// One past the last old line used.
+    at: u64
+    last: Option<u64>
+}
+
+/// The lines of `text`, each with its line break.
+priv fn full_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (s, e) in spans_with_endings(text) { out.push(text[s..e].clone()) }
+    out
+}
+
+priv fn add_step(mut steps: Vec<Step>, last: Option<u64>, sign: u8, count: u64) -> Option<u64> {
+    let before: Option<u64> = last
+    let total: u64 = count
+    if last is .Some(i) && steps[i].sign == sign {
+        before = steps[i].before
+        total += steps[i].count
+    }
+    steps.push(Step { count: total, sign, before })
+    .Some(steps.len() - 1)
+}
+
+/// Goes on along the lines both have. Returns how many new lines are used.
+priv fn follow(mut r: Reach, old: Vec<str>, new: Vec<str>, new_at: u64, mut steps: Vec<Step>) -> u64 {
+    let same: u64 = 0
+    while r.at + same < old.len() && new_at + same < new.len() && old[r.at + same] == new[new_at + same] { same += 1 }
+    if same > 0 { r.last = add_step(mut steps, r.last, 32, same) }
+    r.at += same
+    new_at + same
+}
+
+priv fn parts_of(steps: Vec<Step>, last: Option<u64>, old: Vec<str>, new: Vec<str>) -> Vec<Part> {
+    let order: Vec<u64> = []
+    let at: Option<u64> = last
+    while at is .Some(i) {
+        order.push(i)
+        at = steps[i].before
+    }
+    order.reverse()
+    let out: Vec<Part> = []
+    let o: u64 = 0
+    let n: u64 = 0
+    for i in order {
+        let lines: Vec<str> = []
+        for k in 0..steps[i].count { lines.push(if steps[i].sign == '-' { old[o + k].clone() } else { new[n + k].clone() }) }
+        if steps[i].sign != '+' { o += steps[i].count }
+        if steps[i].sign != '-' { n += steps[i].count }
+        out.push(Part { sign: steps[i].sign, lines })
+    }
+    out
+}
+
+/// Myers' algorithm. Diagonals are `new - old`, kept from 0 up by adding the number of old lines.
+priv fn diff_lines(old: Vec<str>, new: Vec<str>) -> Vec<Part> {
+    let steps: Vec<Step> = []
+    // A diff this big would take too long and tell little.
+    if old.len() + new.len() > 20000 { return [Part { sign: '-', lines: old.clone() }, Part { sign: '+', lines: new.clone() }] }
+    let first: Reach = Reach { at: 0, last: .None }
+    let used: u64 = follow(mut first, old, new, 0, mut steps)
+    if first.at == old.len() && used == new.len() { return parts_of(steps, first.last, old, new) }
+    // One more on each side, so that a neighbour is always there.
+    let zero: u64 = old.len() + new.len() + 1
+    let best: Vec<Option<Reach>> = []
+    for _ in 0..zero * 2 + 1 { best.push(.None) }
+    best[zero] = .Some(first.clone())
+    // Diagonals here are `old - new`, as in the package.
+    let low: u64 = 0
+    let high: u64 = zero * 2
+    for size in 1..old.len() + new.len() + 1 {
+        let d: u64 = if zero - size > low { zero - size } else { low }
+        if (d + zero + size) % 2 == 1 { d += 1 }
+        while d <= zero + size && d <= high {
+            // From the diagonal below comes a removal, from the one above an addition.
+            let removal: Option<Reach> = if d > 0 { std.mem.replace(mut best[d - 1], .None) } else { .None }
+            let addition: Option<Reach> = if d + 1 < best.len() { best[d + 1].clone() } else { .None }
+            let can_remove: bool = removal is .Some(r) && r.at < old.len()
+            let can_add: bool = addition is .Some(a) && a.at + zero >= d && a.at + zero - d <= new.len() && a.at + zero > d
+            if !can_add && !can_remove {
+                best[d] = .None
+                d += 2
+                continue
+            }
+            let adds: bool = !can_remove || (can_add && (removal is .Some(r) && addition is .Some(a) && r.at < a.at))
+            let from: Reach = (if adds { addition } else { removal }) ?? first.clone()
+            let next: Reach = Reach {
+                at: if adds { from.at } else { from.at + 1 },
+                last: add_step(mut steps, from.last, if adds { '+' } else { '-' }, 1),
+            }
+            let new_at: u64 = follow(mut next, old, new, next.at + zero - d, mut steps)
+            if next.at == old.len() && new_at == new.len() { return parts_of(steps, next.last, old, new) }
+            if next.at == old.len() && d >= 1 && d - 1 < high { high = d - 1 }
+            if new_at == new.len() && d + 1 > low { low = d + 1 }
+            best[d] = .Some(next)
+            d += 2
+        }
+    }
+    []
+}
+
+/// Where to look for differences: whole lines around one or more replacements.
+priv struct Window {
+    old_start: u64
+    old_end: u64
+    /// Lines before it.
+    old_line: u64
+    new_start: u64
+    new_end: u64
+    new_line: u64
+}
+
+/// Unchanged lines to look at on each side of a replacement.
+priv const MARGIN: u64 = 32
+/// Unchanged lines to show on each side of a change.
+priv const CONTEXT: u64 = 4
+
+/// Line breaks in `b[from..to]`.
+priv fn breaks(b: [u8], from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        if b[i] == '\n' { n += 1 }
+    }
+    n
+}
+
+priv fn line_start(b: [u8], offset: u64) -> u64 {
+    let at: u64 = offset
+    while at > 0 && b[at - 1] != '\n' { at -= 1 }
+    at
+}
+
+priv fn next_line(b: [u8], offset: u64) -> u64 {
+    let at: u64 = offset
+    while at < b.len() && b[at] != '\n' { at += 1 }
+    if at < b.len() { at + 1 } else { at }
+}
+
+/// `a + plus - minus`, for offsets in a text where something was replaced.
+priv fn moved(a: u64, plus: u64, minus: u64) -> u64 {
+    a + plus - minus
+}
+
+/// The windows around `reps`, which are sorted and apart; those that touch become one.
+priv fn windows_of(base: str, reps: Vec<Match>) -> Vec<Window> {
+    let b: [u8] = base
+    let out: Vec<Window> = []
+    // What the replacements so far added and took away.
+    let plus: u64 = 0
+    let minus: u64 = 0
+    let lines_plus: u64 = 0
+    let lines_minus: u64 = 0
+    let counted_to: u64 = 0
+    let line: u64 = 0
+    for r in reps {
+        let stop: u64 = r.at + r.len
+        let start: u64 = line_start(b, r.at)
+        for _ in 0..MARGIN {
+            if start > 0 { start = line_start(b, start - 1) }
+        }
+        let end: u64 = next_line(b, if r.len > 0 { stop - 1 } else { stop })
+        for _ in 0..MARGIN { end = next_line(b, end) }
+        let new_text: [u8] = r.new_text
+        let grown: u64 = plus + new_text.len()
+        let shrunk: u64 = minus + r.len
+        let last: u64 = out.len()
+        if last > 0 && start <= out[last - 1].old_end {
+            if end > out[last - 1].old_end { out[last - 1].old_end = end }
+            out[last - 1].new_end = moved(out[last - 1].old_end, grown, shrunk)
+        } else {
+            line += breaks(b, counted_to, start)
+            counted_to = start
+            out.push(Window {
+                old_start: start,
+                old_end: end,
+                old_line: line,
+                new_start: moved(start, plus, minus),
+                new_end: moved(end, grown, shrunk),
+                new_line: moved(line, lines_plus, lines_minus),
+            })
+        }
+        plus = grown
+        minus = shrunk
+        lines_plus += breaks(new_text, 0, new_text.len())
+        lines_minus += breaks(b, r.at, stop)
+    }
+    out
+}
+
+/// Lines to show, and the first changed one in the new text.
+priv struct Shown {
+    lines: Vec<str> = []
+    first: Option<u64> = .None
+    width: u64
+    old: u64
+    new: u64
+}
+
+priv fn show_line(mut s: Shown, sign: str, number: u64, line: str) {
+    let digits: str = "$number"
+    s.lines.push("$sign${std.text.repeat(" ", s.width - digits.len())}$digits ${if line.ends_with("\n") { line[0..line.len() - 1].clone() } else { line.clone() }}")
+}
+
+priv fn show_same(mut s: Shown, lines: Vec<str>, from: u64, to: u64) {
+    for i in from..to {
+        show_line(mut s, " ", s.old, lines[i])
+        s.old += 1
+        s.new += 1
+    }
+}
+
+priv fn show_gap(mut s: Shown, size: u64) {
+    if size == 0 { return }
+    s.lines.push(" ${std.text.repeat(" ", s.width)} ...")
+    s.old += size
+    s.new += size
+}
+
+priv fn show_parts(mut s: Shown, parts: Vec<Part>) {
+    for i in 0..parts.len() {
+        let lines: view Vec<str> = parts[i].lines
+        let n: u64 = lines.len()
+        if parts[i].sign == '+' || parts[i].sign == '-' {
+            if s.first is .None { s.first = .Some(s.new) }
+            for line in lines {
+                if parts[i].sign == '+' {
+                    show_line(mut s, "+", s.new, line)
+                    s.new += 1
+                } else {
+                    show_line(mut s, "-", s.old, line)
+                    s.old += 1
+                }
+            }
+            continue
+        }
+        // Two parts in a row are never both unchanged.
+        let head: u64 = if i == 0 { 0 } else if n < CONTEXT { n } else { CONTEXT }
+        let tail: u64 = if i + 1 == parts.len() { 0 } else if n < CONTEXT { n } else { CONTEXT }
+        if head + tail == 0 {
+            s.old += n
+            s.new += n
+        } else if head + tail >= n {
+            show_same(mut s, lines, 0, n)
+        } else {
+            show_same(mut s, lines, 0, head)
+            show_gap(mut s, n - head - tail)
+            show_same(mut s, lines, n - tail, n)
+        }
+    }
+}
+
+/// The hunks of a unified patch of one window.
+priv fn push_hunks(mut out: str, parts: Vec<Part>, old_line: u64, new_line: u64) {
+    let body: str = ""
+    // Where the hunk being written starts.
+    let start: Option<(u64, u64)> = .None
+    let old: u64 = old_line + 1
+    let new: u64 = new_line + 1
+    for i in 0..parts.len() {
+        let lines: view Vec<str> = parts[i].lines
+        let n: u64 = lines.len()
+        if parts[i].sign == ' ' {
+            if start is .Some(s) {
+                let (old_start, new_start) = s
+                if n <= CONTEXT * 2 && i + 1 < parts.len() {
+                    for line in lines { push_patch_line(mut body, " ", line) }
+                } else {
+                    let shown: u64 = if n < CONTEXT { n } else { CONTEXT }
+                    for k in 0..shown { push_patch_line(mut body, " ", lines[k]) }
+                    push_hunk(mut out, old_start, old + shown, new_start, new + shown, body)
+                    start = .None
+                }
+            }
+            old += n
+            new += n
+            continue
+        }
+        if start is .None {
+            body = ""
+            let before: u64 = 0
+            if i > 0 {
+                let above: view Vec<str> = parts[i - 1].lines
+                before = if above.len() < CONTEXT { above.len() } else { CONTEXT }
+                for k in above.len() - before..above.len() { push_patch_line(mut body, " ", above[k]) }
+            }
+            start = .Some((old - before, new - before))
+        }
+        for line in lines { push_patch_line(mut body, if parts[i].sign == '+' { "+" } else { "-" }, line) }
+        if parts[i].sign == '+' { new += n } else { old += n }
+    }
+    if start is .Some(s) {
+        let (old_start, new_start) = s
+        push_hunk(mut out, old_start, old, new_start, new, body)
+    }
+}
+
+priv fn push_patch_line(mut body: str, sign: str, line: str) {
+    body.push("$sign$line")
+    if !line.ends_with("\n") { body.push("\n\\ No newline at end of file\n") }
+}
+
+priv fn push_hunk(mut out: str, old_start: u64, old_end: u64, new_start: u64, new_end: u64, body: str) {
+    let old: u64 = old_end - old_start
+    let new: u64 = new_end - new_start
+    // An empty side names the line before it.
+    out.push("@@ -${if old == 0 { old_start - 1 } else { old_start }},$old +${if new == 0 { new_start - 1 } else { new_start }},$new @@\n$body")
+}
+
+/// What pi keeps with an edit: `{"diff", "patch", "firstChangedLine"}`.
+fn edit_details(path: str, base: str, updated: str, reps: Vec<Match>) -> str {
+    let b: [u8] = base
+    let u: [u8] = updated
+    let old_lines: u64 = breaks(b, 0, b.len()) + 1
+    let new_lines: u64 = breaks(u, 0, u.len()) + 1
+    let most: str = "${if old_lines > new_lines { old_lines } else { new_lines }}"
+    let shown: Shown = Shown { width: most.len(), old: 1, new: 1 }
+    let gap: str = " ${std.text.repeat(" ", shown.width)} ..."
+    let patch: str = "--- $path\n+++ $path\n"
+    for w in windows_of(base, reps) {
+        let parts: Vec<Part> = diff_lines(full_lines(base[w.old_start..w.old_end].clone()), full_lines(updated[w.new_start..w.new_end].clone()))
+        let part: Shown = Shown { width: shown.width, old: w.old_line + 1, new: w.new_line + 1 }
+        show_parts(mut part, parts)
+        if shown.first is .None { shown.first = part.first }
+        for i in 0..part.lines.len() {
+            // Two windows in a row both tell of the lines between them.
+            if i == 0 && part.lines[0] == gap && shown.lines.len() > 0 && shown.lines[shown.lines.len() - 1] == gap { continue }
+            shown.lines.push(part.lines[i].clone())
+        }
+        push_hunks(mut patch, parts, w.old_line, w.new_line)
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("diff", std.text.join(shown.lines, "\n"))
+    w.field_str("patch", patch)
+    if shown.first is .Some(n) { w.field_u64("firstChangedLine", n) }
+    w.end_object()
+    w.finish()
+}

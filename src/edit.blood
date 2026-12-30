@@ -13,7 +13,7 @@ pub struct EditPair {
     pub new_text: str
 }
 
-priv struct Match {
+struct Match {
     edit: u64
     at: u64
     len: u64
@@ -145,7 +145,7 @@ priv fn tool_fail(message: str) fails { ToolError } {
 }
 
 /// Byte spans of each line including its newline.
-priv fn spans_with_endings(content: str) -> Vec<(u64, u64)> {
+fn spans_with_endings(content: str) -> Vec<(u64, u64)> {
     let b: [u8] = content
     let spans: Vec<(u64, u64)> = []
     let start: u64 = 0
@@ -284,8 +284,15 @@ priv fn sort_by_offset(mut reps: Vec<Match>) {
     reps.sort_by { a, b => a.at.cmp(b.at) }
 }
 
-/// The new file contents after applying `edits` to `raw`, or the error pi would report.
-pub fn apply_edits(raw: str, edits: Vec<EditPair>, path: str) -> str fails { ToolError } {
+pub struct Edited {
+    /// The new contents of the file.
+    pub text: str
+    /// What changed, as JSON.
+    pub details: str
+}
+
+/// Applies `edits` to `raw`, or fails with the error pi would report.
+pub fn apply_edits(raw: str, edits: Vec<EditPair>, path: str) -> Edited fails { ToolError } {
     let bom: str = if raw.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
     let content: str = raw[bom.len()..].clone()
     let normalized: str = normalize_lf(content)
@@ -341,30 +348,39 @@ pub fn apply_edits(raw: str, edits: Vec<EditPair>, path: str) -> str fails { Too
         }
         tool_fail("No changes made to $path. The replacements produced identical content.")?
     }
+    let details: str = edit_details(path, normalized, updated, replacements)
     let body: str = if content == normalized { updated } else { apply_to_original(content, replacements) }
-    "$bom$body"
+    Edited { text: "$bom$body", details }
 }
 
 priv fn pair(old_text: str, new_text: str) -> EditPair {
     EditPair { old_text: old_text.clone(), new_text: new_text.clone() }
 }
 
+priv fn edited(raw: str, edits: Vec<EditPair>) -> str {
+    try {
+        apply_edits(raw, edits, "f")?.text
+    } catch {
+        ToolError { message } => message.clone(),
+    }
+}
+
 test "exact replacement" {
-    assert apply_edits("hello world\n", [pair("world", "there")], "f")? == "hello there\n"
+    assert edited("hello world\n", [pair("world", "there")]) == "hello there\n"
 }
 
 test "fuzzy replacement ignores trailing space and smart quotes" {
-    let out = apply_edits("say \u{2018}hi\u{2019}   \nkeep  \n", [pair("say 'hi'", "say 'yo'")], "f") ?? "failed"
+    let out = edited("say \u{2018}hi\u{2019}   \nkeep  \n", [pair("say 'hi'", "say 'yo'")])
     assert out == "say 'yo'\nkeep  \n"
 }
 
 test "crlf endings are preserved" {
-    let out = apply_edits("a\r\nb\r\nc\r\n", [pair("b\n", "B\nB2\n")], "f") ?? "failed"
+    let out = edited("a\r\nb\r\nc\r\n", [pair("b\n", "B\nB2\n")])
     assert out == "a\r\nB\r\nB2\r\nc\r\n"
 }
 
 test "a byte order mark is kept" {
-    let out = apply_edits("\u{FEFF}x=1", [pair("x=1", "x=2")], "f") ?? "failed"
+    let out = edited("\u{FEFF}x=1", [pair("x=1", "x=2")])
     assert out == "\u{FEFF}x=2"
 }
 
@@ -379,6 +395,19 @@ test "duplicate matches are refused" {
 }
 
 test "two edits apply together" {
-    let out = apply_edits("one\ntwo\nthree\n", [pair("one", "1"), pair("three", "3")], "f") ?? "failed"
+    let out = edited("one\ntwo\nthree\n", [pair("one", "1"), pair("three", "3")])
     assert out == "1\ntwo\n3\n"
+}
+
+test "an edit tells what changed" {
+    let text: str = ""
+    for i in 1..101 { text.push("line $i\n") }
+    let edit: Edited = apply_edits(text, [pair("line 10\n", "ten\nmore\n"), pair("line 90", "ninety")], "f")?
+    let details: std.json.Value = j_parse(edit.details) ?? .Null
+    assert j_str_or(details, "diff", "").starts_with("     ...\n   6 line 6\n   7 line 7\n   8 line 8\n   9 line 9\n- 10 line 10\n+ 10 ten\n+ 11 more\n  11 line 11\n")
+    assert j_str_or(details, "patch", "").starts_with("--- f\n+++ f\n@@ -6,9 +6,10 @@\n line 6\n")
+    assert j_str_or(details, "patch", "").contains("@@ -86,9 +87,9 @@\n line 86\n")
+    assert j_u64_or(details, "firstChangedLine", 0) == 10
+    let last: Edited = apply_edits("a\nb", [pair("b", "c")], "f")?
+    assert j_str_or(j_parse(last.details) ?? .Null, "patch", "") == "--- f\n+++ f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"
 }

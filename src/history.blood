@@ -142,6 +142,7 @@ pub fn api_history(messages: Vec<Message>, model: Model) -> Vec<Message> {
     let pending: Vec<(str, str)> = []
     let renamed: Vec<(str, str)> = []
     for message in messages {
+        if message.hidden { continue }
         let m: Message = message.clone_message()
         if m.role == "assistant" {
             flush_unanswered(mut out, mut pending)
@@ -163,6 +164,8 @@ pub fn api_history(messages: Vec<Message>, model: Model) -> Vec<Message> {
             out.push(m)
         } else {
             flush_unanswered(mut out, mut pending)
+            m.role = "user"
+            m.raw = ""
             if !model.images { m.content = without_images(m.content, "(image omitted: model does not support images)") }
             out.push(m)
         }

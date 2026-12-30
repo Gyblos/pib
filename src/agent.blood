@@ -13,13 +13,21 @@ pub enum Event {
     MessageEnd { message: Message },
     ToolStart { id: str, name: str, args: str },
     ToolUpdate { id: str, name: str, args: str, partial: str },
-    ToolEnd { id: str, name: str, content: Vec<Block>, details: str, is_error: bool, duration_ms: u64 },
+    ToolEnd { id: str, name: str, content: Vec<Block>, details: str, is_error: bool, duration_ms: Option<u64> },
     TurnEnd { message: Message, results: Vec<Message> },
+    /// An entry that the session got besides the messages, as it is stored.
+    EntryAppended { line: str },
     AgentEnd { messages: Vec<Message>, will_retry: bool },
     Settled { aborted: bool },
     QueueUpdate { steering: Vec<str>, follow_up: Vec<str> },
     CompactionStart { reason: str },
-    CompactionEnd { reason: str, summary: str, first_kept: str, tokens_before: u64, aborted: bool, will_retry: bool, error: str, usage: Usage },
+    /// `usage` is what a failed one spent.
+    CompactionEnd { reason: str, result: Option<Compacted>, aborted: bool, will_retry: bool, error: str, usage: Usage },
+    SummaryRetryScheduled { attempt: u64, max: u64, delay_ms: u64, error: str },
+    SummaryRetryStart { reason: str },
+    SummaryRetryDone,
+    ThinkingChanged { level: str },
+    NameChanged { name: str },
     RetryStart { attempt: u64, max: u64, delay_ms: u64, error: str },
     RetryEnd { success: bool, attempt: u64, error: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
@@ -31,6 +39,8 @@ priv enum Phase { Idle, Streaming, Tools, Retrying, Compacting }
 priv struct CallSlot {
     call: Block
     started_ms: u64
+    /// Whether the tool ran, rather than the call being refused.
+    ran: bool = false
     result: Option<Message> = .None
 }
 
@@ -43,11 +53,17 @@ priv struct Running {
 
 priv struct Pending {
     reason: str
-    first_kept: str
+    plan: CompactionPlan
     tokens_before: u64
     /// 0 stops afterwards, 1 continues the turn, 2 retries the failed request.
     next: u8
-    notes: str
+    instructions: str
+    /// Whether the request in progress is the one about the start of a turn cut in two.
+    in_prefix: bool
+    /// The summary of what came before that turn.
+    before: str
+    attempt: u64 = 0
+    usage: Usage = Usage {}
 }
 
 pub struct Agent {
@@ -78,12 +94,16 @@ pub struct Agent {
     /// The last finished request, whose connection the next one can use.
     priv spare: Option<HttpStream> = .None
     priv reply: Message
+    /// Whether the start of the reply was told.
+    priv announced: bool = false
     priv slots: Vec<CallSlot> = []
     priv jobs: Vec<Running> = []
     priv run_messages: Vec<Message> = []
     priv turns: u64 = 0
     priv attempt: u64 = 0
     priv retry_at: u64 = 0
+    /// When the request in progress was sent.
+    priv sent_at: u64 = 0
     priv overflowed: bool = false
     priv pending: Option<Pending> = .None
 }
@@ -172,18 +192,38 @@ pub fn Agent.set_model(mut a: Agent, model: Model) needs { Sys } {
     a.model = model.clone_model()
     a.strict = true
     a.session.append_model_change(a.model.provider, a.model.id)
-    let level: str = clamp_level(a.model, a.thinking)
-    if level != a.thinking { a.set_thinking(level) }
+    a.set_thinking(a.thinking.clone())
 }
 
 /// Changes the thinking level, to the closest one that the model has.
 pub fn Agent.set_thinking(mut a: Agent, level: str) needs { Sys } {
-    a.thinking = clamp_level(a.model, level)
-    a.session.append_thinking(a.thinking)
+    let next: str = clamp_level(a.model, level)
+    if next == a.thinking { return }
+    a.thinking = next.clone()
+    a.session.append_thinking(next)
+    a.events.push(.ThinkingChanged { level: next })
+}
+
+pub fn Agent.rename(mut a: Agent, name: str) needs { Sys } {
+    a.session.append_name(name)
+    a.events.push(.NameChanged { name: name.clone() })
 }
 
 pub fn Agent.context_size(a: Agent) -> u64 {
-    context_tokens(a.session.context())
+    context_tokens(a.session.context(), a.system)
+}
+
+/// The size of the context, unknown from a compaction until the next reply.
+pub fn Agent.known_size(a: Agent) -> Option<u64> {
+    let items: Vec<ContextItem> = a.session.context()
+    if items.len() > 0 && items[0].entry.len() == 0 {
+        let known: bool = false
+        for item in items {
+            if counted(item) { known = true }
+        }
+        if !known { return .None }
+    }
+    .Some(context_tokens(items, a.system))
 }
 
 priv fn sleep_ns(ns: u64) needs { std.sys.Clock } {
@@ -268,7 +308,7 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
         a.run_messages.push(message)
     }
     let limit: u64 = if a.model.context_window > a.settings.reserve_tokens { a.model.context_window - a.settings.reserve_tokens } else { a.model.context_window }
-    if a.settings.compaction && !a.over_limit() && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "") { return }
+    if a.settings.compaction && !a.over_limit() && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "").len() == 0 { return }
     request(mut a)
 }
 
@@ -284,12 +324,13 @@ priv fn refuse_request(mut a: Agent) needs { Sys } {
         api: a.model.api.clone(),
         provider: a.model.provider.clone(),
         model: a.model.id.clone(),
+        level: a.thinking.clone(),
         timestamp: now_ms(),
         stop_reason: "error",
         error_message: why,
     }
-    a.events.push(.MessageStart { message: reply.clone_message() })
-    record(mut a, reply)
+    a.announced = false
+    let _ = record(mut a, reply)
     end_turn(mut a, reply, [])
     finish_run(mut a)
 }
@@ -305,17 +346,26 @@ priv fn request(mut a: Agent) needs { Sys } {
         provider: a.model.provider.clone(),
         model: a.model.id.clone(),
         timestamp: now_ms(),
+        stop_reason: "pending",
     }
-    a.events.push(.MessageStart { message: a.reply.clone_message() })
+    a.announced = false
     ask_model(mut a)
+}
+
+/// Tells that a reply starts, once. One that fails before its first word starts complete.
+priv fn start_reply(mut a: Agent, reply: Message) {
+    if a.announced { return }
+    a.announced = true
+    a.events.push(.MessageStart { message: reply.clone_message() })
 }
 
 /// Sends the conversation to the model.
 priv fn ask_model(mut a: Agent) needs { Sys } {
     let history: Vec<Message> = []
-    for item in a.session.context() { history.push(item.message.clone_message()) }
-    let call: LlmRequest = build_request(a.model, a.system, history, a.tools, a.thinking, a.session.id, a.strict)
+    for item in a.session.context() { history.push(item.to_send()) }
+    let call: LlmRequest = build_request(a.model, for_model(a.system, a.model), history, a.tools, a.thinking, a.session.id, a.strict)
     send_request(mut a, move call)
+    a.sent_at = mono_ms()
     a.phase = .Streaming
 }
 
@@ -324,6 +374,10 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
         .Some(s) => {
             let stream: LlmStream = s
             let deltas: Vec<Delta> = stream.poll(wait)
+            if deltas.len() > 0 {
+                let started: Message = a.reply.clone_message()
+                start_reply(mut a, started)
+            }
             for d in deltas {
                 a.events.push(.MessageUpdate { delta: d.clone(), usage: stream.asm.message.usage.clone() })
             }
@@ -346,11 +400,20 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
     }
 }
 
-priv fn record(mut a: Agent, reply: Message) needs { Sys } {
+/// Adds a reply to the session and returns its entry id.
+priv fn record(mut a: Agent, reply: Message) -> str needs { Sys } {
     a.spent += reply.usage.cost_total()
-    let _ = a.session.append_message(reply)
+    start_reply(mut a, reply)
+    let id: str = a.session.append_message(reply)
     a.run_messages.push(reply.clone_message())
     a.events.push(.MessageEnd { message: reply.clone_message() })
+    id
+}
+
+/// Takes a failed attempt out of the context before the next one.
+priv fn omit_attempt(mut a: Agent, entry: str) needs { Sys } {
+    let line: str = a.session.omit(entry)
+    a.events.push(.EntryAppended { line })
 }
 
 priv fn end_turn(mut a: Agent, reply: Message, results: Vec<Message>) {
@@ -367,27 +430,43 @@ priv fn finish_run(mut a: Agent) {
     a.attempt = 0
 }
 
+priv fn stamp_reply(a: Agent, mut reply: Message) needs { Sys } {
+    reply.timestamp = a.reply.timestamp
+    reply.level = a.thinking.clone()
+    reply.duration_ms = .Some(mono_ms() - a.sent_at)
+}
+
+/// The wait before attempt number `attempt` of a failed request.
+priv fn retry_delay(s: Settings, attempt: u64) -> u64 {
+    let delay: u64 = s.base_delay_ms
+    for _ in 1..attempt {
+        if delay < s.max_delay_ms { delay = delay * 2 }
+    }
+    if delay < s.max_delay_ms { delay } else { s.max_delay_ms }
+}
+
 priv fn handle_reply(mut a: Agent, reply_in: Message, retry_after: u64) needs { Sys } {
     let reply: Message = reply_in.clone_message()
-    reply.timestamp = a.reply.timestamp
+    stamp_reply(a, mut reply)
     if reply.stop_reason == "error" {
         if a.settings.compaction && is_overflow(reply.error_message) && !a.overflowed {
             a.overflowed = true
-            record(mut a, reply)
+            let entry: str = record(mut a, reply)
             end_turn(mut a, reply, [])
-            if !start_compaction(mut a, "overflow", 2, "") { finish_run(mut a) }
+            omit_attempt(mut a, entry)
+            if start_compaction(mut a, "overflow", 2, "").len() > 0 { finish_run(mut a) }
             return
         }
         if a.settings.retry && is_retryable(reply.error_message) && a.attempt < a.settings.max_retries {
-            record(mut a, reply)
+            let entry: str = record(mut a, reply)
             end_turn(mut a, reply, [])
             let messages: Vec<Message> = std.mem.replace(mut a.run_messages, [])
             a.events.push(.AgentEnd { messages, will_retry: true })
             a.attempt += 1
-            let delay: u64 = a.settings.base_delay_ms
-            for _ in 1..a.attempt { delay = delay * 2 }
+            let delay: u64 = retry_delay(a.settings, a.attempt)
             if retry_after > delay { delay = if retry_after < 60000 { retry_after } else { 60000 } }
             a.events.push(.RetryStart { attempt: a.attempt, max: a.settings.max_retries, delay_ms: delay, error: reply.error_message.clone() })
+            omit_attempt(mut a, entry)
             a.retry_at = mono_ms() + delay
             a.phase = .Retrying
             return
@@ -398,7 +477,7 @@ priv fn handle_reply(mut a: Agent, reply_in: Message, retry_after: u64) needs { 
         a.events.push(.RetryEnd { success: !failed, attempt: a.attempt, error: if failed { reply.error_message.clone() } else { "" } })
         a.attempt = 0
     }
-    record(mut a, reply)
+    let _ = record(mut a, reply)
     a.turns += 1
     if reply.stop_reason == "error" || reply.stop_reason == "aborted" {
         end_turn(mut a, reply, [])
@@ -424,20 +503,24 @@ priv fn take_first(mut list: Vec<Message>) -> Option<Message> {
     }
 }
 
+/// The messages to deliver now: every one in the queue, or the first.
+priv fn take_queued(mut list: Vec<Message>, all: bool) -> Vec<Message> {
+    if all { return std.mem.replace(mut list, []) }
+    match take_first(mut list) {
+        .Some(m) => [m],
+        .None => [],
+    }
+}
+
 /// After a turn: deliver a steering message, or a follow-up when the model is done, and go on.
 priv fn next_turn(mut a: Agent, had_tools: bool) needs { Sys } {
     if a.max_turns > 0 && a.turns >= a.max_turns && (had_tools || a.queued() > 0) {
         finish_run(mut a)
         return
     }
-    let incoming: Vec<Message> = []
-    if take_first(mut a.steering) is .Some(m) {
-        incoming.push(m)
-        emit_queue(mut a)
-    } else if !had_tools && a.follow_ups.len() > 0 {
-        if take_first(mut a.follow_ups) is .Some(m) { incoming.push(m) }
-        emit_queue(mut a)
-    }
+    let incoming: Vec<Message> = take_queued(mut a.steering, a.settings.steer_all)
+    if incoming.len() == 0 && !had_tools { incoming = take_queued(mut a.follow_ups, a.settings.follow_all) }
+    if incoming.len() > 0 { emit_queue(mut a) }
     if had_tools || incoming.len() > 0 { begin_turn(mut a, incoming) } else { finish_run(mut a) }
 }
 
@@ -448,11 +531,15 @@ priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sy
     for i in 0..a.slots.len() {
         let call: Block = a.slots[i].call.clone()
         a.events.push(.ToolStart { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
-        if truncated {
-            finish_call(mut a, i, error_output("Tool call was not executed: the response was cut off at the output token limit. Retry with a smaller call."))
+        let refused: Option<ToolOutput> = if truncated {
+            .Some(error_output("Tool call \"${call.name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments."))
         } else {
-            execute(mut a, i)
+            refuse_call(a, call)
         }
+        if move refused is .Some(why) { finish_call(mut a, i, why) }
+    }
+    for i in 0..a.slots.len() {
+        if a.slots[i].result is .None { execute(mut a, i) }
     }
     maybe_finish_tools(mut a)
 }
@@ -468,25 +555,28 @@ priv fn missing_argument(tool: str, name: str) -> ToolOutput {
     error_output("Validation failed for tool \"$tool\":\n  - $name: required property is missing")
 }
 
-priv fn execute(mut a: Agent, i: u64) needs { Sys } {
-    let call: Block = a.slots[i].call.clone()
+/// What a call that can't run gets.
+priv fn refuse_call(a: Agent, call: Block) -> Option<ToolOutput> {
     let offered: bool = false
     for t in a.tools {
         if t.name == call.name { offered = true }
     }
-    if !offered {
-        finish_call(mut a, i, error_output("Tool ${call.name} not found"))
-        return
-    }
+    if !offered { return .Some(error_output("Tool ${call.name} not found")) }
     let args: std.json.Value = j_parse(call.text) ?? .Null
     if !args.is_object() {
         let w: std.json.Writer = std.json.Writer.new()
         w.begin_object()
         w.field_str("INVALID_JSON", call.text)
         w.end_object()
-        finish_call(mut a, i, error_output(w.finish()))
-        return
+        return .Some(error_output(w.finish()))
     }
+    .None
+}
+
+priv fn execute(mut a: Agent, i: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let args: std.json.Value = j_parse(call.text) ?? .Null
+    a.slots[i].ran = true
     if has_name(a.external, call.name) {
         a.events.push(.ExternalCall { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
         return
@@ -539,13 +629,14 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
         content.push(b.clone())
         shown.push(b.clone())
     }
+    let took: Option<u64> = if a.slots[i].ran { .Some(mono_ms() - a.slots[i].started_ms) } else { .None }
     a.events.push(.ToolEnd {
         id: call.id.clone(),
         name: call.name.clone(),
         content: shown,
         details: output.details.clone(),
         is_error: output.is_error,
-        duration_ms: mono_ms() - a.slots[i].started_ms,
+        duration_ms: took,
     })
     a.slots[i].result = .Some(Message {
         role: "toolResult",
@@ -554,6 +645,7 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
         content,
         is_error: output.is_error,
         details: output.details.clone(),
+        duration_ms: took,
         timestamp: now_ms(),
     })
 }
@@ -641,34 +733,46 @@ priv fn step_retry(mut a: Agent, wait: u64) needs { Sys } {
     }
 }
 
-priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> bool needs { Sys } {
-    if a.over_limit() { return false }
+/// Starts a compaction. Returns why it can't, or "". One that the user asked for tells of its
+/// failure in events too.
+priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> str needs { Sys } {
     let items: Vec<ContextItem> = a.session.context()
-    let cut: u64 = match cut_point(items, a.settings.keep_recent_tokens) {
-        .Some(c) => c,
-        .None => return false,
+    let planned: Result<CompactionPlan, str> = if a.over_limit() { .Err(spending_text(a.spent, a.max_cost ?? 0.0)) } else { plan_compaction(a.session, items, a.settings.keep_recent_tokens) }
+    if reason == "manual" { a.events.push(.CompactionStart { reason: reason.clone() }) }
+    match move planned {
+        .Err(why) => {
+            if reason == "manual" {
+                a.events.push(.CompactionEnd { reason: reason.clone(), result: .None, aborted: false, will_retry: false, error: "Compaction failed: $why", usage: Usage {} })
+            }
+            why
+        },
+        .Ok(plan) => {
+            if reason != "manual" { a.events.push(.CompactionStart { reason: reason.clone() }) }
+            let in_prefix: bool = plan.history.len() == 0
+            let before: str = if plan.previous.len() > 0 { plan.previous.clone() } else { "No prior history." }
+            a.pending = .Some(Pending { reason: reason.clone(), plan, tokens_before: context_tokens(items, a.system), next, instructions: instructions.clone(), in_prefix, before })
+            a.phase = .Compacting
+            ask_summary(mut a)
+            ""
+        },
     }
-    let history: Vec<Message> = []
-    for i in 0..cut { history.push(items[i].message.clone_message()) }
-    let ask: Vec<Message> = [user_message(summary_prompt(history, instructions), now_ms())]
-    let none: Vec<ToolSpec> = []
-    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, "off", "", false)
-    a.events.push(.CompactionStart { reason: reason.clone() })
-    send_request(mut a, move call)
-    a.pending = .Some(Pending {
-        reason: reason.clone(),
-        first_kept: items[cut].entry.clone(),
-        tokens_before: context_tokens(items),
-        next,
-        notes: file_notes(history),
-    })
-    a.phase = .Compacting
-    true
 }
 
-/// Compacts on request. Returns false when the session is too small or the agent is busy.
-pub fn Agent.compact(mut a: Agent, instructions: str) -> bool needs { Sys } {
-    if a.busy() { return false }
+/// Sends the request for the next part of the summary.
+priv fn ask_summary(mut a: Agent) needs { Sys } {
+    let text: str = match a.pending {
+        .Some(p) => if p.in_prefix { prefix_prompt(p.plan.prefix, p.instructions) } else { summary_prompt(p.plan.history, p.plan.previous, p.instructions) },
+        .None => return,
+    }
+    let ask: Vec<Message> = [user_message(text, now_ms())]
+    let none: Vec<ToolSpec> = []
+    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, a.thinking, "", false)
+    send_request(mut a, move call)
+}
+
+/// Compacts on request. Returns why it can't, or "".
+pub fn Agent.compact(mut a: Agent, instructions: str) -> str needs { Sys } {
+    if a.busy() { return "Agent is already processing" }
     a.aborted = false
     start_compaction(mut a, "manual", 0, instructions)
 }
@@ -683,56 +787,99 @@ priv fn step_compaction(mut a: Agent, wait: u64) needs { Sys } {
                 return
             }
             let reply: Message = finish_stream(mut a, move stream)
-            finish_compaction(mut a, reply)
+            take_summary(mut a, reply)
         },
-        .None => a.phase = .Idle,
+        .None => {
+            // Waiting to ask again.
+            let now: u64 = mono_ms()
+            if now < a.retry_at {
+                let left: u64 = (a.retry_at - now) * 1000000
+                sleep_ns(if wait < left { wait } else { left })
+                return
+            }
+            let reason: str = match a.pending {
+                .Some(p) => p.reason.clone(),
+                .None => {
+                    a.phase = .Idle
+                    return
+                },
+            }
+            a.events.push(.SummaryRetryStart { reason })
+            ask_summary(mut a)
+        },
     }
 }
 
-priv fn finish_compaction(mut a: Agent, reply: Message) needs { Sys } {
-    let plan: Pending = match std.mem.replace(mut a.pending, .None) {
-        .Some(p) => p,
+/// Why `reply` can't be used as a summary, or "". A cut one has only part of what it should.
+priv fn summary_failure(reply: Message, in_prefix: bool) -> str {
+    let what: str = if in_prefix { "Turn prefix summarization" } else { "Summarization" }
+    if reply.stop_reason == "error" { return "$what failed: ${if reply.error_message.len() > 0 { reply.error_message.clone() } else { "Unknown error" }}" }
+    if reply.stop_reason == "length" { return "$what failed: generation hit the token cap and the summary is incomplete" }
+    if reply.tool_calls().len() > 0 { return "$what attempted to call a tool" }
+    if reply.text().trim().len() == 0 { return "$what failed: the summary was empty" }
+    ""
+}
+
+/// Uses a reply to a request for a summary: asks again, asks for the second part, or compacts.
+priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
+    let p: Pending = match std.mem.replace(mut a.pending, .None) {
+        .Some(found) => found,
         .None => return,
     }
     a.spent += reply.usage.cost_total()
-    let summary: str = reply.text()
-    if reply.stop_reason == "error" || summary.trim().len() == 0 {
-        let why: str = if reply.error_message.len() > 0 { reply.error_message.clone() } else { "the summary was empty" }
-        a.events.push(.CompactionEnd {
-            reason: plan.reason.clone(),
-            summary: "",
-            first_kept: "",
-            tokens_before: plan.tokens_before,
-            aborted: false,
-            will_retry: false,
-            error: "Summarization failed: $why",
-            usage: reply.usage.clone(),
-        })
-    } else {
-        let full: str = "$summary${plan.notes}"
-        a.session.append_compaction(full, plan.first_kept, plan.tokens_before)
-        a.events.push(.CompactionEnd {
-            reason: plan.reason.clone(),
-            summary: full,
-            first_kept: plan.first_kept.clone(),
-            tokens_before: plan.tokens_before,
-            aborted: false,
-            will_retry: plan.next == 2,
-            error: "",
-            usage: reply.usage.clone(),
-        })
-        if plan.next == 2 {
-            request(mut a)
+    p.usage.add(reply.usage)
+    if reply.stop_reason == "error" && a.settings.retry && is_retryable(reply.error_message) && p.attempt < a.settings.max_retries {
+        p.attempt += 1
+        let delay: u64 = retry_delay(a.settings, p.attempt)
+        a.events.push(.SummaryRetryScheduled { attempt: p.attempt, max: a.settings.max_retries, delay_ms: delay, error: reply.error_message.clone() })
+        a.retry_at = mono_ms() + delay
+        a.pending = .Some(p)
+        return
+    }
+    if p.attempt > 0 { a.events.push(.SummaryRetryDone) }
+    p.attempt = 0
+    let why: str = summary_failure(reply, p.in_prefix)
+    if why.len() == 0 && !p.in_prefix && p.plan.prefix.len() > 0 {
+        if a.over_limit() {
+            why = spending_text(a.spent, a.max_cost ?? 0.0)
+        } else {
+            p.in_prefix = true
+            p.before = reply.text()
+            a.pending = .Some(p)
+            ask_summary(mut a)
             return
         }
     }
-    if plan.next == 1 {
+    let next: u8 = p.next
+    if why.len() > 0 {
+        let what: str = if p.reason == "manual" { "Compaction failed" } else if p.reason == "overflow" { "Context overflow recovery failed" } else { "Auto-compaction failed" }
+        a.events.push(.CompactionEnd { reason: p.reason.clone(), result: .None, aborted: false, will_retry: false, error: "$what: $why", usage: p.usage.clone() })
+    } else {
+        compact_session(mut a, p, reply.text())
+    }
+    if next == 1 || (next == 2 && why.len() == 0) {
         request(mut a)
-    } else if plan.next == 2 {
+    } else if next == 2 {
         finish_run(mut a)
     } else {
         a.phase = .Idle
     }
+}
+
+priv fn compact_session(mut a: Agent, p: Pending, text: str) needs { Sys } {
+    let summary: str = if p.plan.prefix.len() > 0 { "${p.before}\n\n---\n\n**Turn Context (split turn):**\n\n$text" } else { text.clone() }
+    summary.push(file_notes(p.plan.read, p.plan.modified))
+    let done: Compacted = Compacted {
+        summary,
+        first_kept: p.plan.first_kept.clone(),
+        tokens_before: p.tokens_before,
+        usage: p.usage.clone(),
+        read: p.plan.read.clone(),
+        modified: p.plan.modified.clone(),
+    }
+    a.session.append_compaction(done)
+    done.tokens_after = estimated_tokens(a.session.context(), a.system)
+    a.events.push(.CompactionEnd { reason: p.reason.clone(), result: .Some(done), aborted: false, will_retry: p.next == 2, error: "", usage: Usage {} })
 }
 
 /// Stops the current run. Queued messages stay queued.
@@ -748,8 +895,8 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                     let _ = finish_stream(mut a, move stream)
                     partial.stop_reason = "aborted"
                     partial.error_message = "Request was aborted"
-                    partial.timestamp = a.reply.timestamp
-                    record(mut a, partial)
+                    stamp_reply(a, mut partial)
+                    let _ = record(mut a, partial)
                     end_turn(mut a, partial, [])
                 },
                 .None => {},
@@ -783,18 +930,11 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
             }
             a.spent += usage.cost_total()
             let next: u8 = 0
-            if std.mem.replace(mut a.pending, .None) is .Some(plan) {
-                next = plan.next
-                a.events.push(.CompactionEnd {
-                    reason: plan.reason.clone(),
-                    summary: "",
-                    first_kept: "",
-                    tokens_before: plan.tokens_before,
-                    aborted: true,
-                    will_retry: false,
-                    error: "",
-                    usage,
-                })
+            if std.mem.replace(mut a.pending, .None) is .Some(p) {
+                next = p.next
+                usage.add(p.usage)
+                if p.attempt > 0 { a.events.push(.SummaryRetryDone) }
+                a.events.push(.CompactionEnd { reason: p.reason.clone(), result: .None, aborted: true, will_retry: false, error: "", usage })
             }
             if next == 0 { a.phase = .Idle } else { finish_run(mut a) }
         },
@@ -817,8 +957,8 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, strict: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, slots: _, jobs: rest,
-        run_messages: _, turns: _, attempt: _, retry_at: _, overflowed: _, pending: _,
+        max_turns: _, max_cost: _, spent: _, strict: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {
         .Some(s) => {

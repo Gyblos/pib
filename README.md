@@ -22,7 +22,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
 - **At home with pi.** Same session files, settings, skills, prompt templates and JSON modes. It can also run your installed pi in every thread.
 
-If you want a mature agent with extensions, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported).
+If you want a mature agent with extensions, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
 
 ## Quick start
 

@@ -19,6 +19,14 @@ priv fn new_entry(id: str, parent: str, kind: str, line: str) -> Entry {
     entry
 }
 
+/// The message it adds to the context.
+pub fn Entry.said(e: Entry) -> Option<Message> {
+    match e.message {
+        .Some(m) => .Some(m.clone_message()),
+        .None => .None,
+    }
+}
+
 pub struct Session {
     pub id: str
     pub cwd: str
@@ -224,17 +232,35 @@ pub fn Session.append_name(mut s: Session, name: str) needs { std.sys.Fs, std.sy
     let _ = s.append("session_info", { mut w => w.field_str("name", name) }, false)
 }
 
-pub fn Session.append_compaction(
-    mut s: Session,
-    summary: str,
-    first_kept: str,
-    tokens_before: u64,
-) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+pub fn Session.append_compaction(mut s: Session, c: Compacted) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
     let _ = s.append("compaction", { mut w => {
-        w.field_str("summary", summary)
-        w.field_str("firstKeptEntryId", first_kept)
-        w.field_u64("tokensBefore", tokens_before)
+        w.field_str("summary", c.summary)
+        w.field_str("firstKeptEntryId", c.first_kept)
+        w.field_u64("tokensBefore", c.tokens_before)
+        w.key("details")
+        write_file_lists(mut w, c)
+        w.key("usage")
+        write_usage(mut w, c.usage)
+        w.field_bool("fromHook", false)
     } }, false)
+}
+
+/// The level that the current branch says, or "".
+pub fn Session.thinking_level(s: Session) -> str {
+    let level: str = ""
+    for i in s.path() {
+        if s.entries[i].kind == "thinking_level_change" { level = j_str_or(j_parse(s.entries[i].line) ?? .Null, "thinkingLevel", "") }
+    }
+    level
+}
+
+/// Takes a message out of what the model gets. It stays in the file.
+pub fn Session.omit(mut s: Session, target: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("context_edit", { mut w => {
+        w.field_str("targetId", target)
+        w.field_null("replacement")
+    } }, false)
+    s.entries[s.entries.len() - 1].line.clone()
 }
 
 /// Entry positions from the root to the current leaf.
@@ -258,6 +284,8 @@ pub fn Session.path(s: Session) -> Vec<u64> {
 pub struct ContextItem {
     pub entry: str
     pub message: Message
+    /// It is older than the last compaction, so its token counts describe a context that is gone.
+    pub kept: bool = false
 }
 
 priv fn entry_message(e: Entry) -> Option<Message> {
@@ -265,41 +293,92 @@ priv fn entry_message(e: Entry) -> Option<Message> {
         .Some(v) => v,
         .None => return .None,
     }
+    let at: u64 = parse_iso(j_str_or(doc, "timestamp", ""))
     if e.kind == "message" {
         match doc.get_view("message") {
             .Some(m) => .Some(parse_message(m)),
             .None => .None,
         }
     } else if e.kind == "custom_message" {
-        let m: Message = Message { role: "user" }
-        if doc.get_view("content") is .Some(c) { m.content = parse_content(c) }
-        .Some(m)
-    } else if e.kind == "branch_summary" {
-        let summary: str = j_str_or(doc, "summary", "")
-        .Some(Message { role: "user", content: [text_block("The following is a summary of a branch that this conversation came back from:\n\n<summary>\n$summary\n</summary>")] })
+        .Some(own_message("custom", at, { mut w => {
+            w.field_str("customType", j_str_or(doc, "customType", ""))
+            w.key("content")
+            if doc.get_view("content") is .Some(c) { write_raw_value(mut w, c.encode()) } else { write_content(mut w, []) }
+            w.field_bool("display", j_bool_or(doc, "display", true))
+            if doc.get_view("details") is .Some(d) {
+                w.key("details")
+                write_raw_value(mut w, d.encode())
+            }
+        } }))
+    } else if e.kind == "branch_summary" && j_str_or(doc, "summary", "").len() > 0 {
+        .Some(own_message("branchSummary", at, { mut w => {
+            w.field_str("summary", j_str_or(doc, "summary", ""))
+            w.field_str("fromId", j_str_or(doc, "fromId", ""))
+        } }))
     } else {
         .None
     }
 }
 
-pub fn compaction_message(summary: str) -> Message {
-    Message {
-        role: "user",
-        content: [text_block("The conversation history before this point was compacted into the following summary:\n\n<summary>\n$summary\n</summary>")],
+/// The message that stands for everything before a compaction.
+priv fn compaction_message(doc: std.json.Value) -> Message {
+    own_message("compactionSummary", parse_iso(j_str_or(doc, "timestamp", "")), { mut w => {
+        w.field_str("summary", j_str_or(doc, "summary", ""))
+        w.field_u64("tokensBefore", j_u64_or(doc, "tokensBefore", 0))
+    } })
+}
+
+/// The message as the model gets it. One kept across a compaction loses its thinking blocks: they
+/// were signed over history that is gone.
+pub fn ContextItem.to_send(item: ContextItem) -> Message {
+    let out: Message = item.message.clone_message()
+    if item.kept { out.content.retain({ b => b.kind != "thinking" }) }
+    out
+}
+
+/// The last compaction of the current branch.
+pub fn Session.last_compaction(s: Session) -> Option<std.json.Value> {
+    let found: Option<u64> = .None
+    for i in s.path() {
+        if s.entries[i].kind == "compaction" { found = .Some(i) }
+    }
+    match found {
+        .Some(i) => j_parse(s.entries[i].line),
+        .None => .None,
     }
 }
 
-/// A message kept across a compaction. Its thinking blocks were signed over history that is
-/// gone, and its token counts no longer describe the context.
-priv fn after_compaction(m: Message) -> Message {
-    let content: Vec<Block> = []
-    for b in m.content {
-        if b.kind != "thinking" { content.push(b.clone()) }
+/// The oldest entry to keep so that `entry` is: the changes of model or level right before it stay
+/// with it.
+pub fn Session.kept_from(s: Session, entry: str) -> str {
+    let at: str = entry.clone()
+    loop {
+        let i: u64 = s.by_id.get_view(at) ?? return at
+        let j: u64 = s.by_id.get_view(s.entries[i].parent) ?? return at
+        if s.entries[j].kind == "compaction" || s.entries[j].message is .Some(_) { return at }
+        at = s.entries[j].id.clone()
     }
-    let out: Message = m.clone_message()
-    out.content = content
-    out.usage = Usage {}
-    out
+}
+
+/// The message of an entry after the last `context_edit` about it, which takes it out or changes
+/// its content.
+priv fn edited_message(e: Entry, edits: Map<str, str>) -> Option<Message> {
+    let message: Message = e.said() ?? return .None
+    let line: str = match edits.get_view(e.id) {
+        .Some(l) => l.to_owned(),
+        .None => return .Some(message),
+    }
+    let doc: std.json.Value = j_parse(line) ?? .Null
+    let content: Option<Vec<Block>> = .None
+    if doc.get_view("replacement") is .Some(r) && r.get_view("content") is .Some(c) { content = .Some(parse_content(c)) }
+    match move content {
+        .Some(blocks) => {
+            // The roles of pi's own keep their JSON as it came.
+            if message.raw.len() == 0 { message.content = blocks }
+            .Some(message)
+        },
+        .None => .None,
+    }
 }
 
 /// The messages to send, with their entry ids.
@@ -309,17 +388,18 @@ pub fn Session.context(s: Session) -> Vec<ContextItem> {
     for k in 0..path.len() {
         if s.entries[path[k]].kind == "compaction" { compaction = .Some(k) }
     }
+    let edits: Map<str, str> = []
+    for i in path {
+        let e: view Entry = s.entries[i]
+        if e.kind == "context_edit" { edits.insert(j_str_or(j_parse(e.line) ?? .Null, "targetId", ""), e.line.clone()) }
+    }
     let out: Vec<ContextItem> = []
     let start: u64 = 0
     if compaction is .Some(k) {
         let e: view Entry = s.entries[path[k]]
-        let summary: str = ""
-        let first_kept: str = ""
-        if j_parse(e.line) is .Some(doc) {
-            summary = j_str_or(doc, "summary", "")
-            first_kept = j_str_or(doc, "firstKeptEntryId", "")
-        }
-        out.push(ContextItem { entry: "", message: compaction_message(summary) })
+        let doc: std.json.Value = j_parse(e.line) ?? .Null
+        let first_kept: str = j_str_or(doc, "firstKeptEntryId", "")
+        out.push(ContextItem { entry: "", message: compaction_message(doc) })
         let from: u64 = k + 1
         for j in 0..k {
             if s.entries[path[j]].id == first_kept {
@@ -329,13 +409,13 @@ pub fn Session.context(s: Session) -> Vec<ContextItem> {
         }
         for j in from..k {
             let kept: view Entry = s.entries[path[j]]
-            if kept.message is .Some(m) { out.push(ContextItem { entry: kept.id.clone(), message: after_compaction(m) }) }
+            if edited_message(kept, edits) is .Some(m) { out.push(ContextItem { entry: kept.id.clone(), message: m, kept: true }) }
         }
         start = k + 1
     }
     for k in start..path.len() {
         let e: view Entry = s.entries[path[k]]
-        if e.message is .Some(m) { out.push(ContextItem { entry: e.id.clone(), message: m.clone_message() }) }
+        if edited_message(e, edits) is .Some(m) { out.push(ContextItem { entry: e.id.clone(), message: m }) }
     }
     out
 }
@@ -359,12 +439,12 @@ pub fn Session.fork_at(s: Session, entry: str, dir: str) -> Session needs { std.
     let has_assistant: bool = false
     for i in keep {
         let e: view Entry = s.entries[i]
+        if e.kind == "session_info" { child.name = j_str_or(j_parse(e.line) ?? .Null, "name", "") }
         if e.kind == "message" && e.line.contains("\"role\":\"assistant\"") { has_assistant = true }
         child.by_id.insert(e.id.clone(), child.entries.len())
         child.entries.push(new_entry(e.id, e.parent, e.kind, e.line))
         child.leaf = e.id.clone()
     }
-    child.name = s.name.clone()
     if has_assistant && child.file.len() > 0 {
         let out: std.bytes.Bytes = std.bytes.Bytes.new()
         out.push_str(session_header(child))
@@ -396,5 +476,7 @@ test "compaction keeps the summary and the recent entries" {
     assert items.len() == 3
     assert items[0].message.text().contains("S")
     assert items[1].message.text() == "three"
+    assert items[1].kept && !items[2].kept
     assert items[2].entry == "e"
+    assert s.kept_from("e") == "e" && s.kept_from("c") == "c"
 }

@@ -85,6 +85,7 @@ fn pi_messages_event(mut a: Assembler, doc: std.json.Value) {
         a.finished = true
         if doc.get_view("usage") is .Some(u) { a.message.usage = parse_usage(u) }
         a.priced = true
+        a.message.response_id = j_str_or(doc, "responseId", "")
         a.message.response_model = j_str_or(doc, "responseModel", "")
         a.message.effort = j_str_or(doc, "providerThinkingLevel", a.message.effort)
         set_stop(mut a, j_str_or(doc, "reason", if kind == "done" { "stop" } else { "error" }), j_str_or(doc, "errorMessage", ""))

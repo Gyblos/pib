@@ -348,6 +348,7 @@ priv fn anthropic_usage(mut u: Usage, v: std.json.Value) {
     if j_u64(v, "output_tokens") is .Some(n) { u.output = n }
     if j_u64(v, "cache_read_input_tokens") is .Some(n) { u.cache_read = n }
     if j_u64(v, "cache_creation_input_tokens") is .Some(n) { u.cache_write = n }
+    if v.get_view("output_tokens_details") is .Some(d) && j_u64(d, "thinking_tokens") is .Some(n) { u.reasoning = .Some(n) }
 }
 
 fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
@@ -356,6 +357,7 @@ fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
     if kind == "message_start" {
         if doc.get_view("message") is .Some(m) {
             if m.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+            a.message.response_id = j_str_or(m, "id", "")
             if j_str(m, "model") is .Some(id) && id != a.message.model { a.message.response_model = id }
         }
     } else if kind == "content_block_start" {
@@ -402,6 +404,7 @@ fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
         if doc.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
         if doc.get_view("delta") is .Some(d) {
             if j_str(d, "stop_reason") is .Some(reason) {
+                a.message.raw_stop = reason.clone()
                 if reason == "end_turn" || reason == "stop_sequence" || reason == "pause_turn" {
                     set_stop(mut a, "stop", "")
                 } else if reason == "tool_use" {

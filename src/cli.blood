@@ -199,7 +199,7 @@ Modes
   --mode rpc                drive the agent over JSON lines on stdin/stdout
 
 Model
-  --provider <name>         anthropic, openai, google... (docs/usage.md) or one from models.json
+  --provider <name>         anthropic, openai, google... (docs/providers.md) or one from models.json
   --model <pattern>         model id, part of it, or provider/id
   --api-key <key>           key for the chosen provider
   --thinking <level>        off, minimal, low, medium, high, xhigh, max

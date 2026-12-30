@@ -67,7 +67,7 @@ pub fn resolve_tool_path(path: str, cwd: str, home: str) -> str {
     }
 }
 
-priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.exists(path)?
     } catch {
@@ -228,17 +228,19 @@ pub fn edit_tool(path: str, edits: Vec<EditPair>, cwd: str, home: str) -> ToolOu
         std.sys.IoError { kind, .. } => return error_output("Could not edit file: $path. Error code: ${errno_name(kind)}."),
     }
     let count: u64 = edits.len()
-    let updated: str = try {
+    let edit: Edited = try {
         apply_edits(raw, edits, path)?
     } catch {
         ToolError { message } => return error_output(message),
     }
     try {
-        overwrite_file(absolute, updated)?
+        overwrite_file(absolute, edit.text)?
     } catch {
         std.sys.IoError { kind, .. } => return error_output("Could not edit file: $path. Error code: ${errno_name(kind)}."),
     }
-    text_output("Successfully replaced $count block(s) in $path.")
+    let out: ToolOutput = text_output("Successfully replaced $count block(s) in $path.")
+    out.details = edit.details.clone()
+    out
 }
 
 /// The edits of an `edit` call, accepting the shapes some models send: a JSON string, a single

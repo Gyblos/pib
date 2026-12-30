@@ -114,7 +114,7 @@ pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
         return "No API key for $wanted: set ${account_hint(p)}, or add it to ${config.dir}/auth.json"
     }
     if pattern.len() == 0 && wanted.len() == 0 {
-        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/usage.md lists them), or add it to ${config.dir}/auth.json"
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or add it to ${config.dir}/auth.json"
     }
     if wanted.len() == 0 {
         let owners: Vec<str> = []
@@ -231,13 +231,13 @@ priv fn prompt_files(cwd: str, config: Config, name: str) -> Vec<str> {
 /// Explicit `--prompt-template` paths, then the project's and the user's `prompts` folders.
 pub fn session_templates(o: Options, config: Config, cwd: str) -> Vec<Template> needs { std.sys.Fs } {
     let out: Vec<Template> = []
-    for path in o.prompt_templates { add_templates(mut out, resolve_tool_path(path, cwd, config.home)) }
+    for path in o.prompt_templates { add_templates(mut out, resolve_tool_path(path, cwd, config.home), "temporary") }
     if !o.no_prompt_templates {
         if config.trusted() {
-            add_templates(mut out, std.path.join(cwd, ".pib/prompts"))
-            add_templates(mut out, std.path.join(cwd, ".pi/prompts"))
+            add_templates(mut out, std.path.join(cwd, ".pib/prompts"), "project")
+            add_templates(mut out, std.path.join(cwd, ".pi/prompts"), "project")
         }
-        add_templates(mut out, std.path.join(config.dir, "prompts"))
+        add_templates(mut out, std.path.join(config.dir, "prompts"), "user")
     }
     out
 }
@@ -292,10 +292,16 @@ priv fn hub_depth(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
     }
 }
 
-/// The agent for one session. Under a hub it also gets the thread tools; at the deepest level
-/// it gets all but `thread_spawn`.
+/// The agent for the session that the options name.
 pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } fails { SetupError } {
     let session: Session = open_or_create_session(o, config, cwd)?
+    if o.name.len() > 0 && session.name != o.name { session.append_name(o.name) }
+    agent_for(o, config, cwd, move session)?
+}
+
+/// The agent for one session, with the model and the level that it used last. Under a hub it also
+/// gets the thread tools; at the deepest level it gets all but `thread_spawn`.
+pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) -> Agent needs { Sys } fails { SetupError } {
     let model: Model = choose_model(config, o, session)?
     let (_, _, used_thinking) = session_choices(session)
     let thinking: str = if o.thinking.len() > 0 {
@@ -319,8 +325,10 @@ pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } f
     let settings: Settings = config.settings.clone()
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
+    // What a new session starts with, so that opening it again finds the same.
+    if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
+    if agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
     agent.max_cost = max_cost
     if under_hub { agent.external = thread_tool_names() }
-    if o.name.len() > 0 && agent.session.name != o.name { agent.session.append_name(o.name) }
     agent
 }

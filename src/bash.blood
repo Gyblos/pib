@@ -72,18 +72,54 @@ pub fn OutputLog.push(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs, std.s
     }
 }
 
-/// The text the model sees and whether it was truncated (details JSON, else "").
-pub fn OutputLog.render(log: OutputLog, empty: str) -> (str, str) {
+/// The end of the output that fits the limits, and whether that is not all of it.
+priv fn OutputLog.shown(log: OutputLog) -> (Truncation, bool) {
     let bytes: [u8] = log.tail.view_of()
     let from: u64 = 0
     if log.cut_mid_line {
         while from < bytes.len() && bytes[from] != '\n' { from += 1 }
         if from < bytes.len() { from += 1 }
     }
-    let text: str = std.text.from_utf8_lossy(bytes[from..])
-    let t: Truncation = truncate_tail(text, MAX_LINES, MAX_BYTES)
+    let t: Truncation = truncate_tail(std.text.from_utf8_lossy(bytes[from..]), MAX_LINES, MAX_BYTES)
+    (t, log.total_lines() > MAX_LINES || log.total_bytes > MAX_BYTES)
+}
+
+/// The output as the user's own commands keep it, and whether it was cut.
+pub fn OutputLog.plain(log: OutputLog) -> (str, bool) {
+    let (t, cut) = log.shown()
+    (without_codes(if cut { t.content } else { std.text.from_utf8_lossy(log.tail.view_of()) }, "\t"), cut)
+}
+
+/// What came after the first `seen` bytes, and how many bytes that is. Unless the command is
+/// `over`, it stops before a character or a terminal code that isn't whole yet.
+pub fn OutputLog.since(log: OutputLog, seen: u64, over: bool) -> (str, u64) {
+    let bytes: [u8] = log.tail.view_of()
+    let fresh: u64 = log.total_bytes - seen
+    let from: u64 = if fresh > bytes.len() { 0 } else { bytes.len() - fresh }
+    let end: u64 = bytes.len()
+    if !over {
+        for back in 1..33 {
+            if back > end - from { break }
+            let c: u8 = bytes[bytes.len() - back]
+            // A finished code ends in a letter.
+            if c == 27 {
+                let open: bool = true
+                for k in bytes.len() - back + 1..bytes.len() {
+                    if (bytes[k] >= 'a' && bytes[k] <= 'z') || (bytes[k] >= 'A' && bytes[k] <= 'Z') { open = false }
+                }
+                if open { end = bytes.len() - back }
+                break
+            }
+            if c >= 0xC0 && back < (if c >= 0xF0 { 4u64 } else if c >= 0xE0 { 3u64 } else { 2u64 }) { end = bytes.len() - back }
+        }
+    }
+    (without_codes(std.text.from_utf8_lossy(bytes[from..end]), "\t"), log.total_bytes - seen - (bytes.len() - end))
+}
+
+/// The text the model sees and whether it was truncated (details JSON, else "").
+pub fn OutputLog.render(log: OutputLog, empty: str) -> (str, str) {
+    let (t, truncated) = log.shown()
     let total_lines: u64 = log.total_lines()
-    let truncated: bool = total_lines > MAX_LINES || log.total_bytes > MAX_BYTES
     let out: str = if t.content.len() == 0 { empty.clone() } else { t.content.clone() }
     if !truncated { return (out, "") }
     let start_line: u64 = total_lines - t.output_lines + 1

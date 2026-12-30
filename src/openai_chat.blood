@@ -545,6 +545,11 @@ priv fn chat_usage(mut a: Assembler, v: std.json.Value) {
     a.message.usage.cache_read = read
     a.message.usage.cache_write = written
     a.message.usage.output = j_u64_or(v, "completion_tokens", 0)
+    let thought: u64 = match v.get_view("completion_tokens_details") {
+        .Some(d) => j_u64_or(d, "reasoning_tokens", 0),
+        .None => 0,
+    }
+    a.message.usage.reasoning = .Some(if thought > 0 { thought } else { j_u64_or(v, "reasoning_tokens", 0) })
     if a.message.provider == "openrouter" { a.message.usage.billed = billed_cost(v) }
 }
 
@@ -608,6 +613,7 @@ fn calls_tools(m: Message) -> bool {
 }
 
 priv fn chat_stop(mut a: Assembler, reason: str, native: str) {
+    a.message.raw_stop = reason.clone()
     let note: str = if native.len() > 0 && native != reason { " (native_finish_reason: $native)" } else { "" }
     if reason == "length" {
         set_stop(mut a, "length", "")
@@ -630,6 +636,7 @@ fn chat_event(mut a: Assembler, doc: std.json.Value) {
         a.finished = true
         return
     }
+    if a.message.response_id.len() == 0 { a.message.response_id = j_str_or(doc, "id", "") }
     let counted: bool = false
     if doc.get_view("usage") is .Some(u) && u.is_object() {
         chat_usage(mut a, u)

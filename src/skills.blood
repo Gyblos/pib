@@ -1,0 +1,287 @@
+/// Skills: folders with a `SKILL.md` that says when to use it and how. The prompt lists them and
+/// the model reads the one it needs.
+namespace pib;
+
+pub struct Skill {
+    pub name: str
+    pub description: str
+    pub location: str
+    /// Only `/skill:name` starts it; the model isn't told about it.
+    pub hidden: bool = false
+    /// `project` or `user`.
+    pub scope: str = "user"
+    /// The configuration folder it came from.
+    pub base: str = ""
+}
+
+/// The value of a one-line `key: value`, without its quotes or its comment.
+priv fn scalar(text: str) -> str {
+    let value: str = text.trim()
+    if value.starts_with("\"") && value.ends_with("\"") && value.len() >= 2 {
+        if j_parse(value) is .Some(v) && v.as_str() is .Some(s) { return s.clone() }
+        return value[1..value.len() - 1].clone()
+    }
+    if value.starts_with("'") && value.ends_with("'") && value.len() >= 2 {
+        return std.text.replace(value[1..value.len() - 1].clone(), "''", "'")
+    }
+    match find_at(value, " #", 0) {
+        .Some(at) => value[0..at].trim(),
+        .None => value,
+    }
+}
+
+/// `text` without a byte order mark and with plain line endings.
+fn plain_lines(text: str) -> str {
+    let unix: str = std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+    if unix.starts_with("\u{FEFF}") { unix[3..].clone() } else { unix }
+}
+
+/// Where the front matter of a Markdown file ends: the position of its closing line.
+priv fn matter_end(text: str) -> Option<u64> {
+    if !text.starts_with("---") { return .None }
+    find_at(text, "\n---", 3)
+}
+
+/// The `key: value` pairs of a Markdown file's front matter: plain, quoted and block values.
+pub fn frontmatter(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let text: str = plain_lines(raw)
+    let end: u64 = matter_end(text) ?? return out
+    let lines: Vec<str> = std.text.split(text[0..end].clone(), "\n")
+    // Of a block value: `>` or `|`, and whether it keeps its last line break.
+    let block: str = ""
+    let keeps_break: bool = false
+    for i in 1..lines.len() {
+        let line: str = lines[i].clone()
+        let inside: bool = line.starts_with(" ") || line.starts_with("\t")
+        if (inside || line.len() == 0) && out.len() > 0 {
+            let last: u64 = out.len() - 1
+            let piece: str = line.trim()
+            if piece.len() == 0 {
+                if block.len() > 0 { out[last].1.push("\n") }
+            } else {
+                if out[last].1.len() > 0 && !out[last].1.ends_with("\n") { out[last].1.push(if block == "|" { "\n" } else { " " }) }
+                out[last].1.push(piece)
+            }
+            continue
+        }
+        if keeps_break && out.len() > 0 { end_block(mut out[out.len() - 1].1) }
+        keeps_break = false
+        block = ""
+        let colon: u64 = match find_at(line, ":", 0) {
+            .Some(c) => c,
+            .None => continue,
+        }
+        let value: str = line[colon + 1..].trim()
+        if value == ">" || value == "|" || value == ">-" || value == "|-" || value == ">+" || value == "|+" {
+            block = value[0..1].clone()
+            keeps_break = !value.ends_with("-")
+            value = ""
+        } else {
+            value = scalar(value)
+        }
+        out.push((line[0..colon].trim(), value))
+    }
+    if keeps_break && out.len() > 0 { end_block(mut out[out.len() - 1].1) }
+    out
+}
+
+/// Ends a block value with the one line break that YAML keeps.
+priv fn end_block(mut value: str) {
+    value = value.trim()
+    if value.len() > 0 { value.push("\n") }
+}
+
+/// A Markdown file without its front matter.
+pub fn markdown_body(raw: str) -> str {
+    let text: str = plain_lines(raw)
+    match matter_end(text) {
+        .Some(at) => text[at + 4..].trim(),
+        .None => text,
+    }
+}
+
+priv fn skill_from(path: str) -> Option<Skill> needs { std.sys.Fs } {
+    let text: str = read_text_file(path) ?? return .None
+    let skill: Skill = Skill { name: "", description: "", location: path.clone() }
+    for pair in frontmatter(text) {
+        if pair.0 == "name" { skill.name = pair.1.clone() }
+        if pair.0 == "description" { skill.description = pair.1.clone() }
+        if pair.0 == "disable-model-invocation" { skill.hidden = pair.1 == "true" }
+    }
+    if skill.description.trim().len() == 0 { return .None }
+    if skill.name.len() == 0 { skill.name = last_part(parent_dir(path)) }
+    .Some(skill)
+}
+
+/// The last name in a path.
+fn last_part(path: str) -> str {
+    let parts: Vec<str> = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Where a skill may be: `loose` says which folders may hold a skill as a plain `.md` file.
+priv struct Search {
+    /// `root` for the folder itself, `below` for those inside it.
+    loose: str
+    rules: Vec<IgnoreRule> = []
+    found: Vec<str> = []
+}
+
+/// `(is folder, is file)` of an entry, following links.
+priv fn entry_kind(path: str) -> (bool, bool) needs { std.sys.Fs } {
+    try {
+        let kind: std.sys.FileKind = std.sys.Fs.stat(path)?.kind
+        (kind is .Dir, kind is .File)
+    } catch {
+        std.sys.IoError { .. } => (false, false),
+    }
+}
+
+/// Looks for skills in `dir`, whose path from the root is `prefix` ("" or `a/b/`). A folder with a
+/// `SKILL.md` is one skill, whatever else it holds.
+priv fn search_skills(mut s: Search, dir: str, prefix: str, depth: u64) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list(dir)? { names.push(e.name.clone()) }
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    names.sort_by { a, b => a.cmp(b) }
+    for file in [".gitignore", ".ignore", ".fdignore"] {
+        if read_text_file(std.path.join(dir, file)) is .Some(text) { add_ignore_rules(mut s.rules, text, prefix) }
+    }
+    if names.contains("SKILL.md") && !is_ignored(s.rules, "${prefix}SKILL.md", false) {
+        let path: str = std.path.join(dir, "SKILL.md")
+        let (_, is_file) = entry_kind(path)
+        if is_file {
+            s.found.push(path)
+            return
+        }
+    }
+    for name in names {
+        if name.starts_with(".") || name == "node_modules" { continue }
+        let path: str = std.path.join(dir, name)
+        let (is_dir, is_file) = entry_kind(path)
+        if is_dir {
+            // Links can make a loop.
+            if depth < 16 && !is_ignored(s.rules, "$prefix$name", true) { search_skills(mut s, path, "$prefix$name/", depth + 1) }
+        } else if is_file && name.ends_with(".md") && (s.loose == "root") == (prefix.len() == 0) && !is_ignored(s.rules, "$prefix$name", false) {
+            s.found.push(path)
+        }
+    }
+}
+
+/// Adds the skills in `dir`; one with the name of a skill already there is left out.
+priv fn add_skills(mut out: Vec<Skill>, dir: str, loose: str, scope: str) needs { std.sys.Fs } {
+    let search: Search = Search { loose: loose.clone() }
+    search_skills(mut search, dir, "", 0)
+    for path in search.found {
+        if skill_from(path) is .Some(skill) {
+            let known: bool = false
+            for k in out {
+                if k.name == skill.name || k.location == skill.location { known = true }
+            }
+            if known { continue }
+            skill.scope = scope.clone()
+            skill.base = parent_dir(dir)
+            out.push(skill)
+        }
+    }
+}
+
+/// The folder of the repository that `dir` is in, or `.None` outside of one.
+fn repo_root(dir: str) -> Option<str> needs { std.sys.Fs } {
+    let at: str = dir.clone()
+    loop {
+        if path_exists(std.path.join(at, ".git")) { return .Some(at) }
+        let up: str = parent_dir(at)
+        if up == at || up == "." { return .None }
+        at = up
+    }
+}
+
+/// The `.agents/skills` folders from `cwd` up to the root of its repository.
+fn agents_skill_dirs(cwd: str, home: str) -> Vec<str> needs { std.sys.Fs } {
+    let top: str = repo_root(cwd) ?? "/"
+    let out: Vec<str> = []
+    let dir: str = cwd.clone()
+    loop {
+        if dir != home { out.push(std.path.join(dir, ".agents/skills")) }
+        let up: str = parent_dir(dir)
+        if dir == top || up == dir || up == "." { return out }
+        dir = up
+    }
+}
+
+/// Project skills first, so they shadow global ones with the same name.
+pub fn load_skills(cwd: str, home: str, agent_dir: str, trusted: bool) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    if trusted {
+        for dir in [".pib/skills", ".pi/skills"] { add_skills(mut out, std.path.join(cwd, dir), "root", "project") }
+        for dir in agents_skill_dirs(cwd, home) { add_skills(mut out, dir, "below", "project") }
+    }
+    add_skills(mut out, std.path.join(agent_dir, "skills"), "root", "user")
+    add_skills(mut out, std.path.join(home, ".agents/skills"), "below", "user")
+    out
+}
+
+priv fn xml_escape(text: str) -> str {
+    let out: str = text.clone()
+    for pair in [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;"), ("'", "&apos;")] { out = std.text.replace(out, pair.0, pair.1) }
+    out
+}
+
+/// What the prompt says about the skills, or "" when there are none to tell about. `reader` is the
+/// tool that can load them.
+fn skills_section(skills: Vec<Skill>, reader: str) -> str {
+    let list: str = ""
+    for s in skills {
+        if s.hidden { continue }
+        list.push("  <skill>\n    <name>${xml_escape(s.name)}</name>\n    <description>${xml_escape(s.description)}</description>\n    <location>${xml_escape(s.location)}</location>\n  </skill>\n")
+    }
+    if list.len() == 0 { return "" }
+    let how: str = if reader == "read" { "Use the read tool" } else { "Use bash" }
+    "The following skills provide specialized instructions for specific tasks.\n$how to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n$list</available_skills>"
+}
+
+/// Expands `/skill:name args` into the skill's instructions, as pi does.
+pub fn expand_skill_command(text: str, skills: Vec<Skill>) -> str needs { std.sys.Fs } {
+    if !text.starts_with("/skill:") { return text.clone() }
+    let space: u64 = find_at(text, " ", 0) ?? text.len()
+    let name: str = text[7..space].clone()
+    let args: str = if space < text.len() { text[space + 1..].trim() } else { "" }
+    for s in skills {
+        if s.name != name { continue }
+        let body: str = read_text_file(s.location) ?? return text.clone()
+        let out: str = "<skill name=\"${s.name}\" location=\"${s.location}\">\nReferences are relative to ${parent_dir(s.location)}.\n\n${markdown_body(body).trim()}\n</skill>"
+        if args.len() > 0 {
+            out.push("\n\n")
+            out.push(args)
+        }
+        return out
+    }
+    text.clone()
+}
+
+test "front matter values are read: plain, quoted and in blocks" {
+    let pairs = frontmatter("\u{FEFF}---\r\nname: \"de\\\"mo\"\ndescription: >\n  first\n  second\nplain: a b # note\nraw: |-\n  one\n  two\nlong: x\n  y\nquoted: 'it''s'\n---\nbody: no\n")
+    assert pairs.len() == 6
+    assert pairs[0].1 == "de\"mo"
+    assert pairs[1].1 == "first second\n"
+    assert pairs[2].1 == "a b"
+    assert pairs[3].1 == "one\ntwo"
+    assert pairs[4].1 == "x y"
+    assert pairs[5].1 == "it's"
+    assert markdown_body("---\na: 1\n---\n\nbody\n") == "body"
+    assert markdown_body("--- no matter\n") == "--- no matter\n"
+}
+
+test "the prompt lists skills, but not the hidden ones" {
+    let skills: Vec<Skill> = [Skill { name: "a", description: "\"x\" & y", location: "/s/a/SKILL.md" }, Skill { name: "b", description: "z", location: "/s/b/SKILL.md", hidden: true }]
+    let text = skills_section(skills, "bash")
+    assert text.contains("Use bash to load a skill's file")
+    assert text.contains("    <description>&quot;x&quot; &amp; y</description>\n")
+    assert !text.contains("<name>b</name>")
+    assert skills_section([Skill { name: "b", description: "z", location: "", hidden: true }], "read") == ""
+}
