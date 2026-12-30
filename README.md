@@ -2,7 +2,7 @@
 
 [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://github.com/anomalyco/blood), plus what pi was missing: a **main session that launches other sessions as threads**, talks to them, watches them and collects their reports.
 
-**Status: prototype.** Blood is in pre-alpha (v0.0.26). The test suites use a local mock model. pib has also passed a short trial against the real Anthropic API (Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6): fixing a bug, parallel threads, the interactive UI, switching models, interrupting, steering, compaction and images. **Long sessions, large projects, OpenAI and OpenRouter have not been tried with a real model.** It only runs on macOS (Apple Silicon) so far.
+**Status: prototype.** Blood is in pre-alpha (v0.0.26). The test suites use a local mock model. pib has also passed a short trial against the real Anthropic API (Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6): fixing a bug, parallel threads, the interactive UI, switching models, interrupting, steering, compaction and images. **Long sessions, large projects, OpenAI and OpenRouter have not been tried with a real model.** It has only been tested on macOS (Apple Silicon).
 
 ## Build
 
