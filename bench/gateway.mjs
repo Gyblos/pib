@@ -58,12 +58,11 @@ function refuse(res, status, message) {
 function usageReader() {
 	const usage = { input: 0, output: 0, read: 0, write5m: 0, write1h: 0 };
 	let pending = "";
-	let seen = false;
+	let final = false; // the API has reported what the whole reply used
 	let malformed = 0; // tool calls whose arguments are not valid JSON, as the model wrote them
 	const inputs = new Map();
 	const take = (u) => {
 		if (!u) return;
-		seen = true;
 		usage.input = u.input_tokens ?? usage.input;
 		usage.output = u.output_tokens ?? usage.output;
 		usage.read = u.cache_read_input_tokens ?? usage.read;
@@ -72,7 +71,7 @@ function usageReader() {
 	};
 	return {
 		usage,
-		get seen() { return seen; },
+		get final() { return final; },
 		get malformed() { return malformed; },
 		push(text) {
 			pending += text;
@@ -88,6 +87,7 @@ function usageReader() {
 					}
 					take(event.message?.usage);
 					take(event.usage);
+					if (event.type === "message_delta" && event.usage) final = true;
 				} catch {}
 			}
 		},
@@ -159,8 +159,8 @@ function handle(req, res) {
 				res.write(chunk);
 			});
 			const done = (complete) => {
-				// A successful reply cut before its usage arrives is charged at its worst.
-				const amount = !ok ? 0 : complete && reader.seen ? cost(body.model, reader.usage) : hold;
+				// A successful reply cut before its final usage arrives is charged at its worst.
+				const amount = !ok ? 0 : reader.final ? cost(body.model, reader.usage) : hold;
 				settle(amount, { status: answer.statusCode, first_ms: first, complete, usage: reader.usage, malformed: reader.malformed || undefined, error: error.slice(0, 500) || undefined });
 				if (complete) res.end();
 				else res.destroy();

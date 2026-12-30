@@ -5,12 +5,13 @@ It depends on what you mean, so here is each part with its evidence.
 | Question | Answer today |
 |---|---|
 | Does the program use less time and memory? | **Yes.** Measured below: it starts about 11 times faster and takes about 14 times less memory. |
-| Will you notice with a real model? | **At the start and in memory, yes. In the total time of a task, little**: most of it goes into waiting for the model. |
-| Does it solve tasks as well? | **Not measured yet.** The [benchmark for it](#does-it-solve-tasks-as-well) is ready, but has not been run with a real model. |
+| Will you notice with a real model? | **A little.** In small tasks pib took about 10% less time in total: most of it goes into waiting for the model. |
+| Does it solve tasks as well? | **About as well in small tasks**: 272 of 420 against pi's 280, a difference that can be chance. [Details](#does-it-solve-tasks-as-well). |
+| Is it cheaper? | **No.** The cost is the same. |
 | Does it do things pi doesn't? | Yes, [threads](threads.md). |
 | Does pi do things pib doesn't? | Yes, [quite a few](pi-compatibility.md#not-ported), and it is a mature program. |
 
-So nobody can say that pib is better in general. It is lighter, and that is proven.
+So pib is not better than pi in general. It is lighter, and in small tasks it works about as well for the same money.
 
 ## The weight of the program
 
@@ -42,7 +43,7 @@ The binary is 1.5 MB; pi is 165 MB of `node_modules` plus 122 MB of Node. With `
 
 ### What it means for you
 
-Each start saves about half a second and each tool call a few milliseconds. A model takes seconds to answer, so in a single task the difference is hard to see. It adds up when you start many sessions, in scripts, in threads, or on a machine short of memory.
+Each start saves about half a second and each tool call a few milliseconds. A model takes seconds to answer, so in a single task the difference is small. It adds up when you start many sessions, in scripts, in threads, or on a machine short of memory.
 
 TLS comes from libcurl, because Blood's own is unaudited. pib keeps the connection open between requests, so only the first one pays for the handshake.
 
@@ -56,7 +57,31 @@ It takes about four minutes. The results with every sample, over `https` and `ht
 
 ## Does it solve tasks as well?
 
-Both use the same model, so we expect them to solve about the same. But the system prompt, the tools and what each program sends to the model are different, and that can change the result. It has to be measured.
+Both use the same model, but the system prompt, the tools and what each program sends are different, and that can change the result. So we measured it on 2026-12-30 with Claude Haiku 5.5 at medium thinking: 84 tasks, 5 times each, 840 runs, $2.07.
+
+| | pi 1.12.0 | pib | pib against pi (95% interval) |
+|---|---|---|---|
+| Tasks solved | 280 of 420 | 272 of 420 | -1.9 points (-8.3 to +4.5) |
+| Our tasks | 69 of 70 | 65 of 70 | |
+| Python exercises | 106 of 170 | 99 of 170 | |
+| Go exercises | 105 of 180 | 108 of 180 | |
+| Median time | 17.0 s | 15.0 s | pi takes 1.10x (1.04 to 1.16) |
+| Waiting for the model | 13.3 s | 13.0 s | no clear difference |
+| The agent and its tools | 2.5 s | 0.5 s | pi takes 4.1x (3.2 to 5.2) |
+| Mean cost | $0.0025 | $0.0024 | no clear difference |
+
+By the rule set before the first run, pib is **as good as pi, within 10 points**. That does not rule out that it is a few points worse: the interval reaches -8.
+
+### What pi does better
+
+pi asks the API for *strict* tools, and pib does not yet. In that mode the model can't write malformed tool arguments, and it has to state every option of a tool, even if only to leave it empty. The results show both effects:
+
+- **Malformed tool calls**: 31 with pib and none with pi. pib repairs the simple ones and returns the rest to the model as an error.
+- **Commands without a time limit**: 5 runs of pib ran out of time, against 1 of pi, and they were stuck in a slow command that the model had started. In the sessions we kept, those of unsolved tasks, the model stated the time limit option in all 338 commands with pi and in none of 326 with pib.
+
+This may explain part of the difference in our own tasks, where pib lost 3 of 5 runs of one of them that way. We have not measured how much.
+
+### How it works
 
 `bench/quality.py` gives both the same 84 programming tasks. Each run happens in a new container, and a hidden check decides whether the job is done.
 
@@ -74,13 +99,9 @@ What makes it fair:
 
 What it cannot tell: the tasks are small, so they say little about long sessions or large projects, and the model may have seen the public exercises before. For that, the next step would be a public benchmark such as Terminal-Bench.
 
-### Already found with it
+### Two more differences
 
-Models sometimes write tool arguments that are not quite valid JSON. pi repairs them; pib used to send them back as an error, which cost another request. Now it repairs them too.
-
-### Two differences we already know
-
-- pi uses Anthropic's message threads: after the first request it sends only what is new. pib sends the whole conversation every time. The price is the same, but in long sessions pi may get its answers sooner.
+- pi uses Anthropic's message threads: after the first request it sends only what is new. pib sends the whole conversation every time. In these short tasks it made no clear difference in the wait or the cost. In long sessions it might.
 - pi lets a model write up to 128,000 tokens in one answer, and pib 64,000.
 
 ### Run it
@@ -91,4 +112,5 @@ It needs Docker, and it calls a real model, so it costs money. The gateway stops
 set -a; . ./.env; set +a                               # a file with ANTHROPIC_API_KEY=...
 python3 bench/quality.py --max-cost 5                 # Claude Haiku 5.5 and 5 runs per task, unless you say otherwise
 python3 bench/quality.py --selftest                    # only check the tasks, free
+python3 bench/quality.py --report bench/results/quality-claude-haiku-5-5.json
 ```
