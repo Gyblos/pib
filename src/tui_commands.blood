@@ -71,7 +71,7 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
             for l in thinking_levels(m) { out.push((l.clone(), "")) }
         }
     } else if command == "/go" || command == "/stop" {
-        for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status}")) }
+        for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
     } else if command == "/trust" {
         out.push(("yes", ""))
         out.push(("no", ""))

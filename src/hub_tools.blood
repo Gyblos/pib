@@ -117,7 +117,7 @@ pub fn Hub.describe_threads(h: Hub) -> str {
     for i in 1..h.threads.len() {
         let t: view Thread = h.threads[i]
         let line: str = std.text.repeat("  ", if t.depth > 0 { t.depth - 1 } else { 0 })
-        line.push("${t.id} \"${t.name}\" [${t.status}]")
+        line.push("${t.id} \"${t.name}\" [${t.status.text()}]")
         if t.activity.len() > 0 { line.push(" ${t.activity}") }
         line.push(" - ${brief(t.task, 100)}")
         lines.push(line)
@@ -289,16 +289,16 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     h.threads[k].unacked = 1
     hub_record(mut h, k)
     start_queued(mut h)
-    let text: str = if h.threads[k].status == "queued" {
+    let text: str = if h.threads[k].status == .Queued {
         "Queued thread \"$name\" ($id): at most ${h.options.max_threads} run at once, it starts when another finishes."
-    } else if h.threads[k].status == "failed" {
+    } else if h.threads[k].status == .Failed {
         "Thread \"$name\" ($id) could not start: ${h.threads[k].error}"
     } else {
         "Started thread \"$name\" ($id) in $cwd."
     }
     if worktree.len() > 0 { text.push("\nIt works in a new worktree at $worktree (branch $branch), made from HEAD: uncommitted changes are not there.") }
-    if h.threads[k].status != "failed" { text.push("\nIts report will arrive as a message when it finishes; call thread_wait to block until then.") }
-    answer(mut h, i, call_id, text, h.threads[k].status == "failed")
+    if h.threads[k].status != .Failed { text.push("\nIts report will arrive as a message when it finishes; call thread_wait to block until then.") }
+    answer(mut h, i, call_id, text, h.threads[k].status == .Failed)
 }
 
 fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
@@ -361,10 +361,10 @@ fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std
     }
     let count: u64 = j_u64_or(args, "entries", 10)
     let thread: view Thread = h.threads[t]
-    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status}, ${thread.turns} turns, ${thread.tool_calls} tool calls\nTask: ${brief(thread.task, 500)}\n"
+    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status.text()}, ${thread.turns} turns, ${thread.tool_calls} tool calls\nTask: ${brief(thread.task, 500)}\n"
     let from: u64 = if thread.log.len() > count { thread.log.len() - count } else { 0 }
     for k in from..thread.log.len() { text.push("\n${thread.log[k]}") }
-    if !unfinished(thread.status) && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }
+    if !thread.status.unfinished() && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }
     answer(mut h, i, call_id, text, false)
 }
 
@@ -401,7 +401,7 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     let seconds: f64 = j_f64(args, "timeout_seconds") ?? 600.0
     let bounded: f64 = if seconds < 1.0 { 1.0 } else if seconds > 7200.0 { 7200.0 } else { seconds }
     h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64() })
-    h.threads[i].status = "waiting"
+    h.threads[i].status = .Waiting
     announce(mut h, i, "waiting")
     check_wait(mut h, i, false)
 }
@@ -420,7 +420,7 @@ fn tool_stop(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         return
     }
     let id: str = h.threads[t].id.clone()
-    let was_working: bool = unfinished(h.threads[t].status)
+    let was_working: bool = h.threads[t].status.unfinished()
     let count: u64 = h.stop(id)
     let others: u64 = if was_working { count - 1 } else { count }
     let under: str = if others > 0 { " and $others thread(s) under it" } else { "" }

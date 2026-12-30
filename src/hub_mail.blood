@@ -29,12 +29,12 @@ fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) 
     h.requests += 1
     let line: str = prompt_line(h.requests, text, behavior, images)
     h.threads[i].unacked += 1
-    if h.threads[i].status == "queued" {
+    if h.threads[i].status == .Queued {
         h.threads[i].held.push(line)
         return
     }
     if h.threads[i].wait is .None {
-        h.threads[i].status = "running"
+        h.threads[i].status = .Running
         h.threads[i].ended_ms = 0
         h.threads[i].error = ""
         if h.threads[i].started_ms == 0 { h.threads[i].started_ms = mono_ms() }
@@ -110,7 +110,7 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
         if t.parent == h.threads[i].id { children.push(t.id.clone()) }
     }
     for child in children { count += h.stop(child) }
-    let working: bool = unfinished(h.threads[i].status)
+    let working: bool = h.threads[i].status.unfinished()
     h.threads[i].held = []
     h.threads[i].inbox = []
     h.threads[i].wait = .None
@@ -118,7 +118,7 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
     h.threads[i].activity = ""
     if working {
         count += 1
-        h.threads[i].status = "stopped"
+        h.threads[i].status = .Stopped
         h.threads[i].ended_ms = mono_ms()
         hub_record(mut h, i)
         announce(mut h, i, "stopped")
@@ -131,7 +131,7 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
 
 fn report_text(h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
-    let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.status}"
+    let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.status.text()}"
     if t.worktree.len() > 0 { head.push(", worktree ${t.worktree} on branch ${t.branch}") }
     let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
     if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
@@ -139,18 +139,18 @@ fn report_text(h: Hub, i: u64) -> str {
 }
 
 /// Marks session `i` finished and passes its report on.
-fn finish(mut h: Hub, i: u64, status: str) needs { Sys } {
-    let outcome: str = if h.threads[i].error.len() > 0 {
-        "failed"
+fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
+    let outcome: ThreadStatus = if h.threads[i].error.len() > 0 {
+        .Failed
     } else if i == 0 {
-        "done"
+        .Done
     } else {
-        status.clone()
+        status
     }
-    h.threads[i].status = outcome.clone()
+    h.threads[i].status = outcome
     h.threads[i].activity = ""
     h.threads[i].ended_ms = mono_ms()
-    announce(mut h, i, outcome)
+    announce(mut h, i, outcome.text())
     if i == 0 { return }
     hub_record(mut h, i)
     let p: u64 = match h.find(h.threads[i].parent) {
@@ -198,8 +198,8 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             .Some(j) => j,
             .None => continue,
         }
-        if unfinished(h.threads[j].status) {
-            parts.push("Thread \"${h.threads[j].name}\" (${h.threads[j].id}) is still ${h.threads[j].status}. ${h.threads[j].activity}")
+        if h.threads[j].status.unfinished() {
+            parts.push("Thread \"${h.threads[j].name}\" (${h.threads[j].id}) is still ${h.threads[j].status.text()}. ${h.threads[j].activity}")
         } else {
             parts.push(report_text(h, j))
             let rest: Vec<Note> = []
@@ -209,7 +209,7 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             h.threads[p].inbox = rest
         }
     }
-    h.threads[p].status = "running"
+    h.threads[p].status = .Running
     answer(mut h, p, wait.call_id, std.text.join(parts, "\n\n"), false)
 }
 
@@ -221,7 +221,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
     }
     let all: bool = true
     for id in ids {
-        if h.find(id) is .Some(j) && unfinished(h.threads[j].status) { all = false }
+        if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
     }
     if all {
         end_wait(mut h, p, "")
@@ -231,25 +231,25 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
 }
 
 fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
-    if h.threads[i].unacked > 0 || h.threads[i].status == "stopped" { return }
+    if h.threads[i].unacked > 0 || h.threads[i].status == .Stopped { return }
     h.threads[i].wait = .None
     h.threads[i].activity = ""
     if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
     if !aborted && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
-        h.threads[i].status = "waiting"
+        h.threads[i].status = .Waiting
         announce(mut h, i, "waiting")
         return
     }
-    finish(mut h, i, if aborted { "stopped" } else { "done" })
+    finish(mut h, i, if aborted { .Stopped } else { .Done })
 }
 
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
-    let status: str = h.threads[i].status.clone()
+    let status: ThreadStatus = h.threads[i].status
     h.threads[i].wait = .None
     h.threads[i].unacked = 0
-    if status == "stopped" { return }
+    if status == .Stopped { return }
     if i == 0 {
         h.failure = if errors.len() > 0 {
             errors.clone()
@@ -258,11 +258,11 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
         } else {
             "The session process exited"
         }
-        h.threads[0].status = "failed"
+        h.threads[0].status = .Failed
         announce(mut h, 0, "failed")
         return
     }
-    if !unfinished(status) { return }
+    if !status.unfinished() { return }
     let why: str = if errors.len() > 0 { errors.clone() } else { h.threads[i].error.clone() }
     h.threads[i].error = if why.len() > 0 { why } else { "The thread's process exited unexpectedly" }
     let children: Vec<str> = []
@@ -270,25 +270,25 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
         if t.parent == h.threads[i].id { children.push(t.id.clone()) }
     }
     for child in children { let _ = h.stop(child) }
-    finish(mut h, i, "failed")
+    finish(mut h, i, .Failed)
 }
 
 /// Sends held reports to sessions that have stopped working.
 fn flush_inboxes(mut h: Hub) needs { Sys } {
     for p in 0..h.threads.len() {
-        let status: str = h.threads[p].status.clone()
-        if status != "done" && status != "waiting" { continue }
+        let status: ThreadStatus = h.threads[p].status
+        if status != .Done && status != .Waiting { continue }
         if h.threads[p].wait is .Some(_) { continue }
         if busy_children(h, h.threads[p].id) { continue }
         if h.threads[p].inbox.len() == 0 {
-            if status == "waiting" { finish(mut h, p, "done") }
+            if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
         if h.threads[p].paused { continue }
         if h.threads[p].wakes >= WAKE_LIMIT {
             h.threads[p].inbox = []
             warn(mut h, p, "Thread reports were not delivered: the session has been woken $WAKE_LIMIT times without a message from you")
-            if status == "waiting" { finish(mut h, p, "done") }
+            if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
         let notes: Vec<Note> = std.mem.replace(mut h.threads[p].inbox, [])
@@ -304,12 +304,12 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
 fn start_queued(mut h: Hub) needs { Sys } {
     let active: u64 = 0
     for i in 1..h.threads.len() {
-        if h.threads[i].status == "running" { active += 1 }
+        if h.threads[i].status == .Running { active += 1 }
     }
     let limit: u64 = if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
     for i in 1..h.threads.len() {
-        if h.threads[i].status != "queued" || active >= limit { continue }
-        h.threads[i].status = "running"
+        if h.threads[i].status != .Queued || active >= limit { continue }
+        h.threads[i].status = .Running
         h.threads[i].started_ms = mono_ms()
         if launch(mut h, i) {
             active += 1

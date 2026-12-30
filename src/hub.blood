@@ -30,6 +30,39 @@ struct Wait {
     deadline_ms: u64
 }
 
+/// Where a session is.
+@derive(Copy, Eq)
+pub enum ThreadStatus {
+    /// Not started yet.
+    Queued,
+    Running,
+    /// Stopped working until its threads finish.
+    Waiting,
+    Done,
+    Failed,
+    Stopped,
+}
+
+pub fn ThreadStatus.text(s: ThreadStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .Running => "running",
+        .Waiting => "waiting",
+        .Done => "done",
+        .Failed => "failed",
+        .Stopped => "stopped",
+    }
+}
+
+fn ThreadStatus.unfinished(s: ThreadStatus) -> bool {
+    s == .Queued || s == .Running || s == .Waiting
+}
+
+/// The status a record gives; whatever was not finished then has stopped.
+fn recorded_status(text: str) -> ThreadStatus {
+    if text == "done" { .Done } else if text == "failed" { .Failed } else { .Stopped }
+}
+
 /// One session under the hub. The first one is the main session.
 pub struct Thread {
     pub id: str
@@ -38,8 +71,7 @@ pub struct Thread {
     pub parent: str = ""
     pub depth: u64 = 0
     pub task: str = ""
-    /// `queued`, `running`, `waiting`, `done`, `failed` or `stopped`.
-    pub status: str = "queued"
+    pub status: ThreadStatus = .Queued
     pub cwd: str
     /// `provider/id`.
     pub model: str = ""
@@ -150,10 +182,6 @@ pub fn tool_summary(name: str, args: std.json.Value) -> str {
     ""
 }
 
-fn unfinished(status: str) -> bool {
-    status == "queued" || status == "running" || status == "waiting"
-}
-
 fn listed(ids: Vec<str>, id: str) -> bool {
     for x in ids {
         if x == id { return true }
@@ -176,7 +204,7 @@ pub fn Hub.find(h: Hub, name: str) -> Option<u64> {
 
 fn busy_children(h: Hub, id: str) -> bool {
     for t in h.threads {
-        if t.parent == id && unfinished(t.status) { return true }
+        if t.parent == id && t.status.unfinished() { return true }
     }
     false
 }
@@ -297,7 +325,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         return
     }
     if kind == "agent_start" {
-        if h.threads[i].wait is .None { h.threads[i].status = "running" }
+        if h.threads[i].wait is .None { h.threads[i].status = .Running }
     } else if kind == "message_end" {
         if doc.get_view("message") is .Some(m) { session_message(mut h, i, parse_message(m)) }
     } else if kind == "tool_execution_start" {
@@ -420,8 +448,8 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
 /// Whether nothing is left to do: the main session and every thread have finished.
 pub fn Hub.idle(h: Hub) -> bool {
     for t in h.threads {
-        if unfinished(t.status) || t.unacked > 0 { return false }
-        if t.inbox.len() > 0 && !t.paused && t.status == "done" { return false }
+        if t.status.unfinished() || t.unacked > 0 { return false }
+        if t.inbox.len() > 0 && !t.paused && t.status == .Done { return false }
     }
     true
 }
@@ -470,7 +498,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
     let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config) }
-    h.threads.push(Thread { id: "main", name: "main", status: "done", cwd: cwd.clone(), trust: config.trust.clone() })
+    h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {
         let why: str = h.threads[0].error.clone()

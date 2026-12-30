@@ -315,20 +315,20 @@ fn ui_history(mut ui: Ui, messages: std.json.Value) {
 priv const SPINNER: str = "|/-\\"
 
 priv fn ui_thread_line(t: Thread, now: u64, width: u64) -> str {
-    let mark: str = if t.status == "running" {
+    let mark: str = if t.status == .Running {
         "$YELLOW*$PLAIN"
-    } else if t.status == "done" {
+    } else if t.status == .Done {
         "$GREEN+$PLAIN"
-    } else if t.status == "failed" {
+    } else if t.status == .Failed {
         "${RED}x$PLAIN"
     } else {
         "$DIM.$PLAIN"
     }
     let head: str = if t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
-    let what: str = if t.status == "running" {
+    let what: str = if t.status == .Running {
         if t.activity.len() > 0 { t.activity.clone() } else { "thinking" }
     } else {
-        t.status.clone()
+        t.status.text()
     }
     let ran: u64 = if t.started_ms == 0 { 0 } else if t.ended_ms > t.started_ms { t.ended_ms - t.started_ms } else if now > t.started_ms { now - t.started_ms } else { 0 }
     let tail: str = if ran > 0 { " ${elapsed_text(ran)}" } else { "" }
@@ -352,7 +352,7 @@ priv fn ui_footer(ui: Ui, h: Hub) -> str {
     let working: u64 = 0
     for k in 0..h.threads.len() {
         cost += h.threads[k].cost
-        if k > 0 && (h.threads[k].status == "running" || h.threads[k].status == "queued" || h.threads[k].status == "waiting") { working += 1 }
+        if k > 0 && (h.threads[k].status == .Running || h.threads[k].status == .Queued || h.threads[k].status == .Waiting) { working += 1 }
     }
     match h.limit {
         .Some(limit) => parts.push("$$${money(h.spent)} of $$${money(limit)}"),
@@ -389,7 +389,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     for k in 1..h.threads.len() {
         let t: view Thread = h.threads[k]
         let fresh: bool = t.ended_ms > 0 && now < t.ended_ms + 8000
-        if !(t.status == "running" || t.status == "queued" || t.status == "waiting" || fresh) { continue }
+        if !(t.status == .Running || t.status == .Queued || t.status == .Waiting || fresh) { continue }
         if listed_threads < 6 {
             lines.push(ui_thread_line(t, now, width))
             listed_threads += 1
@@ -399,10 +399,10 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     if hidden > 0 { lines.push("$DIM    and $hidden more (/threads)$PLAIN") }
     let i: u64 = h.find(ui.focus) ?? 0
-    let status: str = h.threads[i].status.clone()
-    if status == "running" || status == "waiting" {
+    let status: ThreadStatus = h.threads[i].status
+    if status == .Running || status == .Waiting {
         let at: u64 = ui.spinner % 4
-        let what: str = if status == "waiting" { "Waiting for threads" } else if h.threads[i].activity == "compacting" { "Compacting" } else if h.threads[i].activity == "retrying" { "Retrying" } else { "Working" }
+        let what: str = if status == .Waiting { "Waiting for threads" } else if h.threads[i].activity == "compacting" { "Compacting" } else if h.threads[i].activity == "retrying" { "Retrying" } else { "Working" }
         let since: str = if ui.busy_since > 0 && now > ui.busy_since { " ${elapsed_text(now - ui.busy_since)}" } else { "" }
         lines.push("$CYAN${SPINNER[at..at + 1]}$PLAIN $DIM$what$since - esc to interrupt$PLAIN")
     }
@@ -731,7 +731,7 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
 
 fn ui_busy(ui: Ui, h: Hub) -> bool {
     let i: u64 = h.find(ui.focus) ?? 0
-    h.threads[i].status == "running" || h.threads[i].status == "waiting"
+    h.threads[i].status == .Running || h.threads[i].status == .Waiting
 }
 
 fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
@@ -744,7 +744,7 @@ fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
     if i == 0 {
         ui_say(mut ui, MAGENTA, "", "---- main session ----")
     } else {
-        ui_say(mut ui, MAGENTA, "", "---- thread ${ui_thread_name(h, i)} [${h.threads[i].status}] ----")
+        ui_say(mut ui, MAGENTA, "", "---- thread ${ui_thread_name(h, i)} [${h.threads[i].status.text()}] ----")
     }
     ui_replay(mut ui, mut h)
 }
