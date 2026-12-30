@@ -53,7 +53,7 @@ export function sandbox(port, api = "openai-completions") {
   };
   const model = (id) => ({ id, name: id, reasoning: true, contextWindow: 200000, maxTokens: 8000, input: ["text", "image"], cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } });
   const baseUrl = `http://127.0.0.1:${port}${api === "anthropic-messages" ? "" : "/v1"}`;
-  write("agent/models.json", { providers: { mock: { baseUrl, api, apiKey: "k", models: [model("one"), model("two")] } } });
+  write("agent/models.json", { providers: { mock: { baseUrl, api, apiKey: "k", models: [model("one"), model("two")], compat: { supportsMessageThreads: true } } } });
   write("agent/settings.json", { defaultProvider: "mock", defaultModel: "one", compaction: { keepRecentTokens: 1 }, retry: { baseDelayMs: 10 } });
   write("agent/prompts/greet.md", "---\ndescription: Greets\nargument-hint: <name>\n---\nHello $1");
   write("agent/skills/sums/SKILL.md", "---\nname: sums\ndescription: Adds numbers\n---\nAdd them.");
@@ -97,11 +97,11 @@ class Client {
   event(type, from = 0) { return this.wait((r) => r.type === type, from); }
 }
 
-/** Runs the whole tour and returns { answers: {command: fields}, events: {type: fields}, order }. */
-export async function tour(program) {
+/** Runs the whole tour, with a model that speaks `api`, and returns { answers: {command: fields}, events: {type: fields}, order }. */
+export async function tour(program, api = "openai-completions") {
   const bodies = join(mkdtempSync(join(tmpdir(), "pib-bodies-")), "bodies");
   const mock = await startMock(bodies);
-  const box = sandbox(mock.port);
+  const box = sandbox(mock.port, api);
   const c = new Client(program, box);
   const answers = {};
   const note = (name, r) => {
@@ -201,7 +201,7 @@ export function differences(pi, pib) {
   if (step >= 0 || pi.order.length !== pib.order.length) out.push(`order of events from number ${step}: ${pi.order.slice(step, step + 5).join(" ")} / ${pib.order.slice(step, step + 5).join(" ")}`);
   // The conversations themselves, without the prompt, which names the program.
   const sorted = (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
-  const sent = (r) => JSON.stringify([r.tools, r.messages.slice(1)], sorted);
+  const sent = (r) => JSON.stringify({ ...r, system: undefined, messages: r.messages.filter((m) => m.role !== "system" || m.output_config) }, sorted);
   for (let i = 0; i < Math.max(pi.requests.length, pib.requests.length); i++) {
     if (!pi.requests[i] || !pib.requests[i] || sent(pi.requests[i]) !== sent(pib.requests[i])) out.push(`request ${i + 1}`);
   }

@@ -6,6 +6,8 @@ pub struct Usage {
     pub output: u64 = 0
     pub cache_read: u64 = 0
     pub cache_write: u64 = 0
+    /// How much of that is kept for an hour, which costs more, when the provider says so.
+    pub cache_write_1h: Option<u64> = .None
     pub cost_input: f64 = 0.0
     pub cost_output: f64 = 0.0
     pub cost_cache_read: f64 = 0.0
@@ -28,6 +30,7 @@ pub fn Usage.add(mut u: Usage, v: Usage) {
     let total: f64 = u.cost_total() + v.cost_total()
     if u.billed is .Some(_) || v.billed is .Some(_) { u.billed = .Some(total) }
     if u.reasoning is .Some(_) || v.reasoning is .Some(_) { u.reasoning = .Some((u.reasoning ?? 0) + (v.reasoning ?? 0)) }
+    if u.cache_write_1h is .Some(_) || v.cache_write_1h is .Some(_) { u.cache_write_1h = .Some((u.cache_write_1h ?? 0) + (v.cache_write_1h ?? 0)) }
     u.input += v.input
     u.output += v.output
     u.cache_read += v.cache_read
@@ -168,16 +171,12 @@ pub fn write_raw_object(mut w: std.json.Writer, text: str) {
 }
 
 pub fn write_usage(mut w: std.json.Writer, u: Usage) {
-    usage_fields(mut w, u, u.billed is .Some(_) || u.total_tokens() > 0)
-}
-
-/// `known` tells whether the provider has counted anything, and with it who set the price.
-priv fn usage_fields(mut w: std.json.Writer, u: Usage, known: bool) {
     w.begin_object()
     w.field_u64("input", u.input)
     w.field_u64("output", u.output)
     w.field_u64("cacheRead", u.cache_read)
     w.field_u64("cacheWrite", u.cache_write)
+    if u.cache_write_1h is .Some(n) { w.field_u64("cacheWrite1h", n) }
     if u.reasoning is .Some(n) { w.field_u64("reasoning", n) }
     w.field_u64("totalTokens", u.total_tokens())
     w.key("cost")
@@ -187,7 +186,8 @@ priv fn usage_fields(mut w: std.json.Writer, u: Usage, known: bool) {
     w.field_f64("cacheRead", u.cost_cache_read)
     w.field_f64("cacheWrite", u.cost_cache_write)
     w.field_f64("total", u.cost_total())
-    if known { w.field_bool("totalFromProvider", u.billed is .Some(_)) }
+    // Until the provider has counted something, nobody has set the price.
+    if u.billed is .Some(_) || u.total_tokens() > 0 { w.field_bool("totalFromProvider", u.billed is .Some(_)) }
     w.end_object()
     w.end_object()
 }
@@ -244,7 +244,7 @@ pub fn write_message(mut w: std.json.Writer, m: Message) {
         if m.level.len() > 0 { w.field_str("thinkingLevel", m.level) }
         if m.effort.len() > 0 { w.field_str("providerThinkingLevel", m.effort) }
         w.key("usage")
-        usage_fields(mut w, m.usage, m.stop_reason != "pending" && (m.usage.billed is .Some(_) || m.usage.total_tokens() > 0))
+        write_usage(mut w, m.usage)
         w.field_str("stopReason", m.stop_reason)
         if m.raw_stop.len() > 0 { w.field_str("rawStopReason", m.raw_stop) }
         if m.error_message.len() > 0 { w.field_str("errorMessage", m.error_message) }
@@ -306,6 +306,7 @@ fn parse_usage(v: std.json.Value) -> Usage {
         output: j_u64_or(v, "output", 0),
         cache_read: j_u64_or(v, "cacheRead", 0),
         cache_write: j_u64_or(v, "cacheWrite", 0),
+        cache_write_1h: j_u64(v, "cacheWrite1h"),
         reasoning: j_u64(v, "reasoning"),
     }
     if v.get_view("cost") is .Some(c) {

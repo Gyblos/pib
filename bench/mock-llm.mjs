@@ -11,12 +11,15 @@
 //        | {"status": 529}                                  (fail this request)
 //        | {"cut": true}                                    (drop the connection mid-reply)
 //        | {"hangup": true}                                 (drop it unanswered, once)
+//        | {"decline": true}                                (stop_reason "refusal" within a message thread)
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
 // A later user message without a script (a thread's report, a steer) is answered "noted".
 //
 // usage: node mock-llm.mjs [--port N] [--log FILE] [--bodies FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
 // (prints "listening <port>"). With a certificate it serves https: HTTP/2, or HTTP/1.1 only.
 // --bodies FILE keeps every request exactly as it came. --fail-summaries N refuses the first N summaries.
+// Anthropic's message threads work as in the API: it keeps the conversations, and refuses what the
+// API refuses. --no-threads refuses them all; --forget N loses the first N that are continued.
 // --idle closes connections left unused for that long. The log numbers the connections in "conn".
 
 import http from "node:http";
@@ -26,6 +29,7 @@ import fs from "node:fs";
 
 const argv = process.argv.slice(2);
 let summariesToFail = argv.includes("--fail-summaries") ? Number(argv[argv.indexOf("--fail-summaries") + 1]) : 0;
+const refusesThreads = argv.includes("--no-threads");
 const opt = (name, fallback) => {
 	const i = argv.indexOf(name);
 	return i === -1 ? fallback : argv[i + 1];
@@ -33,6 +37,8 @@ const opt = (name, fallback) => {
 const port = Number(opt("--port", "0"));
 const logPath = opt("--log", "");
 const bodiesPath = opt("--bodies", "");
+let threadsToForget = Number(opt("--forget", "0"));
+const threads = new Map(); // reply id -> { body, betas, reply, used }
 const connections = new WeakMap(); // socket -> number
 let connectionCount = 0;
 const fails = new Map(); // script text -> times already failed
@@ -59,6 +65,25 @@ function normalize(body, anthropic) {
 		out.push({ role: m.role === "tool" ? "tool" : m.role, text: textOf(m.content) });
 	}
 	return out;
+}
+
+const FIXED = ["model", "tool_choice", "thinking", "output_config", "fallbacks"];
+
+/** Puts what the server keeps of a thread in front of `body`. Returns why it can't: [status, code]. */
+function continueThread(body, betas) {
+	if (!body.thread) return null;
+	if (refusesThreads || !betas.includes("message-threads-")) return [400, "thread_unsupported_request"];
+	if (body.thread.type === "create") return null;
+	const kept = threads.get(body.thread.previous_message_id);
+	if (!kept || threadsToForget-- > 0) return [404, "thread_not_found"];
+	if (kept.used) return [400, "thread_already_continued"];
+	if ("system" in body || "tools" in body || body.messages[0]?.role === "assistant") return [400, "invalid_continue"];
+	if (kept.betas !== betas || FIXED.some((f) => JSON.stringify(kept.body[f]) !== JSON.stringify(body[f]))) return [400, "thread_fingerprint_mismatch"];
+	kept.used = true;
+	body.system = kept.body.system;
+	body.tools = kept.body.tools;
+	body.messages = [...kept.body.messages, kept.reply, ...body.messages];
+	return null;
 }
 
 function plan(messages) {
@@ -106,7 +131,7 @@ const isSummaryRequest = (body, anthropic) =>
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let serial = 0;
 
-async function reply(res, anthropic, step, delay, promptTokens) {
+async function reply(res, anthropic, step, delay, promptTokens, asked = {}) {
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
 	const calls = step.parallel ?? (step.tool ? [{ tool: step.tool, args: step.args ?? {}, raw: step.raw }] : []);
 	const deltas = calls.length ? [] : words(step);
@@ -128,10 +153,12 @@ async function reply(res, anthropic, step, delay, promptTokens) {
 	const outputTokens = deltas.length || calls.length;
 
 	if (anthropic) {
+		const id = `msg_${++serial}`;
+		const said = [];
 		await push("message_start", {
 			type: "message_start",
 			message: {
-				id: `msg_${++serial}`, type: "message", role: "assistant", model: "mock", content: [], stop_reason: null,
+				id, type: "message", role: "assistant", model: asked.body?.model ?? "mock", content: [], stop_reason: null,
 				usage: { input_tokens: promptTokens, output_tokens: 0 },
 			},
 		});
@@ -142,12 +169,13 @@ async function reply(res, anthropic, step, delay, promptTokens) {
 				await push("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text } });
 			}
 			await push("content_block_stop", { type: "content_block_stop", index });
+			said.push({ type: "text", text: deltas.join("") });
 			index++;
 		}
 		for (const call of calls) {
-			const id = `toolu_${++serial}`;
+			const callId = `toolu_${++serial}`;
 			await push("content_block_start", {
-				type: "content_block_start", index, content_block: { type: "tool_use", id, name: call.tool, input: {} },
+				type: "content_block_start", index, content_block: { type: "tool_use", id: callId, name: call.tool, input: {} },
 			});
 			const json = call.raw ?? JSON.stringify(call.args);
 			for (let i = 0; i < json.length; i += 40) {
@@ -156,10 +184,12 @@ async function reply(res, anthropic, step, delay, promptTokens) {
 				});
 			}
 			await push("content_block_stop", { type: "content_block_stop", index });
+			said.push({ type: "tool_use", id: callId, name: call.tool, input: call.args ?? {} });
 			index++;
 		}
+		if (asked.body?.thread) threads.set(id, { body: asked.body, betas: asked.betas, reply: { role: "assistant", content: said }, used: false });
 		await push("message_delta", {
-			type: "message_delta", delta: { stop_reason: calls.length ? "tool_use" : "end_turn" },
+			type: "message_delta", delta: { stop_reason: step.decline ? "refusal" : calls.length ? "tool_use" : "end_turn" },
 			usage: { output_tokens: outputTokens },
 		});
 		await push("message_stop", { type: "message_stop" });
@@ -213,6 +243,10 @@ const handle = (req, res) => {
 			return res.end(String(error));
 		}
 		if (bodiesPath) fs.appendFileSync(bodiesPath, `${raw}\n`);
+		const sent = body.messages?.length;
+		const betas = req.headers["anthropic-beta"] ?? "";
+		const problem = anthropic ? continueThread(body, betas) : null;
+		const promptTokens = Math.ceil((body.thread ? JSON.stringify(body) : raw).length / 4);
 		const messages = normalize(body, anthropic);
 		const summary = isSummaryRequest(body, anthropic);
 		// A summarization request quotes the conversation, scripts included: do not run them.
@@ -230,6 +264,7 @@ const handle = (req, res) => {
 				`${JSON.stringify({
 					t: Date.now(), path: req.url, bytes: raw.length, messages: messages.length, k, model: body.model,
 					tools: (body.tools ?? []).map((t) => t.name ?? t.function?.name), toolResults: tail,
+					thread: problem?.[1] ?? body.thread?.type, sent, conversation: anthropic ? body.messages : undefined,
 					summary, images: imagesIn(body.messages), conn: connections.get(socket),
 					system: textOf(anthropic ? body.system : (body.messages ?? []).find((m) => m.role === "system")?.content),
 					auth: req.headers.authorization ?? req.headers["x-api-key"],
@@ -237,8 +272,17 @@ const handle = (req, res) => {
 				})}\n`,
 			);
 		}
+		if (problem) {
+			res.writeHead(problem[0], { "content-type": "application/json" });
+			const error = { type: problem[0] === 404 ? "not_found_error" : "invalid_request_error", message: `mock: ${problem[1]}`, details: { error_code: problem[1] } };
+			return res.end(JSON.stringify({ type: "error", error }));
+		}
+		if (step.decline) {
+			const answer = body.thread ? { n: 0, decline: true } : { text: "answered by the fallback" };
+			return reply(res, anthropic, answer, 0, promptTokens, { body, betas });
+		}
 		if (step.hangup) {
-			if (fails.has(key)) return reply(res, anthropic, { text: "answered" }, 0, Math.ceil(raw.length / 4));
+			if (fails.has(key)) return reply(res, anthropic, { text: "answered" }, 0, promptTokens, { body, betas });
 			fails.set(key, 1);
 			return socket.destroy();
 		}
@@ -248,7 +292,7 @@ const handle = (req, res) => {
 			res.write('data: {"choices":[{"index":0,"delta":{"content":"half a"}}]}\n\n', () => (res.stream ?? res.socket).destroy());
 			return;
 		}
-		if (step.cut) return reply(res, anthropic, { text: "recovered" }, 0, Math.ceil(raw.length / 4));
+		if (step.cut) return reply(res, anthropic, { text: "recovered" }, 0, promptTokens, { body, betas });
 		if (step.status) {
 			const seen = fails.get(key) ?? 0;
 			if (seen < (step.times ?? 1)) {
@@ -256,9 +300,9 @@ const handle = (req, res) => {
 				res.writeHead(step.status, { "content-type": "application/json", "retry-after": "0" });
 				return res.end(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "mock overload" } }));
 			}
-			return reply(res, anthropic, { text: "recovered" }, 0, Math.ceil(raw.length / 4));
+			return reply(res, anthropic, { text: "recovered" }, 0, promptTokens, { body, betas });
 		}
-		await reply(res, anthropic, step, delay, Math.ceil(raw.length / 4));
+		await reply(res, anthropic, step, delay, promptTokens, { body, betas });
 	});
 };
 const server = !tls

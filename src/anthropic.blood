@@ -71,11 +71,10 @@ priv fn write_anthropic_result(mut w: std.json.Writer, m: Message, content: Vec<
 }
 
 /// Writes the results from `from` on as one user message, as the API wants them. Returns the
-/// index after the last one. `last` is the message that gets the cache mark.
-priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, from: u64, last: u64) -> u64 {
+/// index after the last one.
+priv fn write_anthropic_results(mut w: std.json.Writer, history: Vec<Message>, from: u64, mark: bool) -> u64 {
     let end: u64 = from
     while end < history.len() && history[end].role == "toolResult" { end += 1 }
-    let mark: bool = last < end
     let images: Vec<Block> = []
     for i in from..end {
         let (_, after) = split_error_images(history[i])
@@ -192,34 +191,76 @@ priv fn write_anthropic_effort(mut w: std.json.Writer, effort: str) {
     w.end_object()
 }
 
-priv fn write_anthropic_messages(mut w: std.json.Writer, model: Model, ask: Ask, effort: str) {
+/// The messages of a request, each as its own JSON.
+priv struct Written {
+    list: Vec<str> = []
+    /// The message at `marked_at` with the cache mark, which goes at the end of the last message
+    /// unless that is a reply. The others have none, so that they don't change when it moves.
+    marked: str = ""
+    marked_at: u64 = 0
+}
+
+/// Whether the provider should keep the conversation in its cache. A request that will not be
+/// continued, such as a summary, names no session.
+fn Ask.cached(ask: Ask) -> bool {
+    ask.session.len() > 0
+}
+
+/// The messages from `from` on that go to the API as one, and the index after them.
+priv fn anthropic_message(history: Vec<Message>, from: u64, unsigned: bool, mark: bool) -> (str, u64) {
+    let w: std.json.Writer = std.json.Writer.new()
+    let m: view Message = history[from]
+    let next: u64 = from + 1
+    if m.role == "toolResult" {
+        next = write_anthropic_results(mut w, history, from, mark)
+    } else if m.role == "assistant" {
+        write_anthropic_reply(mut w, m, unsigned)
+    } else {
+        write_anthropic_user(mut w, m, mark)
+    }
+    (w.finish(), next)
+}
+
+priv fn effort_change(effort: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    write_anthropic_effort_change(mut w, effort)
+    w.finish()
+}
+
+priv fn anthropic_messages(model: Model, ask: Ask, effort: str) -> Written {
     let unsigned: bool = compat_of(model).flag("allowEmptySignature", false)
     let history: view Vec<Message> = ask.history
-    // The cache mark goes at the end of the last message, unless that is a reply.
-    let last: u64 = history.len()
-    for i in 0..history.len() {
-        if says_something(history[i]) { last = i }
-    }
-    w.begin_array()
+    let out: Written = Written {}
+    let last: u64 = 0
     let i: u64 = 0
     while i < history.len() {
         let m: view Message = history[i]
-        if m.role == "toolResult" {
-            i = write_anthropic_results(mut w, history, i, last)
+        if !says_something(m) {
+            i += 1
             continue
         }
-        if says_something(m) {
-            if m.role == "assistant" {
-                if effort.len() > 0 && m.effort.len() > 0 && m.api == model.api && m.provider == model.provider { write_anthropic_effort_change(mut w, m.effort) }
-                write_anthropic_reply(mut w, m, unsigned)
-            } else {
-                write_anthropic_user(mut w, m, i == last)
-            }
-        }
-        i += 1
+        if m.role == "assistant" && effort.len() > 0 && m.effort.len() > 0 && m.api == model.api && m.provider == model.provider { out.list.push(effort_change(m.effort)) }
+        last = i
+        out.marked_at = out.list.len()
+        let (text, next) = anthropic_message(history, i, unsigned, false)
+        out.list.push(text)
+        i = next
     }
-    if effort.len() > 0 { write_anthropic_effort_change(mut w, effort) }
-    w.end_array()
+    if out.list.len() > 0 {
+        let (text, _) = anthropic_message(history, last, unsigned, ask.cached())
+        out.marked = text
+    }
+    if effort.len() > 0 { out.list.push(effort_change(effort)) }
+    out
+}
+
+/// A reply as later requests send it, or "" when there is nothing to send.
+fn reply_as_sent(model: Model, reply: Message) -> str {
+    let one: Vec<Message> = [reply.clone_message()]
+    let history: Vec<Message> = api_history(one, model)
+    if history.len() == 0 || !says_something(history[0]) { return "" }
+    let (text, _) = anthropic_message(history, 0, compat_of(model).flag("allowEmptySignature", false), false)
+    text
 }
 
 priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
@@ -237,7 +278,7 @@ priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
         if tight.len() > 0 { w.field_bool("strict", true) }
         w.key("input_schema")
         write_raw_value(mut w, if tight.len() > 0 { tight } else { t.schema })
-        if i + 1 == ask.tools.len() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w) }
+        if i + 1 == ask.tools.len() && ask.cached() && c.flag("supportsCacheControlOnTools", true) { write_cache_mark(mut w) }
         w.end_object()
     }
     w.end_array()
@@ -264,22 +305,21 @@ priv fn thought_of(model: Model, ask: Ask) -> Thought {
     Thought { kind: "enabled", budget: if budget > 0 { budget } else { 1024 } }
 }
 
-priv fn anthropic_body(model: Model, ask: Ask, thought: Thought) -> str {
-    let c: Compat = compat_of(model)
-    let w: std.json.Writer = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("model", model.id)
-    w.field_u64("max_tokens", ask.limit)
-    w.field_bool("stream", true)
+/// The part of the request that a thread keeps, and so has to stay the same.
+priv fn write_anthropic_prompt(mut w: std.json.Writer, model: Model, ask: Ask) {
     if ask.system.len() > 0 {
         w.key("system")
         w.begin_array()
-        write_input(mut w, text_block(ask.system), true)
+        write_input(mut w, text_block(ask.system), ask.cached())
         w.end_array()
     }
-    w.key("messages")
-    write_anthropic_messages(mut w, model, ask, if thought.inline { thought.effort } else { "" })
     if ask.tools.len() > 0 { write_anthropic_tools(mut w, model, ask) }
+}
+
+/// The settings that may not change within a thread either, but that every request repeats.
+priv fn write_anthropic_settings(mut w: std.json.Writer, model: Model, thought: Thought) {
+    let c: Compat = compat_of(model)
+    w.field_str("model", model.id)
     if thought.kind.len() > 0 {
         w.key("thinking")
         w.begin_object()
@@ -310,6 +350,40 @@ priv fn anthropic_body(model: Model, ask: Ask, thought: Thought) -> str {
         }
         w.end_array()
     }
+}
+
+/// Whether requests ask the API to try another model when this one declines.
+priv fn asks_fallback(model: Model) -> bool {
+    if official(model) && has_server_fallback(model.id) { return true }
+    if compat_of(model).v.get_view("allowedFallbackModels") is .Some(list) { j_len(list) > 0 } else { false }
+}
+
+/// The body with the messages of `written` from `from` on. `thread` is how it uses a thread, or "".
+priv fn anthropic_body(model: Model, ask: Ask, thought: Thought, written: Written, from: u64, thread: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("max_tokens", ask.limit)
+    w.field_bool("stream", true)
+    if from == 0 { write_anthropic_prompt(mut w, model, ask) }
+    w.key("messages")
+    w.begin_array()
+    for i in from..written.list.len() { write_raw_value(mut w, if i == written.marked_at { written.marked } else { written.list[i] }) }
+    w.end_array()
+    write_anthropic_settings(mut w, model, thought)
+    if thread.len() > 0 {
+        w.key("thread")
+        write_raw_value(mut w, thread)
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// How a request says that it starts a thread, or goes on after a reply.
+priv fn thread_field(after: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", if after.len() > 0 { "continue" } else { "create" })
+    if after.len() > 0 { w.field_str("previous_message_id", after) }
     w.end_object()
     w.finish()
 }
@@ -333,14 +407,29 @@ fn anthropic_request(model: Model, ask: Ask) -> LlmRequest {
         betas.push("mid-conversation-output-config-2026-07-01")
         betas.push("thinking-binding-controls-2026-08-01")
     }
+    // A gateway that ignores what it doesn't know would answer without the earlier conversation.
+    let threads: bool = ask.cached() && c.flag("supportsMessageThreads", model.base_url.contains("api.anthropic.com"))
+    if threads { betas.push("message-threads-2026-08-12") }
     if betas.len() > 0 { set_header(mut headers, "anthropic-beta", std.text.join(betas, ",")) }
     add_headers(mut headers, model.headers)
-    LlmRequest {
-        url: join_url(model.base_url, if model.base_url.ends_with("/v1") { "/messages" } else { "/v1/messages" }),
-        headers,
-        body: anthropic_body(model, ask, thought),
-        effort: if thought.inline { thought.effort } else { "" },
+    let url: str = join_url(model.base_url, if model.base_url.ends_with("/v1") { "/messages" } else { "/v1/messages" })
+    let written: Written = anthropic_messages(model, ask, if thought.inline { thought.effort } else { "" })
+    let effort: str = if thought.inline { thought.effort.clone() } else { "" }
+    if !threads || ask.server.off || ask.server.skip {
+        return LlmRequest { url, headers, body: anthropic_body(model, ask, thought, written, 0, ""), effort }
     }
+    let settings: std.json.Writer = std.json.Writer.new()
+    settings.begin_object()
+    settings.field_str("url", url)
+    for h in headers {
+        if h.0 == "anthropic-beta" { settings.field_str("betas", h.1) }
+    }
+    write_anthropic_prompt(mut settings, model, ask)
+    write_anthropic_settings(mut settings, model, thought)
+    settings.end_object()
+    let portion: Portion = portion_of(ask.server, settings.finish(), written.list, asks_fallback(model))
+    let after: str = if portion.from > 0 { ask.server.reply_id.clone() } else { "" }
+    LlmRequest { url, headers, body: anthropic_body(model, ask, thought, written, portion.from, thread_field(after)), effort, thread: .Some(portion.sent) }
 }
 
 priv fn anthropic_usage(mut u: Usage, v: std.json.Value) {
@@ -348,6 +437,7 @@ priv fn anthropic_usage(mut u: Usage, v: std.json.Value) {
     if j_u64(v, "output_tokens") is .Some(n) { u.output = n }
     if j_u64(v, "cache_read_input_tokens") is .Some(n) { u.cache_read = n }
     if j_u64(v, "cache_creation_input_tokens") is .Some(n) { u.cache_write = n }
+    if v.get_view("cache_creation") is .Some(c) && j_u64(c, "ephemeral_1h_input_tokens") is .Some(n) { u.cache_write_1h = .Some(n) }
     if v.get_view("output_tokens_details") is .Some(d) && j_u64(d, "thinking_tokens") is .Some(n) { u.reasoning = .Some(n) }
 }
 
@@ -356,7 +446,10 @@ fn anthropic_event(mut a: Assembler, doc: std.json.Value) {
     let index: u64 = j_u64_or(doc, "index", 0)
     if kind == "message_start" {
         if doc.get_view("message") is .Some(m) {
-            if m.get_view("usage") is .Some(u) { anthropic_usage(mut a.message.usage, u) }
+            if m.get_view("usage") is .Some(u) {
+                a.message.usage.cache_write_1h = .Some(0)
+                anthropic_usage(mut a.message.usage, u)
+            }
             a.message.response_id = j_str_or(m, "id", "")
             if j_str(m, "model") is .Some(id) && id != a.message.model { a.message.response_model = id }
         }

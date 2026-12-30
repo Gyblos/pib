@@ -1,0 +1,96 @@
+/// Anthropic's message threads: the API keeps the conversation for some minutes, so that a request
+/// sends only what is new since the last reply. Not to be confused with pib's own threads.
+///
+/// The session always has the whole conversation. When it no longer starts with what the API
+/// holds, or the API no longer has it, the next request sends all of it again.
+namespace pib;
+
+/// Where the next request of a session can go on from.
+pub struct ServerThread {
+    /// The last reply that the API stored, or "" to send everything.
+    pub reply_id: str = ""
+    /// That reply as the next request would send it, or "" if it had nothing to send.
+    reply: str = ""
+    /// The messages before that reply, and a hash of them and of the settings they were sent with.
+    count: u64 = 0
+    hash: str = ""
+    /// The endpoint has refused threads.
+    pub off: bool = false
+    /// The next request goes without a thread.
+    pub skip: bool = false
+    /// When the reply came, and whether its request had to send everything again.
+    at_ms: u64 = 0
+    resent: bool = false
+}
+
+/// The thread of a request that was sent.
+pub struct SentThread {
+    count: u64
+    hash: str
+    pub continues: bool
+    /// The API was asked to try another model if this one declines.
+    pub has_fallback: bool
+}
+
+/// What a request sends of a conversation.
+struct Portion {
+    /// The first message to send.
+    from: u64
+    sent: SentThread
+}
+
+/// Decides whether a request can go on from `t`. `settings` is everything else in it that has to
+/// stay the same.
+fn portion_of(t: ServerThread, settings: str, messages: Vec<str>, has_fallback: bool) -> Portion {
+    let hasher: std.crypto.Sha256 = std.crypto.Sha256.new()
+    hasher.update(settings)
+    let from: u64 = 0
+    for i in 0..messages.len() + 1 {
+        if t.reply_id.len() > 0 && i == t.count {
+            let before: std.crypto.Sha256 = hasher
+            let next: u64 = if t.reply.len() > 0 { i + 1 } else { i }
+            let same: bool = std.enc.hex_str(before.finish()) == t.hash
+            if same && next < messages.len() && (t.reply.len() == 0 || messages[i] == t.reply) { from = next }
+        }
+        if i < messages.len() {
+            hasher.update("\n")
+            hasher.update(messages[i])
+        }
+    }
+    Portion { from, sent: SentThread { count: messages.len(), hash: std.enc.hex_str(hasher.finish()), continues: from > 0, has_fallback } }
+}
+
+/// Whether the API answered as the model that was asked, maybe with its dated name. It does not
+/// store the replies of a fallback.
+priv fn answered_itself(m: Message) -> bool {
+    if m.response_model.len() == 0 { return true }
+    if !m.response_model.starts_with("${m.model}-") { return false }
+    let date: str = m.response_model[m.model.len() + 1..]
+    date.len() == 8 && (std.text.parse_u64(date) ?? 0) > 0
+}
+
+/// Where to go on from after `reply`, as the session keeps it, to the request `sent`. `now` is in
+/// milliseconds.
+pub fn thread_after(sent: SentThread, before: ServerThread, model: Model, reply: Message, now: u64) -> ServerThread {
+    if reply.response_id.len() == 0 || !answered_itself(reply) { return ServerThread { off: before.off } }
+    ServerThread {
+        reply_id: reply.response_id.clone(),
+        reply: reply_as_sent(model, reply),
+        count: sent.count,
+        hash: sent.hash.clone(),
+        at_ms: now,
+        resent: before.resent && !sent.continues,
+    }
+}
+
+/// How to repeat a request that failed because of its thread, or `.None` when that was not why.
+pub fn thread_after_error(sent: SentThread, before: ServerThread, status: u64, code: str, error: str, now: u64) -> Option<ServerThread> {
+    let gone: bool = code == "thread_not_found" || code == "thread_already_continued" || code == "thread_continue_in_flight" || code == "thread_fingerprint_mismatch"
+    if gone {
+        // Lost right after it was sent whole: the API can't store this conversation.
+        let hopeless: bool = !sent.continues || (code == "thread_not_found" && before.resent && now < before.at_ms + 240000)
+        return .Some(ServerThread { off: hopeless, resent: true })
+    }
+    if code == "thread_unsupported_request" || (code.len() == 0 && status == 400 && error.contains("thread")) { return .Some(ServerThread { off: true }) }
+    .None
+}

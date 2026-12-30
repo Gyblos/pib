@@ -12,7 +12,11 @@ pub struct LlmStream {
     pub done: bool = false
     priv model: Model
     priv error_body: std.bytes.Bytes
+    /// What Anthropic calls the reason of a refused request, or "".
+    pub error_code: str = ""
     priv quiet_since: u64 = 0
+    /// The tokens counted when the reply was last priced.
+    priv priced_at: u64 = 0
 }
 
 priv fn started(model: Model, effort: str) -> Assembler {
@@ -58,6 +62,15 @@ priv fn http_error_message(status: u64, body: [u8]) -> str {
     "$status $shown"
 }
 
+/// The `error_code` in the details of an error.
+priv fn error_detail(body: [u8]) -> str {
+    let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(body)) ?? .Null
+    if doc.get_view("error") is .Some(e) {
+        if e.get_view("details") is .Some(d) { return j_str_or(d, "error_code", "") }
+    }
+    ""
+}
+
 /// Prices a reply by the model that wrote it, when the catalog has that one.
 fn price_reply(asked: Model, mut m: Message) {
     if m.response_model.len() > 0 && asked.known {
@@ -76,6 +89,7 @@ priv fn settle(mut s: LlmStream) {
     let status: u64 = s.http.status
     if status != 0 && (status < 200 || status >= 300) {
         set_stop(mut s.asm, "error", http_error_message(status, s.error_body.view_of()))
+        s.error_code = error_detail(s.error_body.view_of())
         if s.model.api == "bedrock-converse-stream" && s.http.error_type.len() > 0 {
             set_stop(mut s.asm, "error", bedrock_error(s.http.error_type, s.asm.message.error_message))
         }
@@ -94,6 +108,12 @@ pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libc
     if s.http.body.len() > 0 {
         if status >= 200 && status < 300 {
             s.asm.feed(s.http.body.view_of())
+            // Whoever follows the reply sees what it costs so far.
+            let tokens: u64 = s.asm.message.usage.total_tokens()
+            if tokens != s.priced_at && !s.asm.priced {
+                s.priced_at = tokens
+                price_reply(s.model, mut s.asm.message)
+            }
         } else {
             s.error_body.push_bytes(s.http.body.view_of())
         }
@@ -133,7 +153,7 @@ pub fn is_overflow(error: str) -> bool {
 
 /// The reply and, when it ended well, its connection for the next request.
 pub fn LlmStream.finish(move s: LlmStream) -> (Message, Option<HttpStream>) needs { Libcurl, std.sys.Net, std.sys.Clock } {
-    let LlmStream { http, asm, done: _, model: _, error_body: _, quiet_since: _ } = move s
+    let LlmStream { http, asm, done: _, model: _, error_body: _, error_code: _, quiet_since: _, priced_at: _ } = move s
     let ended: bool = asm.finished
     let spare: Option<HttpStream> = http.keep(ended)
     (asm.message.clone_message(), move spare)

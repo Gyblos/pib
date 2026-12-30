@@ -99,10 +99,11 @@ What makes it fair:
 
 What it cannot tell: the tasks are small, so they say little about long sessions or large projects, and the model may have seen the public exercises before. For that, the next step would be a public benchmark such as Terminal-Bench.
 
-### Two more differences
+### What has changed since
 
-- pi uses Anthropic's message threads: after the first request it sends only what is new. pib sends the whole conversation every time. In these short tasks it made no clear difference in the wait or the cost. In long sessions it might.
-- pi lets a model write up to 128,000 tokens in one answer, and pib 64,000.
+When we ran it, pi already used Anthropic's message threads, which send only what is new, and let a model write up to 128,000 tokens in one answer. pib did neither, and now does both. We have not repeated the benchmark.
+
+We did check message threads alone, with Claude Haiku 5.5 reading 12 files one by one. In 3 complete runs with them, pib sent 116 KB per run. Without them it had sent 530 KB after 10 or 11 of the 13 requests, when our spending limit stopped it. The wait for the first word was the same, 0.9 seconds, and each token costs the same either way. So in a conversation of this size they save sending, not time or money.
 
 ### Run it
 

@@ -129,7 +129,7 @@ const tested = {
   tools: (t) => quoted(tests, t),
   settings: (s) => quoted(tests, last(s)) || tests.includes(` ${last(s)}: `),
   rpc: (c) => quoted(tests, c),
-  events: (e) => quoted(tests, e) || Object.keys(shapes[0].events).some((name) => name.split(" ")[0] === e),
+  events: (e) => quoted(tests, e) || Object.keys(shapes[0][0].events).some((name) => name.split(" ")[0] === e),
   entries: (e) => quoted(tests, e),
   environment: (v) => tests.includes(v),
 };
@@ -149,7 +149,7 @@ const noted = (item) => {
 
 const [mine, shapes] = await Promise.all([
   Promise.all(Object.keys(pi).map(async (k) => [k, await has[k](pi[k])])).then(Object.fromEntries),
-  Promise.all([tour(resolve(modules, ".bin/pi")), tour(PIB)]),
+  Promise.all(["openai-completions", "anthropic-messages"].map((api) => Promise.all([tour(resolve(modules, ".bin/pi"), api), tour(PIB, api)]))),
 ]);
 rmSync(empty, { recursive: true, force: true });
 
@@ -172,7 +172,7 @@ for (const [kind, items] of Object.entries(pi)) {
     } else rows.push([name, "ported"]);
   }
 }
-for (const difference of differences(...shapes)) {
+for (const difference of new Set(shapes.flatMap((pair) => differences(...pair)))) {
   const note = noted(`rpc fields:${difference}`);
   rows.push([`rpc fields:${difference}`, note ? note.group.status : "DIFFERENT"]);
   if (!note) problems.push(`different from pi and not noted: rpc fields:${difference}`);

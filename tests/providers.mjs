@@ -279,7 +279,6 @@ const KNOWN = [
   ["anthropic", /^header\.anthropic-beta$/, "the beta of the next one"],
   ["anthropic", /^body\.fallbacks/, "the API chooses the fallback model"],
   ["anthropic-messages", /^url$/, "the SDK's ?beta=true, which means nothing to the API"],
-  ["anthropic-messages", /^body\.thread$/, "message threads are not in pib yet"],
 ];
 
 function differences(a, b, path, out) {

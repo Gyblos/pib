@@ -89,6 +89,10 @@ priv fn write_model(mut w: std.json.Writer, m: Model) {
     w.end_object()
     w.field_u64("contextWindow", m.context_window)
     w.field_u64("maxTokens", m.max_tokens)
+    if m.compat != "{}" {
+        w.key("compat")
+        write_raw_value(mut w, m.compat)
+    }
     w.end_object()
 }
 

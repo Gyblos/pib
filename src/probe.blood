@@ -50,7 +50,7 @@ priv fn probe_one(config: Config, doc: std.json.Value) -> str needs { Sys } {
             .Some(list) => probe_tools(list),
             .None => [],
         }
-        let request: LlmRequest = build_request(model, j_str_or(doc, "system", ""), messages, tools, j_str_or(doc, "level", "off"), j_str_or(doc, "session", ""), true)
+        let request: LlmRequest = build_request(model, j_str_or(doc, "system", ""), messages, tools, j_str_or(doc, "level", "off"), j_str_or(doc, "session", ""), true, ServerThread {})
         let keys: CloudKeys = CloudKeys {}
         w.field_str("problem", authorize_request(mut keys, model, config.home, mut request))
         w.field_str("url", request.url)

@@ -164,7 +164,7 @@ test "anthropic requests merge tool results and place cache marks" {
     model.compat = r#"{"forceAdaptiveThinking":true}"#
     let h: Vec<Message> = history()
     for m in mut h { m.model = model.id.clone() }
-    let request = build_request(model, "SYS", h, [bash_spec()], "high", "", true)
+    let request = build_request(model, "SYS", h, [bash_spec()], "high", "s1", true, ServerThread {})
     assert request.url == "https://api.anthropic.com/v1/messages"
     let doc = parsed_body(request)
     let messages = doc.get_view("messages") ?? return
@@ -179,13 +179,59 @@ test "anthropic requests merge tool results and place cache marks" {
     assert request.body.contains("\"eager_input_streaming\":true")
     assert request.body.contains("\"effort\":\"high\"")
     assert request.body.contains("\"fallbacks\":\"default\"")
+    assert request.body.contains("\"thread\":{\"type\":\"create\"}")
+}
+
+test "a request without a session is not cached" {
+    let model = test_model("anthropic-messages")
+    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off", "", true, ServerThread {})
+    assert !request.body.contains("cache_control")
+    assert !request.body.contains("\"thread\"")
+    assert request.thread is .None
+}
+
+test "a request goes on from the last reply and sends only what is new" {
+    let model = test_model("anthropic-messages")
+    let h: Vec<Message> = [user_message("one", 1)]
+    let first = build_request(model, "SYS", h, [bash_spec()], "off", "s1", true, ServerThread {})
+    let sent = first.thread ?? return
+    let reply = Message { role: "assistant", content: [text_block("two")], api: model.api.clone(), provider: model.provider.clone(), model: model.id.clone(), response_id: "msg_1", stop_reason: "stop" }
+    let server = thread_after(sent, ServerThread {}, model, reply, 0)
+    assert server.reply_id == "msg_1"
+    h.push(reply)
+    h.push(user_message("three", 2))
+    let second = build_request(model, "SYS", h, [bash_spec()], "off", "s1", true, server)
+    assert second.body.contains("\"thread\":{\"type\":\"continue\",\"previous_message_id\":\"msg_1\"}")
+    assert second.body.contains("three") && !second.body.contains("one") && !second.body.contains("two")
+    assert !second.body.contains("\"system\"") && !second.body.contains("\"tools\"")
+    // Anything else sends it all.
+    let other = build_request(model, "SYS2", h, [bash_spec()], "off", "s1", true, server)
+    assert other.body.contains("one") && other.body.contains("\"thread\":{\"type\":\"create\"}")
+    h[0] = user_message("uno", 1)
+    let edited = build_request(model, "SYS", h, [bash_spec()], "off", "s1", true, server)
+    assert edited.body.contains("uno") && edited.body.contains("\"thread\":{\"type\":\"create\"}")
+    server.off = true
+    let without = build_request(model, "SYS", h, [bash_spec()], "off", "s1", true, server)
+    assert without.body.contains("uno") && !without.body.contains("\"thread\"")
+}
+
+test "a lost thread is sent again, unless the server can't keep it" {
+    let made = SentThread { count: 1, hash: "h", continues: false, has_fallback: false }
+    let next = SentThread { count: 3, hash: "h", continues: true, has_fallback: false }
+    let again = thread_after_error(next, ServerThread {}, 404, "thread_not_found", "", 2000) ?? return
+    assert !again.off && again.resent && again.reply_id == ""
+    let twice = thread_after_error(next, ServerThread { resent: true, at_ms: 1000 }, 404, "thread_not_found", "", 2000) ?? return
+    assert twice.off
+    let refused = thread_after_error(made, ServerThread {}, 400, "thread_unsupported_request", "", 2000) ?? return
+    assert refused.off
+    assert thread_after_error(next, ServerThread {}, 529, "", "Overloaded", 2000) is .None
 }
 
 test "a proxy gets no anthropic-only extras" {
     let model = test_model("anthropic-messages")
     model.base_url = "http://127.0.0.1:1/v1"
     model.reasoning = false
-    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off", "", true)
+    let request = build_request(model, "SYS", [user_message("hi", 1)], [bash_spec()], "off", "", true, ServerThread {})
     assert request.url == "http://127.0.0.1:1/v1/messages"
     assert !request.body.contains("fallbacks")
     assert !request.body.contains("\"thinking\"")
@@ -199,7 +245,7 @@ test "openai requests use tool messages and data urls" {
     let model = test_model("openai-completions")
     model.images = true
     model.base_url = "https://api.openai.com/v1"
-    let request = build_request(model, "SYS", h, [read_spec()], "off", "", true)
+    let request = build_request(model, "SYS", h, [read_spec()], "off", "", true, ServerThread {})
     assert request.url == "https://api.openai.com/v1/chat/completions"
     let doc = parsed_body(request)
     let messages = doc.get_view("messages") ?? return

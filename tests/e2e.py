@@ -11,7 +11,7 @@ Needs node (for bench/mock-llm.mjs) and git. Each test gets its own throwaway HO
 directory and working directory; a failing test leaves them behind for inspection.
 """
 from concurrent.futures import ThreadPoolExecutor
-import base64, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import base64, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -98,9 +98,14 @@ class Sandbox:
             # Dollars per output token; the mock counts one for each word or tool call it sends.
             model["cost"] = {"input": 0, "output": price * 1_000_000, "cacheRead": 0, "cacheWrite": 0}
         url = f"{'https' if https else 'http'}://127.0.0.1:{self.mock.port}"
+        fallback = {"provider": "mockthr", "model": "other", "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
         providers = {
             "mock": {"baseUrl": url + "/v1", "api": "openai-completions", "apiKey": "k", "models": [model]},
             "mockant": {"baseUrl": url, "api": "anthropic-messages", "apiKey": "k", "models": [model]},
+            "mockthr": {
+                "baseUrl": url, "api": "anthropic-messages", "apiKey": "k", "models": [model],
+                "compat": {"supportsMessageThreads": True, "allowedFallbackModels": [fallback]},
+            },
         }
         self.write("models.json", {"providers": providers}, self.agent)
         defaults = {"defaultProvider": "mock", "defaultModel": "mock-model"}
@@ -202,6 +207,88 @@ def test_tools(box):
 def test_tools_anthropic(box):
     tools_run(box, "--provider", "mockant", "--model", "mock-model")
     assert box.mock.requests()[0]["path"].endswith("/v1/messages")
+
+
+THREADED = ["--provider", "mockthr", "--model", "mock-model"]
+
+
+def kinds_of(box):
+    """How each request used Anthropic's message threads, or why the mock refused it."""
+    return [q.get("thread") for q in box.mock.requests()]
+
+
+def test_message_threads(box):
+    tools_run(box, "--provider", "mockant", "--model", "mock-model")
+    whole = box.mock.requests()
+    tools_run(box, *THREADED)
+    threaded = box.mock.requests()[len(whole):]
+    assert [q.get("thread") for q in threaded] == ["create", "continue", "continue", "continue"], threaded
+    assert [q["sent"] for q in threaded] == [1, 1, 1, 1] and [q["sent"] for q in whole] == [1, 3, 5, 7]
+
+    def said(request):
+        # What the model saw, without the marks and the numbers of the calls.
+        text = json.dumps(request["conversation"]).replace(', "cache_control": {"type": "ephemeral"}', "")
+        names = {}
+        return re.sub(r"toolu_\d+", lambda m: names.setdefault(m[0], f"call{len(names)}"), text)
+
+    for a, b in zip(whole, threaded):
+        assert said(a) == said(b), f"{said(a)}\n{said(b)}"
+        assert a["tools"] == b["tools"] and a["system"] == b["system"].replace("mockthr", "mockant")
+
+
+def test_message_threads_resume(box):
+    box.pib("-p", *THREADED, scn(say("first")))
+    box.pib("-p", "-c", *THREADED, scn(say("second")))
+    assert kinds_of(box) == ["create", "create"] and box.mock.requests()[-1]["sent"] == 3
+    # What a failed request was to continue can't be continued again.
+    box.pib("-p", "--no-session", *THREADED, scn(call("bash", command="true"), {"status": 529}))
+    assert kinds_of(box)[2:] == ["create", "continue", "create"] and box.mock.requests()[-1]["sent"] == 3
+
+
+def test_message_threads_lost(box):
+    steps = [call("bash", command=f"echo {i}") for i in range(3)]
+    assert box.pib("-p", *THREADED, scn(*steps, say("fine"))).stdout == "fine\n"
+    assert kinds_of(box) == ["create", "thread_not_found", "create", "continue", "continue"]
+    assert not [e for e in box.sessions() if e.get("message", {}).get("stopReason") == "error"], "the failure was told"
+
+
+test_message_threads_lost.sandbox = {"mock": ["--forget", "1"]}
+
+
+def test_message_threads_never_kept(box):
+    steps = [call("bash", command=f"echo {i}") for i in range(4)]
+    assert box.pib("-p", *THREADED, scn(*steps, say("fine"))).stdout == "fine\n"
+    assert kinds_of(box) == ["create", "thread_not_found", "create", "thread_not_found", None, None, None]
+
+
+test_message_threads_never_kept.sandbox = {"mock": ["--forget", "99"]}
+
+
+def test_message_threads_refused(box):
+    assert box.pib("-p", *THREADED, scn(call("bash", command="true"), say("fine"))).stdout == "fine\n"
+    assert kinds_of(box) == ["thread_unsupported_request", None, None]
+
+
+test_message_threads_refused.sandbox = {"mock": ["--no-threads"]}
+
+
+def test_message_threads_declined(box):
+    """The API may not try the fallback model within a thread: the request is repeated without one."""
+    script = scn(call("bash", command="true"), {"decline": True}, say("and on"))
+    assert box.pib("-p", *THREADED, script).stdout == "answered by the fallback\n"
+    assert kinds_of(box) == ["create", "continue", None] and box.mock.requests()[-1]["sent"] == 3
+
+
+def test_message_threads_compaction(box):
+    big = call("bash", command="head -c 9000 /dev/zero | tr '\\0' x")
+    box.pib("-p", *THREADED, scn(big, big, big, big, big, big, say("end")))
+    requests = box.mock.requests()
+    at = [q["summary"] for q in requests].index(True)
+    assert requests[at].get("thread") is None and "cache_control" not in json.dumps(box.mock.body(at))
+    assert requests[at + 1]["thread"] == "create" and requests[at - 1]["thread"] == "continue"
+
+
+test_message_threads_compaction.sandbox = {"window": 12_000, "settings": {"compaction": {"reserveTokens": 4000, "keepRecentTokens": 2000}}}
 
 
 def test_malformed_arguments(box):

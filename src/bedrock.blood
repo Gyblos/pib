@@ -299,7 +299,7 @@ priv fn write_bedrock_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
 }
 
 priv fn bedrock_body(model: Model, ask: Ask) -> str {
-    let mark: bool = caches(model)
+    let mark: bool = caches(model) && ask.cached()
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.key("messages")
@@ -505,6 +505,13 @@ fn bedrock_event(mut a: Assembler, kind: str, doc: std.json.Value) {
             a.message.usage.output = j_u64_or(u, "outputTokens", 0)
             a.message.usage.cache_read = j_u64_or(u, "cacheReadInputTokens", 0)
             a.message.usage.cache_write = j_u64_or(u, "cacheWriteInputTokens", 0)
+            if u.get_view("cacheDetails") is .Some(list) {
+                let long: u64 = 0
+                for i in 0..j_len(list) {
+                    if list.at_view(i) is .Some(d) && j_str_or(d, "ttl", "") == "1h" { long += j_u64_or(d, "inputTokens", 0) }
+                }
+                a.message.usage.cache_write_1h = .Some(long)
+            }
         }
     }
 }

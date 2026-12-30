@@ -85,6 +85,9 @@ pub struct Agent {
     pub spent: f64 = 0.0
     /// Whether tools may be sent as strict; off once the provider has refused that.
     priv strict: bool = true
+    /// What the server keeps of the conversation, and what the last request added to it.
+    priv server: ServerThread = ServerThread {}
+    priv sent: Option<SentThread> = .None
     priv keys: CloudKeys = CloudKeys {}
     priv phase: Phase = .Idle
     priv events: Vec<Event> = []
@@ -363,7 +366,11 @@ priv fn start_reply(mut a: Agent, reply: Message) {
 priv fn ask_model(mut a: Agent) needs { Sys } {
     let history: Vec<Message> = []
     for item in a.session.context() { history.push(item.to_send()) }
-    let call: LlmRequest = build_request(a.model, for_model(a.system, a.model), history, a.tools, a.thinking, a.session.id, a.strict)
+    let call: LlmRequest = build_request(a.model, for_model(a.system, a.model), history, a.tools, a.thinking, a.session.id, a.strict, a.server)
+    a.sent = call.thread.clone()
+    a.server.skip = false
+    // Each reply can be continued once.
+    if a.sent is .Some(t) && t.continues { a.server.reply_id = "" }
     send_request(mut a, move call)
     a.sent_at = mono_ms()
     a.phase = .Streaming
@@ -376,6 +383,13 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
             let deltas: Vec<Delta> = stream.poll(wait)
             if deltas.len() > 0 {
                 let started: Message = a.reply.clone_message()
+                if a.model.api == "anthropic-messages" {
+                    // It says these before anything else.
+                    let so_far: view Message = stream.asm.message
+                    started.response_id = so_far.response_id.clone()
+                    started.response_model = so_far.response_model.clone()
+                    started.usage = so_far.usage.clone()
+                }
                 start_reply(mut a, started)
             }
             for d in deltas {
@@ -383,7 +397,10 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
             }
             if stream.done {
                 let retry_after: u64 = stream.http.retry_after_ms
+                let status: u64 = stream.http.status
+                let code: str = stream.error_code.clone()
                 let reply: Message = finish_stream(mut a, move stream)
+                if ask_without_thread(mut a, reply, status, code) { return }
                 let refused: bool = reply.stop_reason == "error" && a.strict && rejects_strict_tools(reply.error_message)
                 if refused { a.strict = false }
                 // A request that was refused outright cost nothing and said nothing.
@@ -398,6 +415,30 @@ priv fn step_stream(mut a: Agent, wait: u64) needs { Sys } {
         },
         .None => a.phase = .Idle,
     }
+}
+
+/// Repeats a request that failed only because it used a message thread. Returns whether it did.
+priv fn ask_without_thread(mut a: Agent, reply: Message, status: u64, code: str) -> bool needs { Sys } {
+    if reply.stop_reason != "error" || reply.content.len() > 0 { return false }
+    let sent: SentThread = match a.sent {
+        .Some(t) => t.clone(),
+        .None => return false,
+    }
+    if reply.raw_stop == "refusal" {
+        // The API may not ask the fallback model within a thread.
+        if !sent.has_fallback { return false }
+        let cost: f64 = reply.usage.cost_total()
+        a.spent += cost
+        if a.over_limit() {
+            a.spent -= cost
+            return false
+        }
+        a.server.skip = true
+    } else {
+        a.server = thread_after_error(sent, a.server, status, code, reply.error_message, mono_ms()) ?? return false
+    }
+    ask_model(mut a)
+    true
 }
 
 /// Adds a reply to the session and returns its entry id.
@@ -479,6 +520,11 @@ priv fn handle_reply(mut a: Agent, reply_in: Message, retry_after: u64) needs { 
     }
     let _ = record(mut a, reply)
     a.turns += 1
+    if a.sent is .Some(sent) && reply.stop_reason != "error" && reply.stop_reason != "aborted" {
+        // Later requests send the reply as the session has it.
+        let stored: Message = a.session.entries[a.session.entries.len() - 1].said() ?? reply.clone_message()
+        a.server = thread_after(sent, a.server, a.model, stored, mono_ms())
+    }
     if reply.stop_reason == "error" || reply.stop_reason == "aborted" {
         end_turn(mut a, reply, [])
         finish_run(mut a)
@@ -766,7 +812,7 @@ priv fn ask_summary(mut a: Agent) needs { Sys } {
     }
     let ask: Vec<Message> = [user_message(text, now_ms())]
     let none: Vec<ToolSpec> = []
-    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, a.thinking, "", false)
+    let call: LlmRequest = build_request(a.model, SUMMARY_SYSTEM, ask, none, a.thinking, "", false, ServerThread {})
     send_request(mut a, move call)
 }
 
@@ -957,7 +1003,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, strict: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {

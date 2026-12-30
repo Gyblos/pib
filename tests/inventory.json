@@ -15,14 +15,13 @@
     ]
   },
   {
-    "title": "Message threads and cache warming",
+    "title": "Longer caches",
     "status": "later",
-    "text": "pib sends Anthropic the whole conversation with every request, and pi only what is new. Neither the longer cache nor keeping a cache warm is there either.",
+    "text": "Asking the provider to keep its cache for longer, and keeping it warm while pib waits.",
     "items": [
       "settings:cacheWarming",
       "settings:notices.*",
       "environment:PI_CACHE_RETENTION",
-      "models:providers.*.*supportsMessageThreads",
       "models:providers.*.*promptCache.*"
     ]
   },

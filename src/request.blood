@@ -9,6 +9,8 @@ pub struct LlmRequest {
     pub body: str
     /// The effort asked for inside the conversation, which later requests must repeat.
     pub effort: str = ""
+    /// Its part in a conversation that the server keeps, if any.
+    pub thread: Option<SentThread> = .None
 }
 
 /// What every API needs to know to write its request.
@@ -25,6 +27,8 @@ struct Ask {
     limit: u64
     /// Whether the provider may be held to the tools' schemas.
     strict: bool
+    /// Where the server's copy of the conversation ends.
+    server: ServerThread
 }
 
 fn Ask.thinks(ask: Ask) -> bool {
@@ -71,8 +75,9 @@ fn join_url(base: str, path: str) -> str {
 }
 
 /// Builds the request that asks `model` to continue `messages`. `strict` allows holding the
-/// provider to the tools' schemas, which some reject.
-pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, session: str, strict: bool) -> LlmRequest {
+/// provider to the tools' schemas, which some reject. Without a `session` the provider caches
+/// nothing. `server` says what it has of the conversation.
+pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: Vec<ToolSpec>, thinking: str, session: str, strict: bool, server: ServerThread) -> LlmRequest {
     let specs: Vec<ToolSpec> = []
     for t in tools { specs.push(t.clone()) }
     let ask: Ask = Ask {
@@ -83,6 +88,7 @@ pub fn build_request(model: Model, system: str, messages: Vec<Message>, tools: V
         session: session.clone(),
         limit: reply_limit(model, estimate_request(system, tools, messages)),
         strict,
+        server: server.clone(),
     }
     let request: LlmRequest = if model.api == "anthropic-messages" {
         anthropic_request(model, ask)
@@ -139,7 +145,10 @@ pub fn price_usage(model: Model, mut u: Usage) {
     u.cost_input = u.input.to_f64() * prices[0] / 1000000.0
     u.cost_output = u.output.to_f64() * prices[1] / 1000000.0
     u.cost_cache_read = u.cache_read.to_f64() * prices[2] / 1000000.0
-    u.cost_cache_write = u.cache_write.to_f64() * prices[3] / 1000000.0
+    // What Anthropic keeps for an hour costs twice the input.
+    let long: u64 = u.cache_write_1h ?? 0
+    let short: u64 = if u.cache_write > long { u.cache_write - long } else { 0 }
+    u.cost_cache_write = (short.to_f64() * prices[3] + long.to_f64() * prices[0] * 2.0) / 1000000.0
 }
 
 test "long prompts are priced by their tier" {
@@ -153,6 +162,13 @@ test "long prompts are priced by their tier" {
     u.cache_read = 2000
     price_usage(m, mut u)
     assert u.cost_output == 6.0
+}
+
+test "what is cached for an hour costs twice the input" {
+    let m: Model = Model { provider: "p", id: "m", name: "m", api: "a", base_url: "", cost_input: 1.0, cost_cache_write: 1.25 }
+    let u: Usage = Usage { cache_write: 3000000, cache_write_1h: .Some(1000000) }
+    price_usage(m, mut u)
+    assert u.cost_cache_write == 4.5
 }
 
 test "headers replace the ones of the same name" {

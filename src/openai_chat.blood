@@ -453,6 +453,7 @@ priv fn chat_body(model: Model, d: Dialect, ask: Ask) -> str {
 
 fn chat_request(model: Model, ask: Ask) -> LlmRequest {
     let d: Dialect = dialect_of(model)
+    d.marks = d.marks && ask.cached()
     let headers: Vec<(str, str)> = common_headers(model, "authorization", "Bearer ${model.api_key}")
     if ask.session.len() > 0 && d.c.flag("sendSessionAffinityHeaders", d.router) {
         let format: str = d.c.text("sessionAffinityFormat", if d.router { "openrouter" } else { "openai" })

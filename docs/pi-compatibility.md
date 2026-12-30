@@ -16,7 +16,7 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 ## Not ported yet
 
 - **Tools**: `grep`, `find` and `ls`, and choosing tools with `--exclude-tools`, `--no-builtin-tools` or the `defaultTools` setting. `edit` does not find text that only matches after Unicode's NFKC normalization.
-- **Message threads and cache warming**: pib sends Anthropic the whole conversation with every request, and pi only what is new. Neither the longer cache nor keeping a cache warm is there either.
+- **Longer caches**: Asking the provider to keep its cache for longer, and keeping it warm while pib waits.
 - **Sessions**: `--session-id`, `--fork`, `/export`, `/import`, `/share`, `/copy` and `--export`, the RPC command `export_html`, the `sessionDir` setting, compaction settings for one model, and labels in the tree.
 - **Choosing models**: `--models`, `/scoped-models` and the `enabledModels` setting, a thinking level per model, and token budgets for thinking.
 - **Describing models**: A few fields of `models.json`: `oauth`, `inputLimits`, `samplingParams`, prices of generated images, and models that make images or classify.
