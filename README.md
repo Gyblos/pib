@@ -142,6 +142,8 @@ PI=/path/to/pi python3 tests/parity.py  # tools return the same as in pi (29 cas
 
 ## Code
 
+The source is Blood. GitHub shows it as Rust because it does not support Blood yet and Rust has the closest syntax (see `.gitattributes`).
+
 | File | Contents |
 |---|---|
 | `src/agent.blood` | Agent loop |
