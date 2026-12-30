@@ -1,0 +1,70 @@
+# Using pib
+
+[Commands](#commands-in-the-interface) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+
+`pib --help` lists every option.
+
+## Commands in the interface
+
+| Command | What it does |
+|---|---|
+| `/threads` | List the threads |
+| `/go <id\|name>` | Watch and talk to a thread (`/main` to return) |
+| `/stop <id\|name>` | Stop a thread |
+| `/model`, `/thinking` | Show or change the model and thinking level |
+| `/new`, `/resume`, `/tree`, `/fork`, `/clone`, `/name` | Sessions |
+| `/compact`, `/session`, `/quit` | Compact, show cost, exit |
+| `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
+| `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
+
+Enter sends (while the agent works, the message is delivered after the current tool calls), Alt+Enter sends when it stops, Ctrl+J adds a line, Esc interrupts, Ctrl+C twice quits.
+
+## Without the interface
+
+```sh
+pib -p "summarize this repository"        # print the answer and exit
+pib -p @notes.md @screenshot.png "..."    # attach files
+git diff | pib -p "review this"           # piped input goes first
+pib --mode json "..."                     # every event as a JSON line
+pib --mode rpc                            # drive it over JSON lines on stdin and stdout
+```
+
+Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
+
+## Keys and configuration
+
+The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_key` entries only), `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and so on. pib does not read `.env` files.
+
+pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
+
+The configuration directory is `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. Its `models.json` and `settings.json` use pi's formats.
+
+## Project trust
+
+The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, and settings, skills, prompts and system prompts in `.pib/` or `.pi/`. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
+
+- Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
+- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer.
+- A thread in the same folder, below it or in a worktree inherits the answer. One that is sent elsewhere needs that folder to be trusted too.
+- Unlike pi, pib also holds back `AGENTS.md` and `CLAUDE.md`. With `--engine pi`, a folder you don't trust runs with `--no-context-files`, which leaves out your global `AGENTS.md` as well.
+
+**Trust is not a sandbox.** The model can still read any file and be misled by what it says.
+
+## Spending limit
+
+`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: the main session, all its threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
+
+- `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
+- It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
+- The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
+- Costs come from list prices, not from your bill. The model needs a known price: the Claude models listed by `--list-models` have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
+
+## Good to know
+
+- With an Anthropic key the default model is Claude Opus 5.6, which requires 30-day data retention. Under zero data retention, use `--provider anthropic --model claude-opus-5-5`.
+- As in pi, there are no permissions and no sandbox: `bash` runs whatever the model asks for. A key written as `!command` in `models.json` or `auth.json` is also executed.
+- Commands don't get the provider keys in their environment: neither the usual variables (`ANTHROPIC_API_KEY`...) nor the ones named in `models.json`. `"bashApiKeys": true` in your `settings.json` passes them on. This avoids accidental leaks; a command that goes looking for a key can still find it. It does not apply to `--engine pi`.
+- `https` honors `https_proxy`, `all_proxy`, `no_proxy`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. It does not read `~/.curlrc`.
+- An idle `https` connection is reused for up to 60 seconds. If the server closed it meanwhile, pib reconnects and sends the request again.
+- With the official Anthropic API, pib enables server-side fallbacks by default (`fallbacks: "default"`): if the model declines a request, the API may retry it on another one. It also asks for `eager_input_streaming` on tools, and for thinking blocks that don't match the conversation to be dropped instead of failing the request.
+- `--thinking off` does not ask for any thinking level: each model applies its own default. Recent Claude models may still think.
