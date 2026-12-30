@@ -1,0 +1,30 @@
+name: Proposal
+description: A new feature, a missing piece of pi, or a change in how something works
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do that you can't do today?
+      description: The problem matters more than the solution. A real example helps.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How would it work?
+      description: What you would type and what you would see. Leave it empty if you don't know.
+  - type: dropdown
+    id: pi
+    attributes:
+      label: Does pi have it?
+      description: pib behaves like pi unless there is a reason not to.
+      options: ["Yes, and it should work the same", "Yes, but it should work differently here", "No", "I don't know"]
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you work on it?
+      options:
+        - label: I would like to try

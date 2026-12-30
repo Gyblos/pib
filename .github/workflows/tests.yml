@@ -1,0 +1,77 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS minutes are expensive in a private repository, so there it only runs by hand.
+        # Once the repository is public, it runs on every change too.
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || !github.event.repository.private) && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PI_VERSION: 1.12.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install libcurl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libcurl4-openssl-dev
+
+      - name: Read the Blood version
+        id: blood
+        run: |
+          echo "version=$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' package.blood)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: toolchain
+        with:
+          path: ~/.blood
+          key: blood-${{ steps.blood.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          BLOOD_VERSION: ${{ steps.blood.outputs.version }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood build pib.main -o bin/pib
+      - run: blood test
+
+      - name: Install pi, to compare with it
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@$PI_VERSION"
+          echo "PI=$RUNNER_TEMP/pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
+
+      - name: End-to-end tests
+        run: python3 tests/e2e.py
+
+      - name: Same tool results as pi
+        run: python3 tests/parity.py

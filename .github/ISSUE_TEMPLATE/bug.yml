@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. **Never paste an API key**, and read session files before sharing them: they hold the whole conversation, including file contents.
+        If the bug is a security problem, follow the [security policy](../security/policy) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: The command you ran and what you typed. If it also happens with the mock model (see CONTRIBUTING.md), even better.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: pib version or commit
+      description: "`bin/pib --version`, or `git rev-parse --short HEAD`"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: macOS 26.1 on Apple silicon, Ubuntu 24.04 on x86_64...
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      placeholder: anthropic/claude-haiku-5-5
+  - type: dropdown
+    id: pi
+    attributes:
+      label: Does pi do the same?
+      options: ["I haven't tried", "No, pi works", "Yes, pi does the same", "pi doesn't have this"]
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message or output
+      render: text
