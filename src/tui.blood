@@ -140,7 +140,7 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock
     if h.threads[i].of_grind {
         // What came of it is said once it has been judged.
         ui_pulse(mut ui, h, i, if status == "started" { .Thinking } else { .Nothing })
-        if status == "started" { ui.tries.join(h.threads[i], mono_ms()) } else if !h.threads[i].status.unfinished() { ui.tries.leave(h.threads[i].id) }
+        if status == "started" { ui.tries.join(h.threads[i], mono_ms()) } else if h.threads[i].on_hold() || h.threads[i].part.len() > 0 && !h.threads[i].status.unfinished() { ui.tries.end(h.threads[i], mono_ms()) } else if !h.threads[i].status.unfinished() { ui.tries.leave(h.threads[i].id) }
         return
     }
     if status == "started" {
@@ -148,18 +148,24 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock
         ui.crew.join(h.threads[i], mono_ms())
     } else if status == "done" || status == "failed" || status == "stopped" {
         ui_pulse(mut ui, h, i, .Nothing)
-        let now: u64 = mono_ms()
-        let some: Vec<u64> = crew_over(mut ui.crew, h, i, now)
-        if some.len() == 0 { return }
-        if some.len() == 1 {
-            ui_thread_ended(mut ui, h, some[0])
-        } else {
-            let card: Vec<str> = crew_card(ui, h, some, now)
-            ui_flush(mut ui)
-            ui_card(mut ui, card)
-        }
-        crew_close(mut ui.crew, h)
+        ui.crew.end(h.threads[i], mono_ms())
+        ui_crew_over(mut ui, h, mono_ms())
     }
+}
+
+/// Puts the batch in the transcript if it is over.
+priv fn ui_crew_over(mut ui: Ui, h: Hub, now: u64) {
+    if ui.crew.members.len() == 0 { return }
+    let some: Vec<u64> = crew_over(ui.crew, h)
+    if some.len() == 0 { return }
+    if some.len() == 1 {
+        ui_thread_ended(mut ui, h, some[0])
+    } else {
+        let card: Vec<str> = crew_card(ui, h, some, now)
+        ui_flush(mut ui)
+        ui_card(mut ui, card)
+    }
+    crew_close(mut ui.crew, h)
 }
 
 /// Notes what a session does from now on.
@@ -419,7 +425,7 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
                     .Some(d) => d.encode(),
                     .None => "",
                 }
-                ui_tool_done(mut ui, call, ToolOutcome { text: ui_content_text(r), details, failed: j_bool_or(e.data, "isError", false), ms: .Some(mono_ms() - call.since) })
+                ui_tool_done(mut ui, call, ToolOutcome { text: ui_content_text(r), details, failed: j_bool_or(e.data, "isError", false), paused: h.capped.len() > 0 && h.threads[i].on_hold(), ms: .Some(mono_ms() - call.since) })
             }
         }
     } else if kind == "agent_start" {
@@ -718,7 +724,10 @@ priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
     // Those that wait for their turn give no sign of it.
     for k in 1..h.threads.len() {
         if h.threads[k].status.unfinished() && !h.threads[k].of_grind && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
+        if h.threads[k].status.unfinished() && h.threads[k].part.len() > 0 && ui.tries.at(h.threads[k].id) is .None { ui.tries.join(h.threads[k], now) }
     }
+    // Those that were paused and were left so say nothing either.
+    ui_crew_over(mut ui, h, now)
     // The screen of leaders shows what the others do too, but that can wait a little longer.
     if active && now >= ui.spun_at + 60 || elsewhere && (ui.lobby is .Some(_) || ui.shelf is .Some(_)) && now >= ui.spun_at + 250 {
         ui.spinner = now / 90

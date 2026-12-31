@@ -74,10 +74,16 @@ The keys are pi's; `/hotkeys` lists them all.
 `delusional:` at the start of a message brings many wild ideas for a whole app, builds a few and tries to break them: see [Delusional](threads.md#delusional). Meanwhile you see how far it is:
 
 ```
-  30 ideas › 6 picked › prototypes 2/6 › doubters › grind it   $1.84 of $12
+Building prototypes  ███████░░░░░░░░  3 of 6                             4m10s · $1.21
+├─● Search in the keystroke    ⣤⣀⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  Run npm test                4m10s
+├─✓ Answer from the pack file  ⣤⣿⣿⣿⣿⠶··········  +27 -8 · tests pass         1m36s
+...
+  30 ideas › 6 picked › prototypes › doubters › grind it   $1.84 of $12
 ```
 
-Esc or `/stop delusional` ends it with what was found so far.
+The rows are the agents of the stage it is at, like those of [the threads at work](#the-threads-at-work). The last line is the whole way. While pib measures or runs the proofs it also says how many it has done, such as `prototypes 2/6`.
+
+Esc or `/stop delusional` ends it with what was found so far. At the [spending limit](#spending-limit) it pauses, and Enter goes on from there.
 
 ### The box
 
@@ -103,11 +109,12 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |
+| `■` | The [spending limit](#spending-limit) paused it, and it goes on when you do. Or it was stopped |
 | `✓` | It is ready: the lines it added and removed, and how its tests went |
 
 Those that need something go first. With more than seven, the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
 
-When all have finished, or the [spending limit](#spending-limit) has paused them, two lines stay in the chat, and one more for each that failed or asks:
+The [spending limit](#spending-limit) does not end the block: it says how many are paused, and after Enter it goes on with the same count. When all have finished, two lines stay in the chat, and one more for each that failed or asks:
 
 ```
 ? swarm it  5 of 6   +76 -18 in 6 files · tests pass                       3m02s · $0.58
@@ -342,7 +349,7 @@ Enter in an empty box adds the same amount again and lets everyone go on, in all
 
 - Each session goes on from where it was, without repeating what it had finished. A command that the limit cut short is marked as aborted, and the model is told to look at what it did before running it again. Reports that were ready are delivered, and so are messages that nobody had read yet.
 - A message you write to a thread during the pause is kept, and sent when you go on. One to the main session stays in the box.
-- You can leave it for another day. When you come back to the session with `--continue` or `/resume`, pib says what is waiting: Enter goes on and Esc leaves it as it is. If you write something else, the reports go with it and the threads keep waiting. A swarm that was cut comes back as separate threads, and a [grind](threads.md#grinding) does not go on after you quit: its report is kept.
+- You can leave it for another day. When you come back to the session with `--continue` or `/resume`, pib says what is waiting: Enter goes on and Esc leaves it as it is. If you write something else, the reports go with it and the threads keep waiting. A swarm that was cut comes back as separate threads. A [grind](threads.md#grinding) and [`delusional`](threads.md#delusional) do not go on after you quit: their report is kept.
 - With `-p` and `--mode json` nothing waits: pib ends with an error, and the session keeps what was left for later.
 
 Also:

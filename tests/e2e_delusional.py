@@ -1,6 +1,6 @@
 """`delusional:`: ideas, prototypes, doubters and what is left, with the hub as the judge. `e2e.py` runs
 these too."""
-import glob, json, os, signal, stat, subprocess
+import glob, json, os, re, signal, stat, subprocess
 
 from e2e import PI, alive, call, descendants, pids, results, say, scn
 from e2e_grind import git, project, run, snapshot, tidy
@@ -274,6 +274,158 @@ def test_delusional_has_to_choose(box):
     assert of(record(box), "end")[0]["reason"] == "the session did not choose any idea" and len(of(record(box), "fate")) == 10
 
 
+def test_tui_delusional_grinds_two(box):
+    """The end of a grind is drawn when the next one has already started."""
+    before = project(box)
+    t = box.term(rows=60, cols=120)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(delusional(box, builders=[f"case $PWD in */grind-*) ;; *) echo {n} > value.txt ;; esac" for n in (20, 50)]) + "\r")
+    assert t.wait_for(r"\nEND *\n", 40), t.screen.text()
+    assert len(re.findall(r"Nothing was better  it stays at (20|50) ms *\n  \1 ms  ●.*\n  2 tries, 0 kept", t.screen.text())) == 2, t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    tidy(box, before, 2)
+
+
+def limited(box, marker, others=r"", **more):
+    """A terminal where the spending limit comes while that command of `delusional` runs, and what is seen then."""
+    t = box.term("--max-cost", "90", rows=60, cols=120)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(delusional(box, **more) + "\r")
+    until("the stage", lambda: t.pump(0.05) and False or pids("^" + marker.replace(".", r"\.") + "$"), 30)
+    assert t.wait_for(others, 10), t.screen.text()
+    t.send("/max-cost 0.0001\r")
+    assert t.wait_for(r"Enter adds [^\n]*(\n[^\n]*)?/stop delusional ends it with what was found", 10), t.screen.text()
+    t.pump(0.5)
+    asked = len(box.mock.requests())
+    t.pump(0.8)
+    assert len(box.mock.requests()) == asked, "something went on by itself"
+    assert "Nothing survived" not in t.screen.text() and "Nothing was built" not in t.screen.text(), t.screen.text()
+    return t
+
+
+def goes_on(box, before, t, kept=1):
+    """It ends as if there had been no pause."""
+    t.send("/max-cost 90\r")
+    assert t.wait_for(r"\nEND *\n", 40), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    tidy(box, before, kept)
+    [last] = of(record(box), "end")
+    assert last["complete"] and last["survived"] == kept, last
+    return record(box)
+
+
+def test_delusional_pause_ideas(box):
+    before = project(box)
+    marker = f"sleep 71.{box.mock.port}"
+    ideas = 'for k in 1 2 3 4 5; do echo "{\\"idea\\": \\"i $k\\", \\"impossible\\": true}"; done; '
+    t = limited(box, marker, scout=ideas + marker, builders=["echo 20 > value.txt"])
+    assert t.wait_for(r"Dreaming  ░+  0 of 2   ■ 2 paused .*\n├─■ .* paused .*\n╰─■ .* paused .*\n +10 ideas › ", 5), t.screen.text()
+    assert re.search(r"Dream up .*paused by the spending limit", t.screen.text()), t.screen.text()
+    lines = goes_on(box, before, t)
+    assert len(of(lines, "idea")) == 10 and of(lines, "end")[0]["ideas"] == 10, lines
+
+
+def test_delusional_pause_choice(box):
+    before = project(box)
+    marker = f"sleep 72.{box.mock.port}"
+    chosen = call("thread_pick", picks=[pick(1), pick(2)], rest=[])
+    goes_on(box, before, limited(box, marker, builders=["echo 20 > value.txt"], steps=[call("bash", command=marker), chosen]))
+
+
+def test_delusional_pause_builders(box):
+    """What a builder had done stays in its worktree, and what was at the bench waits."""
+    before = project(box)
+    marker = f"sleep 73.{box.mock.port}"
+    t = limited(box, marker, others=r"Building prototypes  █+░+  1 of 2",
+                builders=[f"case $PWD in */grind-*) ;; *) echo 20 > value.txt; echo 'Claim: quick'; {marker} ;; esac", "case $PWD in */grind-*) ;; *) echo 50 > value.txt ;; esac"])
+    assert t.wait_for(r"Building prototypes  █+░+  1 of 2   ■ 1 paused ", 5), t.screen.text()
+    lines = goes_on(box, before, t, 2)
+    assert [p["number"] for p in of(lines, "prototype")] == [20, 50] and of(lines, "prototype")[0]["claim"].startswith("quick"), lines
+
+
+def test_delusional_pause_measuring(box):
+    """The measurement under way ends, and nothing comes of it until the user goes on."""
+    before = project(box)
+    marker = f"sleep 0.7{box.mock.port}"
+    picks = [pick(n, measure=f"test $(cat value.txt) = 100 || {marker}; sh bench.sh") for n in (1, 2)]
+    t = limited(box, marker, picks=picks, builders=["echo 20 > value.txt"])
+    assert not of(record(box), "prototype"), record(box)
+    goes_on(box, before, t)
+
+
+def test_delusional_pause_doubters(box):
+    before = project(box)
+    marker = f"sleep 74.{box.mock.port}"
+    t = limited(box, marker, others=r"Doubting what works  █+░+  1 of 2", builders=["echo 20 > value.txt", "echo 50 > value.txt; echo x > extra"],
+                doubters=[f"{STANDS}; {marker}", doubt("test ! -e extra")])
+    assert t.wait_for(r"Doubting what works  █+░+  1 of 2   ■ 1 paused .*\n├─■ idea 1 .*\n╰─✓ idea 2 .*says that it breaks: it writes a file", 5), t.screen.text()
+    lines = goes_on(box, before, t)
+    assert [d["verdict"] for d in of(lines, "doubt")] == ["stands", "broken"], lines
+
+
+def test_delusional_pause_grinding(box):
+    before = project(box)
+    marker = f"sleep 75.{box.mock.port}"
+    t = limited(box, marker, builders=[f"case $PWD in */grind-*) echo 10 > value.txt; echo 'Idea: ten'; {marker} ;; *) echo 50 > value.txt ;; esac", "true"])
+    assert re.search(r"■ try 1 .*paused", t.screen.text()), t.screen.text()
+    lines = goes_on(box, before, t)
+    assert of(lines, "grind")[0]["number"] == 10, lines
+
+
+def test_delusional_pause_stop(box):
+    """`/stop delusional` during the pause: what works keeps its branch, and the session hears of it when it goes on."""
+    before = project(box)
+    marker = f"sleep 76.{box.mock.port}"
+    t = limited(box, marker, builders=["echo 20 > value.txt"], doubters=[marker])
+    # Nothing is at work that Esc could stop.
+    t.send("\x1b")
+    t.pump(0.4)
+    assert "you stopped it" not in t.screen.text() and "Enter adds" in t.screen.text(12), t.screen.text()
+    t.send("/stop delusional\r")
+    assert t.wait_for(r"1 of 2 survived[\s\S]*not proven right or wrong[\s\S]*you stopped it", 10), t.screen.text()
+    tidy(box, before, 1)
+    assert t.wait_for(r"used · Enter adds", 5) and "/stop delusional" not in t.screen.text(10), t.screen.text(10)
+    t.send("/max-cost 90\r")
+    until("the report", lambda: t.pump(0.05) and False or any("ended before its time: you stopped it. This is what was found so far" in str(q) for q in said(box)))
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_delusional_pause_quit(box):
+    """Quitting during the pause ends it. What was found waits for the session to come back."""
+    before = project(box)
+    marker = f"sleep 77.{box.mock.port}"
+    t = limited(box, marker, builders=["echo 20 > value.txt"], doubters=[marker])
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    until("the end of its commands", lambda: not pids("^" + marker.replace(".", r"\.") + "$"), 5)
+    tidy(box, before, 1)
+    assert of(record(box), "end")[0]["reason"] == "pib was closed", record(box)
+    t = box.term("-c", "--max-cost", "90", rows=60, cols=120)
+    assert t.wait_for(r"The limit had stopped this session · 1 report waits · Enter goes on", 10), t.screen.text()
+    t.send("\r")
+    until("the report", lambda: t.pump(0.05) and False or any("pib was closed. This is what was found so far" in q and "Branch pib/delusional-" in q for q in said(box)))
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_delusional_pause_nobody(box):
+    """With `-p` nobody can let it go on: it ends there and tells what there is."""
+    before = project(box)
+    out, err, seen = run(box, delusional(box, steps=[{"n": 70000, "size": 2}]), "--max-cost", "6")
+    assert out == "" and "It ended before anything was built, from 10 ideas" in err and "Spending limit reached" in err, (out, err)
+    [last] = of(record(box), "end")
+    assert last["reason"] == "the spending limit is used up" and not last["complete"], last
+    tidy(box, before, 0)
+
+
+for _name, _test in list(globals().items()):
+    if _name.startswith("test_delusional_pause"):
+        _test.sandbox = {"price": 0.0001}
+
+
 def test_delusional_interrupted(box):
     """Ctrl+C while the survivors are doubted: what works is named with its branch, and the rest goes."""
     before = project(box)
@@ -332,7 +484,7 @@ def test_tui_delusional(box):
     assert t.wait_for(r"✓ 1 idea 1\s+100 ms → 20 ms\s+5\.0x\s+a constant", 30), t.screen.text()
     assert t.wait_for(r"✗ 2 idea 2\s+it changed nothing", 20), t.screen.text()
     until("the doubter", lambda: t.pump(0.05) and False or pids("^" + marker.replace(".", r"\.") + "$"), 30)
-    assert t.wait_for(r"10 ideas › 2 picked › 1 works › doubters 0/1 › grind it\s+\$0\.0\d* of \$9", 5), t.screen.text()
+    assert t.wait_for(r"10 ideas › 2 picked › 1 works › doubters › grind it\s+\$0\.0\d* of \$9", 5), t.screen.text()
     # The session answers and it all goes on.
     t.send("how is it going?\r")
     assert t.wait_for(r"noted:\s*how is it going", 10), t.screen.text()
@@ -398,16 +550,3 @@ def test_tui_delusional_stop_check(box):
 
 
 test_tui_delusional.sandbox = {"price": 0.000001}
-
-
-def test_tui_delusional_grinds_two(box):
-    """The end of a grind is drawn when the next one has already started."""
-    before = project(box)
-    t = box.term(rows=60, cols=120)
-    assert t.wait_for(r"/help", 10), t.screen.text()
-    t.send(delusional(box, builders=[f"case $PWD in */grind-*) ;; *) echo {n} > value.txt ;; esac" for n in (20, 50)]) + "\r")
-    assert t.wait_for(r"\nEND *\n", 40), t.screen.text()
-    assert len(re.findall(r"Nothing was better  it stays at (20|50) ms *\n  \1 ms  ●.*\n  2 tries, 0 kept", t.screen.text())) == 2, t.screen.text()
-    t.send("\x04")
-    assert t.close() == 0, t.status
-    tidy(box, before, 2)

@@ -116,6 +116,21 @@ fn Hub.delusion_doing(h: Hub) -> str {
     }
 }
 
+/// The agents of the stage it is at, while they are at work.
+fn Hub.stage_agents(h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    if !h.dreaming() { return out }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Dreaming {
+        for id in d.scouts { out.push(id.clone()) }
+    }
+    for p in d.picks {
+        if d.stage == .Building && p.thread.len() > 0 { out.push(p.thread.clone()) }
+        if d.stage == .Doubting && p.doubter.len() > 0 { out.push(p.doubter.clone()) }
+    }
+    out
+}
+
 /// The stage as a step of the funnel, from 0.
 priv fn DelusionStage.step(s: DelusionStage) -> u64 {
     match s {
@@ -131,7 +146,8 @@ priv fn DelusionStage.step(s: DelusionStage) -> u64 {
     }
 }
 
-/// The funnel in one line, each stage with what came out of it: `28 ideas › 6 picked › 4 work › ...`.
+/// The funnel in one line, each stage with what came out of it: `28 ideas › 6 picked › 4 work › ...`. How many
+/// agents are done is in the block above; here is only how many pib has judged.
 fn Hub.delusion_panel(h: Hub, width: u64) -> Vec<str> {
     if !h.dreaming() { return [] }
     let d: view Delusion = h.delusions[h.delusions.len() - 1]
@@ -146,8 +162,8 @@ fn Hub.delusion_panel(h: Hub, width: u64) -> Vec<str> {
     let steps: Vec<str> = [
         if at == 0 { "${d.funnel.ideas} ideas" } else { how_many_of(d.ideas.len(), "idea", "ideas") },
         if at <= 1 { "pick ${d.funnel.tries}" } else { "${d.picks.len()} picked" },
-        if at < 2 { "prototypes" } else if at == 2 && judged < d.picks.len() { "prototypes $judged/${d.picks.len()}" } else { "$works ${if works == 1 { "works" } else { "work" }}" },
-        if at < 3 { "doubters" } else if at == 3 && doubted < works { "doubters $doubted/$works" } else { "${d.survivors()} ${if d.survivors() == 1 { "stands" } else { "stand" }}" },
+        if at < 2 { "prototypes" } else if at == 2 && judged < d.picks.len() { if judged == 0 { "prototypes" } else { "prototypes $judged/${d.picks.len()}" } } else { "$works ${if works == 1 { "works" } else { "work" }}" },
+        if at < 3 { "doubters" } else if at == 3 && doubted < works { if doubted == 0 { "doubters" } else { "doubters $doubted/$works" } } else { "${d.survivors()} ${if d.survivors() == 1 { "stands" } else { "stand" }}" },
         "grind it",
     ]
     let parts: Vec<str> = []

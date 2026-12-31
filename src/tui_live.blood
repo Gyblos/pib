@@ -233,15 +233,17 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let crew: Vec<str> = crew_lines(ui, h, i, now, width)
     let state: Vec<str> = []
     let grinding: bool = i == 0 && (h.grinding() || h.dreaming())
-    if status == .Waiting && !grinding && crew_heads(ui, h, i) {
+    let stage: Vec<str> = if i == 0 { stage_lines(ui, h, now, width) } else { [] }
+    if status == .Waiting && (stage.len() > 0 || !grinding && crew_heads(ui, h, i)) {
         // The first line of the block says all that this one would.
     } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
     } else if crew.len() > 0 && !crew_heads(ui, h, i) {
-        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads at work$PLAIN")
+        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(ui.crew, h) { "paused" } else { "at work" }}$PLAIN")
     }
     if grinding {
+        for line in stage { state.push(line.clone()) }
         for line in grind_lines(ui, h, now, width) { state.push(line.clone()) }
         for line in h.grind_panel(width) { state.push(line.clone()) }
         if crew.len() > 0 { state.push("") }

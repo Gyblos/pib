@@ -158,7 +158,7 @@ fn question_of(text: str) -> str {
 }
 
 /// What a thread that has ended asks, or "".
-priv fn thread_asks(t: Thread) -> str { if t.status == .Done && t.error.len() == 0 { question_of(t.report) } else { "" } }
+priv fn thread_asks(t: Thread) -> str { if t.status == .Done && !t.of_grind && t.error.len() == 0 { question_of(t.report) } else { "" } }
 
 priv fn is_busy(t: Thread) -> bool { t.status == .Running || t.status == .Waiting }
 
@@ -327,19 +327,43 @@ priv fn crew_alarms(s: CrewSum) -> str {
     let out: str = ""
     if s.asks > s.needs { out.push("   $BOLD$WARN? ${s.asks - s.needs} ask${if s.asks - s.needs == 1 { "s" } else { "" }}$PLAIN") }
     if s.needs > 0 { out.push("   $BOLD$WARN? ${s.needs} need${if s.needs == 1 { "s" } else { "" }} you$PLAIN") }
+    if s.paused > 0 { out.push("   $WARN$ICON_STOPPED ${s.paused} paused$PLAIN") }
     if s.quiet > 0 { out.push("   $BAD$ICON_WARNING ${s.quiet}$PLAIN") }
     if s.failed > 0 { out.push("   $BAD$ICON_BAD ${s.failed}$PLAIN") }
     out
 }
 
-/// The first line: what it is, how far it is, and what it takes.
-priv fn crew_head(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64, width: u64) -> str {
+/// Whether all that is left of a batch is paused.
+fn crew_paused(c: Crew, h: Hub) -> bool {
+    let paused: bool = false
+    for m in c.members {
+        let i: u64 = h.find(m.id) ?? continue
+        if h.threads[i].status.unfinished() { return false }
+        if h.threads[i].on_hold() { paused = true }
+    }
+    paused
+}
+
+/// The time on the clock of a batch: it stands still while all that is left of it is paused.
+priv fn crew_clock(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> u64 {
+    if !crew_paused(c, h) { return now }
+    let last: u64 = 0
+    for i in some {
+        if c.at(h.threads[i].id) is .Some(k) && c.members[k].ended > last { last = c.members[k].ended }
+    }
+    if last > 0 { last } else { now }
+}
+
+/// The first line: what it is, how far it is, and what it takes. `stage` is what to call it, or "" for
+/// what it is called by itself.
+priv fn crew_head(c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, stage: str, now: u64, width: u64) -> str {
     let s: CrewSum = sum_crew(c, h, some, now)
-    let (name, most) = crew_name(h, root, some)
+    let (name, most): (str, f64) = if stage.len() > 0 { (stage.clone(), 0.0) } else { crew_name(h, root, some) }
+    let at: u64 = crew_clock(c, h, some, now)
     let full: u64 = s.done * 15 / s.all
     let bar: str = "  $GOOD${std.text.repeat("█", full)}$FAINT${std.text.repeat("░", 15 - full)}$PLAIN"
     let count: str = "  ${s.done} of ${s.all}"
-    let time: str = elapsed_text(if now > c.since { now - c.since } else { 0 })
+    let time: str = elapsed_text(if at > since { at - since } else { 0 })
     let cost: str = if s.cost >= 0.0005 { " · $$${money(s.cost)}" } else { "" }
     let about: str = if most > 0.0 { if cost.len() > 0 { " of about $$${money(most)}" } else { " · about $$${money(most)}" } } else { "" }
     let alarms: str = crew_alarms(s)
@@ -354,6 +378,12 @@ priv fn crew_head(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64, width: u
 /// What a thread that has finished leaves: lines and tests, or else what it says.
 priv fn crew_result(m: CrewMember, t: Thread) -> Vec<Span> {
     let out: Vec<Span> = []
+    // What these say is for pib, and it isn't proven yet.
+    if t.part == "scout" { return [span(DIM, how_many_of(read_ideas(t.report, "", 99).len(), "idea", "ideas"))] }
+    if t.part == "doubter" {
+        let (verdict, doubt, _) = read_doubt(t.report)
+        return [span(DIM, if verdict == .Broken { "says that it breaks: $doubt" } else if verdict == .Stands { "found nothing${if doubt.len() > 0 { ": $doubt" } else { "" }}" } else { gist(t.report) })]
+    }
     let (added, removed) = m.lines()
     if m.files.len() > 0 {
         out.push(span(GOOD, "+$added"))
@@ -486,7 +516,22 @@ fn crew_heads(ui: Ui, h: Hub, root: u64) -> bool { crew_under(ui.crew, h, root).
 fn crew_lines(ui: Ui, h: Hub, root: u64, now: u64, room: u64) -> Vec<str> {
     let some: Vec<u64> = crew_under(ui.crew, h, root)
     // Under a grind there is no line of `root` to hang from.
-    crew_block(ui, ui.crew, h, root, some, ui.crew.since, some.len() > 1 || root == 0 && h.grinding(), now, room)
+    crew_block(ui, ui.crew, h, root, some, ui.crew.since, some.len() > 1 || root == 0 && h.grinding(), "", now, room)
+}
+
+/// The agents of the stage that `delusional` is at, those that are done too, under a line that says
+/// which one it is.
+fn stage_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
+    let ids: Vec<str> = h.stage_agents()
+    let some: Vec<u64> = []
+    let since: u64 = now
+    for i in crew_under(ui.tries, h, 0) {
+        let t: view Thread = h.threads[i]
+        if !ids.contains(t.id) { continue }
+        some.push(i)
+        if t.started_ms > 0 && t.started_ms < since { since = t.started_ms }
+    }
+    crew_block(ui, ui.tries, h, 0, some, since, true, h.delusion_doing(), now, room)
 }
 
 /// The tries of a grind that are at work, for under the line that says what it does. Those that are
@@ -496,26 +541,32 @@ fn grind_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
     let since: u64 = now
     for i in crew_under(ui.tries, h, 0) {
         let t: view Thread = h.threads[i]
-        if !is_busy(t) { continue }
+        if t.part.len() > 0 || !is_busy(t) && !t.on_hold() { continue }
         some.push(i)
         if t.started_ms > 0 && t.started_ms < since { since = t.started_ms }
     }
-    crew_block(ui, ui.tries, h, 0, some, since, false, now, room)
+    crew_block(ui, ui.tries, h, 0, some, since, false, "", now, room)
 }
 
-priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, headed: bool, now: u64, room: u64) -> Vec<str> {
+/// What a row calls it. The line over a stage of `delusional` already says that they doubt.
+priv fn row_name(t: view Thread, stage: str) -> str {
+    let name: str = one_line(t.name)
+    if stage.len() > 0 && t.part == "doubter" && name.starts_with("doubt ") { name[6..name.len()].clone() } else { name }
+}
+
+priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, headed: bool, stage: str, now: u64, room: u64) -> Vec<str> {
     let width: u64 = if room > CREW_WIDTH { CREW_WIDTH } else { room }
     let out: Vec<str> = []
     if some.len() == 0 { return out }
-    if headed { out.push(crew_head(c, h, root, some, now, width)) }
+    if headed { out.push(crew_head(c, h, root, some, since, stage, now, width)) }
     let (rows, hidden) = crew_tree(c, h, root, some, now)
     let depths: Vec<u64> = []
     let names: u64 = 4
     // In a narrow window what they do matters as much as what they are called.
-    let widest: u64 = if width >= 72 { 24 } else { width / 3 }
+    let widest: u64 = if width >= 100 && stage.len() > 0 { 32 } else if width >= 72 { 24 } else { width / 3 }
     for (i, deep) in rows {
         depths.push(deep)
-        let w: u64 = text_width(one_line(h.threads[i].name)) + 2 * deep
+        let w: u64 = text_width(row_name(h.threads[i], stage)) + 2 * deep
         if deep > 0 && w > names { names = if w > widest { widest } else { w } }
     }
     if hidden.len() > 0 { depths.push(1) }
@@ -524,7 +575,7 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
         let t: view Thread = h.threads[rows[n].0]
         let deep: u64 = 2 * depths[n]
         let (mark, about, took) = crew_row(ui, c, h, rows[n].0, now)
-        let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN$mark $PLAIN${thread_ink(t.id)}${padded(one_line(t.name), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
+        let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN$mark $PLAIN${thread_ink(t.id)}${padded(row_name(t, stage), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
         if cells > 0 { line.push("${crew_strip(ui, t, since, now, cells)}  ") }
         let right: str = if took.len() > 0 { "$DIM$took$PLAIN" } else { "" }
         // Only a context that is running out is worth a word here; the board has them all.
@@ -572,16 +623,20 @@ fn asking_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
 // ---------------------------------------------------------------------------------------------
 // The end
 
-/// A thread has finished. Returns the threads of the batch once it was the last one at work.
-fn crew_over(mut c: Crew, h: Hub, i: u64, now: u64) -> Vec<u64> {
-    let none: Vec<u64> = []
-    c.join(h.threads[i], now)
-    let k: u64 = c.at(h.threads[i].id) ?? return none
+/// A thread has finished, or the spending limit has paused it.
+fn Crew.end(mut c: Crew, t: Thread, now: u64) {
+    c.join(t, now)
+    let k: u64 = c.at(t.id) ?? return
     c.members[k].over = true
     c.members[k].ended = now
+}
+
+/// The threads of the batch once none of them is at work, nor paused: then it goes on as the same one.
+fn crew_over(c: Crew, h: Hub) -> Vec<u64> {
+    let none: Vec<u64> = []
     // Not only by what the hub says, which may be ahead of the events that are still to come.
     for m in c.members {
-        if !m.over { return none }
+        if !m.over || h.find(m.id) is .Some(i) && h.threads[i].on_hold() { return none }
     }
     for n in 1..h.threads.len() {
         if h.threads[n].status.unfinished() && !h.threads[n].of_grind { return none }
@@ -625,7 +680,7 @@ fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
     let look: str = if s.done == s.all { GOOD } else { "" }
     let title: str = "$mark $PLAIN$BOLD$look$name$PLAIN  ${s.done} of ${s.all}"
     let changed: str = if s.files > 0 { "   $GOOD+${s.added}$PLAIN $BAD-${s.removed}$PLAIN$DIM in ${plural(s.files, "file")}$PLAIN" } else { "" }
-    let stopped: str = "${if s.paused > 0 { "$DIM · ${s.paused} paused$PLAIN" } else { "" }}${if s.stopped > s.paused { "$DIM · ${s.stopped - s.paused} stopped$PLAIN" } else { "" }}"
+    let stopped: str = if s.stopped > 0 { "$DIM · ${s.stopped} stopped$PLAIN" } else { "" }
     let tests: str = crew_tests(c, h, s)
     if changed.len() == 0 && tests.len() > 0 { tests = std.text.replace(tests, " · ", "   ") }
     let time: str = elapsed_text(if now > c.since { now - c.since } else { 0 })

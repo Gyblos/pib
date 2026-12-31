@@ -48,7 +48,8 @@ priv fn over(mut ui: Ui, mut h: Hub, i: u64, status: ThreadStatus, report: str, 
     h.threads[i].status = status
     h.threads[i].report = report.clone()
     h.threads[i].ended_ms = at
-    crew_over(mut ui.crew, h, i, at)
+    ui.crew.end(h.threads[i], at)
+    crew_over(ui.crew, h)
 }
 
 test "a question is what a report ends in" {
@@ -244,9 +245,52 @@ test "threads that the spending limit stopped are paused, not over" {
         let _ = over(mut ui, mut h, 1, .Done, "Fine.", 1000)
         h.threads[2].halt = .Running
         let _ = over(mut ui, mut h, 2, .Stopped, "", 2000)
-        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["3 threads █████░░░░░░░░░░ 1 of 3 3.0s", "├─● t3 thinking 0.0s", "├─■ t2 paused 0.0s", "╰─✓ t1 Fine. 0.0s"])
-        let some: Vec<u64> = over(mut ui, mut h, 3, .Stopped, "", 4000)
-        assert seen(crew_card(ui, h, some, 4000))[0] == "■ 3 threads 1 of 3 · 1 paused · 1 stopped 4.0s"
+        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["3 threads █████░░░░░░░░░░ 1 of 3 ■ 1 paused 3.0s", "├─● t3 thinking 0.0s", "├─■ t2 paused 0.0s", "╰─✓ t1 Fine. 0.0s"])
+        h.threads[3].halt = .Running
+        assert over(mut ui, mut h, 3, .Stopped, "", 4000).len() == 0 && crew_paused(ui.crew, h)
+        // The clock stands still, and it is the same batch when they go on.
+        assert seen(crew_lines(ui, h, 0, 90000, 60))[0] == "3 threads █████░░░░░░░░░░ 1 of 3 ■ 2 paused 4.0s"
+        h.threads[2].halt = .Not
+        h.threads[2].status = .Running
+        ui.crew.join(h.threads[2], 95000)
+        assert !crew_paused(ui.crew, h) && over(mut ui, mut h, 2, .Done, "Fine.", 99000).len() == 0
+        assert seen(crew_lines(ui, h, 0, 99000, 60))[0].contains("2 of 3 ■ 1 paused")
+        // The last one is left as it is: nothing else is coming.
+        h.threads[3].halt = .Not
+        assert crew_over(ui.crew, h).len() == 3
+        assert seen(crew_card(ui, h, crew_over(ui.crew, h), 99000))[0] == "■ 3 threads 2 of 3 · 1 stopped 1m39s"
+        close_test_hub(move h)
+    }
+}
+
+test "the agents of a stage are one block with its name" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        let d: Delusion = dream([])
+        d.stage = .Dreaming
+        d.ending = ""
+        d.scouts = ["t1", "t2", "t3"]
+        h.delusions.push(d)
+        for (id, part) in [("t1", "scout"), ("t2", "scout"), ("t3", "scout"), ("t4", "builder")] {
+            let i: u64 = add_thread(mut h, id, "main", .Running)
+            h.threads[i].of_grind = true
+            h.threads[i].part = part.clone()
+            h.threads[i].started_ms = 1000
+            ui.tries.join(h.threads[i], 1000)
+        }
+        h.threads[1].status = .Done
+        h.threads[1].ended_ms = 3000
+        h.threads[1].report = "{\"idea\":\"a\"}\n{\"idea\":\"b\"}\nShall I go on?"
+        ui.tries.end(h.threads[1], 3000)
+        h.threads[2].status = .Stopped
+        h.threads[2].halt = .Running
+        h.threads[2].ended_ms = 4000
+        ui.tries.end(h.threads[2], 4000)
+        same_lines(seen(stage_lines(ui, h, 5000, 60)), ["Dreaming █████░░░░░░░░░░ 1 of 3 ■ 1 paused 4.0s", "├─● name-t3 thinking 4.0s", "├─■ name-t2 paused 3.0s", "╰─✓ name-t1 2 ideas 2.0s"])
+        // Between two stages pib measures, and nobody is at work.
+        h.delusions[0].stage = .Judging
+        assert stage_lines(ui, h, 5000, 60).len() == 0 && grind_lines(ui, h, 5000, 60).len() == 0
         close_test_hub(move h)
     }
 }
