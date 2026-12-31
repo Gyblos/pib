@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -19,6 +19,7 @@
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
+| `/projects`, `/project` | Your [projects](#projects): what each one does, and a form to make one |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help` | |
 | `/exit`, `/quit` | Leave pib |
@@ -98,6 +99,41 @@ Left in an empty box, or `/leaders`, shows a card for each one:
 | Tab, Esc, `q` | Back to the chat |
 
 Leaders do not know of each other. Two in the same folder can write over each other's changes, and pib says so when you start the second. A folder that you have not [trusted](#project-trust) is used without its instructions and settings. The [spending limit](#spending-limit) is one for the whole terminal. Quitting while others work asks twice.
+
+### Projects
+
+A project is a name for a folder, usually a git repository, and the chats you have in it. `/projects` lists them:
+
+![Five projects: each with its folder, branch, changes and what its leader does. Below the chosen one, its latest chats](assets/projects.svg)
+
+Each row has the lines that differ from the last commit, the files that git doesn't know ("7 new"), and what its leaders do: `?` needs you, `●` at work and with how many threads, `✗` failed, `✓` ready and not seen yet, or for how long it has been quiet. Enter goes to its leader. If it has none, one starts there and goes on with the latest chat.
+
+| Key | What it does |
+|---|---|
+| Typing, arrows | Search by name, folder, branch or repository, and choose |
+| Enter | Open the project |
+| Right or Tab | Choose one of its chats. An older one opens in a leader of its own |
+| Ctrl+N, Ctrl+R, Ctrl+D | Make a project, change this one, take it off the list |
+| Esc | Back |
+
+```
+/project new                           the form, with this folder in it
+/project new Shop ~/work/shop          the same, filled in
+/project new github.com/acme/shop      a repository to bring from GitHub
+/project shop                          open it
+/project edit, rename, remove [name]   without a name, the one of this folder
+```
+
+The form asks for four things:
+
+- **Name.** It follows the folder until you write one.
+- **Folder.** Tab completes it, and says the branch and the repository of each folder. With nothing written it offers folders that already have chats, but nothing becomes a project until you make it one. For an address of GitHub, pib asks where to put it and then runs your `git clone`, with your own access; Esc stops it and leaves nothing behind.
+- **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
+- **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit).
+
+Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project.
+
+The list is `projects.json` in the configuration directory, which only you can read. Several pibs can use it at once, and if it is damaged pib says so and writes nothing to it. To count the changes pib runs `git` apart, so a slow one never holds up the keys. It runs no program that a repository's configuration names, so with filters of its own, such as a local Git LFS setup, a repository shows no count.
 
 ### The board of threads
 
@@ -216,13 +252,13 @@ pib --exclude-tools bash                               # all but this one
 
 `"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
 
-`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That and `/share` are the only times that pib contacts anything but the model provider.
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That, `/share` and a [repository that you ask for](#projects) are the only times that pib contacts anything but the model provider.
 
 ### pib's own configuration
 
 Unlike pi, `write` and `edit` refuse to change what configures pib, so that a model misled by a file or a web page can't quietly send your key to another server or change what later sessions do. In the configuration directory, and always in `~/.pib`, these are:
 
-- `models.json`, `auth.json`, `settings.json`, `trust.json` and `keybindings.json`
+- `models.json`, `auth.json`, `settings.json`, `trust.json`, `keybindings.json` and `projects.json`
 - `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
 - `bin/` and `pib-threads.ts`, which are run
 - `mcp.json`, `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
@@ -253,6 +289,7 @@ The first time you start pib in a folder that has files for the agent, it lists 
 `--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
+- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those stop and the rest go on. It counts in the interface only, not with `-p`.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.

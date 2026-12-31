@@ -101,6 +101,8 @@ interface or -p --threads
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui*.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), and the box, keys and lists |
 | `src/board.blood`, `src/pulse.blood` | The board of threads, and what each one did and when |
+| `src/projects.blood`, `src/project_facts.blood`, `src/project_open.blood` | The list of projects on disk, what is known of each one, and opening them |
+| `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
 | `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
