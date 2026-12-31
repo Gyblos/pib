@@ -1,10 +1,12 @@
-/// The view with columns: the chat of a session in the middle and the threads at its right, on a
-/// screen of their own. The chat is the same interface as ever, drawn as wide as its column, with a
+/// The view with columns: the projects at the left, the chat of a session in the middle and its
+/// threads at the right, on a screen of their own. The chat is the same interface as ever, drawn as wide as its column, with a
 /// transcript that pib scrolls itself: a full screen has no scrollback.
 namespace pib;
 
 /// Narrower than this there is room for one column only.
 priv const COLUMNS_ROOM: u64 = 100
+/// With less than this for the chat, there is no room for the projects too.
+priv const CHAT_LEAST: u64 = 64
 /// Lines of a transcript to keep; the older ones are in `/tree`.
 priv const PAGE_LIMIT: u64 = 6000
 /// Lines of a thread's answer in the main chat. The whole of it is in its own chat.
@@ -58,6 +60,9 @@ struct Extra {
 struct Columns {
     /// The pages behind: first that of the present screen.
     away: Vec<Page> = []
+    /// The projects, and whether there are several.
+    left: ProjectSide
+    many: bool = false
     /// How wide the terminal is.
     wide: u64
     /// Who gets what is typed: "" for the chat on screen, `new`, or a thread.
@@ -69,6 +74,9 @@ struct Columns {
     chosen: str = ""
     /// What the line under the threads asks: `stop` or "".
     asking: str = ""
+    /// When it was opened, and which columns are on the terminal.
+    since: u64 = 0
+    shape: str = ""
     /// What is on the terminal: a row after another, each one with its columns.
     frame: Vec<str> = []
     /// The row and the column of the cursor.
@@ -77,25 +85,52 @@ struct Columns {
     entered: bool = false
 }
 
-/// A column: `chat` or `threads`, where it starts and how wide it is. The projects will be one more, at the
-/// left.
+/// A column: `projects`, `chat` or `threads`, where it starts and how wide it is.
 struct ColumnPlace {
     kind: str
     from: u64
     width: u64
 }
 
-fn columns_plan(wide: u64, side: bool, hidden: bool) -> Vec<ColumnPlace> {
-    if wide < COLUMNS_ROOM { return [ColumnPlace { kind: if side { "threads" } else { "chat" }, from: 0, width: wide }] }
-    if hidden && !side { return [ColumnPlace { kind: "chat", from: 0, width: wide }] }
-    let right: u64 = if wide >= 148 { 47 } else { 38 + (wide - COLUMNS_ROOM) * 9 / 48 }
-    [ColumnPlace { kind: "chat", from: 0, width: wide - right }, ColumnPlace { kind: "threads", from: wide - right, width: right }]
+/// The columns for a terminal of `wide` columns. `keys` says who has the keys: `projects`, `threads`
+/// or "" for the chat. `projects` and `threads` say which ones stay when they don't. With less room
+/// the projects go first and then the threads, and those that take the keys come back.
+fn columns_plan(wide: u64, keys: str, projects: bool, threads: bool) -> Vec<ColumnPlace> {
+    if wide < COLUMNS_ROOM { return [ColumnPlace { kind: if keys.len() > 0 { keys.clone() } else { "chat" }, from: 0, width: wide }] }
+    let right: u64 = if !threads && keys != "threads" { 0 } else if wide >= 148 { 47 } else { 38 + (wide - COLUMNS_ROOM) * 9 / 48 }
+    let left: u64 = if !projects && keys != "projects" { 0 } else if wide >= 148 { 31 } else { 28 }
+    if left > 0 && wide < left + right + CHAT_LEAST {
+        // They take the place of the threads, and the chat keeps its text: it only gets a line at its left.
+        if keys == "projects" { return [ColumnPlace { kind: "projects", from: 0, width: right - 1 }, ColumnPlace { kind: "chat", from: right - 1, width: wide - right + 1 }] }
+        left = 0
+    }
+    let out: Vec<ColumnPlace> = []
+    if left > 0 { out.push(ColumnPlace { kind: "projects", from: 0, width: left }) }
+    out.push(ColumnPlace { kind: "chat", from: left, width: wide - left - right })
+    if right > 0 { out.push(ColumnPlace { kind: "threads", from: wide - right, width: right }) }
+    out
 }
 
-/// The columns of text in the chat, even while it is behind the threads.
+/// The columns of the view as it is now.
+fn columns_of(c: Columns) -> Vec<ColumnPlace> { columns_plan(c.wide, if c.left.on { "projects" } else if c.side { "threads" } else { "" }, c.many && !c.left.hidden, !c.hidden) }
+
+/// The columns of text in the chat, even while it is behind the threads or the projects.
 priv fn chat_room(c: Columns) -> u64 {
-    let width: u64 = columns_plan(c.wide, false, c.hidden)[0].width
+    let width: u64 = c.wide
+    for place in columns_plan(c.wide, if c.left.on { "projects" } else { "" }, c.many && !c.left.hidden, !c.hidden) {
+        // One more goes for the line at its left.
+        if place.kind == "chat" { width = if place.from > 0 { place.width - 1 } else { place.width } }
+    }
     if width > 12 { width - 2 } else { 10 }
+}
+
+/// Wraps the chat again if its column is not as wide as it was.
+fn fit_if_changed(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let width: u64 = match ui.columns {
+        .Some(c) => chat_room(c) + 1,
+        .None => return,
+    }
+    if width != ui.width { columns_fit(mut ui, mut h) }
 }
 
 /// How wide the terminal is, whatever part of it the chat has.
@@ -163,6 +198,7 @@ fn columns_go(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
     c.to = ""
     c.side = false
+    c.left.on = false
     c.asking = ""
     if id != "main" { c.chosen = id.clone() }
     forget_unread(mut ui, id)
@@ -185,10 +221,10 @@ fn columns_go(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     if fresh { fill_page(mut ui, mut h) }
 }
 
-/// Opens the view on the session that was on screen.
-fn open_columns(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
+/// Opens the view on session `id`, without the columns that the user has put away.
+fn open_columns(mut ui: Ui, mut h: Hub, id: str, away: PutAway) needs { Sys } {
     if ui.columns is .Some(_) { return }
-    let c: Columns = Columns { wide: ui.width }
+    let c: Columns = Columns { wide: ui.width, many: ui.many, hidden: away.threads, left: new_side(away.projects), since: mono_ms() }
     let first: Page = Page { width: chat_room(c) + 1, view: true }
     swap_page(mut ui, mut first)
     c.away.push(first)
@@ -262,6 +298,15 @@ fn clear_page(mut ui: Ui) {
     ui.compact = false
     ui.scroll = .None
     ui.speaker = ""
+}
+
+/// There are several projects now, or no longer.
+fn columns_many(mut ui: Ui, mut h: Hub, many: bool) needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.many = many
+    ui.columns = .Some(c)
+    ui.dirty = true
+    fit_if_changed(mut ui, mut h)
 }
 
 /// The same size, with another part of it for the chat.
@@ -576,10 +621,12 @@ priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
 /// Draws what has changed since the last time, and nothing if nothing has.
 fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
     let now: u64 = mono_ms()
-    let (wide, side, hidden, drawn): (u64, bool, bool, bool) = match ui.columns {
-        .Some(c) => (c.wide, c.side, c.hidden, c.frame.len() > 0 && c.entered),
+    let (plan, side): (Vec<ColumnPlace>, bool) = match ui.columns {
+        .Some(c) => (columns_of(c), c.side || c.left.on),
         .None => return,
     }
+    let shape: str = ""
+    for place in plan { shape.push("${place.kind}${place.width} ") }
     if ui.above.len() > PAGE_LIMIT + 1000 {
         let cut: u64 = ui.above.len() - PAGE_LIMIT
         let kept: Vec<str> = []
@@ -587,9 +634,9 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
         ui.above = kept
         if ui.scroll is .Some(at) { ui.scroll = .Some(if at > cut { at - cut } else { 0 }) }
     }
-    let plan: Vec<ColumnPlace> = columns_plan(wide, side, hidden)
     let cells: Vec<Vec<str>> = []
     let cursor: (u64, u64) = (0, 0)
+    let threads: bool = plan.any({ p => p.kind == "threads" })
     for place in plan {
         let lines: Vec<str> = []
         let inner: u64 = if place.width > 3 { place.width - 2 } else { 1 }
@@ -597,12 +644,16 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
             let (live, row, column) = ui_live(ui, h)
             let rows: u64 = if ui.height > live.len() + 2 { ui.height - 2 - live.len() } else { 0 }
             let (body, below) = page_window(ui, h, rows, now)
-            lines.push(chat_head(ui, h, inner, plan.len() == 1))
+            lines.push(chat_head(ui, h, if place.from > 0 { inner - 1 } else { inner }, !threads))
             lines.push("")
             for line in body { lines.push(line.clone()) }
             for line in live { lines.push(line.clone()) }
             if below > 0 && rows > 0 { lines[1 + rows] = "$ROSE↓ $PLAIN$DIM${plural(below, "more line")} below: End goes there$PLAIN" }
-            if column > 0 { cursor = (2 + rows + row, place.from + 1 + column) }
+            if column > 0 && !side { cursor = (2 + rows + row, place.from + (if place.from > 0 { 2 } else { 1 }) + column) }
+        } else if place.kind == "projects" {
+            let (rows, column) = project_column(ui, h, now_ms(), if place.from > 0 { inner - 1 } else { inner }, ui.height)
+            lines = rows
+            if column > 0 { cursor = (3, place.from + 1 + column) }
         } else {
             lines = thread_column(ui, h, now, if place.from > 0 { inner - 1 } else { inner }, ui.height)
         }
@@ -611,10 +662,9 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
         for r in 0..ui.height { cell.push("$edge ${fit_cell(if r < lines.len() { lines[r].clone() } else { "" }, if place.from > 0 { inner - 1 } else { inner })} ") }
         cells.push(cell)
     }
-    if side { cursor = (0, 0) }
     let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let whole: bool = !drawn || c.frame.len() != ui.height * plan.len()
+    let whole: bool = !c.entered || c.shape != shape || c.frame.len() != ui.height * plan.len()
     if !c.entered { out.push_str(VIEW_ON) } else if whole { out.push_str("\u{1b}[H\u{1b}[J") }
     let frame: Vec<str> = []
     for r in 0..ui.height {
@@ -630,18 +680,35 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
     let moved: bool = out.len() > 0 || cursor != (c.row, c.column) || title.len() > 0
     if moved { ui_write("\u{1b}[?2026h\u{1b}[?25l$title${out.to_str() ?? ""}${if cursor.1 > 0 { "\u{1b}[${cursor.0 + 1};${cursor.1 + 1}H\u{1b}[?25h" } else { "" }}\u{1b}[?2026l") }
     c.entered = true
+    c.shape = shape
     c.frame = frame
     c.row = cursor.0
     c.column = cursor.1
     ui.columns = .Some(c)
 }
 
+/// `projects 31, chat 72, threads 47`
+priv fn plan_text(plan: Vec<ColumnPlace>) -> str {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for p in plan {
+        out.push("${p.kind} ${p.width}${if p.from != at { " at ${p.from}" } else { "" }}")
+        at = p.from + p.width
+    }
+    std.text.join(out, ", ")
+}
+
 test "the columns share the window" {
-    let plan: Vec<ColumnPlace> = columns_plan(150, false, false)
-    assert plan.len() == 2 && plan[0].width == 103 && plan[1].from == 103 && plan[1].width == 47
-    assert columns_plan(100, false, false)[1].width == 38
-    assert columns_plan(99, false, false).len() == 1 && columns_plan(99, true, false)[0].kind == "threads"
-    assert columns_plan(150, false, true).len() == 1 && columns_plan(150, true, true).len() == 2
+    // With one project, or with the projects put away.
+    assert plan_text(columns_plan(150, "", false, true)) == "chat 103, threads 47" && plan_text(columns_plan(100, "", false, true)) == "chat 62, threads 38"
+    assert plan_text(columns_plan(150, "", false, false)) == "chat 150" && plan_text(columns_plan(150, "threads", false, false)) == "chat 103, threads 47"
+    assert plan_text(columns_plan(150, "projects", false, true)) == "projects 31, chat 72, threads 47"
+    // With several.
+    assert plan_text(columns_plan(150, "", true, true)) == "projects 31, chat 72, threads 47"
+    assert plan_text(columns_plan(136, "", true, true)) == "projects 28, chat 64, threads 44" && plan_text(columns_plan(135, "", true, true)) == "chat 91, threads 44"
+    assert plan_text(columns_plan(110, "projects", true, true)) == "projects 38, chat 72" && plan_text(columns_plan(110, "threads", true, true)) == "chat 71, threads 39"
+    assert plan_text(columns_plan(110, "", true, false)) == "projects 28, chat 82"
+    for keys in ["", "threads", "projects"] { assert plan_text(columns_plan(99, keys, true, true)) == "${if keys.len() > 0 { keys } else { "chat" }} 99" }
 }
 
 test "a cell is as wide as its column" {

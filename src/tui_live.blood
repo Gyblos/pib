@@ -237,7 +237,7 @@ priv fn view_keys(ui: Ui, h: Hub, busy: bool, width: u64) -> str {
     let parts: Vec<str> = []
     if ui.focus != "main" { parts.push("Esc back to ${cut_text(chat_name(ui, h, 0), 18)}") }
     parts.push("${b.shown("tui.input.tab")} to whom")
-    parts.push("← leaders · → threads")
+    parts.push("← projects · → threads")
     if h.questions.len() > 0 && ui.focus == "main" { parts.push("${b.shown("app.columns.move")} to someone else") }
     if busy { parts.push("${if ui.focus == "main" { "Esc" } else { b.shown("app.clear") }} stops it") }
     parts.push("${b.shown("app.columns.toggle")} closes")
@@ -333,7 +333,8 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let sides: u64 = 3 + 2 * ui.settings.editor_padding
     lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
     lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
-    let tabs: str = leader_tabs(ui, width)
+    // The projects at the left say all of this.
+    let tabs: str = if projects_shown(ui) { "" } else { leader_tabs(ui, width) }
     if tabs.len() > 0 { lines.push(tabs) }
     if ui.view { lines.push(view_keys(ui, h, status == .Running || grinding, width)) }
     if ui.menu is .Some(m) {

@@ -105,6 +105,8 @@ struct Ui {
     shelf: Option<Shelf> = .None
     projects: Vec<ProjectState> = []
     project: str = ""
+    /// Whether there are several projects.
+    many: bool = false
     /// What it asks of the loop: `go 2`, `new docs`, `close 2` or `project` and which one.
     wish: str = ""
     /// Until when another request to quit counts, with other leaders at work.
@@ -730,6 +732,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
+    let away: PutAway = columns_away(all[at].ui)
     let chat: str = close_columns(mut all[at].ui, mut all[at].hub)
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
@@ -755,7 +758,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
         std.sys.IoError { .. } => { all[at].ui.quit = true },
     }
     ui_write(SCREEN_ON)
-    if chat.len() > 0 { open_columns(mut all[at].ui, mut all[at].hub, chat) }
+    if chat.len() > 0 { open_columns(mut all[at].ui, mut all[at].hub, chat, away) }
     all[at].ui.dirty = true
 }
 
@@ -793,6 +796,8 @@ priv fn ui_keys(mut ui: Ui, mut h: Hub, wait_ns: u64) -> Option<bool> needs { Sy
         }
         // The next key may be for another leader.
         if ui.outside.len() > 0 || ui.quit || ui.wish.len() > 0 { break }
+        // Nor can the projects be gone through before they are there.
+        if ui.columns is .Some(c) && c.left.on && c.left.list.choices.len() == 0 { break }
     }
     .Some(typed)
 }
@@ -831,6 +836,11 @@ priv fn tick_leader(mut l: Leader, active: bool, elsewhere: bool, now: u64) {
 }
 
 priv fn draw_leader(mut l: Leader, now: u64) needs { Sys } {
+    if l.ui.columns is .Some(c) && !c.entered && l.ui.replaying && now < c.since + 150 {
+        // It comes with its history, instead of empty and then full.
+        l.ui.drawn_at = now
+        return
+    }
     board_look(mut l.ui, l.hub, now)
     ui_draw(mut l.ui, l.hub)
 }
@@ -843,7 +853,7 @@ priv fn sure_to_quit(mut all: Vec<Leader>, at: u64, now: u64) -> bool {
     }
     if others == 0 || now < all[at].ui.leave_until { return true }
     all[at].ui.quit = false
-    all[at].ui.hint = "$others other leader${if others == 1 { " is" } else { "s are" }} still at work: quit again to stop everything"
+    all[at].ui.hint = "$others other ${if all[at].ui.view { "chat" } else { "leader" }}${if others == 1 { " is" } else { "s are" }} still at work: quit again to stop everything"
     all[at].ui.hint_until = now + 4000
     all[at].ui.leave_until = now + 4000
     all[at].ui.dirty = true
@@ -943,7 +953,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         tick_leader(mut all[at], active, elsewhere, now)
         if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
         follow_leaders(mut all, at, now)
-        follow_projects(mut watch, mut all, at)
+        follow_projects(mut watch, mut all, at, typed)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)

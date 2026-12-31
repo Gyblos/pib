@@ -315,7 +315,7 @@ fn answer_aside(mut ui: Ui, h: Hub, i: u64, id: str, data: std.json.Value) needs
 /// Opens the view with columns on what is on screen, or closes it.
 priv fn ui_columns(mut ui: Ui, mut h: Hub) needs { Sys } {
     let focus: str = ui.focus.clone()
-    if ui.columns is .Some(_) { let _ = close_columns(mut ui, mut h) } else { open_columns(mut ui, mut h, focus) }
+    if ui.columns is .Some(_) { let _ = close_columns(mut ui, mut h) } else { open_columns(mut ui, mut h, focus, PutAway {}) }
 }
 
 /// Runs a `/command`. False when it is not one.

@@ -170,10 +170,21 @@ fn column_counts(order: Vec<(ThreadGroup, u64, u64)>) -> str {
     std.text.join(counts, "  ")
 }
 
+/// The part of `body` that is `room` lines high and has line `at` and those that go with it, `tall` in
+/// all.
+fn window_on(body: Vec<str>, at: u64, tall: u64, room: u64) -> Vec<str> {
+    if body.len() <= room { return body.clone() }
+    let top: u64 = if at + tall >= room { std.num.min(at, at + tall + 1 - room) } else { 0 }
+    top = std.num.min(top, body.len() - room)
+    let out: Vec<str> = []
+    for k in top..top + room { out.push(if k + 1 == top + room && k + 1 < body.len() { "$DIM… ${body.len() - k} more$PLAIN" } else { body[k].clone() }) }
+    out
+}
+
 /// The whole column, `height` lines at most.
 fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> {
     let (side, picked, asking, beside): (bool, str, str, bool) = match ui.columns {
-        .Some(c) => (c.side, c.chosen.clone(), c.asking.clone(), columns_plan(c.wide, true, false).len() > 1),
+        .Some(c) => (c.side, c.chosen.clone(), c.asking.clone(), c.wide >= COLUMNS_ROOM),
         .None => (false, "", "", false),
     }
     let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
@@ -232,15 +243,7 @@ fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> 
         }
         if body.len() <= room { break }
     }
-    let top: u64 = 0
-    if body.len() > room {
-        if at + 3 > room { top = at + 3 - room }
-        if top + room > body.len() { top = body.len() - room }
-    }
-    for k in top..(if body.len() < top + room { body.len() } else { top + room }) {
-        let more: bool = k + 1 == top + room && top + room < body.len()
-        out.push(if more { "$DIM… ${body.len() - k} more$PLAIN" } else { body[k].clone() })
-    }
+    for line in window_on(body, at, 3, room) { out.push(line.clone()) }
     while out.len() + foot.len() < height { out.push("") }
     for line in foot { out.push(line.clone()) }
     out
@@ -292,7 +295,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     }
     ui.columns = .Some(c)
     // Putting the threads away or bringing them back gives the chat another width.
-    if key.text == "w" { columns_fit(mut ui, mut h) }
+    fit_if_changed(mut ui, mut h)
     if open.len() > 0 { columns_go(mut ui, mut h, open) }
     mine
 }
@@ -320,7 +323,10 @@ fn recipient(ui: Ui, h: Hub) -> str {
 
 /// A key while the view is open. False when it is for the interface as ever.
 fn columns_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
-    if key.pasted { return false }
+    if key.pasted {
+        if ui.columns is .Some(c) && c.left.on && c.left.seeking { return projects_key(mut ui, mut h, key) }
+        return false
+    }
     let side: bool = false
     if ui.columns is .Some(c) { side = c.side }
     let k: str = key.key.clone()
@@ -330,6 +336,7 @@ fn columns_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         return true
     }
     if side { return side_key(mut ui, mut h, key) }
+    if ui.columns is .Some(c) && c.left.on { return projects_key(mut ui, mut h, key) }
     if ui.menu is .Some(_) { return false }
     let empty: bool = ui.editor.text.len() == 0
     if b.has("app.columns.move", k) {
@@ -346,6 +353,8 @@ fn columns_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         for (_, i, _) in order { there = there || h.threads[i].id == c.chosen }
         if !there && order.len() > 0 { c.chosen = h.threads[order[0].1].id.clone() }
         ui.columns = .Some(c)
+    } else if empty && b.has("tui.editor.cursorLeft", k) {
+        projects_take_keys(mut ui, mut h)
     } else if b.has("tui.editor.pageUp", k) || b.has("tui.editor.pageDown", k) {
         let rows: u64 = page_height(ui, h)
         scroll_page(mut ui, h, if rows > 3 { rows - 2 } else { 1 }, b.has("tui.editor.pageUp", k))
