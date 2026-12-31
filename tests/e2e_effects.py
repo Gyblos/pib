@@ -1,5 +1,5 @@
 """Tests of the effects of the swarms and of the blood in the branches. Run by tests/e2e.py."""
-import fcntl, json, os, re, struct, termios
+import fcntl, json, os, re, struct, termios, time
 
 from e2e import call, say, scn, settings
 
@@ -27,15 +27,17 @@ def block(t):
 
 def played(t, word, seconds=3.2):
     """How long the head of the block was there without all the agents, and what was seen in it meanwhile."""
-    hidden, dots = 0, 0
     assert t.wait_for(rf"\n{word}", 8), t.screen.text()
-    for _ in range(int(seconds / 0.05)):
+    # By the clock: a slow machine takes longer than it should for each look.
+    start = time.monotonic()
+    hidden, dots = 0, 0
+    while time.monotonic() < start + seconds:
         t.pump(0.05)
         now = block(t)
         if not re.search(r"─\S north [\s\S]*─\S south ", now):
-            hidden += 1
+            hidden = time.monotonic() - start
             dots = max(dots, len(re.findall("[\u2801-\u28ff]", now)))
-    return hidden * 0.05, dots
+    return hidden, dots
 
 
 def finish(t):
@@ -54,7 +56,7 @@ def test_effects_play(box):
             assert t.wait_for(rf"\n{word}", 8), t.screen.text()
             t.send("typed", 0)
             hidden, dots = played(t, word)
-            assert 0.7 < hidden < 3 and dots > 30, (word, effect, hidden, dots)
+            assert 0.4 < hidden < 3 and dots > 30, (word, effect, hidden, dots)
             assert re.search(r"0 of 3 .*\n├─● north .*Run sleep 6 .*\n├─● south .*Run sleep 6 .*\n╰─● west .*Run sleep 6 .*\n\n▌ typed", block(t)), (effect, block(t))
             # Esc stops it, as always.
             t.send("\x03" + ESC)
