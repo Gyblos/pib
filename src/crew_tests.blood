@@ -235,3 +235,18 @@ test "the tries of a grind are not of the batch" {
         close_test_hub(move h)
     }
 }
+
+test "threads that the spending limit stopped are paused, not over" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        for id in ["t1", "t2", "t3"] { let _ = enlist(mut ui, mut h, id, "main", .Running, 0) }
+        let _ = over(mut ui, mut h, 1, .Done, "Fine.", 1000)
+        h.threads[2].halt = .Running
+        let _ = over(mut ui, mut h, 2, .Stopped, "", 2000)
+        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["3 threads █████░░░░░░░░░░ 1 of 3 3.0s", "├─● t3 thinking 0.0s", "├─■ t2 paused 0.0s", "╰─✓ t1 Fine. 0.0s"])
+        let some: Vec<u64> = over(mut ui, mut h, 3, .Stopped, "", 4000)
+        assert seen(crew_card(ui, h, some, 4000))[0] == "■ 3 threads 1 of 3 · 1 paused · 1 stopped 4.0s"
+        close_test_hub(move h)
+    }
+}

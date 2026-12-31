@@ -28,7 +28,7 @@ priv fn project_says(mut ui: Ui, why: str) {
 /// The leader to go to among those in `folder`: the one on screen, or else the one with most to say.
 priv fn leader_in(all: Vec<Leader>, at: u64, folder: str) -> Option<u64> {
     if all[at].ui.cwd == folder { return .Some(at) }
-    for news in ["asks", "failed", "done"] {
+    for news in ["asks", "paused", "failed", "done"] {
         for k in 0..all.len() {
             if all[k].ui.cwd == folder && all[k].news == news { return .Some(k) }
         }

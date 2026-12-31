@@ -260,6 +260,7 @@ def test_projects_limit_goes_on(box):
     do(t, "/max-cost 60\r", r"of a limit of \$60\. Here: \$1\.\d0 of its own limit of \$1")
     do(t, "and now?\r", r"Spending limit of Here reached[\s\S]*Enter in an empty\s+box\s+adds\s+\$1\s+and\s+continues,\s+/project\s+edit")
     t.send("\x03")
+    assert re.search(r"1 Here ■ │ 2 more", t.screen.text()), t.screen.text()
     do(t, "\x1b1", r"for Here used · Enter adds \$1")
     t.pump(0.5)
     assert len(box.mock.requests()) == before, "something went on by itself"

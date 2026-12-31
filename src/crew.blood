@@ -236,6 +236,8 @@ struct CrewSum {
     quiet: u64 = 0
     failed: u64 = 0
     stopped: u64 = 0
+    /// Those of them that the spending limit stopped, and can go on.
+    paused: u64 = 0
     added: u64 = 0
     removed: u64 = 0
     files: u64 = 0
@@ -256,6 +258,7 @@ priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
             s.asks += 1
             if needs_user(h, i) { s.needs += 1 }
         }
+        if t.on_hold() { s.paused += 1 }
         if quiet_for(c, t, now) > 0 { s.quiet += 1 }
         let (added, removed) = m.lines()
         s.added += added
@@ -373,7 +376,7 @@ priv fn crew_row(ui: Ui, c: Crew, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, 
         .Queued => return ("$FAINT$ICON_QUEUED", [span(FAINT, doing)], ""),
         .Waiting => return ("$DIM$ICON_QUEUED", [span(DIM, doing)], took),
         .Failed => return ("$BAD$ICON_BAD", [span(BAD, if t.error.len() > 0 { one_line(t.error) } else { "failed" })], took),
-        .Stopped => return ("$DIM$ICON_STOPPED", [span(DIM, "stopped")], took),
+        .Stopped => return ("$DIM$ICON_STOPPED", [span(DIM, t.state())], took),
         .Running => {
             let quiet: u64 = quiet_for(c, t, now)
             if quiet > 0 { return ("$BAD$ICON_WARNING", [span(BAD, "quiet for ${whole_time(quiet)}"), span(DIM, " · $doing")], took) }
@@ -536,7 +539,7 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
     if hidden.len() > 0 {
         let s: CrewSum = sum_crew(c, h, hidden, now)
         let parts: Vec<str> = []
-        for (n, what) in [(s.asks, "asking"), (s.failed, "failed"), (s.working, "at work"), (s.queued, "in the queue"), (s.stopped, "stopped"), (s.done, "ready")] {
+        for (n, what) in [(s.asks, "asking"), (s.failed, "failed"), (s.working, "at work"), (s.queued, "in the queue"), (s.paused, "paused"), (s.stopped - s.paused, "stopped"), (s.done, "ready")] {
             if n > 0 { parts.push("$n $what") }
         }
         let text: str = "… ${hidden.len()} more: ${std.text.join(parts, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board"
@@ -622,7 +625,7 @@ fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
     let look: str = if s.done == s.all { GOOD } else { "" }
     let title: str = "$mark $PLAIN$BOLD$look$name$PLAIN  ${s.done} of ${s.all}"
     let changed: str = if s.files > 0 { "   $GOOD+${s.added}$PLAIN $BAD-${s.removed}$PLAIN$DIM in ${plural(s.files, "file")}$PLAIN" } else { "" }
-    let stopped: str = if s.stopped > 0 { "$DIM · ${s.stopped} stopped$PLAIN" } else { "" }
+    let stopped: str = "${if s.paused > 0 { "$DIM · ${s.paused} paused$PLAIN" } else { "" }}${if s.stopped > s.paused { "$DIM · ${s.stopped - s.paused} stopped$PLAIN" } else { "" }}"
     let tests: str = crew_tests(c, h, s)
     if changed.len() == 0 && tests.len() > 0 { tests = std.text.replace(tests, " · ", "   ") }
     let time: str = elapsed_text(if now > c.since { now - c.since } else { 0 })

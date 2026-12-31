@@ -48,13 +48,14 @@ test "a project has what its leaders do" {
             LeaderCard { name: "two", folder: "/shop", busy: true },
             LeaderCard { name: "three", folder: "/shop", news: "asks" },
             LeaderCard { name: "four", folder: "/shop", news: "done" },
+            LeaderCard { name: "held", folder: "/shop", news: "paused" },
             LeaderCard { name: "five", folder: "/else", news: "failed" },
         ]
         let states = project_states(w, cards, 3)
         w.close()
         let s = states[0].clone()
-        assert states.len() == 2 && s.leaders.len() == 4 && s.here
-        assert s.working == 4 && s.asking == 1 && s.ready == 1 && s.failed == 0
+        assert states.len() == 2 && s.leaders.len() == 5 && s.here
+        assert s.working == 4 && s.asking == 1 && s.ready == 1 && s.failed == 0 && s.paused == 1
         assert s.chats[0].title == "Move the API" && s.chats[0].leader is .None && s.chats[1].leader is .Some(0)
         assert s.used == 90 && s.chats_in_all == 7
         assert !states[1].here && states[1].leaders.len() == 0 && states[1].used == 0
@@ -96,6 +97,9 @@ test "how a project is, in words" {
     s.working = 3
     s.asking = 1
     assert of(s) == "? needs you  ● 3 working  $ICON_BAD 2 failed"
+    s.failed = 0
+    s.paused = 1
+    assert of(s) == "? needs you  ● 3 working  $ICON_STOPPED paused"
     s.gone = true
     assert of(s).starts_with("$ICON_BAD no folder")
 }

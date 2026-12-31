@@ -97,7 +97,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 Those that need something go first. With more than seven, the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
 
-When all have finished, two lines stay in the chat, and one more for each that failed or asks:
+When all have finished, or the [spending limit](#spending-limit) has paused them, two lines stay in the chat, and one more for each that failed or asks:
 
 ```
 ? swarm it  5 of 6   +76 -18 in 6 files · tests pass                       3m02s · $0.58
@@ -118,7 +118,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 /leader server ~/work/api
 ```
 
-With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
+With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, `■` when a [spending limit](#spending-limit) paused it, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
 Left in an empty box, or `/leaders`, shows a card for each one:
 
@@ -140,7 +140,7 @@ A project is a name for a folder, usually a git repository, and the chats you ha
 
 ![Five projects: each with its folder, branch, changes and what its leader does. Below the chosen one, its latest chats](assets/projects.svg)
 
-Each row has the lines that differ from the last commit, the files that git doesn't know ("7 new"), and what its leaders do: `?` needs you, `●` at work and with how many threads, `✗` failed, `✓` ready and not seen yet, or for how long it has been quiet. Enter goes to its leader. If it has none, one starts there and goes on with the latest chat.
+Each row has the lines that differ from the last commit, the files that git doesn't know ("7 new"), and what its leaders do: `?` needs you, `●` at work and with how many threads, `■` paused at a [limit](#spending-limit), `✗` failed, `✓` ready and not seen yet, or for how long it has been quiet. Enter goes to its leader. If it has none, one starts there and goes on with the latest chat.
 
 | Key | What it does |
 |---|---|

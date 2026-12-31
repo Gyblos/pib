@@ -59,7 +59,7 @@ priv fn state_of(ui: Ui, id: str) -> Option<ProjectState> {
 priv fn states_text(all: Vec<ProjectState>, now: u64) -> str {
     let out: str = ""
     for s in all {
-        out.push("${s.id}|${s.name}|${s.folder}|${s.model}|${money(s.limit ?? 0.0)}|${money(s.spent)}|${s.gone}|${s.branch}|${s.repo}|${s.counted}|${s.added}|${s.removed}|${s.unknown}|${s.asking}|${s.working}|${s.ready}|${s.failed}|${s.here}|${s.leaders.len()}|${s.chats_in_all}|${age_text(s.used, now)}\n")
+        out.push("${s.id}|${s.name}|${s.folder}|${s.model}|${money(s.limit ?? 0.0)}|${money(s.spent)}|${s.gone}|${s.branch}|${s.repo}|${s.counted}|${s.added}|${s.removed}|${s.unknown}|${s.asking}|${s.working}|${s.ready}|${s.failed}|${s.paused}|${s.here}|${s.leaders.len()}|${s.chats_in_all}|${age_text(s.used, now)}\n")
         for c in s.chats { out.push("${c.title}|${age_text(c.used, now)}|${c.leader ?? 99}\n") }
     }
     out
@@ -98,6 +98,7 @@ priv fn project_mood(s: ProjectState, now: u64, room: u64) -> str {
     if s.gone { parts.push("$BAD$ICON_BAD no folder$PLAIN") }
     if s.asking > 0 { parts.push("$WARN$BOLD?$SOFT$WARN${if s.asking > 1 { " ${s.asking}" } else { "" }} needs you$PLAIN") }
     if s.working > 0 { parts.push("$GLOW● ${s.working} working$PLAIN") }
+    if s.paused > 0 { parts.push("$WARN$ICON_STOPPED${if s.paused > 1 { " ${s.paused}" } else { "" }} paused$PLAIN") }
     if s.failed > 0 { parts.push("$BAD$ICON_BAD${if s.failed > 1 { " ${s.failed}" } else { "" }} failed$PLAIN") }
     if s.ready > 0 { parts.push("$GOOD$ICON_GOOD${if s.ready > 1 { " ${s.ready}" } else { "" }} ready$PLAIN") }
     if parts.len() > 0 {

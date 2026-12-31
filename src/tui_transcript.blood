@@ -205,7 +205,7 @@ fn gist(report: str) -> str {
 /// A thread that worked alone has finished: how it went and what it says first, in one line.
 fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64) {
     let t: view Thread = h.threads[i]
-    let status: str = t.status.text()
+    let status: str = t.state()
     let asks: bool = status == "done" && question_of(t.report).len() > 0
     let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
     let mark: str = if asks { "$BOLD$WARN?$PLAIN" } else if status == "done" { "$GOOD$ICON_GOOD$PLAIN" } else if status == "failed" { "$BAD$ICON_BAD$PLAIN" } else { "$DIM$ICON_STOPPED$PLAIN" }

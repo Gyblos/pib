@@ -17,7 +17,7 @@ struct Leader {
     labeled: str = ""
     busy: bool = false
     busy_since: u64 = 0
-    /// How it ended while nobody looked: `done`, `asks`, `failed`, or "" once seen.
+    /// How it ended while nobody looked: `done`, `asks`, `paused`, `failed`, or "" once seen.
     news: str = ""
     branch_at: u64 = 0
     /// Its hub can wait for the keyboard too.
@@ -89,7 +89,8 @@ priv fn few_words(text: str) -> str {
 
 /// How a leader that has just stopped left things.
 priv fn verdict(h: Hub) -> str {
-    if h.threads[0].error.len() > 0 || h.failure.len() > 0 || h.capped.len() > 0 { return "failed" }
+    if h.capped.len() > 0 { return "paused" }
+    if h.threads[0].error.len() > 0 || h.failure.len() > 0 { return "failed" }
     if question_of(h.threads[0].report).len() > 0 { "asks" } else { "done" }
 }
 
@@ -233,6 +234,7 @@ priv fn leader_state(c: LeaderCard) -> str {
     if c.busy { return "$asks${if asks.len() > 0 { " " } else { "" }}$GLOW●${if c.working > 0 { " ${c.working}" } else { "" }}$PLAIN" }
     if asks.len() > 0 { return asks }
     if c.news == "failed" { return "$BAD$ICON_BAD$PLAIN" }
+    if c.news == "paused" { return "$WARN$ICON_STOPPED$PLAIN" }
     if c.news == "done" { return "$GOOD$ICON_GOOD${if c.ready > 1 { " ${c.ready}" } else { "" }}$PLAIN" }
     ""
 }

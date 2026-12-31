@@ -75,6 +75,7 @@ def test_pause_goes_on(box):
     do(t, crew(box) + "\r", r"\$0\.\d+ of \$0\.80 is spent\. At the limit everything\s+pauses")
     assert t.wait_for(r"Spending limit reached: \$0\.[89]0 of \$0\.80[\s\S]*Nothing is lost: 1\s+thread is\s+paused\s+and\s+1\s+report\s+waits", 10), t.screen.text()
     assert t.wait_for(r"\$0\.[89]0 of \$0\.80 used · Enter adds \$0\.80 and continues · /max-cost for another amount", 5), t.screen.text()
+    assert re.search(r"2 threads  1 of 2 · 1 paused", t.screen.text()), t.screen.text()
     quiet(box, t, 1)
     # With something in the box Enter is about that.
     do(t, "and then?\r", r"Enter in an empty\s+box\s+adds")
