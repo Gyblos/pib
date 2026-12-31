@@ -96,7 +96,7 @@ interface or -p --threads
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, and their tools |
-| `src/watch.blood` | Waiting for every session and the keyboard at once |
+| `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work (`crew`), and the box, keys and lists |

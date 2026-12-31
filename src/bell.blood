@@ -1,0 +1,104 @@
+/// Tells whoever sleeps that the window of the terminal has another size. Blood's library watches the
+/// signals that end a program, but not this one.
+namespace pib;
+
+struct Bell {
+    /// Can be read once the signal has come, or -1 when the system can't do that.
+    fd: i32 = -1
+    /// On Linux: the signal is held back now.
+    priv held: bool = false
+}
+
+priv fn window_signal() -> std.sys.SigSet {
+    let set: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    // Signal n is bit n - 1.
+    set.words[0] = 1u64 << (std.os.SIGWINCH - 1).to_u64()
+    set
+}
+
+fn open_bell() -> Bell needs { std.os.Libc } {
+    let fd: i32 = try {
+        if std.os.linux() {
+            provide { std.os.EpollSys } { std.os.EpollSys.signalfd(-1, window_signal(), std.os.SFD_NONBLOCK_CLOEXEC)? }
+        } else if std.os.target() is .MacOs {
+            provide { std.os.KqueueSys } {
+                let queue: i32 = std.os.KqueueSys.kqueue()?
+                let answer: std.os.Kevent64 = std.os.Kevent64.zero()
+                let wish: std.os.Kevent64 = std.os.Kevent64.change(std.os.SIGWINCH.to_u64(), std.os.EVFILT_SIGNAL, std.os.EV_ADD | std.os.EV_CLEAR, 0)
+                let _ = try std.sys.close_on_exec(queue)
+                let _ = std.os.KqueueSys.kevent64_one(queue, wish, 1, mut answer, 0, 0, .None)?
+                queue
+            }
+        } else {
+            -1
+        }
+    } catch {
+        std.os.Errno { .. } => -1,
+    }
+    Bell { fd }
+}
+
+/// From here on the signal is not lost. Linux throws it away unless it is held back, and then every
+/// program that starts would have it held back too: so only between this and `rest`, while nothing starts.
+fn Bell.listen(mut b: Bell) needs { std.os.Libc } {
+    if !std.os.linux() || b.fd < 0 { return }
+    let set: std.sys.SigSet = window_signal()
+    let before: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+    let done: i32 = provide { std.sys.ProcSys } { std.sys.ProcSys.sigmask(std.sys.SIG_BLOCK, mut set, mut before) }
+    // Whoever started pib may hold it back already.
+    b.held = done == 0 && before.words[0] & set.words[0] == 0
+}
+
+/// Forgets the signal, if it came.
+fn Bell.rest(mut b: Bell) needs { std.os.Libc } {
+    if b.fd < 0 { return }
+    if std.os.linux() {
+        let info: std.os.SignalfdSiginfo = std.os.SignalfdSiginfo { words: [0; 32] }
+        try {
+            let _ = provide { std.os.EpollSys } { std.os.EpollSys.signalfd_read(b.fd, mut info, 128)? }
+        } catch {
+            std.os.Errno { .. } => {},
+        }
+        if !b.held { return }
+        b.held = false
+        let set: std.sys.SigSet = window_signal()
+        let before: std.sys.SigSet = std.sys.SigSet { words: [0; 16] }
+        let _ = provide { std.sys.ProcSys } { std.sys.ProcSys.sigmask(std.os.SIG_UNBLOCK, mut set, mut before) }
+    } else if std.os.target() is .MacOs {
+        let event: std.os.Kevent64 = std.os.Kevent64.zero()
+        try {
+            let _ = provide { std.os.KqueueSys } { std.os.KqueueSys.kevent64_one(b.fd, std.os.Kevent64.zero(), 0, mut event, 1, 0, .Some(std.os.Timespec { sec: 0, nsec: 0 }))? }
+        } catch {
+            std.os.Errno { .. } => {},
+        }
+    }
+}
+
+fn Bell.close(mut b: Bell) needs { std.os.Libc } {
+    if b.fd >= 0 { std.os.close_quiet(move std.os.from_raw(b.fd)) }
+    b.fd = -1
+}
+
+test "a change of the window wakes up whoever waits, once" {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys } {
+        let bell: Bell = open_bell()
+        assert bell.fd >= 0
+        let w: Watch = open_watch()
+        assert w.add(bell.fd, ELSEWHERE)
+        for _ in 0..2 {
+            bell.listen()
+            let _ = std.sys.ProcSys.kill(std.sys.Process.pid().to_i32(), std.os.SIGWINCH)
+            let start: u64 = mono_ms()
+            let _ = w.wait(2_000_000_000)
+            assert mono_ms() < start + 1000
+            bell.rest()
+        }
+        bell.listen()
+        let start: u64 = mono_ms()
+        let _ = w.wait(50_000_000)
+        assert mono_ms() >= start + 40
+        bell.rest()
+        w.close()
+        bell.close()
+    }
+}

@@ -125,6 +125,8 @@ class Term:
         if pid == 0:
             if cwd:
                 os.chdir(cwd)
+            # Nor may it hold the terminals of the tests beside this one, which would not close then.
+            os.closerange(3, 1024)
             # `env` is the whole environment, so that what a test removed stays removed.
             os.execve(argv[0], argv, os.environ if env is None else env)
         self.pid, self.fd = pid, fd

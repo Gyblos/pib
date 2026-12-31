@@ -5,8 +5,13 @@ namespace pib;
 priv const KEYBOARD: u64 = 1000000
 /// The token of what belongs to another hub in the same terminal.
 const ELSEWHERE: u64 = 1000001
+/// The token of what only has to wake up whoever sleeps: signals and the size of the window.
+priv const ALARM: u64 = 1000002
 /// How long to wait at most when something can't be watched.
 const BLIND_WAIT_NS: u64 = 10000000
+/// How long to sleep at most, with nothing to wait for. Everything that can happen wakes pib up;
+/// this is in case something doesn't, and for what another pib changes on disk.
+const LONG_SLEEP_NS: u64 = 30000000000
 
 /// macOS refuses more than this.
 priv const WANTED_FILES: u64 = 10240
@@ -39,6 +44,22 @@ fn Watch.add(mut w: Watch, fd: i32, number: u64) -> bool needs { std.sys.Poll } 
 }
 
 fn Watch.add_keyboard(mut w: Watch) -> bool needs { std.sys.Poll } { w.add(0, KEYBOARD) }
+
+/// Watches what tells about signals. False when it can't be done for all of them.
+fn Watch.add_alarms(mut w: Watch, alarms: Vec<i32>) -> bool needs { std.sys.Poll } {
+    for fd in alarms {
+        if fd < 0 || !w.add(fd, ALARM) { return false }
+    }
+    alarms.len() > 0
+}
+
+/// The descriptor that can be read once a signal has come, or -1.
+fn signal_outlet(watcher: std.sys.SignalWatcher) -> i32 needs { std.sys.Signals } {
+    match std.sys.Signals.poll_fd(watcher) {
+        .Some(fd) => fd.raw_fd(),
+        .None => -1,
+    }
+}
 
 fn Watch.remove(mut w: Watch, fd: i32) needs { std.sys.Poll } {
     if w.queue.len() == 0 { return }

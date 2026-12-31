@@ -1,7 +1,7 @@
 """What pib keeps out of the way until it is needed: tools, waiting and drawing. `e2e.py` runs these too."""
-import json, os, subprocess
+import ctypes, fcntl, json, os, re, signal, struct, subprocess, sys, termios, time
 
-from e2e import PI, PIB, call, results, say, scn
+from e2e import PI, PIB, call, descendants, results, say, scn
 from e2e_swarm import agent, until
 
 WORDS = ["thread_swarm", "thread_grind", "thread_delusional", "thread_pick"]
@@ -86,3 +86,216 @@ def test_light_words_of_each_leader(box):
 
 def test_pi_engine_words(box):
     tools_come_with_the_word(box, "--engine", PI)
+
+
+# --------------------------------------------------------------------------------------------
+# Nothing at work: pib sleeps until something comes
+
+LIB = ctypes.CDLL("/usr/lib/libSystem.B.dylib") if sys.platform == "darwin" else None
+
+
+def wakeups(pid):
+    """How often the processor has been given back to a process that waited. One that has ended is no sign of rest."""
+    if LIB:
+        info = (ctypes.c_uint64 * 64)()
+        return info[5] if LIB.proc_pid_rusage(pid, 0, info) == 0 else 1000
+    if not os.path.exists(f"/proc/{pid}/status"):
+        return 1000
+    with open(f"/proc/{pid}/status") as f:
+        return int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", f.read())[1])
+
+
+def rouses(pids, pump, seconds):
+    before = sum(map(wakeups, pids))
+    pump(seconds)
+    return sum(map(wakeups, pids)) - before
+
+
+def asleep(t, timeout=8):
+    """Waits until pib and its sessions sleep: before this they looked around ten times a second or more."""
+    end = time.time() + timeout
+    while time.time() < end:
+        count = rouses([t.pid, *descendants(t.pid)], t.pump, 1)
+        if count <= 1:
+            return
+    raise AssertionError(f"it does not sleep: {count} times in a second\n{t.screen.text(12)}")
+
+
+def soon(t, pattern, last=None):
+    """What wakes it up shows at once, not at some later look."""
+    assert t.wait_for(pattern, 1.5, last), f"no {pattern}\n" + t.screen.text()
+
+
+def started(box, *args):
+    t = box.term(*args)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    return t
+
+
+def test_light_sleep(box):
+    """Nothing in three seconds: with one leader, after a run with a thread, and with a second leader."""
+    t = started(box)
+    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("/leader other\r", 2)]
+    for step, sessions in steps:
+        t.send(step)
+        assert not step.startswith("<") or t.wait_for(r"all over", 15), t.screen.text()
+        asleep(t)
+        everyone = [t.pid, *descendants(t.pid)]
+        count = rouses(everyone, t.pump, 3)
+        assert count <= 2, (step[:20], count)
+        # The thread's process was ended a moment later, as it has to be.
+        assert len(everyone) == 1 + sessions, (step[:20], everyone)
+
+
+def test_light_sleep_ends_with_a_key(box):
+    t = started(box)
+    asleep(t)
+    t.send("abc")
+    soon(t, r"abc")
+    asleep(t)
+    # The first part of a sequence that never ends: it used to take a whole processor.
+    t.send("\x1b[1")
+    t.pump(0.3)
+    assert rouses([t.pid], t.pump, 1) <= 12
+    # Its end comes, and Ctrl-C clears the box. Again, and it says how to leave; that goes away by itself.
+    t.send("m\x03")
+    t.send("\x03")
+    soon(t, r"again to quit")
+    t.pump(1)
+    assert "again to quit" in t.screen.text(8), t.screen.text()
+    end = time.time() + 2
+    while "again to quit" in t.screen.text(8) and time.time() < end:
+        t.pump(0.05)
+    assert "again to quit" not in t.screen.text(8), t.screen.text()
+    asleep(t)
+    t.send("\x04")
+    assert t.close(3) == 0
+
+
+def test_light_sleep_ends_with_the_window(box):
+    t = started(box)
+    for cols in (60, 90, 50):
+        asleep(t)
+        drawn = len(t.raw)
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, cols, 0, 0))
+        end = time.time() + 1.5
+        while time.time() < end and "\u2500".encode() * (cols - 4) not in t.raw[drawn:]:
+            t.pump(0.05)
+        widest = max(map(len, re.findall("\u2500+", t.raw[drawn:].decode())), default=0)
+        assert cols - 4 <= widest <= cols, (cols, widest)
+    # What it starts still hears of its own window: nothing is held back for them.
+    if sys.platform == "linux":
+        t.send("!grep SigBlk /proc/self/status\r")
+        assert t.wait_for(r"SigBlk:\s+0{16}", 5), t.screen.text()
+
+
+def test_light_sleep_ends_with_a_shell(box):
+    t = started(box)
+    asleep(t)
+    t.send("!sleep 2; echo shell-over-$((40+2))\r")
+    assert t.wait_for(r"shell-over-42", 5), t.screen.text()
+    asleep(t)
+
+
+def test_light_sleep_ends_with_a_thread(box):
+    """A thread that goes on after its leader has finished: its report wakes the leader up."""
+    slow = scn(call("bash", command="sleep 2"), say("late report"))
+    t = started(box)
+    t.send(scn(call("thread_spawn", task=slow, name="late"), say("not waiting")) + "\r")
+    assert t.wait_for(r"not waiting", 10), t.screen.text()
+    until("the report", lambda: t.pump(0.05) and False or "late report" in str(box.mock.requests()[-1]))
+    asleep(t)
+
+
+def test_light_sleep_ends_at_a_limit(box):
+    """The pause at the spending limit: it sleeps in it, and Enter goes on."""
+    t = started(box, "--max-cost", "0.25")
+    t.send(scn(call("bash", command="echo one"), call("bash", command="echo two"), call("bash", command="echo three"), say("past it")) + "\r")
+    assert t.wait_for(r"(?i)limit", 10), t.screen.text()
+    t.pump(0.5)
+    asleep(t)
+    t.send("\r")
+    assert t.wait_for(r"past it", 10), t.screen.text()
+    asleep(t)
+
+
+test_light_sleep_ends_at_a_limit.sandbox = {"price": 0.1}
+
+
+def test_light_sleep_ends_with_a_signal(box):
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        t = started(box)
+        asleep(t)
+        below = descendants(t.pid)
+        assert below
+        start = time.time()
+        os.kill(t.pid, number)
+        t.close(3)
+        assert t.status == 0 and time.time() - start < 1.5, (number, t.status, time.time() - start)
+
+
+def test_light_sleep_ends_with_the_terminal(box):
+    t = started(box)
+    asleep(t)
+    everyone = [t.pid, *descendants(t.pid)]
+    os.close(t.fd)
+    t.fd = os.open("/dev/null", os.O_RDWR)
+    start = time.time()
+    t.reap()
+    assert time.time() - start < 2
+    until("the sessions", lambda: not [p for p in everyone[1:] if subprocess.run(["ps", "-p", str(p)], capture_output=True).returncode == 0])
+
+
+def test_light_sleep_ends_with_its_session(box):
+    """The process of the main session dies: pib says so and leaves."""
+    t = started(box)
+    asleep(t)
+    [session] = descendants(t.pid)
+    os.kill(session, signal.SIGKILL)
+    start = time.time()
+    t.close(3)
+    assert time.time() - start < 1.5 and "session" in t.screen.text(), (time.time() - start, t.screen.text())
+
+
+def test_light_sleep_ends_with_another_leader(box):
+    """What a leader behind the screen does shows in the line of tabs, also when the one on screen has nothing to do."""
+    t = started(box)
+    t.send("/leader other\r")
+    assert t.wait_for(r"2 other", 10), t.screen.text()
+    t.send(scn(call("bash", command="sleep 3"), say("the other is over")) + "\r")
+    t.pump(0.3)
+    t.send("\x1b1")
+    until("the other one", lambda: t.pump(0.05) and False or len(box.mock.requests()) == 2, 10)
+    asleep(t)
+    t.send("\x1b2")
+    soon(t, r"the other is over")
+    # And its end is noticed, though nobody looks.
+    asleep(t)
+    t.send("\x1b1")
+    asleep(t)
+    sessions = descendants(t.pid)
+    os.kill(max(sessions), signal.SIGKILL)
+    t.pump(1)
+    assert descendants(t.pid) == [min(sessions)], sessions
+
+
+def test_light_sleep_in_a_session(box):
+    """`--mode rpc`: a line, the end of its input and a signal wake it up."""
+    for ending in ("close", signal.SIGTERM):
+        p = subprocess.Popen([PIB, "--mode", "rpc"], cwd=box.work, env=box.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        for k in range(3):
+            time.sleep(0.5)
+            assert rouses([p.pid], time.sleep, 1) <= 1
+            start = time.time()
+            # In two parts, as a long line comes.
+            p.stdin.write('{"id":"k","type":')
+            p.stdin.flush()
+            time.sleep(0.2)
+            p.stdin.write('"get_state"}\n')
+            p.stdin.flush()
+            assert '"id":"k"' in p.stdout.readline() and time.time() - start < 1
+        time.sleep(0.5)
+        start = time.time()
+        p.stdin.close() if ending == "close" else p.send_signal(ending)
+        assert p.wait(5) == 0 and time.time() - start < 1
+        p.stdout.close()
