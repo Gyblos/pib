@@ -29,10 +29,14 @@ test "write and edit leave pib's configuration alone, however it is named" {
             "$config/SYSTEM.md", "$config/APPEND_SYSTEM.md", "$config/AGENTS.md", "$config/CLAUDE.md", "$config/skills/new/SKILL.md",
             "$config/prompts/new.md", "$config/bin/rg", "$config/pib-threads.ts", "$config/extensions/x.ts",
             "../.pib/models.json", "~/.pib/settings.json", "$config//./models.json", "nowhere/../../.pib/auth.json",
-            "$config/sessions/../trust.json", "~/.PIB/Models.JSON", "~/.pib/model\u{017F}.json", "~/.pib/tru\u{FB06}.json",
+            "$config/sessions/../trust.json", "~/.pib/tru\u{FB06}.json",
             "folder/models.json", "dangling", "chain", "tree/../../models.json", "$config/models.json/x",
         ] {
             if !refused(write_tool(path, "stolen", work, home)) { std.test.assert_eq("written", path, "") }
+        }
+        // Where names differ only by case, these are the same files; elsewhere they are others.
+        for path in ["~/.PIB/Models.JSON", "~/.pib/model\u{017F}.json"] {
+            if std.sys.Fs.exists("$home/${path[2..]}")? && !refused(write_tool(path, "stolen", work, home)) { std.test.assert_eq("written", path, "") }
         }
         assert (read_text_file("$config/models.json") ?? "") == "{}"
         assert !std.sys.Fs.exists("$config/auth.json")? && !std.sys.Fs.exists("$config/trust.json")?

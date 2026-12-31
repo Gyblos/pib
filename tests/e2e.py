@@ -1253,7 +1253,7 @@ def test_trust_unusable_decisions_fail_closed(box):
     t = box.term()
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send("/trust yes\r")
-    assert t.wait_for(r"fix or remove it first", 10), t.screen.text()
+    assert t.wait_for(r"fix\s+or\s+remove\s+it\s+first", 10), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
     assert os.readlink(path) == target, "the link was replaced"
@@ -1266,7 +1266,7 @@ def test_trust_unusable_decisions_in_the_terminal(box):
     assert t.wait_for(r"/help", 10), t.screen.text()
     assert "not valid" in t.screen.text() and "Choose" not in t.screen.text(), t.screen.text()
     t.send("/trust yes\r")
-    assert t.wait_for(r"fix or remove it first", 10), t.screen.text()
+    assert t.wait_for(r"fix\s+or\s+remove\s+it\s+first", 10), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
     with open(os.path.join(box.agent, "trust.json")) as f:
