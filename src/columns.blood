@@ -245,6 +245,7 @@ fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
     let at: str = ui.focus.clone()
     swap_page(mut ui, mut c.away[0])
     if c.entered { ui_write(VIEW_OFF) }
+    ui.drawn = Drawn {}
     let (wide, height): (u64, u64) = (c.wide, ui.height)
     ui_measure(mut ui, wide, height)
     if h.find(ui.focus) is .None { ui.focus = "main" }
@@ -672,7 +673,7 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
             let n: u64 = frame.len()
             if whole || c.frame[n] != cells[k][r] {
                 out.push_str("\u{1b}[${r + 1};${plan[k].from + 1}H")
-                out.push_str(ui.theme.paint(cells[k][r]))
+                out.push_str(ui.theme.paint(if whole { cells[k][r].clone() } else { cell_change(c.frame[n], cells[k][r]) }))
             }
             frame.push(cells[k][r].clone())
         }

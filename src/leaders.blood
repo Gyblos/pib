@@ -606,6 +606,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     if mine.approve is .Some(true) && real_path(cwd) != real_path(origin) { mine.approve = .None }
     let config: Config = load_config()
     let trust: str = if n.trust.len() > 0 { n.trust.clone() } else { find_trust(mine, config, cwd) }
+    mine.awaits_account = true
     use_project_model(mut mine, config.dir, cwd)
     let undecided: bool = trust == "ask"
     config.use_project(cwd, if undecided { "no" } else { trust })

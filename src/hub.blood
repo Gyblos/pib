@@ -463,6 +463,9 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
             h.threads[i].thinking = j_str_or(data, "thinkingLevel", "")
             if data.get_view("model") is .Some(m) {
                 h.threads[i].model = "${j_str_or(m, "provider", "")}/${j_str_or(m, "id", "")}"
+            } else {
+                h.threads[i].model = ""
+                h.threads[i].thinking = ""
             }
         }
         if i == 0 { load_record(mut h) }

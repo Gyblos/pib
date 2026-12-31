@@ -88,7 +88,7 @@ const PLUGIN_HOME: str = "PIB_PLUGIN_HOME"
 /// Environment variables the hub passes to the sessions it starts. Commands the model runs don't
 /// get them, so a `pib` started from `bash` is its own session.
 pub fn hub_variable(name: str) -> bool {
-    name == "PIB_HUB" || name == "PIB_DEPTH" || name == "PIB_MAX_DEPTH" || name == "PIB_THREAD_ID" || name == "PIB_THREAD_NAME" || name == "PIB_API_KEY" || name == PLUGIN_HOME
+    name == "PIB_HUB" || name == "PIB_DEPTH" || name == "PIB_MAX_DEPTH" || name == "PIB_THREAD_ID" || name == "PIB_THREAD_NAME" || name == "PIB_API_KEY" || name == PLUGIN_HOME || name == AWAITS_ACCOUNT
 }
 
 /// The same without what only the main session has: the user's questions, which it hands out.

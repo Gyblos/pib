@@ -1,7 +1,7 @@
 """What pib keeps out of the way until it is needed: tools, waiting and drawing. `e2e.py` runs these too."""
 import ctypes, fcntl, json, os, re, signal, struct, subprocess, sys, termios, time
 
-from e2e import PI, PIB, call, descendants, results, say, scn
+from e2e import PI, PIB, call, descendants, results, say, scn, settings
 from e2e_swarm import agent, until
 from vt import Term
 
@@ -134,9 +134,9 @@ def started(box, *args):
 
 
 def test_light_sleep(box):
-    """Nothing in three seconds: with one leader, after a run with a thread, and with a second leader."""
+    """Nothing in three seconds: with one leader, after a run with a thread, in the view with columns, and with a second leader."""
     t = started(box)
-    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("/leader other\r", 2)]
+    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("\x0e", 1), ("\x0e", 1), ("/leader other\r", 2)]
     for step, sessions in steps:
         t.send(step)
         assert not step.startswith("<") or t.wait_for(r"all over", 15), t.screen.text()
@@ -146,6 +146,23 @@ def test_light_sleep(box):
         assert count <= 2, (step[:20], count)
         # The thread's process was ended a moment later, as it has to be.
         assert len(everyone) == 1 + sessions, (step[:20], everyone)
+
+
+def test_light_sleep_after_an_effect(box):
+    """The effect of a swarm goes on to its end even if its agents have ended, and then pib rests as before it."""
+    settings(box, theme="dark")
+    box.env["COLORTERM"] = "truecolor"
+    t = started(box, "--max-cost", "50")
+    for seconds in (0.6, 3):
+        jobs = [{"name": n, "task": scn(call("bash", command=f"sleep {seconds}"), say("over"))} for n in ("north", "south")]
+        t.send("zerg it 2 " + scn(call("thread_swarm", agents=jobs), say(f"all over {seconds}")) + "\r", 0)
+        soon(t, r"\nzerg it ")
+        assert t.wait_for(rf"all over {seconds} *\n", 15), t.screen.text()
+        asleep(t)
+        assert rouses([t.pid, *descendants(t.pid)], t.pump, 3) <= 2
+
+
+test_light_sleep_after_an_effect.sandbox = {"price": 0.000001}
 
 
 def test_light_sleep_ends_with_a_key(box):

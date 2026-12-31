@@ -4,11 +4,11 @@
 
 Please don't describe a security problem in a public issue.
 
-Use **[Report a vulnerability](https://github.com/Gyblos/pi-blood/security/advisories/new)** in the Security tab: only the maintainers can read it. If that page is not available to you, open an issue that says only that you have a security report, with no details, and we will agree on a private way to send it.
+Use **[Report a vulnerability](https://github.com/Gyblos/pib/security/advisories/new)** in the Security tab: only the maintainers can read it. If that page is not available to you, open an issue that says only that you have a security report, with no details, and we will agree on a private way to send it.
 
 Tell us how to reproduce it, what an attacker would gain, and the version or commit. Leave out real API keys and private session files.
 
-pib is a prototype maintained in spare time, so there is no guaranteed response time. Only the latest `main` gets fixes.
+pib is an alpha maintained in spare time, so there is no guaranteed response time. Only the latest `main` gets fixes.
 
 ## What counts
 

@@ -1,7 +1,7 @@
 """Tests of the view with columns: the main chat, its threads, and where each message goes. Run by tests/e2e.py."""
 import fcntl, json, os, pathlib, re, signal, struct, termios
 
-from e2e import PIB, call, descendants, pids, say, scn
+from e2e import PIB, call, descendants, pids, say, scn, settings
 from e2e_crew import ENTER, ESC, TAB, edit, end, start
 from e2e_delusional import delusional
 from e2e_grind import project
@@ -337,6 +337,39 @@ def test_columns_limit(box):
 
 
 test_columns_limit.sandbox = {"price": 0.001}
+
+
+def test_columns_and_effects(box):
+    """The view has no effects. What is behind it comes back whole, with other colors in its branches and in another size."""
+    settings(box, theme="dark")
+    box.env["COLORTERM"] = "truecolor"
+    jobs = [{"name": n, "task": scn(call("bash", command="sleep 9"), say("over"))} for n in ("north", "south", "west")]
+    t, see = view(box, "--max-cost", "50")
+    t.send("swarm it 3 " + scn(call("thread_swarm", agents=jobs), say("all over")) + ENTER)
+    see(r"│ .*● north[\s\S]*● south[\s\S]*● west")
+    # Closed before its effect would have ended: it began behind the view, so there is none.
+    t.send("\x0e")
+    block = r"\nswarm it .*0 of 3 .*\n├─● north .*Run sleep 9 .*\n├─● south .*Run sleep 9 .*\n╰─● west .*Run sleep 9 .*\n\n▌ "
+    see(block, 1)
+    for _ in range(8):
+        t.pump(0.05)
+        assert re.search(block, t.screen.text()), t.screen.text()
+    t.send("\x0e")
+    see(r"● north[\s\S]*● west")
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 112, 0, 0))
+    t.screen.rows, t.screen.cols = 32, 112
+    see(r"^.{30,}│ Threads[\s\S]*● north")
+    # Only what changes is written: far less than the whole of it each time.
+    before = len(t.raw)
+    t.pump(2)
+    assert 0 < len(t.raw) - before < 12000, len(t.raw) - before
+    t.send("\x0e")
+    see(block)
+    see(r"✓ swarm it  3 of 3[\s\S]*all over", 15)
+    end(t)
+
+
+test_columns_and_effects.sandbox = {"price": 0.000001}
 
 
 def test_columns_pause(box):

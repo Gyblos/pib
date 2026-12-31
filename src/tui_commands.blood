@@ -296,6 +296,9 @@ priv fn ask_aside(mut ui: Ui, mut h: Hub, question: str) needs { Sys } {
         ui_say(mut ui, BAD, "", "Usage: /btw <question>")
     } else if runs_pi(h.options) {
         ui_say(mut ui, BAD, "", "pi can't be asked on the side")
+    } else if lacks_account(h) {
+        ui.editor.set("/btw $question")
+        ask_account(mut ui, h)
     } else if h.capped.len() > 0 {
         ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
     } else {
@@ -484,6 +487,11 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         ui.running.push(ToolCall { id: "shell", name: "bash", args: "{\"command\":${j_quote(script)}}", since: mono_ms() })
         ui.shell = true
         ui_ask(mut h, focus, "u-shell", "bash", [("command", j_quote(script)), ("excludeFromContext", "$keep_out")])
+        return
+    }
+    if lacks_account(h) {
+        ui.editor.set(text)
+        ask_account(mut ui, h)
         return
     }
     if h.capped.len() > 0 {

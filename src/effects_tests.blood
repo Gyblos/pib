@@ -1,0 +1,120 @@
+/// When the effect of a swarm begins and ends, with a hub.
+namespace pib;
+
+priv fn effects_ui(h: Hub, depth: Depth) -> Ui needs { Sys } {
+    let config: Config = h.config.clone()
+    new_ui(Options {}, config, h.config.dir, move new_theme(true, depth, false))
+}
+
+/// A swarm that has just started, of two agents that work.
+priv fn begin_swarm(mut ui: Ui, mut h: Hub, way: SwarmWay, at: u64) {
+    let ids: Vec<str> = []
+    for _ in 0..2u64 {
+        let i: u64 = add_thread(mut h, "t${h.threads.len()}", "main", .Running)
+        h.threads[i].started_ms = at
+        ui.crew.join(h.threads[i], at)
+        ids.push(h.threads[i].id.clone())
+    }
+    h.swarm = .Some(StartedSwarm { way, each: 0.1, ids })
+}
+
+test "an effect is seen once, and ends in time even if nothing is at work any more" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = effects_ui(h, .All)
+        effects_tick(mut ui, h, true, 1000)
+        assert ui.show.since == 0 && effects_until(ui, h) == 0
+        for (way, own, name) in [(SwarmWay.Swarm, "swarm", "swarm"), (.Zerg, "stampede", "stampede"), (.Cook, "charge", "charge"), (.Swarm, "veins", "veins"), (.Cook, "fire", "fire")] {
+            ui.settings.swarm_effect = own.clone()
+            ui.settings.zerg_effect = own.clone()
+            ui.settings.cook_effect = own.clone()
+            begin_swarm(mut ui, mut h, way, 1000)
+            effects_tick(mut ui, h, true, 2000)
+            assert ui.show.since == 2000 && ui.show.name == name && effects_until(ui, h) == 2000 + EFFECT_MS
+            // Another size changes nothing of when it began.
+            ui.width = 60
+            effects_tick(mut ui, h, true, 3000)
+            assert ui.show.since == 2000
+            // They were paused, or have ended and their card is not there yet: it still gets to its end.
+            for k in 1..h.threads.len() { h.threads[k].status = .Stopped }
+            ui.dirty = false
+            effects_tick(mut ui, h, false, 2000 + EFFECT_MS - 1)
+            assert ui.show.since == 2000 && !ui.dirty && effects_until(ui, h) > 0
+            effects_tick(mut ui, h, false, 2000 + EFFECT_MS)
+            assert ui.show.since == 0 && ui.dirty && effects_until(ui, h) == 0
+            effects_tick(mut ui, h, true, 9000)
+            assert ui.show.since == 0
+        }
+        close_test_hub(move h)
+    }
+}
+
+test "there is no effect behind another screen, with few colors, or when it is off" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        for (case, depth) in [("board", Depth.All), ("columns", .All), ("focus", .All), ("away", .All), ("off", .All), ("word", .All), ("colors", .Few), ("none", .None)] {
+            let ui: Ui = effects_ui(h, depth)
+            begin_swarm(mut ui, mut h, .Zerg, 1000)
+            if case == "board" { ui.board = .Some(Board { chosen: "main", answer: Editor {} }) }
+            if case == "columns" { ui.columns = .Some(Columns { left: new_side(false), wide: 150 }) }
+            if case == "focus" { ui.focus = "t1" }
+            if case == "off" { ui.settings.effects = false }
+            if case == "word" { ui.settings.zerg_effect = "off" }
+            effects_tick(mut ui, h, case != "away", 2000)
+            assert ui.show.since == 0
+            // Nor later, when the user comes back.
+            ui.board = .None
+            ui.columns = .None
+            ui.focus = "main"
+            effects_tick(mut ui, h, true, 2100)
+            assert ui.show.since == 0
+            // Without an effect the blood still flows, unless all is off.
+            let flows: bool = depth == .All && case != "off"
+            assert (effects_until(ui, h) > 0) == flows
+        }
+        close_test_hub(move h)
+    }
+}
+
+test "what an agent asks is not behind an effect" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        for effect in ["swarm", "veins"] {
+            let ui: Ui = effects_ui(h, .Many)
+            ui.settings.swarm_effect = effect.clone()
+            begin_swarm(mut ui, mut h, .Swarm, 1000)
+            effects_tick(mut ui, h, true, 2000)
+            assert ui.show.since == 2000
+            let last: u64 = h.threads.len() - 1
+            h.threads[last].status = .Done
+            h.threads[last].report = "Up or down?"
+            ui.dirty = false
+            effects_tick(mut ui, h, true, 2100)
+            assert ui.show.since == 0 && ui.dirty
+            // Nor does one begin then.
+            ui.show = Show {}
+            effects_tick(mut ui, h, true, 2200)
+            assert ui.show.since == 0 && ui.show.seen.len() > 0
+        }
+        close_test_hub(move h)
+    }
+}
+
+test "with an effect the block has the same lines, and the word at once" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = effects_ui(h, .All)
+        ui.width = 100
+        begin_swarm(mut ui, mut h, .Swarm, 1000)
+        let plain: Vec<str> = crew_lines(ui, h, 0, 2000, 99)
+        assert with_effect(ui, plain.clone(), true, 2000) == plain
+        for effect in ["veins", "swarm"] {
+            ui.show = Show { seen: "t1", way: .Swarm, name: effect.clone(), since: 2000 }
+            let shown: Vec<str> = with_effect(ui, plain.clone(), true, 2100)
+            assert shown.len() == plain.len() && without_codes(shown[0], "").starts_with("swarm it") && !without_codes(shown[1], "").contains("name-t1")
+            let end: Vec<str> = with_effect(ui, plain.clone(), true, 2000 + EFFECT_MS - 1)
+            for k in 0..plain.len() { assert without_codes(end[k], "") == without_codes(plain[k], "") }
+        }
+        close_test_hub(move h)
+    }
+}

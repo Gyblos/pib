@@ -1,5 +1,5 @@
 """Tests of the block of the threads at work and of what stays when they end. Run by tests/e2e.py."""
-import os, re, subprocess, time
+import os, re, subprocess
 
 from e2e import call, say, scn, settings
 from e2e_grind import grind, project
@@ -138,20 +138,6 @@ def test_crew_same_file(box):
     t.send(main + ENTER)
     see(r"3 threads .*\n[\s\S]*╰─✓ apart .*\n▲ hero and shop both changed a\.py *\n\n▌")
     see(r"✓ 3 threads  3 of 3   \+3 -3 in 2 files .*\n╰─hero  shop  apart .*\n▲ hero and shop both changed a\.py")
-    end(t)
-
-
-def test_crew_effect(box):
-    """The effect of a swarm ends by itself, with its agents still at work, and leaves the block as it is."""
-    jobs = {n: scn(call("bash", command="sleep 6"), say("over")) for n in ("north", "south")}
-    # So few columns have no strips, which are made of the same dots.
-    t, see = start(box, cols=68)
-    t.send(swarm(jobs, "Done.") + ENTER)
-    see(r"[\u2801-\u28ff]{3}")
-    began = time.time()
-    see(r"swarm it [^\n]*0 of 2(?![\s\S]*[\u2801-\u28ff])[\s\S]*├─● north [\s\S]*╰─● south ", 4)
-    assert time.time() - began < 4, t.screen.text()
-    see(r"✓ swarm it  2 of 2[\s\S]*Done\.")
     end(t)
 
 

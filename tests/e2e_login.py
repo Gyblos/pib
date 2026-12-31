@@ -586,3 +586,67 @@ def test_tui_login_serves_leaders(box):
         ui.do(f"hello from {name}\r", rf"noted:\s*hello from {name}")
     assert [a["token"] for a in server.answers] == [account(box)["access"]] * 2, server.answers
     ui.leave()
+
+
+def newcomer(box):
+    """Someone who has just installed pib: no key and no settings anywhere."""
+    for name in ("settings.json", "models.json"):
+        os.remove(os.path.join(box.agent, name))
+    keep = ("PATH", "HOME", "TERM", "LANG", "TMPDIR", "PIB_AGENT_DIR", "PI_CODING_AGENT_DIR", "PI_OFFLINE", "GIT_CONFIG_GLOBAL")
+    box.env = {k: v for k, v in box.env.items() if k in keep}
+
+
+def test_tui_first_run(box):
+    newcomer(box)
+    t = box.term("--max-cost", "2")
+
+    def see(pattern, keys=None):
+        if keys:
+            t.send(keys, 0.15)
+        assert t.wait_for(pattern, 10), f"no {pattern!r} in:\n{t.screen.text(35)}"
+
+    see(r"Type /login to start[\s\S]*ANTHROPIC_API_KEY[\s\S]*docs/providers\.md")
+    assert "No API key" not in t.screen.text() and t.status is None
+    # What needs a model says what is missing; what doesn't, works.
+    see(r"no models yet: connect a provider first, with /login", "/model\r")
+    see(r"/scoped-models", "/help\r")
+    see(r"echo still-here[\s\S]*still-here", "!echo still-here\r")
+    # A message too soon is not lost, and leads to the list.
+    see(r"Connect a provider first\. Your message stays[\s\S]*Connect a provider ─", "hello there\r")
+    see(r"▌ hello there", "\x1b")
+    # The view with columns says the same, and nothing goes past it there, not even a side question.
+    see(r"\bfree\b[\s\S]*Type /login to start[\s\S]*▌ hello there", "\x0e")
+    see(r"Connect a provider first\. Your message stays[\s\S]*Connect a provider ─", "\r")
+    see(r"▌ hello there", "\x1b")
+    see(r"Connect a provider ─[\s\S]*", "\x15/btw is it so?\r")
+    see(r"▌ /btw is it so\?", "\x1b")
+    see(r"▌ hello there", "\x15hello there\x0e")
+    assert not box.mock.requests() and " pib 0." in t.screen.text(), t.screen.text()
+    see(r"❯ DeepSeek", "\rdeepseek")
+    see(r"Key of DeepSeek", "\r")
+    # From here on DeepSeek is the mock. Before, an address of one's own would count as a server that needs no key.
+    box.write("models.json", {"providers": {"deepseek": {"baseUrl": f"http://127.0.0.1:{box.mock.port}/v1"}}}, box.agent)
+    see(r"Saved the key of DeepSeek[\s\S]*Ready, with deepseek/\S+\. /model has the others\.", "sk-new\r")
+    see(r"deepseek/\S+ +\w+ ")
+    see(r"noted:\s*hello there", "\r")
+    # Without its only account it waits again.
+    os.remove(os.path.join(box.agent, "models.json"))
+    see(r"Removed the key of DeepSeek", "/logout deepseek\r")
+    see(r"(?s)Removed the key.*Connect a provider first", "and now?\r")
+    t.send("\x1b", 0.3)
+    t.send("\x03", 0.15)
+    t.send("\x04", 0.15)
+    assert t.close() == 0, t.status
+
+
+def test_first_run_without_the_interface(box):
+    newcomer(box)
+    for flags in (["-p"], ["-p", "--threads"], ["--mode", "json"]):
+        said = box.pib(*flags, "hello", check=1).stderr
+        assert said.count("No API key found: set ANTHROPIC_API_KEY") == 1 and "pib auth login" in said, said
+    # What comes with the command waits in the box.
+    t = box.term("tidy this up")
+    assert t.wait_for(r"Type /login to start[\s\S]*▌ tidy this up", 10), t.screen.text(35)
+    t.send("\x03", 0.15)
+    t.send("\x04", 0.15)
+    assert t.close() == 0, t.status

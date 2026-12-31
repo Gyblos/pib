@@ -1,10 +1,10 @@
 # Contributing to pib
 
-Thanks for taking a look. pib is a young prototype, so small things count: a bug report, a test on a machine we don't have, a clearer sentence in the docs.
+Thanks for taking a look. pib is a young alpha, so small things count: a bug report, a test on a machine we don't have, a clearer sentence in the docs.
 
 ## Setup
 
-Follow the [quick start](README.md#quick-start) to install Blood and build pib. The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
+[Build pib from source](README.md#build-it-from-source). The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
 
 ```sh
 blood check                             # type-check, almost instant
@@ -42,6 +42,7 @@ It answers `noted:` and your message, unless the message carries a script with t
 blood test                              # unit tests, next to the code they test
 python3 tests/e2e.py                    # the real binary against the mock model
 python3 tests/e2e.py threads tui_chat   # only some of them
+python3 tests/install.py                # install.sh, against a stand-in for the releases
 ```
 
 `tests/e2e.py` tests `bin/pib`, so build first. A test that fails leaves its folder behind and prints where it is.
@@ -67,9 +68,24 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py` and `tests/e2e_plugin_events.py`, [plugins](docs/plugins.md), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py` and `tests/e2e_plugin_events.py`, [plugins](docs/plugins.md), `tests/e2e_effects.py`, [effects](docs/usage.md#effects), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
+
+## Releases
+
+1. Change `VERSION` in `src/cli.blood`, the only place that has it, and merge that.
+2. Tag that commit and push the tag: `git tag v0.1.0-alpha && git push origin v0.1.0-alpha`.
+
+The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
+
+A version such as `0.1.0-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
+
+`tools/release.sh` does the building and also works on your machine. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
+
+```sh
+python3 tests/install.py --dist dist --images ubuntu:22.04 debian:12 fedora:latest
+```
 
 ## Finding your way around
 
@@ -104,14 +120,17 @@ interface or -p --threads
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
 | `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work (`crew`), and the box, keys and lists |
 | `src/terminal.blood` | Taking the keyboard from the terminal, with what was already typed, and giving it back |
+| `src/effects.blood`, `src/repaint.blood` | The blood in the branches and [how a swarm appears](docs/usage.md#effects), and writing only what changed of what moves |
 | `src/board.blood`, `src/pulse.blood` | The board of threads, and what each one did and when |
 | `src/projects.blood`, `src/project_facts.blood`, `src/project_open.blood` | The list of projects on disk, what is known of each one, and opening them |
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/columns.blood`, `src/columns_threads.blood`, `src/columns_projects.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, the projects, and leaving the terminal as it was even if pib is killed |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
 | `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
+| `src/welcome.blood` | What a new person sees, until there is an account |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
-| `bench/` | Benchmarks against pi: [weight of the program, many agents, builds and tasks solved](docs/performance.md), and `compare.py`, which compares two builds of pib |
+| `install.sh`, `tools/release.sh` | Installing pib, and building what a release has |
+| `bench/` | Benchmarks against pi: [weight of the program, many agents, builds and tasks solved](docs/performance.md), and `compare.py`, which compares two builds of pib, and `block.py`, which measures the interface while many agents work |
 | `bench/mock-llm.mjs`, `tests/` | Mock model and tests |
 
 GitHub shows the code as Rust because it does not support Blood yet and Rust has the closest syntax.

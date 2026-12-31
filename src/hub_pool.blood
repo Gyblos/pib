@@ -204,6 +204,7 @@ fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     // A try works alone: what its threads would leave could not be put away with it.
     env.push("PIB_DEPTH=${if h.threads[i].of_grind { h.options.max_depth } else { h.threads[i].depth }}")
     env.push("PIB_MAX_DEPTH=${h.options.max_depth}")
+    if i == 0 && h.options.awaits_account { env.push("$AWAITS_ACCOUNT=1") }
     // Nor can a thread leave the plugins of the project behind by working in another folder.
     if h.threads[0].trust == "yes" { env.push("$PLUGIN_HOME=${real_path(h.threads[0].cwd)}") }
     if i > 0 {
