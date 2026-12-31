@@ -251,7 +251,7 @@ fn keep_judging(mut h: Hub, move job: BashJob) needs { std.sys.Process, std.sys.
 fn judge_git(mut h: Hub, cwd: str, script: str, args: Vec<str>) needs { Sys } {
     let all: Vec<str> = ["-c", "$GIT_SHARED$script", "sh"]
     for a in args { all.push(a.clone()) }
-    keep_judging(mut h, run_in_shell("", all, cwd, 300.0, [], [], std.sys.Stream.MergeStdout, ""))
+    keep_judging(mut h, run_in_shell("", all, cwd, 300.0, [], h.config.settings.hidden_env, std.sys.Stream.MergeStdout, ""))
 }
 
 /// Runs a command at a bench, as `bash` would.

@@ -232,7 +232,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
                     let t: view Thread = h.threads[k]
                     let args: Vec<str> = ["-c", WORKTREE_SCRIPT, "sh", t.cwd.clone(), t.worktree.clone(), t.branch.clone(), t.base.clone()]
                     let cwd: str = t.cwd.clone()
-                    keep_making(mut h, run_in_shell(h.jobs[0].call_id, args, cwd, 120.0, [], [], std.sys.Stream.MergeStdout, ""))
+                    keep_making(mut h, run_in_shell(h.jobs[0].call_id, args, cwd, 120.0, [], h.config.settings.hidden_env, std.sys.Stream.MergeStdout, ""))
                     return
                 }
                 error_output("The thread is gone")

@@ -139,9 +139,10 @@ pub struct Settings {
     pub max_cost: Option<f64> = .None
     /// `ask`, `always` or `never` trust folders nobody has decided about.
     pub default_trust: str = "ask"
-    /// Variables with provider keys, which commands don't get to see.
+    /// Variables with provider keys, and those of `bashHiddenEnv`, which commands don't get to see.
     pub hidden_env: Vec<str> = []
-    /// The variables with provider keys, which plugins never get, whatever `bashApiKeys` says.
+    /// The variables with provider keys, which plugins never get, whatever `bashApiKeys` says. They do
+    /// get those of `bashHiddenEnv`: one that searches the web needs the key of its service.
     pub secret_env: Vec<str> = []
 }
 
@@ -441,6 +442,22 @@ priv fn key_variables(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } 
     out
 }
 
+/// The variables that the user hides from commands besides those. What is not the name of one would
+/// hide nothing, so it is said.
+priv fn names_to_hide(doc: std.json.Value) -> Vec<str> needs { std.sys.Stdio } {
+    let list: view std.json.Value = doc.get_view("bashHiddenEnv") ?? return []
+    let out: Vec<str> = []
+    let wrong: bool = !list.is_array()
+    for i in 0..j_len(list) {
+        match list.at_view(i) {
+            .Some(v) => if v.as_str() is .Some(name) && name.len() > 0 && name_length(name, 0) == name.len() { out.push(name.clone()) } else { wrong = true },
+            .None => wrong = true,
+        }
+    }
+    if wrong { std.sys.Stdio.eprintln("Warning: bashHiddenEnv in settings.json needs a list of names, such as [\"EXA_API_KEY\"]. What is not a name hides nothing") }
+    out
+}
+
 /// The account `auth.json` or `models.json` gives for a provider.
 priv fn stored_account(id: str, entry: std.json.Value, p: std.json.Value, path: str) -> Account needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let a: Account = Account {}
@@ -552,6 +569,7 @@ fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.
         if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
         if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }
         if j_bool_or(doc, "bashApiKeys", false) { s.hidden_env = [] }
+        for name in names_to_hide(doc) { s.hidden_env.push(name.clone()) }
         if j_str(doc, "httpProxy") is .Some(v) { s.network.proxy = v.trim() }
     }
     s.tuning.long_cache = (env_get("PI_CACHE_RETENTION") ?? "") == "long"

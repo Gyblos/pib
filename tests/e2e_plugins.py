@@ -579,6 +579,16 @@ def test_plugins_get_no_keys(box):
         os.remove(out)
 
 
+def test_plugins_get_what_commands_do_not(box):
+    """A variable that the user hides from commands still reaches the plugins that they allowed: one may need it."""
+    out = os.path.join(box.root, "env")
+    allow(box, script(box, "env", HOOK, f"env > {out}; echo '{{}}'"))
+    box.env.update(EXA_API_KEY="secret-1")
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "bashHiddenEnv": ["EXA_API_KEY"]}, box.agent)
+    box.pib("-p", "--no-session", scn(call("bash", command='echo "[$EXA_API_KEY]"'), say("END")))
+    assert results(box.mock.requests()) == "[]\n" and "EXA_API_KEY=secret-1\n" in open(out).read()
+
+
 def test_plugins_only_the_user_allows(box):
     """The model can write a plugin and try it, and has no command or tool to have it run."""
     draft = script(box, "mine", HOOK, "echo '{}'")
