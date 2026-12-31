@@ -505,6 +505,10 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
         .None => "with no limit",
     }
     ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit")
+    let i: u64 = h.find(ui.focus) ?? 0
+    for m in h.config.models {
+        if m.plan && "${m.provider}/${m.id}" == h.threads[i].model { ui_say(mut ui, DIM, "  ", plan_notice(m)) }
+    }
 }
 
 fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {

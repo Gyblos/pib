@@ -514,6 +514,9 @@ def test_tui_login_chatgpt(box):
     ui.do("\r", r"✓ You're using your ChatGPT plan[\s\S]*https://chatgpt.com/settings/usage[\s\S]*/model openai/")
     ui.do("/model gpt-6.2-sol\r", r"openai/gpt-6\.2-sol[^\n]*ChatGPT plan")
     ui.do("hello there\r", r"noted:\s*hello there")
+    ui.do("/max-cost 5\r", r"has spent \$0[\s\S]*does not count\s+what your plan pays")
+    ui.do("zerg it\r", r"say how many")
+    ui.do("\x03")
     assert server.answers[-1]["token"] == account(box)["access"]
     # Signed out, the session that was using it goes on with the usual model.
     ui.do("/logout openai\r", r"✓ Signed out of ChatGPT")

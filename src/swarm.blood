@@ -209,6 +209,7 @@ fn SwarmOrder.reminder(o: SwarmOrder) -> str {
 /// Dollars that an agent of the model `m` may cost: what those of this run did, once there are a
 /// few, or else what one usually takes.
 fn Hub.cost_of_one(h: Hub, m: Model) -> f64 {
+    if m.plan { return 0.0 }
     let sum: f64 = 0.0
     let n: u64 = 0
     for k in 1..h.threads.len() {
@@ -240,6 +241,9 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     let each: f64 = 0.0
     let level: str = ""
     if model is .Some(m) {
+        if m.plan && w.way == .Zerg && w.count == 0 {
+            return .Err("Your plan has no price to fit in a limit: say how many, as in zerg it with 10")
+        }
         each = h.cost_of_one(m)
         if w.way == .Cook {
             let offered: Vec<str> = thinking_levels(m)

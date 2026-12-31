@@ -123,10 +123,10 @@ pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
         if m.provider == wanted { connected = true }
     }
     if !connected && known_provider(wanted) is .Some(p) {
-        return "No API key for $wanted: set ${account_hint(p)}, or add it to ${config.dir}/auth.json"
+        return "No API key for $wanted: set ${account_hint(p)}, or connect it with `pib auth login $wanted` (/login)"
     }
     if pattern.len() == 0 && wanted.len() == 0 {
-        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or add it to ${config.dir}/auth.json"
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or connect one with `pib auth login <provider>`: chatgpt to use a ChatGPT plan"
     }
     if wanted.len() == 0 {
         let owners: Vec<str> = []
@@ -447,6 +447,12 @@ pub fn spending_limit(o: Options, config: Config) -> Option<f64> {
         .Some(limit) => limit,
         .None => config.settings.max_cost,
     }
+}
+
+/// What a spending limit does with a plan, or "" when `m` is paid by its use.
+pub fn plan_notice(m: Model) -> str {
+    if !m.plan { return "" }
+    "The spending limit does not count what your plan pays: ${m.provider}/${m.id} costs nothing more, and only the plan's own limits stop it"
 }
 
 pub fn no_price(m: Model) -> str {

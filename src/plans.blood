@@ -84,3 +84,16 @@ test "a Fire Pass key leaves only the models that it opens" {
         assert !(Account { signed: "/a", offered: ["x"] }).covers(usual) && (Account { signed: "/a" }).covers(usual)
     }
 }
+
+test "what a plan pays counts for nothing" {
+    let m: Model = Model { provider: "kimi-coding", id: "k", name: "k", api: "openai-completions", base_url: "", cost_output: 10.0, priced: true, plan: true }
+    let reply: Message = Message { role: "assistant", usage: Usage { output: 1000000 } }
+    price_reply(m, mut reply)
+    assert reply.usage.cost_total() == 0.0 && plan_notice(m).contains("your plan pays")
+    m.give_key("k")
+    assert m.plan
+    m.provider = "moonshotai"
+    m.give_key("k")
+    price_reply(m, mut reply)
+    assert !m.plan && reply.usage.cost_total() == 10.0 && plan_notice(m) == ""
+}

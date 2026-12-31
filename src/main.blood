@@ -96,6 +96,10 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
         list_models(config, o.list_search)
         return 0
     }
+    if !interactive && o.mode != "rpc" && spending_limit(o, config) is .Some(_) && select_model(config, o.provider, o.model) is .Some(m) {
+        let notice: str = plan_notice(m)
+        if notice.len() > 0 { std.sys.Stdio.eprintln(notice) }
+    }
     let watcher: std.sys.SignalWatcher = try {
         std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
     } catch {
