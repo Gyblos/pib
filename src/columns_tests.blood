@@ -46,6 +46,94 @@ test "each question knows which thread took it" {
     }
 }
 
+test "the main session says which question a thread is for" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let first: str = h.ask_main("test it", "steer")
+        let second: str = h.ask_main("which port?", "steer")
+        let third: str = h.ask_main("fix the crash", "steer")
+        reads(mut h)
+        let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"fix\",\"task\":\"go\",\"question\":\"$third\"}")
+        let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"tests\",\"task\":\"go\",\"question\":\"$first, $third\"}")
+        assert takers(h, first) == "t2+" && takers(h, second) == "" && takers(h, third) == "t1+ t2+"
+        // An id that isn't one is as good as none: what counts is the order.
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"fix","message":"and this","question":"zz"}"#)
+        assert takers(h, second) == "t1"
+        // A thread that is also for another question goes on without the one that leaves.
+        assert h.move_question(first, "new") == "" && h.threads[2].status.unfinished()
+        close_test_hub(move h)
+    }
+}
+
+test "a question is answered when the main session has written an answer" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let port: str = h.ask_main("which port?", "steer")
+        reads(mut h)
+        session_line(mut h, 0, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{}}],"stopReason":"toolUse"}}"#)
+        let hero: str = h.ask_main("make it fast", "steer")
+        reads(mut h)
+        // It was only looking: the first one goes on, and the thread is not about it.
+        assert h.questions[0].ended == 0
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
+        assert takers(h, port) == "" && takers(h, hero) == "t1+"
+        reply(mut h, 0, "Port 80, and hero is on it.", 0.0)
+        assert h.questions[0].ended > 0 && h.questions[1].ended > 0
+        close_test_hub(move h)
+    }
+}
+
+test "a note for the main session stays when pib quits" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let t: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t)
+        assert h.tell_directly("t1", "smaller image", "steer")
+        reply(mut h, t, "60 kB now", 0.0)
+        finish_turn(mut h, t)
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        ready(mut resumed, "s1")
+        assert resumed.asides.len() == 1 && resumed.asides == h.asides
+        // Taken back before it is read, it waits for the next message; once it goes, it is not told again.
+        let text: str = "and now?${take_asides(mut resumed)}"
+        assert text.contains("60 kB now") && resumed.asides.len() == 0
+        return_asides(mut resumed, text)
+        assert resumed.asides == h.asides && "and now?${take_asides(mut resumed)}" == text
+        let last: Hub = test_hub()
+        last.folder = h.folder.clone()
+        ready(mut last, "s1")
+        assert last.asides.len() == 0
+        close_test_hub(move last)
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
+test "what the user has read is not told again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for watched in [true, false] {
+            let h: Hub = test_hub()
+            attach(mut h, 0)
+            h.watched = watched
+            let t: u64 = add_thread(mut h, "t1", "main", .Running)
+            attach(mut h, t)
+            h.threads[0].status = .Waiting
+            reply(mut h, t, "ready", 0.0)
+            finish_turn(mut h, t)
+            flush_inboxes(mut h)
+            let text: str = said(prompts(sent(mut h, 0))[0], "message")
+            assert text.contains("Don't repeat it") == watched && without_note(text).ends_with("ready")
+            close_test_hub(move h)
+        }
+    }
+}
+
 test "what the user agrees with a thread is a note for the main session, not a report" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
@@ -99,7 +187,6 @@ test "a question changes hands" {
         h.spawned = 9
         let id: str = h.ask_main("make it fast", "steer")
         reads(mut h)
-        reply(mut h, 0, "On it", 0.0)
         let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
         // The thread that was only for it stops, and the main session, which is still at it, leaves it.
         assert h.move_question(id, "t9") == ""

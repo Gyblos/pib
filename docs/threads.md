@@ -66,7 +66,7 @@ The model gets these tools:
 
 | Tool | What it does |
 |---|---|
-| `thread_spawn` | Starts a thread on a task. Accepts `name`, `model`, `cwd`, `context` (`fresh`, or `fork` to copy the conversation) and `worktree` |
+| `thread_spawn` | Starts a thread on a task. Accepts `name`, `model`, `cwd`, `context` (`fresh`, or `fork` to copy the conversation), `worktree` and `question` ([whom it is for](#who-takes-a-question)) |
 | `thread_swarm` | Starts all the agents of a swarm and returns their reports. It only works when you [ask for one](#starting-a-swarm) |
 | `thread_grind` | Starts a [grind](#grinding) and returns how it went. It only works when you ask for it |
 | `thread_send` | Writes to a thread or to the parent (`parent`): `steer` (after the current tool calls) or `follow_up` (when it would stop) |
@@ -85,14 +85,16 @@ The model gets these tools:
 
 ## Who takes a question
 
-In [the view with columns](usage.md#the-view-with-columns), each message to the main session carries a line that asks it to stay free: to answer what is quick and give the rest to a thread. The model decides. pib only watches what it does with `thread_spawn` and `thread_send`, and shows it under the question:
+In [the view with columns](usage.md#the-view-with-columns), each message to the main session carries a line that asks it to stay free: to answer what takes a look or two, and give changes and long searches to a thread. That line is about 150 tokens. The model decides, and pib shows under each question what it does with `thread_spawn` and `thread_send`:
 
-- A thread is about the first question of that turn that nobody has yet, or else about the last one.
+- Both tools have a `question`, where the model says which questions the thread is for. If it says none, pib goes by the order: the first question it has just read that nobody has yet, or else the last one.
+- The main session has answered when it writes a reply and has nothing else to do, so a question that it looks into while others come is still "on it".
+- While the view is open, reports reach the main session with a line that says you have read them, so that it doesn't tell them again.
 - When you give a question to someone else, a thread that was started only for it stops. Others are told to leave it.
 - A thread that you start yourself is a copy of the main conversation, and has the same limits as those of the model: threads at once, depth, number and cost.
 - When you talk to a thread, its answer doesn't go to the main session as a report. With its next message, it gets a note with what you said and how the thread ended. If the thread was working for it, it also gets the report that it waits for.
 
-On the usual screen nothing changes: messages have no such line, and Enter and Alt+Enter say when they are read.
+On the usual screen messages have no such line, and Enter and Alt+Enter say when they are read.
 
 To watch, talk to or stop a thread yourself, see the [commands in the interface](usage.md#commands-in-the-interface).
 

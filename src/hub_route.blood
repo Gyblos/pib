@@ -6,6 +6,9 @@ namespace pib;
 /// Questions to remember for the lines under them.
 priv const QUESTION_LIMIT: u64 = 200
 
+/// What goes after the reports while the view is on screen: without it, the main session tells them again.
+const SEEN_NOTE: str = "\n\n<pib-note>\nThe user has already read this. Don't repeat it: in a line or two, say only what it leaves out or what they must decide.\n</pib-note>"
+
 /// A thread that took a question, and how it ended.
 struct Taker {
     thread: str
@@ -32,7 +35,7 @@ struct Question {
 /// What goes after a question for the main session. Its id tells which question it was when the
 /// message comes back in the history.
 priv fn route_note(id: str, advice: bool) -> str {
-    let how: str = if advice { "The user has the threads on screen and may ask for more while you work, so stay free. Answer now if that is quick. If it is work, give it to a thread: thread_send to one that already knows about it, or thread_spawn a new one with a short name. Then end your turn without thread_wait: the user sees each report as it arrives, so add only what is missing from it." } else { "The user asked this in the view with columns." }
+    let how: str = if advice { "The user sees the threads and may ask for more at any time, so stay free: you answer, threads work. Answer a question yourself if a look or two is enough. Give every change, and every long search, to a thread: thread_send to the one that has that part, or thread_spawn a new one with a short name. Name this question in the call. Don't call thread_wait. Before you end, answer each question that has no answer yet, also those from before this message." } else { "The user asked this in the view with columns." }
     "\n\n<pib-route id=$id>\n$how\n</pib-route>"
 }
 
@@ -55,7 +58,10 @@ fn Hub.question(h: Hub, id: str) -> Option<u64> {
 
 priv fn Hub.new_question(mut h: Hub, text: str) -> u64 needs { Sys } {
     if h.questions.len() >= QUESTION_LIMIT { let _ = h.questions.remove(0) ?? return 0 }
-    h.questions.push(Question { id: random_hex(4), text: text.clone(), sent: mono_ms() })
+    // Short, for the model writes it again. It must only be unlike those at hand.
+    let id: str = random_hex(2)
+    while h.question(id) is .Some(_) { id = random_hex(2) }
+    h.questions.push(Question { id, text: text.clone(), sent: mono_ms() })
     h.questions.len() - 1
 }
 
@@ -77,25 +83,33 @@ priv fn Hub.send_question(mut h: Hub, k: u64, behavior: str) needs { Sys } {
 
 /// The main session goes on with what the user just said, which may be several things at once.
 fn question_read(mut h: Hub, text: str) needs { std.sys.Clock } {
-    if h.answering { questions_over(mut h) }
+    if h.answering { h.just_read = [] }
     h.answering = false
     let k: u64 = h.question(route_of(text)) ?? return
     h.questions[k].read = mono_ms()
     h.reading.push(h.questions[k].id.clone())
+    h.just_read.push(h.questions[k].id.clone())
 }
 
-/// The main session has done what it had to do about what it read.
+/// The main session has answered what it had read, or has stopped.
 fn questions_over(mut h: Hub) needs { std.sys.Clock } {
     for id in std.mem.replace(mut h.reading, []) {
         if h.question(id) is .Some(k) && h.questions[k].ended == 0 { h.questions[k].ended = mono_ms() }
     }
 }
 
-/// The main session gave thread `t` something to do. It is about the first question that nobody has
-/// taken yet, or else about the last one.
-fn question_taken(mut h: Hub, t: u64, fresh: bool) needs { std.sys.Clock } {
+/// The main session gave thread `t` something to do. It says for which questions, with commas. If it
+/// doesn't, it is about what it has just read: the first that nobody has taken yet, or else the last.
+fn question_taken(mut h: Hub, t: u64, fresh: bool, named: str) needs { std.sys.Clock } {
+    let known: bool = false
+    for id in std.text.split(named, ",") {
+        let k: u64 = h.question(id.trim()) ?? continue
+        h.give_question(k, t, fresh)
+        known = true
+    }
+    if known { return }
     let to: Option<u64> = .None
-    for id in h.reading {
+    for id in h.just_read {
         let k: u64 = h.question(id) ?? continue
         to = .Some(k)
         if h.questions[k].takers.len() == 0 { break }
@@ -109,6 +123,14 @@ priv fn Hub.give_question(mut h: Hub, k: u64, t: u64, fresh: bool) needs { std.s
         if one.thread == id && one.over == 0 { return }
     }
     h.questions[k].takers.push(Taker { thread: id, fresh, since: mono_ms() })
+}
+
+/// Whether thread `id` is at another question than `k` too.
+priv fn Hub.takes_more(h: Hub, id: str, k: u64) -> bool {
+    for n in 0..h.questions.len() {
+        for one in h.questions[n].takers { if n != k && one.thread == id && one.over == 0 { return true } }
+    }
+    false
 }
 
 /// Thread `t` has stopped working: what it had taken is over.
@@ -167,19 +189,35 @@ fn Hub.open_thread(mut h: Hub, said: str) -> Result<str, str> needs { Sys } {
 
 /// Thread `t` has finished after the user talked to it. Returns whether that is all it had to do, so
 /// that nobody else waits for its report.
-fn direct_over(mut h: Hub, t: u64) -> bool {
+fn direct_over(mut h: Hub, t: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     let said: Vec<str> = std.mem.replace(mut h.threads[t].direct, [])
     let owes: bool = std.mem.replace(mut h.threads[t].owes, false)
     if said.len() == 0 { return false }
     let end: str = if owes { "" } else if h.threads[t].error.len() > 0 { "\nIt failed: ${brief(h.threads[t].error, 200)}" } else { "\nIt ended with: ${brief(h.threads[t].report, 500)}" }
-    h.asides.push("The user talked directly with thread \"${h.threads[t].name}\" (${h.threads[t].id}): ${std.text.join(said, " / ")}$end")
+    note_aside(mut h, "The user talked directly with thread \"${h.threads[t].name}\" (${h.threads[t].id}): ${std.text.join(said, " / ")}$end")
     !owes
 }
 
+/// Keeps something for the main session to know with its next message, also if pib quits before.
+priv fn note_aside(mut h: Hub, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    h.asides.push(text.clone())
+    record_asides(h)
+}
+
 /// What the main session has to know with its next message, and has not been told.
-fn take_asides(mut h: Hub) -> str {
+fn take_asides(mut h: Hub) -> str needs { std.sys.Fs, std.sys.Stdio } {
     let some: Vec<str> = std.mem.replace(mut h.asides, [])
-    if some.len() == 0 { "" } else { "\n\n<pib-note>\n${std.text.join(some, "\n")}\nThis is only for you to know: don't answer it.\n</pib-note>" }
+    if some.len() > 0 { record_asides(h) }
+    if some.len() == 0 { "" } else { "\n\n<pib-note>\n${std.text.join(some, "\n")}$ASIDE_END" }
+}
+
+priv const ASIDE_END: str = "\nThis is only for you to know: don't answer it.\n</pib-note>"
+
+/// A message for the main session that comes back unread: what it had to know with it waits for the next.
+fn return_asides(mut h: Hub, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let mark: str = "\n\n<pib-note>\n"
+    let from: u64 = std.text.rfind(text, mark) ?? return
+    if text.ends_with(ASIDE_END) { note_aside(mut h, text[from + mark.len()..text.len() - ASIDE_END.len()].clone()) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -204,7 +242,7 @@ fn Hub.move_question(mut h: Hub, id: str, to: str) -> str needs { Sys } {
         let t: u64 = h.find(one.thread) ?? continue
         if one.over > 0 || !h.threads[t].status.unfinished() { continue }
         // One that was started only for this has nothing else to do.
-        if one.fresh { let _ = h.stop(one.thread) } else { hub_prompt(mut h, t, leave, "steer", none) }
+        if one.fresh && !h.takes_more(one.thread, k) { let _ = h.stop(one.thread) } else { hub_prompt(mut h, t, leave, "steer", none) }
     }
     if !h.questions[k].direct && to != "main" {
         if h.questions[k].read == 0 {
@@ -212,7 +250,7 @@ fn Hub.move_question(mut h: Hub, id: str, to: str) -> str needs { Sys } {
         } else if h.questions[k].ended == 0 {
             hub_prompt(mut h, 0, leave, "steer", none)
         } else {
-            h.asides.push("The user gave this to $who: ${brief(text, 200)}")
+            note_aside(mut h, "The user gave this to $who: ${brief(text, 200)}")
         }
     }
     h.questions[k].takers = []
@@ -244,7 +282,10 @@ fn question_out(mut h: Hub, id: str, data: std.json.Value) needs { Sys } {
     let found: bool = false
     for (list, kind) in [("steering", "steer"), ("followUp", "follow_up")] {
         for text in text_list(data, list) ?? [] {
-            if route_of(text) == id { found = true } else { ui_send(mut h, "main", kind, "message", text) }
+            if route_of(text) == id {
+                found = true
+                return_asides(mut h, text)
+            } else { ui_send(mut h, "main", kind, "message", text) }
         }
     }
     if found { return }

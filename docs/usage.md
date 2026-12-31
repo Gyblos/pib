@@ -123,7 +123,7 @@ Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a s
                                                           │
  ❯ can you make the front page load faster?         02:29 │ WORKING
  ├─● hero  new thread · Run sleep 9                    3s │ ● hero     ⣶⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿       3s
- ╰─✓ spanish  answered in 2s                              │ │ Run sleep 9
+ ╰─✓ spanish  answered in 2.4s                            │ │ Run sleep 9
                                                           │ ╰─+31 -12 · 1 file · $0.02
  hero measures and changes the page, and spanish          │
  translates it.                                           │ READY TO READ
@@ -132,7 +132,7 @@ Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a s
  ▌ to Web, it chooses the thread    demo/strong  medium   │
 ```
 
-**You can keep asking.** Here the main session is told to stay free: it answers what is quick, and gives the rest to a thread that has that part open or to a new one. It decides, and a question can go to several threads or to none. The lines under each question say where it went and how it is going, and the answer of a thread comes to the chat by itself.
+**You can keep asking.** Here the main session is told to stay free: it answers questions that take a look or two, and gives changes and long searches to a thread that has that part open or to a new one. It decides, and a question can go to several threads or to none. The lines under each question say where it went and how it is going, and the answer of a thread comes to the chat by itself.
 
 | Key | What it does |
 |---|---|
@@ -145,7 +145,7 @@ Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a s
 | Ctrl+↑, Ctrl+↓ | What you wrote before |
 | Ctrl+X | Copy the last reply |
 
-**Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. The notes that it has not read when you quit are lost.
+**Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. If you quit before, it gets it when the session goes on.
 
 **Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. It is *ready to read* until you open it or go on asking. The marks are those of [the threads at work](#the-threads-at-work).
 

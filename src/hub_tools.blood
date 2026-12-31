@@ -88,6 +88,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     h.swarm = .None
     h.questions = []
     h.reading = []
+    h.just_read = []
     h.asides = []
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
@@ -265,7 +266,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         return
     }
     let k: u64 = enlist_thread(mut h, i, args)
-    if i == 0 { question_taken(mut h, k, true) }
+    if i == 0 { question_taken(mut h, k, true, j_str_or(args, "question", "")) }
     settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
 }
 
@@ -432,7 +433,7 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     } else {
         "thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     }
-    if i == 0 { question_taken(mut h, t, false) }
+    if i == 0 { question_taken(mut h, t, false, j_str_or(args, "question", "")) }
     // Whoever sent it waits for an answer, whatever the user is talking about with it.
     h.threads[t].owes = true
     let body: str = "[Message from $sender]\n$message"

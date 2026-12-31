@@ -208,9 +208,13 @@ pub struct Hub {
     pub elsewhere: f64 = 0.0
     /// The session on screen, which keeps its process.
     pub shown: str = "main"
-    /// What the user said in the view with columns, and what of it the main session is at.
+    /// What the user said in the view with columns, what of it the main session has not answered, and
+    /// what it has read since it last wrote something.
     questions: Vec<Question> = []
     priv reading: Vec<str> = []
+    priv just_read: Vec<str> = []
+    /// Whether that view is on screen, where the user reads what each thread reports.
+    watched: bool = false
     /// Whether the main session has written something since it last read.
     priv answering: bool = false
     /// What it has to know with its next message.
@@ -344,7 +348,11 @@ priv fn note_skill(mut h: Hub, i: u64, name: str) {
 }
 
 fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
-    if i == 0 && m.role == "assistant" { h.answering = true }
+    if i == 0 && m.role == "assistant" {
+        h.answering = true
+        // Text and nothing else to do: that is its answer to all it had read.
+        if m.stop_reason == "stop" { questions_over(mut h) }
+    }
     if m.role == "assistant" {
         let text: str = m.text()
         if text.trim().len() > 0 {

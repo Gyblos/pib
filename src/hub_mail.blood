@@ -346,7 +346,8 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
         h.threads[p].wakes += 1
         let none: Vec<Block> = []
         let news: str = if p == 0 { take_asides(mut h) } else { "" }
-        hub_prompt(mut h, p, "${std.text.join(texts, "\n\n")}$news", "followUp", none)
+        let seen: str = if p == 0 && h.watched { SEEN_NOTE } else { "" }
+        hub_prompt(mut h, p, "${std.text.join(texts, "\n\n")}$seen$news", "followUp", none)
     }
 }
 

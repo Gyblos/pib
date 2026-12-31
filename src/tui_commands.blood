@@ -495,7 +495,10 @@ fn ui_dequeued(mut ui: Ui, mut h: Hub, id: str, data: std.json.Value) needs { Sy
     for (list, kind) in [("steering", "steer"), ("followUp", "follow_up")] {
         for text in text_list(data, list) ?? [] {
             // What threads say goes on waiting.
-            if from_thread(text) { ui_send(mut h, id, kind, "message", text) } else { mine.push(without_note(text)) }
+            if from_thread(text) { ui_send(mut h, id, kind, "message", text) } else {
+                mine.push(without_note(text))
+                if id == "main" { return_asides(mut h, text) }
+            }
         }
     }
     let n: u64 = mine.len()

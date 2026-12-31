@@ -193,6 +193,7 @@ fn open_columns(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     swap_page(mut ui, mut first)
     c.away.push(first)
     ui.columns = .Some(c)
+    h.watched = true
     let (wide, height): (u64, u64) = (screen_width(ui), ui.height)
     ui_measure(mut ui, wide, height)
     fill_page(mut ui, mut h)
@@ -204,6 +205,7 @@ fn open_columns(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
 /// was open.
 fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
     let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return ""
+    h.watched = false
     let at: str = ui.focus.clone()
     swap_page(mut ui, mut c.away[0])
     if c.entered { ui_write(VIEW_OFF) }
@@ -379,7 +381,7 @@ fn thread_told(mut ui: Ui, h: Hub, i: u64) needs { std.sys.Clock } {
 }
 
 /// `12s`: nobody takes less than one.
-priv fn took_text(ms: u64) -> str { whole_time(if ms < 1000 { 1000 } else { ms }) }
+priv fn took_text(ms: u64) -> str { elapsed_text(ms) }
 
 /// Where question `id` went, for under it: a line for each thread that took it.
 fn receipt_lines(ui: Ui, h: Hub, id: str, now: u64, width: u64) -> Vec<str> {
