@@ -30,11 +30,13 @@ def test_plan_limit_pauses(box):
     on_plan(box)
     t = box.term("--max-cost", "0.8", cols=120)
     assert t.wait_for(r"kimi-coding/mock-model +plan ", 10), t.screen.text()
-    do(t, crew(box) + "\r", r"About \$0\.\d+ of \$0\.80 is spent, of your plan and\s+not\s+charged\. At the limit everything\s+pauses")
-    assert t.wait_for(r"Spending limit reached: about \$0\.[89]0 of \$0\.80, not charged\.[\s\S]*limit\s+you\s+gave\s+pib,\s+not\s+the\s+one\s+of\s+your\s+plan", 10), t.screen.text()
-    assert t.wait_for(r"About \$0\.[89]0 of \$0\.80 used, of your plan and not charged · Enter adds \$0\.80 and continues", 5), t.screen.text()
-    assert re.search(r"1 of 2   ■ 1 paused .*about \$0\.\d0 of your plan", t.screen.text()), t.screen.text()
-    assert t.wait_for(r"about \$0\.[89]0 of \$0\.80, not charged", 5), t.screen.text()
+    do(t, crew(box) + "\r", r"~\$0\.\d+ of \$0\.80 is spent, of your\s+plan\. At the limit everything\s+pauses")
+    assert t.wait_for(r"Spending limit reached: ~\$0\.[89]0 of \$0\.80 plan\.[\s\S]*limit\s+you\s+gave\s+pib,\s+not\s+the\s+one\s+of\s+your\s+plan", 10), t.screen.text()
+    assert t.wait_for(r"~\$0\.[89]0 of \$0\.80 used of your plan, not charged · Enter adds \$0\.80 and continues", 5), t.screen.text()
+    assert re.search(r"1 of 2   ■ 1 paused .*~\$0\.\d0 plan", t.screen.text()), t.screen.text()
+    assert t.wait_for(r" plan .*~\$0\.[89]0 of \$0\.80(?! plan)", 5), t.screen.text()
+    # It is said once, where there is something to decide.
+    assert len(re.findall("charged", t.screen.text())) == 1, t.screen.text()
     quiet(box, t)
     assert not charged(t.screen.text()), charged(t.screen.text())
     do(t, "\r", r"The limit is \$1\.60 now · 1 paused thread · 1 report")
@@ -42,7 +44,7 @@ def test_plan_limit_pauses(box):
     do(t, "/max-cost\r", r"has spent about \$\d\.\d\d of your plan, not\s+charged,\s+of a limit of \$1\.60[\s\S]*Your plan pays for kimi-coding/mock-model")
     do(t, "/session\r", r"Cost: about \$0\.\d0 of your plan, not charged")
     assert not charged(t.screen.text()), charged(t.screen.text())
-    do(t, "/threads\r", r"about \$\d\.\d\d of your plan[\s\S]*slow[^\n]*~\$0\.\d0")
+    do(t, "/threads\r", r"~\$\d\.\d\d plan[\s\S]*slow[^\n]*~\$0\.\d0")
     t.send("\t")
     end(t)
     # It is the same number in the files, with a mark that pi does not mind.
@@ -66,7 +68,7 @@ def test_plan_words_start_agents(box):
 def test_plan_limit_in_print(box):
     on_plan(box)
     got = box.pib("--max-cost", "0.3", "-p", scn(*[step(f"s{n}") for n in range(9)], say("END")), check=1)
-    assert re.search(r"Spending limit reached: about \$0\.\d0 of \$0\.30, not charged", got.stderr) and "nothing is charged" in got.stderr, got.stderr
+    assert re.search(r"Spending limit reached: ~\$0\.\d0 of \$0\.30 plan", got.stderr) and "nothing is charged" in got.stderr, got.stderr
 
 
 def test_plan_without_a_price(box):
@@ -90,13 +92,13 @@ def test_plan_of_a_project(box):
     t = start(box, cols=120)
     do(t, scn(*[step(f"a{n}") for n in range(4)], say("the first is over")) + "\r", r"the first is over\s*\n")
     do(t, "/leader more\r", r"2 more")
-    do(t, scn(*[step(f"s{n}") for n in range(6)], say("the second is over")) + "\r", r"Spending limit of Here reached: about \$1\.\d0 of \$1, not charged")
-    assert t.wait_for(r"About \$1\.\d0 of \$1 for Here used, of your plan and not charged · Enter adds \$1", 5), t.screen.text()
+    do(t, scn(*[step(f"s{n}") for n in range(6)], say("the second is over")) + "\r", r"Spending limit of Here reached: ~\$1\.\d0 of \$1 plan")
+    assert t.wait_for(r"~\$1\.\d0 of \$1 for Here used of your plan, not charged · Enter adds \$1", 5), t.screen.text()
     quiet(box, t)
     do(t, "\r", r"the second is over\s*\n")
-    do(t, "/projects\r", r"about \$1\.\d\d of \$2, not charged")
+    do(t, "/projects\r", r"~\$1\.\d\d of \$2 plan")
     t.send("\x1b")
-    do(t, "/leaders\r", r"about \$0\.\d\d of your plan[\s\S]*about \$\d\.\d\d of your plan")
+    do(t, "/leaders\r", r"~\$0\.\d\d plan[\s\S]*~\$\d\.\d\d plan")
     t.send("\x1b")
     end(t)
 
@@ -165,12 +167,12 @@ def test_plan_changes_to_another_model(box):
     server.refusal = OUT
     box.write("go", "")
     do(t, "", r"The usage limit of your ChatGPT plan is reached · Enter tries again · /model for another model")
-    do(t, "/model mock/paid\r", r"mock/paid [^\n]*of your plan")
+    do(t, "/model mock/paid\r", r"mock/paid [^\n]*~\$\d\.\d\d plan")
     asked = len(server.answers)
     t.pump(0.5)
     do(t, "\r", r"ALL\s+DONE\s*\n")
     assert len(server.answers) == asked and sorted(set(box.read("steps.txt").split())) == ["one", "two"], (asked, len(server.answers), box.read("steps.txt"))
-    assert re.search(r"\$\d\.\d\d, partly of your plan", t.screen.text()), t.screen.text()
+    assert re.search(r"\$\d\.\d\d, part plan", t.screen.text()), t.screen.text()
     end(t)
 
 

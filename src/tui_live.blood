@@ -172,7 +172,8 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
     if text_width(t.model) > width { left = "$DIM${cut_text(last_part(t.model), width)}$PLAIN" }
     if t.thinking.len() > 0 && t.thinking != "off" && text_width(t.model) + t.thinking.len() + 2 <= width { left.push("  ${level_ink(t.thinking)}${t.thinking}$PLAIN") }
     let plan: str = plan_tag(h, t.model)
-    if plan.len() > 0 && text_width(without_codes(left, "")) + plan.len() + 2 <= width { left.push("  $GOOD$plan$PLAIN") }
+    let tagged: bool = plan.len() > 0 && text_width(without_codes(left, "")) + plan.len() + 2 <= width
+    if tagged { left.push("  $GOOD$plan$PLAIN") }
     let used: u64 = text_width(without_codes(left, ""))
     let parts: Vec<str> = []
     if t.context_tokens > 0 {
@@ -184,7 +185,10 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
         cost += t.cost
         on_plan += t.on_plan
     }
-    if h.purse() is .Some(p) { parts.push(purse_text(p.0, p.1, h.purse_paid())) } else if cost >= 0.0005 { parts.push(cost_text(cost, paid_by(cost, on_plan))) }
+    let money_said: str = if h.purse() is .Some(p) { purse_text(p.0, p.1, h.purse_paid()) } else if cost >= 0.0005 { cost_text(cost, paid_by(cost, on_plan)) } else { "" }
+    // It says so at its left already.
+    if tagged && money_said.starts_with("~") && money_said.ends_with(" plan") { money_said = money_said[0..money_said.len() - 5].clone() }
+    if money_said.len() > 0 { parts.push(money_said) }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.

@@ -106,36 +106,52 @@ fn paid_by(cost: f64, plan: f64) -> Paid {
     if !(plan > 0.0) { .Money } else if plan + 0.000001 >= cost { .Plan } else { .Both }
 }
 
-/// `$$0.21`, or `about $$0.21 of your plan`.
+/// `$$0.21`, or `~$$0.21 plan`: short, since it is in many places. That nothing is charged is said where
+/// there is something to decide.
 fn cost_text(cost: f64, paid: Paid) -> str {
     match paid {
         .Money => "$$${money(cost)}",
-        .Plan => "about $$${money(cost)} of your plan",
-        .Both => "$$${money(cost)}, partly of your plan",
+        .Plan => "~$$${money(cost)} plan",
+        .Both => "$$${money(cost)}, part plan",
     }
 }
 
-/// The same where there is room to say that nothing is charged.
+/// The same for whoever asks what it cost.
 fn cost_in_full(cost: f64, paid: Paid) -> str {
-    "${cost_text(cost, paid)}${if paid == .Plan { ", not charged" } else if paid == .Both { ", which is not charged" } else { "" }}"
+    match paid {
+        .Money => cost_text(cost, paid),
+        .Plan => "about $$${money(cost)} of your plan, not charged",
+        .Both => "$$${money(cost)}, partly of your plan, which is not charged",
+    }
 }
 
-/// `$$0.21 of $$5`, or `about $$0.21 of $$5, not charged`.
+/// `$$0.21 of $$5`, or `~$$0.21 of $$5 plan`.
 fn purse_text(spent: f64, most: f64, paid: Paid) -> str {
     let sum: str = "$$${money(spent)} of $$${money_limit(most)}"
     match paid {
         .Money => sum,
-        .Plan => "about $sum, not charged",
-        .Both => "$sum, partly of your plan",
+        .Plan => "~$sum plan",
+        .Both => "$sum, part plan",
     }
 }
 
+/// What something has cost, and what it was expected to when it started.
+fn against_guess(cost: f64, guess: f64, paid: Paid) -> str {
+    let spent: str = cost_text(cost, paid)
+    if !(guess > 0.0) { return spent }
+    // Over it, "of" would make no sense.
+    if cost > guess { "$spent, $$${money(guess)} expected" } else if paid == .Money { "$spent of about $$${money(guess)}" } else { "$$${money(cost)} of about $$${money(guess)}${if paid == .Plan { " plan" } else { ", part plan" }}" }
+}
+
 test "what a plan pays is said as such" {
-    assert cost_text(0.21, paid_by(0.21, 0.0)) == "$$0.21" && cost_text(0.21, paid_by(0.21, 0.21)) == "about $$0.21 of your plan"
+    assert cost_text(0.21, paid_by(0.21, 0.0)) == "$$0.21" && cost_text(0.21, paid_by(0.21, 0.21)) == "~$$0.21 plan" && cost_text(0.3, .Both) == "$$0.30, part plan"
     assert cost_in_full(0.21, paid_by(0.21, 0.21)) == "about $$0.21 of your plan, not charged"
     assert cost_in_full(0.3, paid_by(0.3, 0.2)) == "$$0.30, partly of your plan, which is not charged"
-    assert purse_text(1.0, 5.0, .Money) == "$$1.00 of $$5" && purse_text(1.0, 5.0, .Plan) == "about $$1.00 of $$5, not charged"
-    assert purse_text(1.0, 5.0, .Both) == "$$1.00 of $$5, partly of your plan" && paid_by(0.0, 0.0) == .Money
+    assert purse_text(1.0, 5.0, .Money) == "$$1.00 of $$5" && purse_text(1.0, 5.0, .Plan) == "~$$1.00 of $$5 plan"
+    assert purse_text(1.0, 5.0, .Both) == "$$1.00 of $$5, part plan" && paid_by(0.0, 0.0) == .Money
+    assert against_guess(1.0, 2.15, .Money) == "$$1.00 of about $$2.15" && against_guess(1.0, 2.15, .Plan) == "$$1.00 of about $$2.15 plan"
+    assert against_guess(3.0, 2.15, .Money) == "$$3.00, $$2.15 expected" && against_guess(3.0, 2.15, .Plan) == "~$$3.00 plan, $$2.15 expected"
+    assert against_guess(3.0, 0.0, .Plan) == "~$$3.00 plan"
 }
 
 test "a plan without prices counts with the highest that others ask for the same model" {

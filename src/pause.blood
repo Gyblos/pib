@@ -248,7 +248,7 @@ fn note_nearly(mut h: Hub) {
         h.quota_warned = true
         let sum: str = "$$${money(h.spent + q.elsewhere)} of the $$${money_limit(q.most)} for ${q.project} is spent"
         let paid: Paid = paid_by(h.spent + q.elsewhere, h.on_plan + q.elsewhere_on_plan)
-        warn(mut h, 0, "${if paid == .Plan { "About $sum, of your plan and not charged" } else if paid == .Both { "$sum, partly of your plan" } else { sum }}. At the limit its leaders pause, and you can let them go on")
+        warn(mut h, 0, "${if paid == .Plan { "~$sum, of your plan" } else if paid == .Both { "$sum, partly of your plan" } else { sum }}. At the limit its leaders pause, and you can let them go on")
     }
     let limit: f64 = h.limit ?? return
     if h.warned || !past_warning(h) { return }
@@ -267,7 +267,7 @@ fn is_near(spent: f64, limit: f64) -> bool { limit > 0.0 && reaches(spent, limit
 
 fn nearly_text(spent: f64, limit: f64, paid: Paid) -> str {
     let sum: str = "$$${money(spent)} of $$${money_limit(limit)} is spent"
-    if paid == .Plan { "About $sum, of your plan and not charged." } else if paid == .Both { "$sum, partly of your plan." } else { "$sum." }
+    if paid == .Plan { "~$sum, of your plan." } else if paid == .Both { "$sum, partly of your plan." } else { "$sum." }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -549,8 +549,8 @@ fn pause_lines(h: Hub, width: u64) -> Vec<str> {
         } else if h.offer() is .Some(more) && h.purse() is .Some(p) {
             let whose: str = if h.held_by_quota() && h.quota is .Some(q) { " for ${q.project}" } else { "" }
             let paid: Paid = h.purse_paid()
-            let note: str = if paid == .Plan { ", of your plan and not charged" } else if paid == .Both { ", partly of your plan" } else { "" }
-            parts = ["${if paid == .Plan { "About " } else { "" }}$$${money(p.0)} of $$${money_limit(p.1)}$whose used$note", "Enter adds $$${money_limit(more)} and continues", "${if whose.len() > 0 { "/project edit" } else { "/max-cost" }} for another amount"]
+            let note: str = if paid == .Plan { " of your plan, not charged" } else if paid == .Both { ", a part of it of your plan and not charged" } else { "" }
+            parts = ["${if paid == .Plan { "~" } else { "" }}$$${money(p.0)} of $$${money_limit(p.1)}$whose used$note", "Enter adds $$${money_limit(more)} and continues", "${if whose.len() > 0 { "/project edit" } else { "/max-cost" }} for another amount"]
         } else {
             parts = [h.capped.clone(), "${if h.capped_by_quota() { "/project edit" } else { "/max-cost" }} changes the limit"]
         }

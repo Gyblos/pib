@@ -374,11 +374,10 @@ priv fn crew_head(c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, stage:
     let count: str = "  ${s.done} of ${s.all}"
     let time: str = elapsed_text(if at > since { at - since } else { 0 })
     let cost: str = if s.cost >= 0.0005 { " · ${cost_text(s.cost, s.paid())}" } else { "" }
-    let about: str = if most > 0.0 { if cost.len() > 0 { " of about $$${money(most)}" } else { " · about $$${money(most)}" } } else { "" }
-    if about.len() > 0 && s.paid() != .Money { about = " (of $$${money(most)})" }
+    let full_cost: str = if cost.len() > 0 { " · ${against_guess(s.cost, most, s.paid())}" } else if most > 0.0 { " · about $$${money(most)}" } else { "" }
     let alarms: str = crew_alarms(s)
     // What matters least goes first when there is no room.
-    for (middle, right) in [(bar.clone(), "$time$cost$about"), (bar.clone(), "$time$cost"), ("", "$time$cost"), ("", time.clone())] {
+    for (middle, right) in [(bar.clone(), "$time$full_cost"), (bar.clone(), "$time$cost"), ("", "$time$cost"), ("", time.clone())] {
         let line: str = both_ends("$BOLD$ACCENT$name$PLAIN$middle$count$alarms", "$DIM$right$PLAIN", width)
         if line.len() > 0 { return line }
     }

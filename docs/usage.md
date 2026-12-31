@@ -116,7 +116,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 Those that need something go first. With more than seven, the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
 
-The [spending limit](#spending-limit) does not end the block: it says how many are paused, and after Enter it goes on with the same count. When all have finished, two lines stay in the chat, and one more for each that failed or asks:
+The cost comes with the one expected at the start, as in `$0.21 of about $0.60`, or `$0.75, $0.60 expected` once it is over it. The [spending limit](#spending-limit) does not end the block: it says how many are paused, and after Enter it goes on with the same count. When all have finished, two lines stay in the chat, and one more for each that failed or asks:
 
 ```
 ? swarm it  5 of 6   +76 -18 in 6 files · tests pass                       3m02s · $0.58
@@ -368,16 +368,16 @@ Also:
 
 ### With a plan
 
-A plan is not charged by the reply, but it has an end. So pib counts what the same reply would cost with a key, at list prices, and every limit works on that number: yours, the one of a project, and those of `zerg it`, `grind it` and `delusional`. pib never calls it money spent:
+A plan is not charged by the reply, but it has an end. So pib counts what the same reply would cost with a key, at list prices, and every limit works on that number: yours, the one of a project, and those of `zerg it`, `grind it` and `delusional`. Everywhere else it says `~$0.21 plan`:
 
 ```
-▲ About $5.12 of $5 used, of your plan and not charged · Enter adds $5 and continues · /max-cost for another amount
+▲ ~$5.12 of $5 used of your plan, not charged · Enter adds $5 and continues · /max-cost for another amount
 ```
 
 It says nothing about how much of your plan is left: only its owner knows that. Look at what one task takes and choose from there. That is so for ChatGPT and [the plans with a key](providers.md#plans-that-work-with-a-key), except Z.AI's, which look like money.
 
 - Some plans have no prices. pib then takes those of who sells the same model by use, the highest if there are several. If nobody sells it, no limit can be kept, and pib says so before it starts: use another model, or say how many agents, as in `zerg it with 10`.
-- If you use a plan and a key in the same run, both count for the limit, and pib says `partly of your plan`.
+- If you use a plan and a key in the same run, both count for the limit, and pib says `part plan`.
 
 **When the plan itself runs out** and there are threads at work, everything pauses as with a spending limit, and nothing is asked again by itself:
 

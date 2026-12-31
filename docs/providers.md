@@ -91,7 +91,7 @@ pib renews the sign-in by itself. If you use the same `auth.json` with pi (`PI_C
 
 ### Plans that work with a key
 
-Get the key on the plan's page and paste it in `/login`. The plan is paid already, so pib shows costs as `about $0.21 of your plan, not charged`: what the same would cost with a key. A [spending limit](usage.md#with-a-plan) works on that number.
+Get the key on the plan's page and paste it in `/login`. The plan is paid already, so pib shows costs as `~$0.21 plan`: what the same would cost with a key, and nothing is charged. A [spending limit](usage.md#with-a-plan) works on that number.
 
 | Plan | Name in pib | Good to know |
 |---|---|---|

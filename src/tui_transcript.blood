@@ -238,7 +238,7 @@ fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
         shown += 1
     }
     if shown > 3 { parts.push("${shown - 3} more files") }
-    if h.spent >= turn.cost + 0.0005 { parts.push(cost_in_full(h.spent - turn.cost, paid_by(h.spent - turn.cost, h.on_plan - turn.on_plan))) }
+    if h.spent >= turn.cost + 0.0005 { parts.push(cost_text(h.spent - turn.cost, paid_by(h.spent - turn.cost, h.on_plan - turn.on_plan))) }
     ui_blank(mut ui)
     ui_line(mut ui, "$DIM${std.text.join(parts, " · ")}$PLAIN")
 }

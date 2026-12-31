@@ -238,7 +238,7 @@ priv fn Delusion.end_card(d: Delusion, width: u64) -> Vec<str> {
         out.push("    $FAINT$ICON_BRANCH$PLAIN ${p.branch}")
     }
     let facts: Vec<str> = [elapsed_text(d.ended_ms - d.began_ms)]
-    if d.spent >= 0.0005 { facts.push(cost_in_full(d.spent, d.paid)) }
+    if d.spent >= 0.0005 { facts.push(cost_text(d.spent, d.paid)) }
     facts.push(if d.complete { "nothing was merged" } else { d.ending.clone() })
     for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
     out

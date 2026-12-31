@@ -203,7 +203,7 @@ fn Hub.grind_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<st
         }
     }
     let facts: Vec<str> = ["${how_many_of(g.tries.len(), "try", "tries")}, $kept kept", elapsed_text(g.ended_ms - g.began_ms)]
-    if g.spent >= 0.0005 { facts.push(cost_in_full(g.spent, g.paid)) }
+    if g.spent >= 0.0005 { facts.push(cost_text(g.spent, g.paid)) }
     facts.push(g.ending.clone())
     for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
     if g.minimum is .Some(least) && !p.meets(g.best.number, least) { out.push("  ${WARN}short of the least you would accept, ${p.shown(least)}$PLAIN") }
