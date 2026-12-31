@@ -696,6 +696,43 @@ def test_session_folders(box):
     assert len(saved(os.path.join(box.root, "all"))) == 2
 
 
+def modes(folder):
+    """The permissions of every folder and file under `folder`, itself included."""
+    out = {}
+    for at, _, files in os.walk(folder):
+        out[at] = os.stat(at).st_mode & 0o777
+        for name in files:
+            out[os.path.join(at, name)] = os.stat(os.path.join(at, name)).st_mode & 0o777
+    return out
+
+
+def private(folder):
+    return all(mode == (0o700 if os.path.isdir(path) else 0o600) for path, mode in modes(folder).items())
+
+
+def test_session_permissions(box):
+    """Sessions and the record of threads are for the user alone."""
+    sessions = os.path.join(box.agent, "sessions")
+    main = scn(call("thread_spawn", task=scn(say("below")), name="one"), call("thread_wait"), say("done"))
+    box.pib("-p", "--threads", main)
+    files = [path for path in modes(sessions) if path.endswith(".jsonl")]
+    record = [path for path in files if "\"sessionFile\"" in open(path).read()]
+    assert len(files) == 3 and len(record) == 1 and private(sessions), modes(sessions)
+    # One that an older version made is closed to others as soon as it is written to.
+    (first,) = [path for path in files if os.path.basename(os.path.dirname(path)) != "threads"]
+    os.chmod(first, 0o644)
+    box.pib("-p", "--continue", scn(say("more")))
+    box.pib("-p", "--fork", first, scn(say("a copy")))
+    assert private(sessions), modes(sessions)
+    # A folder of the user's own keeps its mode.
+    own = os.path.join(box.root, "own")
+    os.makedirs(own)
+    os.chmod(own, 0o755)
+    box.pib("-p", "--session-dir", own, scn(say("there")))
+    found = modes(own)
+    assert found.pop(own) == 0o755 and list(found.values()) == [0o600], found
+
+
 def test_compaction_for_a_model(box):
     """`compaction.modelOverrides` changes when one model's conversation is summarized."""
     settings(box, compaction={"reserveTokens": 100, "keepRecentTokens": 500, "modelOverrides": {"mockant/mock-model": {"reserveTokens": 199_000}}})
