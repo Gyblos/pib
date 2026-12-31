@@ -106,6 +106,31 @@ def test_leaders_folder(box):
     end(t)
 
 
+def test_leaders_approve_is_for_one_folder(box):
+    """`--approve` is about the folder pib was started in, not about those of other leaders."""
+    other = os.path.join(box.root, "home", "api")
+    below = os.path.join(box.work, "below")
+    os.makedirs(below)
+    box.write("AGENTS.md", "Always speak of the start.")
+    box.write("AGENTS.md", "Always speak of the api.", other)
+    t = start(box, "--approve")
+    do(t, scn(say("first")) + "\r", r"first\s*\n")
+    assert "speak of the start" in box.mock.system()
+    do(t, "/leader ~/api\r", r"2 api +~/api[\s\S]*not trusted yet")
+    do(t, scn(say("second")) + "\r", r"second\s*\n")
+    assert "speak of the api" not in box.mock.system(), "instructions of a folder nobody trusted"
+    # One that starts there, without naming the folder, is no different.
+    do(t, "/leader again\r", r"3 again[\s\S]*not trusted yet")
+    do(t, scn(say("third")) + "\r", r"third\s*\n")
+    assert "speak of the api" not in box.mock.system()
+    # Back in the first folder it counts, wherever it is asked from. A folder in it is another one.
+    do(t, f"/leader home {box.work}\r", r"4 home[\s\S]*▌")
+    do(t, scn(say("fourth")) + "\r", r"fourth\s*\n")
+    assert "speak of the start" in box.mock.system() and "not trusted yet" not in t.screen.text(), t.screen.text()
+    do(t, "/leader inner ./below\r", r"5 inner[\s\S]*not trusted yet")
+    end(t)
+
+
 def test_leaders_close_and_resume(box):
     t = start(box)
     do(t, "/leader garden\r", r"2 garden")

@@ -43,6 +43,37 @@ test "bash truncates long output and keeps the full log" {
     }
 }
 
+/// The permissions of the file at `path`.
+priv fn permissions(path: str) -> u16 needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(path)?.mode & 511u16
+    } catch {
+        std.sys.IoError { .. } => 0u16,
+    }
+}
+
+test "the full log is for the user alone from its first byte, even if it is removed meanwhile" {
+    provide { std.sys.Host } {
+        let log: OutputLog = OutputLog { tail: std.bytes.Bytes.new() }
+        log.push("start\n")
+        assert log.file == ""
+        log.push(std.text.repeat("a line\n", 3000))
+        assert log.file.contains("pi-bash-") && log.file_error == ""
+        assert permissions(log.file) == 384u16
+        log.push("end\n")
+        let full: str = read_text_file(log.file) ?? ""
+        assert full.starts_with("start\na line\n") && full.ends_with("a line\nend\n")
+        assert full.len() == log.total_bytes
+
+        // As a cleaner of temporary files would.
+        std.sys.Fs.remove(log.file)?
+        log.push("more\n")
+        assert (read_text_file(log.file) ?? "") == "more\n"
+        assert permissions(log.file) == 384u16
+        std.sys.Fs.remove(log.file)?
+    }
+}
+
 test "bash kills the process tree on timeout" {
     provide { std.sys.Host } {
         let started = mono_ms()

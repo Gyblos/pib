@@ -67,7 +67,7 @@ def test_swarm_refused(box):
 
 
 def test_swarm_silent(box):
-    """A provider that never answers one thread does not hold up the others for ever."""
+    """A provider that never answers one thread does not hold up the others for ever, and that is known later."""
     box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "httpIdleTimeoutMs": 1500,
                                 "retry": {"maxRetries": 0}}, box.agent)
     main = scn({"parallel": [spawn(scn({"wait": 600_000, "text": "late"}), "mute"), spawn(scn(say("quick report")), "quick")]},
@@ -75,6 +75,9 @@ def test_swarm_silent(box):
     out, err = start(box, main).communicate(timeout=20)
     seen = results(box.mock.requests())
     assert out == "END\n" and "quick report" in seen and "stopped responding" in seen, (out, err, seen)
+    box.pib("-p", "--threads", "-c", scn(call("thread_wait", ids=["mute"]), say("listed")))
+    again = box.mock.requests()[-1]["toolResults"][-1]["text"]
+    assert ", failed:" in again and "Error: " in again and "stopped responding" in again, again
 
 
 def test_swarm_large_messages(box):
@@ -248,6 +251,36 @@ def test_swarm_only_when_asked(box):
     out, err = start(box, "what is `swarm it`? " + scn(call("thread_swarm", agents=[agent("a.", "a"), agent("b.", "b")]), say("END"))).communicate(timeout=20)
     assert out == "END\n" and "is for when the user asks for a swarm" in results(box.mock.requests()), err
     assert "pib-swarm" not in said(box)[0]
+
+
+def keeps_reports_after_esc(box, main):
+    """Esc while the session waits: what had finished is told with the next message, and not before."""
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(main + "\r")
+    assert t.wait_for(r"quick .*quick report", 15), t.screen.text()
+    t.send("\x1b", 0.3)
+    before = len(box.mock.requests())
+    t.pump(1)
+    assert len(box.mock.requests()) == before, "Esc woke the session"
+    t.send("what is there so far?\r")
+    told = lambda: [q for q in said(box) if q.startswith("Report from thread")]
+    end = time.time() + 10
+    while not told() and time.time() < end:
+        t.pump(0.1)
+    assert len(told()) == 1 and "quick report" in told()[0], (told(), t.screen.text())
+    assert pids(f"^sleep 46.{box.mock.port}$"), "Esc stopped the thread that was at work"
+    t.close(0)
+
+
+def test_swarm_esc_keeps_reports(box):
+    slow = agent("never", "slow", call("bash", command=f"sleep 46.{box.mock.port}"))
+    keeps_reports_after_esc(box, "swarm it 2 " + scn(call("thread_swarm", agents=[agent("quick report", "quick"), slow]), say("never")))
+
+
+def test_threads_esc_keeps_reports(box):
+    slow = spawn(scn(call("bash", command=f"sleep 46.{box.mock.port}"), say("never")), "slow")
+    keeps_reports_after_esc(box, scn({"parallel": [spawn(scn(say("quick report")), "quick"), slow]}, call("thread_wait"), say("never")))
 
 
 def test_swarm_fits_the_limit(box):

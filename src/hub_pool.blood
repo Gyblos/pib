@@ -196,7 +196,8 @@ fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     }
     // Without PIB_HUB a session gets no thread tools: that is `--no-threads`.
     if !(h.options.threads is .Some(false)) { env.push("PIB_HUB=1") }
-    env.push("PIB_DEPTH=${h.threads[i].depth}")
+    // A try works alone: what its threads would leave could not be put away with it.
+    env.push("PIB_DEPTH=${if h.threads[i].of_grind { h.options.max_depth } else { h.threads[i].depth }}")
     env.push("PIB_MAX_DEPTH=${h.options.max_depth}")
     if i > 0 {
         env.push("PIB_THREAD_ID=${h.threads[i].id}")
@@ -225,7 +226,8 @@ fn same_provider(a: str, b: str) -> bool {
     provider.len() > 0 && b.starts_with("$provider/")
 }
 
-/// Starts the process of session `i` and sends it what was held for it.
+/// Starts the process of session `i` and sends it what was held for it, unless it is in the queue:
+/// then someone only wants to look at it.
 fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
     h.threads[i].process_cost = 0.0
     h.threads[i].unanswered = 0
@@ -260,6 +262,7 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
         }
     }
     let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
+    if h.threads[i].status == .Queued { return true }
     let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
     for line in held { let _ = tell(mut h, i, line) }
     true

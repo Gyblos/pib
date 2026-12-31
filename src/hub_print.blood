@@ -7,7 +7,9 @@ priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
     let i: u64 = hub.find(e.thread) ?? return
     let t: view Thread = hub.threads[i]
     let label: str = if i == 0 || t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
-    if e.kind == "notice" {
+    if e.kind == "grind" {
+        std.sys.Stdio.eprintln("[$GRIND_ID] ${e.text}")
+    } else if e.kind == "notice" {
         std.sys.Stdio.eprintln("[$label] ${e.text}")
     } else if e.kind == "status" && i > 0 {
         if e.text == "started" {
@@ -112,6 +114,8 @@ pub fn run_hub_print(o: Options, config: Config, cwd: str, watcher: std.sys.Sign
             let _ = out_line(main.report)
         }
     }
+    let farewell: str = hub.grind_farewell()
+    if farewell.len() > 0 { std.sys.Stdio.eprintln(farewell) }
     hub.close()
     code
 }
