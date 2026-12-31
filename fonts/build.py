@@ -112,6 +112,17 @@ def build(style, source, weight, folder):
             part.simplify()
             shape = op(shape, part, PathOp.UNION)
         made[FIRST + code] = (f"pib.tree{code}", glyph(shape, Transform()))
+    # The round corners of a card, on the same middle as the straight lines.
+    turn = half * 0.55
+    for code, (side, far) in {0x256D: (cell, low), 0x256E: (0, low), 0x256F: (0, high), 0x2570: (cell, high)}.items():
+        away = half if far > center else -half
+        over = turn if side else -turn
+        shape = Path()
+        parse_path(f"M{half} {far}L{half} {center + away}C{half} {center + away - (turn if away > 0 else -turn)} {side - over} {center} {side} {center}", shape.getPen())
+        shape.stroke(thin, LineCap.BUTT_CAP, LineJoin.ROUND_JOIN, 4)
+        shape.convertConicsToQuads()
+        shape.simplify()
+        made[code] = (f"pib.u{code:04X}", glyph(shape, Transform()))
     # The dots of what a session does and of the wheel that turns, with the same air on all sides.
     places = [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (0, 3), (1, 3)]
     bottom, step, r = font["OS/2"].sCapHeight * -0.12, font["OS/2"].sCapHeight * 1.2 / 3, cell * 0.155

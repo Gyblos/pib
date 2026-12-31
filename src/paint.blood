@@ -224,6 +224,7 @@ priv fn simple_char(c: u32) -> str {
     if c == 0x2501 { return "=" }
     if c == 0x25A0 { return "#" }
     if c == 0x2591 { return "." }
+    if c >= 0x256D && c <= 0x2570 { return "+" }                                // the corners of a card
     if c == 0x253C || c == 0x2514 || c == 0x251C || c == 0x2534 { return "+" }
     if c == 0x00B7 || c == 0x2026 { return "." }
     if c == 0x21B3 || c == 0x2192 { return ">" }
