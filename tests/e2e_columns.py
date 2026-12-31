@@ -1,5 +1,5 @@
 """Tests of the view with columns: the main chat, its threads, and where each message goes. Run by tests/e2e.py."""
-import fcntl, json, os, re, signal, struct, termios
+import fcntl, json, os, pathlib, re, signal, struct, termios
 
 from e2e import PIB, call, descendants, pids, say, scn
 from e2e_crew import ENTER, ESC, TAB, edit, end, start
@@ -362,7 +362,10 @@ def test_columns_pause(box):
     see(r"The limit is \$1\.60 now · 1 paused thread")
     text = see(r"✓ slow  answered in [\s\S]*◆ slow [\s\S]*slow is over", 15)
     assert "PAUSED" not in text and "used · Enter" not in text, text
-    assert sorted(box.read("steps.txt").split()) == ["s0", "s1", "s2", "s3"]
+    steps = box.read("steps.txt").split()
+    # The pause may cut a command short. Its agent is told so, and the scripted one doesn't repeat it.
+    cut = "".join(p.read_text() for p in pathlib.Path(box.root).rglob("*_t*.jsonl")).count("Command aborted")
+    assert len(steps) == len(set(steps)) and len({"s0", "s1", "s2", "s3"} - set(steps)) <= cut, (steps, cut)
     end(t)
 
 
