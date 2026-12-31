@@ -1,0 +1,154 @@
+name: Release
+
+# A tag such as v0.1.0 builds, tests and publishes that version. By hand it does all but publish.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tag is the version in src/cli.blood
+        run: |
+          version=$(tools/release.sh version)
+          echo "pib says $version, and this is $GITHUB_REF"
+          [ -n "$version" ]
+          case "$GITHUB_REF" in
+            refs/tags/*) [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but src/cli.blood says $version"; exit 1; } ;;
+          esac
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { name: macos, runner: macos-15, systems: macos-arm64 macos-x86_64 }
+          # The oldest Debian with a Clang that Blood takes. tools/release.sh checks that what it
+          # makes also runs on Ubuntu 22.04.
+          - { name: linux-x86_64, runner: ubuntu-24.04, container: "debian:12", systems: linux-x86_64 }
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, container: "debian:12", systems: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    env:
+      SYSTEMS: ${{ matrix.systems }}
+    steps:
+      - name: Install what the build needs
+        if: matrix.container
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ca-certificates clang-16 curl git libcurl4 openssl python3
+          ln -s /usr/bin/clang-16 /usr/local/bin/clang
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Always a fresh one: a release takes nothing from the cache of other runs.
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' package.blood)
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Unit tests
+        run: |
+          if [ "$(uname -s)" = Linux ]; then
+            tools/release.sh stub "$RUNNER_TEMP/stub"
+            export LIBRARY_PATH="$RUNNER_TEMP/stub"
+          fi
+          blood test
+
+      - name: Build and pack
+        run: |
+          for system in $SYSTEMS; do
+            tools/release.sh build "$system" "bin/$system"
+            tools/release.sh pack "$system" "bin/$system" dist
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pib-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Installs each archive with install.sh, and has the program answer over TLS.
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15 }
+          - { runner: macos-15-intel }
+          - { runner: ubuntu-24.04, images: "ubuntu:22.04 debian:12 fedora:latest alpine:latest" }
+          - { runner: ubuntu-24.04-arm, images: "ubuntu:22.04 debian:12 fedora:latest alpine:latest" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      IMAGES: ${{ matrix.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: python3 tests/install.py --dist dist --images $IMAGES
+
+  publish:
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # to make the release
+      id-token: write # both of these to sign where each file comes from
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: cd dist && sha256sum pib-*.tar.gz | tee SHA256SUMS
+
+      # GitHub only signs for free in public repositories.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: dist/pib-*.tar.gz
+
+      # It is a draft until every file is there, so nobody finds half a release.
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'END'
+          Install or update pib on macOS 15 or newer, or on Linux with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora...):
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
+          ```
+          END
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "pib ${GITHUB_REF_NAME#v}" --notes-file notes.md
