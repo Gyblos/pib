@@ -136,7 +136,7 @@ def started(box, *args):
 def test_light_sleep(box):
     """Nothing in three seconds: with one leader, after a run with a thread, in the view with columns, and with a second leader."""
     t = started(box)
-    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("\x0e", 1), ("\x0e", 1), ("/leader other\r", 2)]
+    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("\x0e", 2), ("\x0e", 1), ("/leader other\r", 2)]
     for step, sessions in steps:
         t.send(step)
         assert not step.startswith("<") or t.wait_for(r"all over", 15), t.screen.text()
@@ -144,7 +144,7 @@ def test_light_sleep(box):
         everyone = [t.pid, *descendants(t.pid)]
         count = rouses(everyone, t.pump, 3)
         assert count <= 2, (step[:20], count)
-        # The thread's process was ended a moment later, as it has to be.
+        # The thread's process was ended a moment later, as it has to be. The view has one that looks after the terminal.
         assert len(everyone) == 1 + sessions, (step[:20], everyone)
 
 
