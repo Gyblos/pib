@@ -1,0 +1,93 @@
+/// Calls the plugin N times as pib would, and prints the microseconds of each call.
+namespace routes;
+
+extern service Loader {
+    fn dlopen(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen"
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+}
+
+extern service Plugin {
+    @indirect fn call(fp: u64, request: [u8], mut answer: [u8]) -> u64
+}
+
+priv const REQUEST: str = r#"{"v":1,"event":"tool_call","tool":"bash","id":"call_01","cwd":"/Users/someone/work/project","session":"01a2b3c4","args":{"command":"cd src && grep -rn 'fn main' . | head -20 && echo done"}}"#
+
+priv fn ask(mut child: std.sys.IoChild) -> bool {
+    try {
+        child.write_all(std.bytes.of_str("$REQUEST\n"))?
+        let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+        loop {
+            if child.read_stdout_within(mut got, 1000000000)? == 0 { break }
+        }
+        got.len() > 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn once(path: str) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(path)
+    std.sys.arg(mut cmd, "once")
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let good: bool = ask(mut child)
+        child.abort()
+        good
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn stay(mut child: std.sys.IoChild) -> bool {
+    try {
+        child.write_all(std.bytes.of_str("$REQUEST\n"))?
+        let got: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+        let _ = child.read_stdout_within(mut got, 1000000000)?
+        got.len() > 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, std.Unsafe } {
+        let a: Vec<str> = std.os.args()
+        let n: u64 = std.num.parse_u64(a[2])?
+        let took: Vec<u64> = []
+        let good: bool = true
+        let at: u64 = std.perf.now_ns()
+        if a[0] == "once" {
+            for _ in 0..n {
+                at = std.perf.now_ns()
+                good = once(a[1]) && good
+                took.push(std.perf.now_ns() - at)
+            }
+        } else if a[0] == "stay" {
+            let child: std.sys.IoChild = std.sys.spawn_io(std.sys.command(a[1]), std.sys.SpawnOptions.piped())?
+            for _ in 0..n {
+                at = std.perf.now_ns()
+                good = stay(mut child) && good
+                took.push(std.perf.now_ns() - at)
+            }
+            child.abort()
+        } else if a[0] == "library" {
+            provide { Loader, Plugin } {
+                provide { std.mem.Arena } {
+                    let handle: u64 = Loader.dlopen(std.ffi.CStr.from_str(a[1])?, 2)
+                    let fp: u64 = Loader.dlsym(handle, c"pib_plugin_call")
+                    std.sys.Stdio.eprintln("load_us ${(std.perf.now_ns() - at) / 1000}")
+                    let answer: Vec<u8> = Vec.filled<u8>(65536, 0)
+                    for _ in 0..n {
+                        at = std.perf.now_ns()
+                        good = Plugin.call(fp, REQUEST, mut answer) > 0 && good
+                        took.push(std.perf.now_ns() - at)
+                    }
+                }
+            }
+        } else {
+            for _ in 0..n {
+                at = std.perf.now_ns()
+                good = gate(REQUEST).len() > 0 && good
+                took.push(std.perf.now_ns() - at)
+            }
+        }
+        if !good { std.sys.Stdio.eprintln("a call failed") }
+        let out: str = ""
+        for t in took { out.push("$t\n") }
+        std.sys.Stdio.write_out(std.bytes.of_str(out))?
+    }
+}

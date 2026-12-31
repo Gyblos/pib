@@ -1,0 +1,9 @@
+/// Three ways to call the same small plugin, and how long each takes: `measure.py` builds and runs them.
+/// It is a package of its own, so it is not part of pib.
+Package {
+    name: "routes",
+    entry: "routes.main",
+    toolchain: "0.0.26",
+    // Only the shared library needs these.
+    ffi: Ffi { symbols: ["dlopen", "dlsym", "dlerror", "@indirect", "pib_plugin_call"] },
+}
