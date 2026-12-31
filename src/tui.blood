@@ -353,7 +353,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
     } else if command == "set_session_name" {
-        ui_say(mut ui, DIM, "  ", "Session named")
+        ui_say(mut ui, DIM, "  ", "Session named ${one_line(h.threads[i].title)}")
         ui_refresh_state(mut h, id)
     }
 }
