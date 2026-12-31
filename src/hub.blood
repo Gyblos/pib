@@ -245,6 +245,9 @@ pub struct Hub {
     priv asked_at: u64 = 0
     /// Until when not to try to start another process, after one that could not be.
     priv full_until: u64 = 0
+    /// What tells about signals, for the hubs that come later.
+    alarms: Vec<i32> = []
+    priv wakes_up: bool = false
     priv watch: Watch
     /// How many times what it watches has changed.
     priv wired: u64 = 0
@@ -649,11 +652,37 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     std.mem.replace(mut h.events, [])
 }
 
-/// Lets `step` return as soon as a key is pressed. False when the system can't do that. Whoever has a
-/// keyboard can also answer questions.
-pub fn Hub.watch_keyboard(mut h: Hub) -> bool needs { std.sys.Poll } {
+/// Lets `step` return as soon as a key is pressed. False when the system can't do that. `alarms` are
+/// the descriptors that tell about signals: without them `sleep` can't be used.
+/// Whoever has a keyboard can also answer questions.
+pub fn Hub.watch_user(mut h: Hub, alarms: Vec<i32>) -> bool needs { std.sys.Poll } {
     h.has_user = true
+    h.alarms = alarms.clone()
+    h.wakes_up = h.watch.add_alarms(alarms)
     h.watch.add_keyboard()
+}
+
+/// Until when nothing has to be done unless something comes from outside: a line of a session, its
+/// end, a key or a signal. Nothing when it can't be left alone at all.
+fn Hub.rests_until(h: Hub, now: u64) -> Option<u64> needs { std.sys.Clock } {
+    if !h.wakes_up || !h.idle() || h.listening() || h.events.len() > 0 || h.plugin_questions.len() > 0 { return .None }
+    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) { return .None }
+    let until: u64 = now + LONG_SLEEP_NS / 1000000
+    for i in 0..h.threads.len() {
+        if h.workers[i] is .None { continue }
+        let t: view Thread = h.threads[i]
+        if t.closing || t.due || t.watched.len() == 0 { return .None }
+        let end: u64 = t.used_at + LINGER_MS
+        if i > 0 && h.may_close(i) && end >= now && end < until { until = end }
+    }
+    .Some(until)
+}
+
+/// Waits until something comes from outside, at most `wait_ns`. The next `step` reads it.
+fn Hub.sleep(mut h: Hub, wait_ns: u64) needs { std.sys.Poll, std.sys.Clock } {
+    for i in h.watch.wait(wait_ns) {
+        if i < h.threads.len() { h.threads[i].due = true }
+    }
 }
 
 /// The descriptors it watches, for another hub that waits for both, and how often they have changed.

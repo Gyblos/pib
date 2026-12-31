@@ -662,7 +662,7 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "theme" {
         if ui_saved(mut ui, h, "", "theme", quoted) {
             ui.settings.theme = next.clone()
-            ui.theme = ui_theme(ui.settings, wants_dark(next, .None), ui.theme.depth, ui.theme.simple)
+            ui.theme = ui_theme(ui.settings, wants_dark(next), ui.theme.depth, ui.theme.simple)
             // The answer comes as a key, when it does.
             if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
         }

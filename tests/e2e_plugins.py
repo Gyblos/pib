@@ -520,8 +520,11 @@ def test_plugins_see_the_tools_of_threads(box):
                       f"""echo "$q" >> {seen}; case $q in *'"name":"thread_swarm"'*) echo '{{"block":"no swarms"}}';; *) echo '{{}}';; esac"""))
     swarm = call("thread_swarm", agents=[{"name": "a", "task": scn(say("x"))}, {"name": "b", "task": scn(say("y"))}])
     task = scn(call("bash", command="echo from the thread"), say("report"))
-    p = box.pib("-p", "--threads", "--no-session", scn(swarm, call("thread_spawn", task=task, name="t"), call("thread_wait"), call("thread_list"), say("END")))
+    p = box.pib("-p", "--threads", "--no-session", scn(call("thread_spawn", task=task, name="t"), call("thread_wait"), call("thread_list"), say("END")))
     assert p.stdout == "END\n", p
+    # The model has `thread_swarm` once the user says the word, and is told afterwards that it started nobody.
+    p = box.pib("-p", "--threads", "--no-session", "swarm it 2 " + scn(swarm, say("no swarm")))
+    assert p.stdout.startswith("noted: [Message from pib]"), p
     names = [json.loads(line)["name"] for line in open(seen)]
     assert sorted(names) == sorted(["thread_swarm", "thread_spawn", "thread_wait", "bash", "thread_list"]), names
     assert "Blocked by the plugin all: no swarms" in results(box.mock.requests())

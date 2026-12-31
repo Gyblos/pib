@@ -19,6 +19,8 @@ While you type, the line under your message says how many agents will start and 
 
 The model divides the work, but pib counts: `thread_swarm` starts nothing until it gets as many tasks as you asked for. Then all of them start at once, whatever `--max-threads` says. Words inside code or quotes, or in text that you paste, start nothing. `-p` needs `--threads`.
 
+The model gets the tools of a word once you say it, and they stay for the rest of that conversation. So someone who never says one doesn't pay for them in every request: about 1,750 tokens. The first time in a long conversation, the provider has to read all of it again without its cache, once.
+
 While they work, [one block](usage.md#the-threads-at-work) says how many are ready, what they have cost of the estimate, and which ones need something.
 
 ## Grinding

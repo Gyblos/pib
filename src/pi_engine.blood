@@ -18,7 +18,8 @@ priv fn tools_json() -> str {
         w.key("parameters")
         // pi refuses a call without it, and the hub can do without.
         write_raw_object(mut w, std.text.replace(t.schema, ",\"question\"]", "]"))
-        w.field_str("promptSnippet", t.snippet)
+        // What the prompt says of a tool makes it another prompt once the tool comes.
+        if !starts_work(t.name) { w.field_str("promptSnippet", t.snippet) }
         w.key("promptGuidelines")
         w.begin_array()
         for g in t.guidelines { w.str(g) }
@@ -30,13 +31,14 @@ priv fn tools_json() -> str {
 }
 
 priv const EXTENSION_BODY: str = r#"
+const WORDS = /^thread_(swarm|grind|delusional|pick)$/;
 export default function (pi) {
   if (!process.env.PIB_HUB) return;
   const depth = Number(process.env.PIB_DEPTH || 0);
   const limit = Number(process.env.PIB_MAX_DEPTH || 2);
   for (const tool of TOOLS) {
     if (tool.name === "thread_spawn" && depth >= limit) continue;
-    if (/^thread_(swarm|grind|delusional|pick)$/.test(tool.name) && (depth > 0 || limit < 1)) continue;
+    if (WORDS.test(tool.name) && (depth > 0 || limit < 1)) continue;
     pi.registerTool({
       ...tool,
       async execute(_id, params, signal, _update, ctx) {
@@ -49,6 +51,36 @@ export default function (pi) {
       },
     });
   }
+  if (depth > 0 || limit < 1) return;
+  // The model gets the tools of a word once the user has said it.
+  const asked = (text) => {
+    let said = text.trimEnd();
+    // Other notes go after that of a word.
+    for (const kind of ["route", "note", "route", "note"]) {
+      if (said.endsWith(`</pib-${kind}>`)) said = said.slice(0, said.lastIndexOf(`<pib-${kind}`)).trimEnd();
+    }
+    const note = said.endsWith("</pib-swarm>") ? said.slice(said.lastIndexOf("<pib-swarm>")) : "";
+    return TOOLS.map((tool) => tool.name).filter((name) => WORDS.test(name) && note.includes(name === "thread_pick" ? "thread_delusional" : name));
+  };
+  const heard = new Set();
+  const offer = () => pi.setActiveTools([...pi.getActiveTools().filter((name) => !WORDS.test(name)), ...TOOLS.map((tool) => tool.name).filter((name) => heard.has(name))]);
+  const past = (_event, ctx) => {
+    heard.clear();
+    for (const entry of ctx.sessionManager.getBranch()) {
+      const message = entry.type === "message" ? entry.message : undefined;
+      if (message?.role !== "user") continue;
+      const text = typeof message.content === "string" ? message.content : message.content.filter((c) => c.type === "text").map((c) => c.text).join("");
+      for (const name of asked(text)) heard.add(name);
+    }
+    offer();
+  };
+  pi.on("session_start", past);
+  pi.on("session_tree", past);
+  pi.on("input", (event) => {
+    const names = asked(event.text).filter((name) => !heard.has(name));
+    for (const name of names) heard.add(name);
+    if (names.length > 0) offer();
+  });
 }
 "#
 

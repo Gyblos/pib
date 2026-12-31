@@ -18,6 +18,8 @@ fn Agent.refresh_plugins(mut a: Agent) needs { std.sys.Fs } {
     if !a.plugins.refresh() { return }
     a.tools.retain({ t => !theirs.contains(t.name) })
     for t in a.plugins.tools() { a.tools.push(t.clone()) }
+    // Those that a word brought go last, as when the session is opened again.
+    if a.kept.len() > 0 { a.set_heard() }
     // What the server keeps of the conversation has the old ones.
     a.server = ServerThread {}
 }

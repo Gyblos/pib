@@ -494,7 +494,9 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
                 name = p.name.clone()
                 open.push(p.id.clone())
             }
-            if w.most_for(p) is .Some(most) {
+            // Whether it can be kept depends on the model, which its session says a moment after it starts.
+            let known: bool = all[k].hub.quota is .Some(_) || all[k].hub.threads[0].model.len() > 0
+            if known && w.most_for(p) is .Some(most) {
                 let (spent, on_plan) = spent_in(all, p.folder)
                 quota = .Some(Quota { project: p.name.clone(), most, step: p.limit ?? most, elsewhere: spent - all[k].hub.spent, elsewhere_on_plan: on_plan - all[k].hub.on_plan })
             }

@@ -398,3 +398,34 @@ test "the main session does not count among the unfinished threads" {
         close_test_hub(move h)
     }
 }
+
+test "a hub is left alone only when nothing is at work, and until the next thing to do" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let bell: Bell = open_bell()
+        let _ = h.watch_user([bell.fd])
+        let now: u64 = 1_000_000
+        assert h.rests_until(now) is .Some(1_030_000)
+        // The process of a thread that has finished is closed a moment later.
+        let k: u64 = add_thread(mut h, "t1", "main", .Done)
+        h.threads[k].session_file = "/tmp/none.jsonl"
+        assert launch(mut h, k)
+        h.threads[k].due = false
+        h.threads[k].used_at = now - 400
+        assert h.rests_until(now) is .Some(1_000_600)
+        // The user looks at it: it stays.
+        h.shown = "t1"
+        assert h.rests_until(now) is .Some(1_030_000)
+        h.threads[k].closing = true
+        assert h.rests_until(now) is .None
+        h.threads[k].closing = false
+        h.threads[k].status = .Running
+        assert h.rests_until(now) is .None
+        h.threads[k].status = .Done
+        // Without a way to hear of signals there is no sleeping.
+        h.wakes_up = false
+        assert h.rests_until(now) is .None
+        close_test_hub(move h)
+        bell.close()
+    }
+}
