@@ -926,6 +926,34 @@ test "a report collected with thread_wait after an abort does not make later one
     }
 }
 
+test "a question for a thread in the queue whose process is closing is answered before its turn" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let _ = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Done)
+        attach(mut h, t2)
+        h.threads[t2].started_ms = 5
+        h.threads[t2].closing = true
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t2","message":"more"}"#)
+        assert h.command("t2", r#"{"id":"look","type":"get_messages"}"#)
+        session_lost(mut h, t2, "")
+        assert statuses(h) == "running queued"
+        let lines: Vec<str> = sent(mut h, t2)
+        assert prompts(lines).len() == 0
+        let asked: u64 = 0
+        for line in lines {
+            if said(line, "type") == "get_messages" { asked += 1 }
+        }
+        assert asked == 1
+        assert h.threads[t2].unanswered == 1
+        // The message is still there for its turn.
+        assert h.threads[t2].held.len() == 1
+        close_test_hub(move h)
+    }
+}
+
 test "a thread without the worktree it asked for gets no messages" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
