@@ -44,6 +44,10 @@ pub fn answer(ask: Ask) -> Answer {
 
 With it, pib asks you and shows the command. In a thread it is the same: the thread says "needs you" while it waits, and you answer from whichever chat you are in. The question waits if you are writing something. With `-p`, or with nobody to answer, the call does not run.
 
+- The agents of a [swarm](threads.md#starting-a-swarm), [`grind it`](threads.md#grinding) and [`delusional`](threads.md#delusional) work while you may be away, so they wait two minutes. Then that call does not run, and the agent is told and goes on. What they ask after that does not run either, without waiting, until you press a key. It is never taken for a yes.
+- A leader that is not on the screen shows `? 1` next to its name, and keeps the question until you go there.
+- The [spending limit](usage.md#spending-limit) takes the question away with everything it pauses. When you go on, the model is told that the call was cut, and if it makes it again you are asked again.
+
 `pib plugins guide` has the rest: tools, commands, files, and how to write one in Python or any other language. It is what the model reads. Two more examples are next to that one: [`protected-paths`](../examples/plugins/protected-paths.blood) and [`todo`](../examples/plugins/todo.blood).
 
 ```sh
@@ -62,8 +66,10 @@ Plugins in Blood need its compiler. In other languages they need whatever runs t
 - **What runs is what you allowed.** pib keeps its own copy. If the file changes, pib tells you and goes on with the old one.
 - **The plugins of a project**, in `.pib/plugins/`, need two things: that you [trust the folder](usage.md#project-trust), and that you allow each one. Until you trust it, nothing runs or compiles them, `check` and `try` included. Then they also go with the threads that it starts, even in another folder.
 - **You see what it can reach.** One in Blood has to name the files, network or programs that it uses, or it does not compile. One in another language can do anything that you can.
-- **It gets no keys** of the model providers.
-- **If it fails, the call does not run.** That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds for a look at a call and 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Only your own answer has no limit of time.
+- **It gets no keys** of the model providers, nor your sign-ins, neither in its environment nor in what it is asked. But one that can use your files or run programs could read them in `auth.json`: pib says so before you allow it.
+- **If it fails, the call does not run.** That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds for a look at a call and 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Your own answer has no limit of time, except for those agents.
+
+**It sees the calls of the model, not what pib runs by itself.** Those include the tools for threads: a look at `thread_spawn` or at `*` sees them. But the check and the measurement of `grind it` and `delusional`, and the proof of a doubter, are commands that a model wrote and pib runs. Of these a plugin only sees what is in the calls to `thread_grind`, `thread_delusional` and `thread_pick`, and never a proof.
 
 **None of this is a sandbox.** `bash` can write any of your files, those of plugins included. And a plugin that looks for words in a command stops mistakes, not someone who wants to get around it.
 

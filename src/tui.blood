@@ -853,6 +853,9 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         let reading: bool = all[at].ui.listed.waiting.len() > 0 || watch.reading
         let watched: bool = all[at].watched
         let typed: bool = ui_keys(mut all[at].ui, mut all[at].hub, if watched || active || elsewhere || all[at].ui.dirty || reading { 0 } else { idle_wait }) ?? break
+        if typed {
+            for l in mut all { l.hub.greet() }
+        }
         if all[at].ui.outside.len() > 0 { ui_step_out(mut all, at, term, saved) }
         let wait: u64 = if all[at].ui.wish.len() > 0 { 0 } else { ui_patience(all[at].ui, active, typed, reading, watched) }
         step_leader(mut all, at, wait)
@@ -1015,6 +1018,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if o.continue_last || o.session.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
+    hub.patience_ms = ui.crew.quiet_ms
     let watched: bool = hub.watch_keyboard()
     let all: Vec<Leader> = []
     all.push(Leader { ui, hub, watched })

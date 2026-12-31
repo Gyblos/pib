@@ -107,7 +107,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped |
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |

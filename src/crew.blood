@@ -213,7 +213,7 @@ priv fn crew_clashes(c: Crew) -> Vec<(str, Vec<str>)> {
 /// Where a thread goes among its siblings: first whoever needs something.
 priv fn crew_rank(c: Crew, h: Hub, i: u64, now: u64) -> u64 {
     let t: view Thread = h.threads[i]
-    if c.at(t.id) is .Some(_) && thread_asks(t).len() > 0 { return 0 }
+    if h.needs_user(t.id) || c.at(t.id) is .Some(_) && thread_asks(t).len() > 0 { return 0 }
     match t.status {
         .Running => if quiet_for(c, t, now) > 0 { 1 } else { 3 },
         .Failed => 2,
@@ -233,6 +233,8 @@ struct CrewSum {
     done: u64 = 0
     asks: u64 = 0
     needs: u64 = 0
+    /// At work, with a call that waits for the user to say yes.
+    calls: u64 = 0
     quiet: u64 = 0
     failed: u64 = 0
     stopped: u64 = 0
@@ -263,7 +265,7 @@ priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
             if needs_user(h, i) { s.needs += 1 }
         }
         if t.on_hold() { s.paused += 1 }
-        if quiet_for(c, t, now) > 0 { s.quiet += 1 }
+        if h.needs_user(t.id) { s.calls += 1 } else if quiet_for(c, t, now) > 0 { s.quiet += 1 }
         let (added, removed) = m.lines()
         s.added += added
         s.removed += removed
@@ -335,7 +337,8 @@ priv fn whole_time(ms: u64) -> str { if ms < 60000 { "${ms / 1000}s" } else { "$
 priv fn crew_alarms(s: CrewSum) -> str {
     let out: str = ""
     if s.asks > s.needs { out.push("   $BOLD$WARN? ${s.asks - s.needs} ask${if s.asks - s.needs == 1 { "s" } else { "" }}$PLAIN") }
-    if s.needs > 0 { out.push("   $BOLD$WARN? ${s.needs} need${if s.needs == 1 { "s" } else { "" }} you$PLAIN") }
+    let needs: u64 = s.needs + s.calls
+    if needs > 0 { out.push("   $BOLD$WARN? $needs need${if needs == 1 { "s" } else { "" }} you$PLAIN") }
     if s.paused > 0 { out.push("   $WARN$ICON_STOPPED ${s.paused} paused$PLAIN") }
     if s.quiet > 0 { out.push("   $BAD$ICON_WARNING ${s.quiet}$PLAIN") }
     if s.failed > 0 { out.push("   $BAD$ICON_BAD ${s.failed}$PLAIN") }
@@ -417,6 +420,7 @@ priv fn crew_row(ui: Ui, c: Crew, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, 
         .Failed => return ("$BAD$ICON_BAD", [span(BAD, if t.error.len() > 0 { one_line(t.error) } else { "failed" })], took),
         .Stopped => return ("$DIM$ICON_STOPPED", [span(DIM, t.state())], took),
         .Running => {
+            if h.needs_user(t.id) { return ("$BOLD$WARN?", [span(WARN, doing), span(DIM, " · ${h.asks_user(t.id)}")], took) }
             let quiet: u64 = quiet_for(c, t, now)
             if quiet > 0 { return ("$BAD$ICON_WARNING", [span(BAD, "quiet for ${whole_time(quiet)}"), span(DIM, " · $doing")], took) }
             return ("${thread_ink(t.id)}●", [span("", doing)], took)
@@ -599,7 +603,7 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
     if hidden.len() > 0 {
         let s: CrewSum = sum_crew(c, h, hidden, now)
         let parts: Vec<str> = []
-        for (n, what) in [(s.asks, "asking"), (s.failed, "failed"), (s.working, "at work"), (s.queued, "in the queue"), (s.paused, "paused"), (s.stopped - s.paused, "stopped"), (s.done, "ready")] {
+        for (n, what) in [(s.asks + s.calls, "asking"), (s.failed, "failed"), (s.working - s.calls, "at work"), (s.queued, "in the queue"), (s.paused, "paused"), (s.stopped - s.paused, "stopped"), (s.done, "ready")] {
             if n > 0 { parts.push("$n $what") }
         }
         let text: str = "… ${hidden.len()} more: ${std.text.join(parts, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board"

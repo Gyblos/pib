@@ -199,6 +199,52 @@ test "a question of a plugin waits for the user, and goes with its session" {
     }
 }
 
+test "an agent that nobody may be watching waits for a while, and is never told yes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.has_user = true
+        h.patience_ms = 50000
+        for id in ["t1", "t2", "t3"] {
+            let i: u64 = add_thread(mut h, id, "main", .Running)
+            attach(mut h, i)
+        }
+        // One of a swarm, one that it started, and one of the main session.
+        h.threads[1].rush = true
+        h.threads[2].parent = "t1"
+        assert h.unattended(1) && h.unattended(2) && !h.unattended(3) && !h.unattended(0)
+        let ask: str = r#"{"type":"extension_ui_request","id":"q0","method":"confirm","title":"The plugin gate asks","message":"Sure?\nbash: ls"}"#
+        for i in 1..4u64 { session_line(mut h, i, ask.replace("q0", "q$i")) }
+        assert h.asked() == 3 && h.asks_user("t1") == "Sure?" && h.asks_user("main") == ""
+        let now: u64 = mono_ms()
+        give_up_questions(mut h, now + 40000)
+        assert h.asked() == 3
+        // The one of the main session has no limit.
+        give_up_questions(mut h, now + 60000)
+        assert h.asked() == 1 && h.needs_user("t3")
+        for i in 1..3u64 {
+            let back: Vec<str> = sent(mut h, i)
+            assert back.len() == 1 && back[0].contains(r#""cancelled":true"#) && !back[0].contains("confirmed")
+        }
+        let told: u64 = 0
+        for e in h.events {
+            if e.kind == "notice" && e.text.starts_with("Nobody answered") { told += 1 }
+        }
+        assert told == 1
+        // Nobody is there, so the next one does not wait; until a key is pressed.
+        session_line(mut h, 1, ask)
+        give_up_questions(mut h, now)
+        assert h.asked() == 1 && sent(mut h, 1).len() == 1
+        h.greet()
+        session_line(mut h, 1, ask)
+        give_up_questions(mut h, now)
+        assert h.asked() == 2 && sent(mut h, 1).len() == 0
+        // A pause takes the questions away at once.
+        cap(mut h, "Spending limit reached: x")
+        assert h.asked() == 0
+        close_test_hub(move h)
+    }
+}
+
 test "who has to say yes to a command sees all of it, or how much is missing" {
     let long: str = std.text.repeat("a", 5000)
     assert about_to_run(Block { kind: "toolCall", name: "bash", text: "{\"command\":\"ls\\nrm -r x\"}" }) == "ls\nrm -r x"

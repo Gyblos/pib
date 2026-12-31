@@ -143,6 +143,7 @@ priv fn change_plan(mut h: Hub) needs { Sys } {
 
 /// Stops session `i` and remembers what it was at.
 priv fn halt(mut h: Hub, i: u64) needs { Sys } {
+    drop_questions(mut h, i)
     let status: ThreadStatus = h.threads[i].status
     let there: bool = h.workers[i] is .Some(_) && !h.threads[i].closing
     if status.unfinished() {

@@ -11,11 +11,46 @@ struct UserQuestion {
     text: str
     /// Whether the user has been told that it is there.
     told: bool = false
+    /// When it stops waiting; 0 for never.
+    until_ms: u64 = 0
+}
+
+/// Whether session `i` is one of many that go on by themselves, or was started by one: the agents of
+/// a swarm, of `grind it` and of `delusional`.
+fn Hub.unattended(h: Hub, i: u64) -> bool {
+    let at: u64 = i
+    for _ in 0..h.threads.len() {
+        if at == 0 { return false }
+        if h.threads[at].rush || h.threads[at].of_grind { return true }
+        at = h.find(h.threads[at].parent) ?? return false
+    }
+    false
+}
+
+/// The user has given a sign of life, so what those agents ask waits again.
+fn Hub.greet(mut h: Hub) { h.away = false }
+
+/// Answers what the agents have asked for too long, which nobody answered: the call does not run. It
+/// is never a yes. Until the user is back the next ones don't wait, or each would hold up its stage.
+fn give_up_questions(mut h: Hub, now: u64) needs { Sys } {
+    if h.questions.len() == 0 { return }
+    let late: Vec<UserQuestion> = []
+    for q in h.questions {
+        if q.until_ms > 0 && (now >= q.until_ms || h.away) { late.push(q.clone()) }
+    }
+    for q in late {
+        h.questions.retain({ one => one.id != q.id })
+        let i: u64 = h.find(q.thread) ?? continue
+        let _ = tell(mut h, i, "{\"type\":\"extension_ui_response\",\"id\":${j_quote(q.id)},\"cancelled\":true}")
+        if h.away { continue }
+        h.away = true
+        warn(mut h, i, "Nobody answered, so that call did not run. What the agents of a swarm, a grind or delusional ask does not run either until you press a key")
+    }
 }
 
 /// Takes what a plugin of session `i` says or asks. False when `doc` is something else, or a question
 /// with no user to answer it.
-fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool {
+fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool needs { std.sys.Clock } {
     let method: str = j_str_or(doc, "method", "")
     let text: str = j_str_or(doc, "message", "")
     let thread: str = h.threads[i].id.clone()
@@ -26,13 +61,24 @@ fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool {
         return true
     }
     if method != "confirm" || !h.has_user { return false }
-    h.questions.push(UserQuestion { id: j_str_or(doc, "id", ""), thread, title: j_str_or(doc, "title", ""), text })
+    h.questions.push(UserQuestion { id: j_str_or(doc, "id", ""), thread, title: j_str_or(doc, "title", ""), text, until_ms: if h.unattended(i) { mono_ms() + h.patience_ms } else { 0 } })
     true
 }
 
 /// The question that has waited the longest.
 fn Hub.question(h: Hub) -> Option<UserQuestion> {
     if h.questions.len() == 0 { .None } else { .Some(h.questions[0].clone()) }
+}
+
+/// How many questions wait for the user.
+fn Hub.asked(h: Hub) -> u64 { h.questions.len() }
+
+/// What session `id` asks the user, or "".
+fn Hub.asks_user(h: Hub, id: str) -> str {
+    for q in h.questions {
+        if q.thread == id { return one_line(std.text.split(q.text, "\n")[0]) }
+    }
+    ""
 }
 
 /// Whether session `id` waits for the user to answer.

@@ -394,7 +394,7 @@ fn project_states(w: ProjectWatch, cards: Vec<LeaderCard>, here: u64) -> Vec<Pro
             s.leaders.push(k)
             if k == here { s.here = true }
             if c.busy { s.working += if c.working > 0 { c.working } else { 1 } }
-            if c.news == "asks" { s.asking += 1 } else if c.news == "paused" { s.paused += 1 } else if c.news == "failed" { s.failed += 1 } else if c.news == "done" { s.ready += 1 }
+            if c.calls > 0 || c.news == "asks" { s.asking += 1 } else if c.news == "paused" { s.paused += 1 } else if c.news == "failed" { s.failed += 1 } else if c.news == "done" { s.ready += 1 }
         }
         out.push(s)
     }

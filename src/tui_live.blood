@@ -58,6 +58,7 @@ fn ran_for(t: Thread, now: u64) -> u64 {
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
 fn thread_mark(h: Hub, t: Thread) -> str {
+    if h.needs_user(t.id) { return "$BOLD$WARN? $PLAIN" }
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED $PLAIN",
         .Done => "$GOOD$ICON_GOOD $PLAIN",

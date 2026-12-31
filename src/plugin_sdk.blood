@@ -205,7 +205,7 @@ pub fn main() -> u8 {
 /// What a plugin can be given: the service it names, what gives it, and what that means.
 priv const SERVICES: [(str, str, str); 7] = [
     ("std.sys.Process", "std.sys.SystemProcess", "run programs, and so do anything that you can"),
-    ("std.sys.Fs", "std.sys.SystemFs", "read and write your files"),
+    ("std.sys.Fs", "std.sys.SystemFs", "read and write your files, also the ones with your keys and sign-ins"),
     ("std.sys.Net", "std.sys.Net.Live", "use the network"),
     ("std.sys.Dns", "std.sys.Dns.Live", "look up names on the network"),
     ("std.sys.Env", "std.sys.SystemEnv", "read the environment, without the keys of the models"),
@@ -283,7 +283,7 @@ test "a plugin is given the services that it names, and the user is told" {
     match host_main("pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {\n}") {
         .Ok((code, reach)) => {
             assert code.contains("provide { std.sys.SystemFs, std.sys.Clock.Live } { try { plugin.answer(ask)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(\"$$path: $${kind.message()}\"); return 1 }, }")
-            assert reach == "read and write your files; tell the time"
+            assert reach == "read and write your files, also the ones with your keys and sign-ins; tell the time"
         },
         .Err(_) => assert false,
     }

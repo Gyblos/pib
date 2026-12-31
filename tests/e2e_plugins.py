@@ -390,6 +390,142 @@ def test_plugins_ask_for_a_thread(box):
     assert t.close() == 0, t.status
 
 
+def asker(box, n, calls=("risky",), also=None):
+    """What an agent does: some calls that need a yes, and its report."""
+    steps = [call("bash", command=f"echo {word} >> {box.work}/{n}-{k}") for k, word in enumerate(calls)]
+    return scn(*([also] if also else []), *steps, say(f"{n} is over"))
+
+
+def test_plugins_ask_for_a_swarm(box):
+    """An agent of a swarm waits for a while and then goes on without that call; nobody ever says yes for the
+    user. The next ones don't wait, until the user is back."""
+    allow(box, script(box, "gate", HOOK, GATE))
+    box.env["PIB_QUIET_MS"] = "1500"
+    go = call("bash", command="until [ -e go ]; do sleep 0.05; done")
+    agents = [{"name": "one", "task": asker(box, "one", ["risky", "risky", "fine"])}, {"name": "two", "task": asker(box, "two", ["risky"], also=go)}]
+    t = box.term(cols=120)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("swarm it 2 " + scn(call("thread_swarm", agents=agents), say("ALL OVER")) + ENTER)
+    assert t.wait_for(r"swarm it [^\n]*0 of 2 +\? 1 needs you[^\n]*\n├─\? one [^\n]*needs you · Really do it\?", 10), t.screen.text()
+    t.pump(0.7)
+    assert "Nobody answered" not in t.screen.text() and "Let it run?" in t.screen.text(), t.screen.text()
+    began = time.time()
+    assert t.wait_for(r"\[t1 one\] Nobody answered, so that call did not run\.[\s\S]*1 of 2", 10), t.screen.text()
+    # Its second question came at once after that, and did not wait.
+    assert time.time() - began < 1.4 and "Let it run?" not in t.screen.text() and "needs you" not in t.screen.text(), t.screen.text()
+    assert sorted(glob.glob(box.work + "/one-*")) == [box.work + "/one-2"]
+    # A key says that somebody is there.
+    t.send(DOWN, 0.2)
+    box.write("go", "")
+    assert t.wait_for(r"two [^\n]*needs you[\s\S]*Let it run\?", 10), t.screen.text()
+    t.pump(0.7)
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"ALL OVER\s", 10), t.screen.text()
+    assert os.path.exists(box.work + "/two-0") and len(re.findall("Nobody answered", t.screen.text())) == 1, t.screen.text()
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+def test_plugins_ask_in_a_grind(box):
+    """The tries of a grind and the agents of delusional don't wait for ever for somebody who sleeps."""
+    from e2e_delusional import delusional
+    from e2e_grind import grind, project, tidy
+    before = project(box)
+    allow(box, script(box, "gate", HOOK, GATE.replace("*risky*", "*agent.sh*")))
+    box.env["PIB_QUIET_MS"] = "1200"
+    for message, ends in ((grind(box, "echo 60 > value.txt", patience=2), r"END\s"), (delusional(box), r"END\s")):
+        t = box.term(cols=120)
+        assert t.wait_for(r"/help", 10), t.screen.text()
+        t.send(message + ENTER)
+        assert t.wait_for(r"\? \S[^\n]*needs you · Really do it\?", 20), t.screen.text()
+        assert t.wait_for(ends, 20), t.screen.text()
+        t.send(CTRL_D)
+        assert t.close() == 0, t.status
+        assert 'asks the user "Really do it?", and nobody answered' in results(box.mock.requests())
+        assert not glob.glob(box.root + "/count") and not glob.glob(box.root + "/turn*"), "it ran without a yes"
+        tidy(box, before, 0)
+
+
+def test_plugins_ask_and_the_limit(box):
+    """The pause at the spending limit takes the question away: no key answers it, and it comes again after it."""
+    from e2e_pause import step
+    allow(box, script(box, "gate", HOOK, GATE))
+    slow = scn(call("bash", command="echo risky >> risky"), say("one is over"))
+    dear = scn(call("bash", command="sleep 0.8"), *[step(f"s{n}") for n in range(12)], say("two is over"))
+    t = box.term("--max-cost", "1.2", cols=120)
+    assert t.wait_for(r"of \$1\.20", 10), t.screen.text()
+    t.send(scn({"parallel": [call("thread_spawn", task=slow, name="one"), call("thread_spawn", task=dear, name="two")]}, call("thread_wait"), say("ALL OVER")) + ENTER)
+    assert t.wait_for(r"one [^\n]*needs you[\s\S]*Let it run\?", 10), t.screen.text()
+    assert t.wait_for(r"used · Enter adds \$1\.20 and continues", 10), t.screen.text()
+    assert "Let it run?" not in t.screen.text() and "needs you" not in t.screen.text(), t.screen.text()
+    t.pump(0.6)
+    # The scripted model takes the call that was cut for one that is done.
+    t.send(ENTER)
+    assert t.wait_for(r"ALL OVER\s", 15), t.screen.text()
+    assert not os.path.exists(box.work + "/risky")
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+test_plugins_ask_and_the_limit.sandbox = {"price": 0.1}
+
+
+def test_plugins_ask_in_another_leader(box):
+    """A leader that is not on the screen says that it needs the user, and keeps its question until they come."""
+    allow(box, script(box, "gate", HOOK, GATE))
+    t = box.term(cols=120)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(scn(call("bash", command="sleep 0.8"), call("bash", command="echo risky > first"), say("the first is over")) + ENTER)
+    t.send("/leader second" + ENTER)
+    assert t.wait_for(r"2 second", 10), t.screen.text()
+    assert t.wait_for(r" 1 [^\n│]*\? 1 [^\n]*2 second", 10), t.screen.text()
+    assert "Let it run?" not in t.screen.text(), t.screen.text()
+    # What is typed here is not an answer there.
+    t.send(ENTER, 0.3)
+    t.send("/leaders" + ENTER)
+    assert t.wait_for(r"1 asking you[\s\S]*needs you", 10), t.screen.text()
+    t.send(ESC, 0.5)
+    assert not os.path.exists(box.work + "/first")
+    t.send("\x1b1")
+    assert t.wait_for(r"bash: echo risky > first[\s\S]*Let it run\?", 10), t.screen.text()
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"the first is over\s", 10) and os.path.exists(box.work + "/first"), t.screen.text()
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+def test_plugins_see_the_tools_of_threads(box):
+    """A look at `*` sees the calls that start and manage threads too, and those of the threads."""
+    seen = os.path.join(box.root, "seen")
+    allow(box, script(box, "all", [{"kind": "before", "name": "*"}],
+                      f"""echo "$q" >> {seen}; case $q in *'"name":"thread_swarm"'*) echo '{{"block":"no swarms"}}';; *) echo '{{}}';; esac"""))
+    swarm = call("thread_swarm", agents=[{"name": "a", "task": scn(say("x"))}, {"name": "b", "task": scn(say("y"))}])
+    task = scn(call("bash", command="echo from the thread"), say("report"))
+    p = box.pib("-p", "--threads", "--no-session", scn(swarm, call("thread_spawn", task=task, name="t"), call("thread_wait"), call("thread_list"), say("END")))
+    assert p.stdout == "END\n", p
+    names = [json.loads(line)["name"] for line in open(seen)]
+    assert sorted(names) == sorted(["thread_swarm", "thread_spawn", "thread_wait", "bash", "thread_list"]), names
+    assert "Blocked by the plugin all: no swarms" in results(box.mock.requests())
+
+
+def test_plugins_get_no_sign_in(box):
+    """Nor the tokens of a ChatGPT plan. One that says that it uses files could read them, and pib says so first."""
+    from e2e_login import account, connect
+    server = connect(box)
+    box.pib("auth", "login", "chatgpt")
+    seen = os.path.join(box.root, "seen")
+    allow(box, script(box, "env", [{"kind": "before", "name": "*"}], f"env > {seen}; echo \"$q\" >> {seen}; echo '{{}}'"))
+    box.write("settings.json", {"defaultProvider": "openai", "defaultModel": "gpt-6.2-sol"}, box.agent)
+    for flags in ([], ["--threads"]):
+        box.pib("-p", "--no-session", *flags, scn(call("read", path=os.path.join(box.agent, "auth.json")), say("END")))
+        text, own = open(seen).read(), account(box)
+        assert own["access"] not in text and own["refresh"] not in text and '"name":"read"' in text, text
+        os.remove(seen)
+    assert own["access"] not in json.dumps([a["body"] for a in server.answers])
+    reads = box.write("reads.blood", 'namespace plugin;\npub fn offers() -> Vec<Offer> { [tool("cat", "Reads", [])] }\npub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {\n    result(read(ask.path("path"))?)\n}\n', box.root)
+    assert "also the ones with your keys and sign-ins" in box.pib("plugins", "check", reads).stdout
+
+
 def test_plugins_changed_file(box):
     """What runs is what was allowed: a file that changes is another plugin until the user sees it."""
     path = script(box, "gate", HOOK, """echo '{"block":"first"}'""")

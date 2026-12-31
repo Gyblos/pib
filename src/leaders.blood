@@ -48,6 +48,8 @@ struct LeaderCard {
     /// Threads that asked something, and how many were ready when the last ones ended.
     asks: u64 = 0
     ready: u64 = 0
+    /// Calls that wait for the user to say yes.
+    calls: u64 = 0
     /// The session it has open, and its folder.
     file: str = ""
     folder: str = ""
@@ -146,6 +148,7 @@ priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
     }
     card.asks = crew_asking(l.ui.crew, h).len()
     if card.news == "asks" && card.asks == 0 { card.asks = 1 }
+    card.calls = h.asked()
     card.ready = l.ui.crew.ready
     if !whole { return card }
     let t: view Thread = h.threads[0]
@@ -224,7 +227,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
         }
     }
     let seen: str = ""
-    for c in cards { seen.push("${c.name}|${c.news}|${c.busy}|${c.working}|${c.asks}\n") }
+    for c in cards { seen.push("${c.name}|${c.news}|${c.busy}|${c.working}|${c.asks}|${c.calls}\n") }
     if seen != all[at].ui.tabs_seen {
         all[at].ui.tabs_seen = seen
         all[at].ui.dirty = true
@@ -238,7 +241,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
 
 /// How a leader is, with the marks of the threads and how many there are of each.
 priv fn leader_state(c: LeaderCard) -> str {
-    let asks: str = if c.asks > 0 { "$BOLD$WARN? ${c.asks}$PLAIN" } else { "" }
+    let asks: str = if c.asks + c.calls > 0 { "$BOLD$WARN? ${c.asks + c.calls}$PLAIN" } else { "" }
     if c.busy { return "$asks${if asks.len() > 0 { " " } else { "" }}$GLOW●${if c.working > 0 { " ${c.working}" } else { "" }}$PLAIN" }
     if asks.len() > 0 { return asks }
     if c.news == "failed" { return "$BAD$ICON_BAD$PLAIN" }
@@ -361,7 +364,7 @@ fn lobby_lines(ui: Ui, b: Lobby) -> (Vec<str>, u64, u64) {
     let (cost, on_plan): (f64, f64) = (0.0, 0.0)
     for c in ui.cards {
         if c.busy { working += 1 }
-        if !c.busy && c.asks > 0 { asking += 1 }
+        if !c.busy && c.asks > 0 || c.calls > 0 { asking += 1 }
         cost += c.cost
         on_plan += c.on_plan
     }
@@ -616,6 +619,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     ui_plugin_notice(mut ui, hub)
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
+    hub.patience_ms = ui.crew.quiet_ms
     let watched: bool = hub.watch_keyboard()
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)

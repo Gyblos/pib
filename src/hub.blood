@@ -232,6 +232,9 @@ pub struct Hub {
     /// Whether a user is there, and what the plugins ask them.
     pub has_user: bool = false
     priv questions: Vec<UserQuestion> = []
+    /// How long an agent that nobody may be looking at waits for an answer, and whether the last one got none.
+    patience_ms: u64 = 120000
+    priv away: bool = false
     priv spawned: u64 = 0
     priv requests: u64 = 0
     /// When the front end last asked a session for something.
@@ -612,6 +615,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
         }
         if due { check_wait(mut h, p, true) }
     }
+    give_up_questions(mut h, now)
     flush_inboxes(mut h)
     start_queued(mut h)
     close_finished(mut h, now)
