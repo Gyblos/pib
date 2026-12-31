@@ -49,6 +49,10 @@ The keys are pi's; `/hotkeys` lists them all.
 { "app.session.tree": "ctrl+y", "tui.input.newLine": ["shift+enter", "ctrl+j"], "app.suspend": [] }
 ```
 
+### Swarms
+
+`swarm it`, `zerg it` and `megacook` in a message start several agents at once: see [Starting a swarm](threads.md#starting-a-swarm).
+
 ### The box
 
 The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.

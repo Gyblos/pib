@@ -73,7 +73,7 @@ In the interface, `/help` lists the commands and Esc interrupts.
 
 ## Threads
 
-Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch.
+Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch. To start a whole swarm at once, say `swarm it`, or `swarm it 14` for exactly fourteen agents ([more words](docs/threads.md#starting-a-swarm)).
 
 | Command | What it does |
 |---|---|
