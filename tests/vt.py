@@ -3,6 +3,11 @@
 import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 
 
+CSI = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])")
+CSI_START = re.compile(r"\x1b\[[0-9;?<>]*\Z")
+OSC_END = re.compile(r"\x07|\x1b\\")
+
+
 class Screen:
     def __init__(self, rows, cols):
         self.rows, self.cols = rows, cols
@@ -12,6 +17,7 @@ class Screen:
         self.buf = ""
         self.kept = None
         self.wraps = True
+        self.shown = None          # while a frame is being painted, the lines of the one before
 
     def top(self):
         return self.view
@@ -52,6 +58,10 @@ class Screen:
             elif self.kept:
                 (self.lines, self.view, self.r, self.c), self.kept = self.kept, None
             return
+        if params == "?2026" and final in "hl":
+            # As a terminal does, it shows a frame once all of it is there. What is above the view stays as it is.
+            self.shown = self.lines[:self.view] + [line[:] for line in self.lines[self.view:]] if final == "h" else None
+            return
         if params == "?7" and final in "hl":
             self.wraps = final == "h"
         if params[:1] and params[0] in "?<>":
@@ -87,15 +97,15 @@ class Screen:
         while i < len(s):
             ch = s[i]
             if ch == "\x1b":
-                m = re.match(r"\x1b\[([0-9;?<>]*)([@-~])", s[i:])
+                m = CSI.match(s, i)
                 if m:
-                    self.csi(m.group(1), m.group(2)); i += m.end(); continue
+                    self.csi(m.group(1), m.group(2)); i = m.end(); continue
                 if s[i:i + 2] == "\x1b]":
-                    end = re.search(r"\x07|\x1b\\", s[i + 2:])
+                    end = OSC_END.search(s, i + 2)
                     if not end:
                         break
-                    i += 2 + end.end(); continue
-                if len(s) - i < 2 or re.fullmatch(r"\x1b\[[0-9;?<>]*", s[i:]):
+                    i = end.end(); continue
+                if len(s) - i < 2 or CSI_START.match(s, i):
                     break  # incomplete
                 i += 2; continue
             if ch == "\r":
@@ -110,7 +120,7 @@ class Screen:
         self.buf = s[i:]
 
     def text(self, last=None):
-        out = ["".join(l).rstrip() for l in self.lines]
+        out = ["".join(l).rstrip() for l in (self.lines if self.shown is None else self.shown)]
         while out and not out[-1]:
             out.pop()
         return "\n".join(out if last is None else out[-last:])
@@ -184,6 +194,7 @@ class Term:
         if self.status is None:
             _, status = os.waitpid(self.pid, 0)
             self.status = os.waitstatus_to_exitcode(status)
+            self.screen.shown = None
 
     def close(self, timeout=10):
         end = time.time() + timeout
