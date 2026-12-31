@@ -411,6 +411,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `retry` | What to do when a request fails: `maxRetries`, `baseDelayMs`, and `provider` for retries that nobody sees |
 | `httpProxy`, `httpIdleTimeoutMs` | The proxy, and how long a provider may be silent (5 minutes) |
 | `shellPath`, `shellCommandPrefix` | The shell of `bash`, and what goes before every command |
+| `bashHiddenEnv` | More variables that commands don't get, besides the provider keys: `["EXA_API_KEY"]` ([who sees what](#who-sees-your-keys)) |
 | `skills`, `prompts` | More files and folders to load. `!pattern` leaves some out |
 | `images.blockImages` | Never send images |
 | `sessionDir` | Where to save sessions |
@@ -457,6 +458,26 @@ The check follows symbolic links, `..` and `~`, ignores capitals, and also cover
 - The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path, and files in them that are hard linked from elsewhere.
 - Sessions, which pib reads back when you resume them.
 - `--engine pi`, where the tools are pi's.
+
+### Who sees your keys
+
+A command that the model runs starts without the provider keys in its environment: neither the usual variables (`ANTHROPIC_API_KEY`...) nor the ones named in `models.json` or `auth.json`. `"bashApiKeys": true` passes them on. Any other variable gets through, unless you name it:
+
+```json
+{"bashHiddenEnv": ["EXA_API_KEY", "GITHUB_TOKEN"]}
+```
+
+| | Provider keys | The ones in `bashHiddenEnv` | The rest |
+|---|---|---|---|
+| Commands: `bash`, yours with `!`, those that `grind it` and `delusional` measure and check with, and git's hooks when pib makes a worktree. In every thread too | Only with `bashApiKeys` | No | Yes |
+| [Plugins](plugins.md) that you allowed | Never | **Yes** | Yes |
+
+- **Plugins get them because one may need them**: a web search needs the key of its service. If a plugin should not have a variable, don't export it where you start pib.
+- **Only your own `settings.json` counts** for both settings. A project can't even add names: without some variables, such as `NPM_CONFIG_IGNORE_SCRIPTS`, a command does more, not less.
+- They are exact names. pib warns you about what can't be one.
+- Hiding `GITHUB_TOKEN` also takes it from the `gh` and `git` that the model runs.
+- **This avoids accidental leaks, and stops nobody.** A command that goes looking for a key can still find it: in your files, in what your shell loads, or in the pib process itself.
+- What you set up yourself gets every variable: your editor, and a key written as `!command`. None of it applies to `--engine pi`.
 
 ## Project trust
 
@@ -547,7 +568,6 @@ In a project in Blood (one with a `package.blood`), or when your message names a
 - With an Anthropic key the default model is Claude Opus 5.6, which requires 30-day data retention. Under zero data retention, use `--provider anthropic --model claude-opus-5-5`.
 - Tools are sent as *strict* to the models that allow it, so that they can't write malformed calls. If the provider refuses, pib sends them again without that.
 - As in pi, there are no permissions and no sandbox: `bash` runs whatever the model asks for. A key written as `!command` in `models.json` or `auth.json` is also executed.
-- Commands don't get the provider keys in their environment: neither the usual variables (`ANTHROPIC_API_KEY`...) nor the ones named in `models.json`. `"bashApiKeys": true` in your `settings.json` passes them on. This avoids accidental leaks; a command that goes looking for a key can still find it. It does not apply to `--engine pi`.
 - `https` honors `https_proxy`, `all_proxy`, `no_proxy`, `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. It does not read `~/.curlrc`.
 - An idle `https` connection is reused for up to 60 seconds. If the server closed it meanwhile, pib reconnects and sends the request again.
 - With the official Anthropic API, pib enables server-side fallbacks by default (`fallbacks: "default"`): if the model declines a request, the API may retry it on another one. It also asks for thinking blocks that don't match the conversation to be dropped instead of failing the request.

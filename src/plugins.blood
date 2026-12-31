@@ -41,6 +41,8 @@ pub struct Plugin {
     pub sha: str
     /// What it can do besides answering, in words.
     pub reach: str = ""
+    /// What to say of the code that it takes from outside its file, a line for each thing.
+    pub outside: str = ""
     /// Whether it is kept running.
     pub stays: bool = false
     pub offers: Vec<PluginOffer> = []
@@ -155,12 +157,13 @@ fn write_plugin(mut w: std.json.Writer, p: Plugin) {
     if p.project.len() > 0 { w.field_str("project", p.project) }
     w.field_str("sha256", p.sha)
     w.field_str("reach", p.reach)
+    if p.outside.len() > 0 { w.field_str("outside", p.outside) }
     if p.stays { w.field_bool("stay", true) }
     write_offers(mut w, p.offers)
 }
 
 fn read_plugin(doc: std.json.Value) -> Result<Plugin, str> {
-    let p: Plugin = Plugin { name: j_str_or(doc, "name", ""), file: j_str_or(doc, "file", ""), project: j_str_or(doc, "project", ""), sha: j_str_or(doc, "sha256", ""), reach: j_str_or(doc, "reach", ""), stays: j_bool_or(doc, "stay", false) }
+    let p: Plugin = Plugin { name: j_str_or(doc, "name", ""), file: j_str_or(doc, "file", ""), project: j_str_or(doc, "project", ""), sha: j_str_or(doc, "sha256", ""), reach: j_str_or(doc, "reach", ""), outside: j_str_or(doc, "outside", ""), stays: j_bool_or(doc, "stay", false) }
     if !good_name(p.name) || !good_name(p.sha) || p.sha.len() != 64 { return .Err("an entry has no name or no sha256") }
     match read_offers(doc) {
         .Ok(offers) => p.offers = offers,
@@ -323,9 +326,10 @@ pub fn PluginSet.called(s: PluginSet, text: str) -> Option<(str, str)> {
 // ---------------------------------------------------------------------------------------------
 // The files
 
-/// Whether a file of a `plugins` folder is one: hidden files and texts such as a README are not.
+/// Whether a file of a `plugins` folder is one: hidden files, texts such as a README and what those in
+/// TypeScript are written with are not.
 priv fn plugin_file(name: str) -> bool {
-    !name.starts_with(".") && !name.ends_with(".md") && !name.ends_with(".txt") && !name.ends_with("~")
+    !name.starts_with(".") && name != PLUGIN_TS_NAME && !name.ends_with(".md") && !name.ends_with(".txt") && !name.ends_with("~")
 }
 
 /// The plugins in the folder `dir`, allowed or not.

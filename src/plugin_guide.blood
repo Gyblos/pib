@@ -94,6 +94,25 @@ else:                          # {"event": "tool", "name": "add", "args": {"a": 
     a = {"text": str(q["args"]["a"] + q["args"]["b"])}                                     # and "isError": true
 print(json.dumps(a))
 
+  In TypeScript (name.ts), with the same questions and answers: "./pib.ts" is there when pib runs the plugin, so don't
+  write it. `PIB plugins types` prints it, with the type of each question and answer.
+
+#!/usr/bin/env node
+import { command, on, plugin, tool } from "./pib.ts"
+
+plugin([
+  on("tool_call", "bash", ({ args }) => { if (args.command.includes("sudo")) return { block: "sudo is not allowed here" } }),
+  command("hello", "Greets you", ({ text }) => ({ say: `Hello, ${text}` })),
+  tool("add", "Adds two numbers.", { a: { type: "number" }, b: { type: "number", optional: true } },
+    async ({ args }) => ({ text: String(args.a + (args.b ?? 0)) })),
+])
+
+  There are also every(60, ...), stay(), and tell({ say: ... }) for what one that stays says by itself.
+  Use only what Node has (node:fs, fetch) and no other file or package: pib warns the user of those. Node has to be 22.18 or
+  later. With Bun the first line is #!/usr/bin/env -S bun --no-install --no-env-file --config=/dev/null
+  and with Deno, which gives it only what the line allows, #!/usr/bin/env -S deno run --no-remote --no-npm --allow-read=.
+  If it has a say and stays, prefer Blood: each thread runs its own, with 1 MB in Blood and 16 to 38 in these.
+
   The other answers are {"text": ...} for replace, {"add": ...}, {"status": ...} and {"note": ...}; {} changes nothing.
   With "stay": true beside "offers" it is started once and gets a line for each question, whose "id" goes in the
   answer. A line without "id" is something it says by itself: {"say": ...}, {"status": ...}, {"prompt": ...}. It ends when
