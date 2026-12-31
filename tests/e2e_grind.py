@@ -142,11 +142,16 @@ def test_grind_budget(box):
 
 
 def test_grind_budget_of_its_own(box):
-    """The same with what the user gave for it in the message, which also has to be enough for one."""
+    """The same with what the user gave for it in the message."""
     two_tries(box, max_cost=5)
-    out, err, seen = run(box, grind(box, "true", max_cost=1))
-    assert out == "END\n" and "A try costs about $2.00, which does not fit in max_cost" not in seen and "A try costs about $2.50, which" in seen, (err, seen)
-    assert "did not start to grind" in err, err
+
+
+def test_grind_budget_guess(box):
+    """An agent usually costs 2.50 with this model, but only a try can tell what a try costs."""
+    before = project(box)
+    out, err, seen = run(box, grind(box, "echo 50 > value.txt", "true", patience=1, max_cost=1), "--max-cost", "1.5")
+    tidy(box, before, 1)
+    assert out == "END\n" and ledger(box)[-1]["reason"] == "a try was not kept", err
 
 
 def test_grind_runs_out(box):
@@ -160,6 +165,7 @@ def test_grind_runs_out(box):
     out, err, seen = run(box, grind(box, "echo 50 > value.txt", steps=[call("bash", command="true")] * 60), "--max-cost", "1.2")
     tidy(box, before, 0)
     _, only, last = ledger(box)
+    assert last["reason"].startswith("another try, at about $"), last
     assert out == "END\n" and "its agent failed: Spending limit reached" in only["reason"] and last["cost"] < 1.2, (err, only, last)
 
 
@@ -174,7 +180,7 @@ def test_grind_user_money(box):
     tidy(box, before, 0)
 
 
-test_grind_budget.sandbox = test_grind_budget_of_its_own.sandbox = test_grind_runs_out.sandbox = {"price": 0.0001}
+test_grind_budget.sandbox = test_grind_budget_of_its_own.sandbox = test_grind_budget_guess.sandbox = test_grind_runs_out.sandbox = {"price": 0.0001}
 
 
 def test_grind_needs_git(box):

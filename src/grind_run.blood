@@ -377,8 +377,9 @@ fn try_allowance(h: Hub, i: u64) -> Option<f64> {
     .Some(if left > 0.0 { left * SWARM_SHARE / h.grinds[n].plan.at_once.to_f64() } else { 0.0 })
 }
 
-/// What a try costs: what the ones before did, or else what an agent usually takes.
-priv fn try_cost(h: Hub, n: u64) -> f64 {
+/// What each try costs, with `at_work` others going on: what the ones before did. The first one is
+/// not kept from starting by a guess, because its allowance ends it in time; those beside it are.
+priv fn try_cost(h: Hub, n: u64, at_work: u64) -> f64 {
     let g: view Grind = h.grinds[n]
     let (sum, count): (f64, u64) = (0.0, 0)
     for t in g.tries {
@@ -386,13 +387,12 @@ priv fn try_cost(h: Hub, n: u64) -> f64 {
         sum += t.cost
         count += 1
     }
-    if count > 0 { sum / count.to_f64() } else { usual_cost(h, g.plan) }
+    if count > 0 { return sum / count.to_f64() }
+    if at_work > 0 && try_model(h, g.plan) is .Some(m) { h.cost_of_one(m) } else { 0.0 }
 }
 
 /// The model of the tries.
 priv fn try_model(h: Hub, p: GrindPlan) -> Option<Model> { h.pick_model(if p.model.len() > 0 { split_thinking(p.model).0 } else { h.threads[0].model.clone() }) }
-
-priv fn usual_cost(h: Hub, p: GrindPlan) -> f64 { if try_model(h, p) is .Some(m) { h.cost_of_one(m) } else { 0.0 } }
 
 // ---------------------------------------------------------------------------------------------
 // The tool
@@ -440,8 +440,7 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         if try_model(h, plan) is .Some(m) && !m.priced { problem = no_price(m) }
     }
     if problem.len() == 0 && plan.max_cost is .Some(most) {
-        let each: f64 = usual_cost(h, plan)
-        if !try_fits(.Some(most - (h.spent - order.since)), each) { problem = "A try costs about $$${money(each)}, which does not fit in max_cost. Ask the user for more, or to start without a limit of its own." }
+        if h.spent - order.since >= most { problem = "This session has already spent $$${money(h.spent - order.since)} on it, and max_cost is $$${money(most)}. Tell the user." }
     }
     if problem.len() > 0 {
         answer(mut h, i, call_id, "Nothing was started. $problem", true)
@@ -717,7 +716,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
     }
     while at_work < h.grinds[n].plan.at_once {
         // Those at work have not been paid for yet.
-        let each: f64 = try_cost(h, n)
+        let each: f64 = try_cost(h, n, at_work)
         if !try_fits(grind_left(h, n), each * (at_work + 1).to_f64()) {
             if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, does not fit in the spending limit" }
             return
