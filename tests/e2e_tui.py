@@ -477,8 +477,6 @@ def test_tui_change(box):
 def test_tui_colors(box):
     """The colors suit the terminal: its background, how many it has, or none at all."""
     def drawn(answer="", **env):
-        box.env.pop("COLORTERM", None)
-        box.env.pop("COLORFGBG", None)
         saved = dict(box.env)
         box.env.update(env)
         t = box.term("--no-threads")
@@ -498,6 +496,7 @@ def test_tui_colors(box):
     assert dark in drawn(COLORTERM="truecolor")
     assert light in drawn("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c", COLORTERM="truecolor")
     assert light in drawn(COLORTERM="truecolor", COLORFGBG="0;15")
+    assert dark in drawn(TERM_PROGRAM="ghostty")
     assert "38;5;" in drawn() and "38;2;" not in drawn()
     assert "38;" not in drawn(NO_COLOR="1")
     plain = drawn(TERM="linux")
