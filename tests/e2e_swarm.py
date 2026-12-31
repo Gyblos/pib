@@ -67,7 +67,7 @@ def test_swarm_refused(box):
 
 
 def test_swarm_silent(box):
-    """A provider that never answers one thread does not hold up the others for ever."""
+    """A provider that never answers one thread does not hold up the others for ever, and that is known later."""
     box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "httpIdleTimeoutMs": 1500,
                                 "retry": {"maxRetries": 0}}, box.agent)
     main = scn({"parallel": [spawn(scn({"wait": 600_000, "text": "late"}), "mute"), spawn(scn(say("quick report")), "quick")]},
@@ -75,6 +75,9 @@ def test_swarm_silent(box):
     out, err = start(box, main).communicate(timeout=20)
     seen = results(box.mock.requests())
     assert out == "END\n" and "quick report" in seen and "stopped responding" in seen, (out, err, seen)
+    box.pib("-p", "--threads", "-c", scn(call("thread_wait", ids=["mute"]), say("listed")))
+    again = box.mock.requests()[-1]["toolResults"][-1]["text"]
+    assert ", failed:" in again and "Error: " in again and "stopped responding" in again, again
 
 
 def test_swarm_large_messages(box):

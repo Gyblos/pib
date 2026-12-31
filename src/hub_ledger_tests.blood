@@ -277,6 +277,35 @@ test "the newest record of a thread wins, and a broken line is skipped" {
     }
 }
 
+test "why a thread failed is still known when the session is resumed" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        session_lost(mut h, t1, "the \"provider\" said no\nand hung up")
+        // One that never began, as this folder is not in a repository.
+        h.spawned = 1
+        tool_request(mut h, 0, "s", "thread_spawn", r#"{"task":"apart","worktree":true}"#)
+        let until: u64 = mono_ms() + 20000
+        while h.jobs.len() > 0 && mono_ms() < until { step_jobs(mut h) }
+        assert statuses(h) == "failed failed"
+
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        ready(mut resumed, "s1")
+        assert statuses(resumed) == "failed failed"
+        assert resumed.threads[1].error == "the \"provider\" said no\nand hung up"
+        assert resumed.threads[2].error.starts_with("Cannot create a worktree")
+        attach(mut resumed, 0)
+        let (text, _) = call_tool(mut resumed, 0, "thread_wait", r#"{"ids":["t1"]}"#)
+        assert text.ends_with("Error: the \"provider\" said no\nand hung up")
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
 test "without saved sessions nothing is recorded" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()

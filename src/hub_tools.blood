@@ -237,6 +237,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
                 continue
             }
             h.threads[k].status = .Failed
+            hub_record(mut h, k)
         }
         let problem: str = h.threads[k].error.clone()
         answer(mut h, i, call_id, problem, true)
