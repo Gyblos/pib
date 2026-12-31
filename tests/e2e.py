@@ -840,6 +840,18 @@ def test_session_permissions(box):
     assert found.pop(own) == 0o755 and list(found.values()) == [0o600], found
 
 
+def test_command_output_permissions(box):
+    """The full output of a long command is for the user alone, as the session that has part of it."""
+    folder = os.path.join(box.root, "tmp")
+    os.makedirs(folder)
+    box.env["TMPDIR"] = folder
+    box.pib("-p", "--no-session", scn(call("bash", command="umask 022; seq 1 3000"), say("done")))
+    found = {path: mode for path, mode in modes(folder).items() if "pi-bash-" in path}
+    assert list(found.values()) == [0o600], modes(folder)
+    with open(*found) as f:
+        assert f.read().split() == [str(n) for n in range(1, 3001)]
+
+
 def test_compaction_for_a_model(box):
     """`compaction.modelOverrides` changes when one model's conversation is summarized."""
     settings(box, compaction={"reserveTokens": 100, "keepRecentTokens": 500, "modelOverrides": {"mockant/mock-model": {"reserveTokens": 199_000}}})

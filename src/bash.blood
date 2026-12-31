@@ -29,10 +29,12 @@ fn spill_path() -> str needs { std.sys.Env, std.sys.Random, std.sys.Clock } {
     std.path.join(dir, "pi-bash-${random_hex(8)}.log")
 }
 
+/// Adds to the file with the full output, which only the user may read: what commands print is as
+/// private as the session it goes to.
 fn append_file(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs } {
     if log.file.len() == 0 || log.file_error.len() > 0 { return }
     try {
-        let fd: std.os.Fd = std.sys.Fs.open(log.file, std.sys.OpenHow.Append)?
+        let fd: std.os.Fd = open_private(log.file)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, bytes)?
     } catch {
@@ -56,11 +58,8 @@ pub fn OutputLog.push(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs, std.s
         append_file(mut log, bytes)
     } else if log.total_bytes > MAX_BYTES || log.total_lines() > MAX_LINES {
         log.file = spill_path()
-        try {
-            std.sys.Fs.write_atomic(log.file, log.tail.view_of())?
-        } catch {
-            std.sys.IoError { .. } => log.file_error = "could not create the file",
-        }
+        append_file(mut log, log.tail.view_of())
+        if log.file_error.len() > 0 { log.file_error = "could not create the file" }
         append_file(mut log, bytes)
     }
     log.tail.push_bytes(bytes)
