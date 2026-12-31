@@ -105,6 +105,7 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
     let skills: Vec<Skill> = session_skills(o, config, cwd)
     let templates: Vec<Template> = session_templates(o, config, cwd)
     let code: u8 = 0
+    let warned: bool = json
     for prompt in prompts {
         let message: Message = prompt.clone_message()
         if message.content.len() > 0 && message.content[0].kind == "text" {
@@ -120,6 +121,10 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
                 } else {
                     notice(e)
                 }
+            }
+            if !warned && agent.max_cost is .Some(limit) && is_near(agent.spent, limit) && !agent.over_limit() {
+                warned = true
+                std.sys.Stdio.eprintln("${nearly_text(agent.spent, limit)} At the limit it stops")
             }
             if interrupted(watcher) {
                 agent.abort()
