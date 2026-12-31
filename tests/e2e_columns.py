@@ -302,7 +302,7 @@ def test_columns_places(box):
     t.send("/help" + ENTER)
     see(r"/hotkeys[\s\S]*Ctrl\+N closes")
     t.send(LEFT)
-    see(r"Leaders *\n[\s\S]*New leader")
+    see(r"0 projects[\s\S]*New project[\s\S]*no project yet")
     t.send(ESC)
     see(r"▌ Ask work [\s\S]*Ctrl\+N closes")
     t.send("\x07")
