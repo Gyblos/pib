@@ -24,7 +24,15 @@ Write what you want, and add the words:
 | `grind it: make startup 2x faster, stop at $5` | Tries one change after another, measures each, keeps only what wins |
 | `delusional: this app should feel instant everywhere` | 30 wild ideas, the best 6 built, another agent to break each one, and what is left with measured numbers |
 
-Before you press Enter, pib says how many agents start and about what they cost. More in [Threads](docs/threads.md#starting-a-swarm).
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/zerg.gif" alt="zerg it: a red plague covers the window and leaves thirty-two agents at work" width="100%"></td>
+<td width="50%"><img src="docs/assets/megacook.gif" alt="megacook: flames go out and leave three agents that do the same task" width="100%"></td>
+</tr>
+<tr><td align="center"><code>zerg it</code></td><td align="center"><code>megacook</code></td></tr>
+</table>
+
+Before you press Enter, pib says how many agents start and about what they cost. The effects last two seconds, delay nothing, and can be turned off in `/settings`. More in [Threads](docs/threads.md#starting-a-swarm).
 
 ## Why pib
 

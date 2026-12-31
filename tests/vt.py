@@ -137,7 +137,7 @@ class Term:
         end = time.time() + seconds
         while True:
             left = end - time.time()
-            r, _, _ = select.select([self.fd], [], [], max(0, min(left, 0.05)))
+            r, _, _ = select.select([self.fd], [], [], min(left, 0.05) if left > 0 else 0.01 if self.mid_frame() else 0)
             if r:
                 try:
                     data = os.read(self.fd, 65536)
@@ -154,8 +154,14 @@ class Term:
                     text = self.pending[:e.start].decode()
                     self.pending = self.pending[e.start:]
                 self.screen.feed(text)
-            if time.time() >= end:
+            # Not in the middle of a frame, which macOS gives in pieces of 1 KB: a terminal waits for
+            # its end too.
+            if time.time() >= end + (0.3 if self.mid_frame() else 0):
                 return True
+
+    def mid_frame(self):
+        start = self.raw.rfind(b"\x1b[?2026h")
+        return start >= 0 and self.raw.find(b"\x1b[?2026l", start) < 0
 
     def wait_for(self, pattern, timeout=10, last=None):
         end = time.time() + timeout
