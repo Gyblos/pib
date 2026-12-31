@@ -320,6 +320,8 @@ app.message.copy|ctrl+x|Copy selection or last assistant message
 app.message.followUp|alt+enter|Queue follow-up message
 app.message.dequeue|alt+up|Restore queued messages
 app.clipboard.pasteImage|ctrl+v|Paste files on macOS, images, or text from clipboard
+app.columns.toggle|ctrl+n|Open or close the view with columns
+app.columns.move|ctrl+r|Give a question to someone else, in the view with columns
 app.leader.1|alt+1|Go to leader 1
 app.leader.2|alt+2|Go to leader 2
 app.leader.3|alt+3|Go to leader 3

@@ -40,7 +40,7 @@ priv fn leader_in(all: Vec<Leader>, at: u64, folder: str) -> Option<u64> {
 }
 
 /// Goes to leader `to`, from the screen of projects or from the chat.
-priv fn go_from_shelf(mut all: Vec<Leader>, at: u64, to: u64) -> u64 needs { std.sys.Stdio, std.sys.Clock } {
+priv fn go_from_shelf(mut all: Vec<Leader>, at: u64, to: u64) -> u64 needs { Sys } {
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     show_leader(mut all, at, to)
     to

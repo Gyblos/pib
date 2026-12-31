@@ -290,7 +290,10 @@ fn Hub.let_go(mut h: Hub) needs { Sys } {
         if !h.threads[i].on_hold() { continue }
         h.threads[i].halt = .Not
         h.threads[i].held = []
-        if i > 0 { h.threads[i].inbox = [] }
+        if i > 0 {
+            h.threads[i].inbox = []
+            taker_over(mut h, i)
+        } else { questions_over(mut h) }
         record_kept(mut h, i)
     }
 }

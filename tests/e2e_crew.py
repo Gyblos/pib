@@ -79,7 +79,12 @@ def test_crew_question(box):
     t.send(swarm(jobs, "Both are back.") + ENTER)
     text = see(r"swarm it  ░{15}  0 of 2   \? 1 asks .*\n├─\? cart .*  Round the total up or down\? +waits \ds *\n╰─● login ")
     assert "needs you" not in text, text
-    see(r"\n\? swarm it  1 of 2 .*\n├─cart  login .*\n╰─\? cart  Round the total up or down\? *\n[\s\S]*Both are back\.[\s\S]*\n\? cart needs you  Round the total up or down\?  Tab opens it *\n")
+    see(r"\n\? swarm it  1 of 2 .*\n├─cart  login .*\n╰─\? cart  Round the total up or down\? *\n[\s\S]*Both are back\.")
+    # The card says it, so nothing repeats it until the card has gone up out of the screen.
+    text = see(r"Both are back\.[\s\S]*Ask for anything")
+    assert "needs you" not in text, text
+    t.send("/help" + ENTER)
+    see(r"\n\? cart needs you  Round the total up or down\?  Tab opens it *\n")
     # Whatever the user says next is taken for the answer.
     t.send(scn(say("Up it is.")) + ENTER)
     text = see(r"Up it is\. *\n")
@@ -202,7 +207,7 @@ def test_crew_two_leaders(box):
     # Their questions are still there once it has stopped.
     see(r"\n.*1 Shop \? 1 +│ +2 docs", 15)
     t.send("\x1b1")
-    see(r"\? swarm it  2 of 3 [\s\S]*\? cart needs you  Up or down\?[\s\S]*▌ to Shop ")
+    see(r"\? swarm it  2 of 3 [\s\S]*╰─\? cart  Up or down\?[\s\S]*▌ to Shop ")
     end(t)
 
 

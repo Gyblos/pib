@@ -12,6 +12,7 @@ struct Turn {
 
 fn ui_line(mut ui: Ui, line: str) {
     ui.above.push(line.clone())
+    ui.printed += 1
     ui.spaced = line.len() == 0
     ui.compact = false
     ui.dirty = true
@@ -97,12 +98,18 @@ fn ui_stream(mut ui: Ui, delta: str) {
 /// Starts a reply, or what the model thinks before it.
 fn ui_start_text(mut ui: Ui, musing: bool) {
     ui_part(mut ui)
+    if ui.view && !musing && ui.speaker.len() > 0 && ui.speaker != ui.focus {
+        // After somebody else's answer it has to be plain whose this is.
+        ui_line(mut ui, "$RECEIPT@")
+        ui.speaker = ui.focus.clone()
+    }
     ui.musing = musing
     ui.flow = MarkdownFlow { urls: ui.urls }
 }
 
 fn ui_echo_user(mut ui: Ui, m: Message) {
     let text: str = without_note(m.text())
+    let question: str = if ui.view { route_of(m.text()) } else { "" }
     let images: u64 = 0
     for b in m.content {
         if b.kind == "image" { images += 1 }
@@ -111,6 +118,13 @@ fn ui_echo_user(mut ui: Ui, m: Message) {
     if text.starts_with("Report from thread \"") {
         // Its line is already there, from when it finished.
         let end: u64 = find_at(text, "\"", 20) ?? text.len()
+        if ui.view && ui.focus == "main" {
+            // And so is all it said, unless pib was started again since.
+            let told: str = if find_at(text, "(", end) is .Some(at) && find_at(text, ")", at) is .Some(to) { text[at + 1..to].clone() } else { "" }
+            for e in ui.extras {
+                if e.kind != "question" && e.id == told { return }
+            }
+        }
         ui_card(mut ui, ["$FAINT$ICON_REPLY$PLAIN ${DIM}report of ${one_line(text[20..end])}, for the main session$PLAIN"])
         return
     }
@@ -124,7 +138,15 @@ fn ui_echo_user(mut ui: Ui, m: Message) {
         ui_card(mut ui, shown)
         return
     }
+    ui.speaker = ""
     ui_blank(mut ui)
+    if ui.view && ui.focus != "main" && (ui.above.len() == 0 || text.starts_with(FORK_START)) {
+        // What it was told to begin with; one that has the talk of the main chat starts here for the user.
+        ui.above = []
+        ui_line(mut ui, "$RECEIPT!")
+        ui_blank(mut ui)
+        return
+    }
     let width: u64 = if ui.width > 12 { ui.width - 3 } else { 8 }
     let lead: str = "$USER_BAND$ACCENT❯$SOFT$USER_BAND "
     let time: str = time_of_day(ui.clock, m.timestamp)
@@ -136,6 +158,7 @@ fn ui_echo_user(mut ui: Ui, m: Message) {
             lead = "$USER_BAND  "
         }
     }
+    if question.len() > 0 { ui_line(mut ui, "$RECEIPT$question") }
     ui_blank(mut ui)
 }
 
@@ -241,15 +264,24 @@ fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
     ui_line(mut ui, "$DIM${std.text.join(parts, " · ")}$PLAIN")
 }
 
-fn ui_history(mut ui: Ui, messages: std.json.Value) {
+fn ui_history(mut ui: Ui, h: Hub, messages: std.json.Value) {
     let n: u64 = j_len(messages)
-    let from: u64 = if n > 40 { n - 40 } else { 0 }
+    // The view scrolls by itself, so it can have more of it; and it is all it has.
+    let most: u64 = if ui.view { 400 } else { 40 }
+    let from: u64 = if n > most { n - most } else { 0 }
+    if ui.view { clear_page(mut ui) }
+    let extras: Vec<Extra> = if ui.view && ui.focus == "main" { ui.extras.clone() } else { [] }
+    let told: u64 = 0
     let calls: Vec<ToolCall> = []
     if from > 0 { ui_say(mut ui, DIM, "", "… $from earlier messages") }
     for k in from..n {
         let m: Message = match messages.at_view(k) {
             .Some(v) => parse_message(v),
             .None => continue,
+        }
+        while told < extras.len() && m.timestamp > extras[told].at {
+            say_extra(mut ui, h, extras[told])
+            told += 1
         }
         if m.role == "user" || (m.raw.len() > 0 && m.role != "system") {
             ui_echo_user(mut ui, m)
@@ -276,6 +308,7 @@ fn ui_history(mut ui: Ui, messages: std.json.Value) {
             ui_tool_done(mut ui, call, ToolOutcome { text: m.text(), details: m.details.clone(), failed: m.is_error, ms: m.duration_ms })
         }
     }
+    for k in told..extras.len() { say_extra(mut ui, h, extras[k]) }
     ui.musing = false
     ui.turn = Turn { cost: ui.turn.cost }
 }

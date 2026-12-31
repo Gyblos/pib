@@ -87,6 +87,7 @@ Just ask: "use threads to check the tests, the docs and the error handling". The
 | Command | What it does |
 |---|---|
 | `/threads`, or Tab | See all the threads on one [board](docs/usage.md#the-board-of-threads) |
+| `/columns`, or Ctrl+N | The chat and its threads [side by side](docs/usage.md#the-view-with-columns): keep asking while they work |
 | `/go <name>` | Watch a thread and talk to it (`/main` to return) |
 | `/stop <name>` | Stop a thread |
 

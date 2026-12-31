@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [The view with columns](#the-view-with-columns) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -9,6 +9,8 @@
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/columns` | The chat and its threads [side by side](#the-view-with-columns), or back |
+| `/btw <question>` | A [side question](#side-questions): answered now, without tools, and it doesn't stay in the conversation |
 | `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
 | `/scoped-models` | Choose the models that Ctrl+P goes through |
 | `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
@@ -37,6 +39,7 @@ The keys are pi's; `/hotkeys` lists them all.
 | Shift+Enter, Ctrl+J, `\` and Enter | Add a line |
 | Tab, in an empty box | The [board of threads](#the-board-of-threads), once there are some |
 | Left, in an empty box | The screen of [leaders](#several-leaders) |
+| Ctrl+N | The [view with columns](#the-view-with-columns), or back |
 | Alt+1 to Alt+9 | Go to that leader |
 | Esc | Stop. What was waiting to be sent comes back to the box. Twice in an empty box: `/tree` |
 | Alt+Up | Take back what is waiting |
@@ -105,7 +108,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped |
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. A line above the box repeats it when the question has gone up out of the screen |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |
@@ -123,6 +126,54 @@ The [spending limit](#spending-limit) does not end the block: it says how many a
 ```
 
 A thread that works alone leaves one line, with the start of its report.
+
+### The view with columns
+
+Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a screen of its own. The same key goes back to the usual screen, which is as you left it plus what was said meanwhile.
+
+```
+ Web  ● free, you can keep asking                   $0.21 │ Threads             ? 1  ● 1  ✓ 1
+                                                          │
+ ❯ did we overwrite anything from before?           02:29 │ NEEDS YOU
+ ╰─? messaging  asks something                            │ ? messaging              waits 1s
+                                                          │ │ Merge PR 2023?
+ I gave it to messaging, which has that part open.        │ ╰─y yes · n no · Enter talk to it
+                                                          │
+ ❯ can you make the front page load faster?         02:29 │ WORKING
+ ├─● hero  new thread · Run sleep 9                    3s │ ● hero     ⣶⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿       3s
+ ╰─✓ spanish  answered in 2.4s                            │ │ Run sleep 9
+                                                          │ ╰─+31 -12 · 1 file · $0.02
+ hero measures and changes the page, and spanish          │
+ translates it.                                           │ READY TO READ
+                                                          │ ✓ spanish  The 14 texts are…   0s
+ ▌ Ask Web for anything…                                  │ ╰─+14 -3 · 1 file · $0.03
+ ▌ to Web, it chooses the thread    demo/strong  medium   │
+```
+
+**You can keep asking.** Here the main session is told to stay free: it answers questions that take a look or two, and gives changes and long searches to a thread that has that part open or to a new one. It decides, and a question can go to several threads or to none. The lines under each question say where it went and how it is going, and the answer of a thread comes to the chat by itself.
+
+| Key | What it does |
+|---|---|
+| Enter | Send. The line under the box says to whom |
+| Tab | Change to whom: the main session, a new thread, or one of those there are. A new one knows what was said in the main chat |
+| Ctrl+R | Give a question to someone else. Whoever had it leaves it, and a thread that was only for it stops |
+| → in an empty box | Go to the threads: ↑ ↓ choose, Enter opens its chat, `y` and `n` answer a question, `s` stops it, `x` leaves it for later, `w` hides the column or brings it back, Esc comes back |
+| Esc, in the chat of a thread | Back to the main one |
+| ↑ ↓ in an empty box, the wheel, PgUp, PgDn | Go through the chat. End goes to its end |
+| Ctrl+↑, Ctrl+↓ | What you wrote before |
+| Ctrl+X | Copy the last reply |
+
+**Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. If you quit before, it gets it when the session goes on.
+
+**Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
+
+**Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes both columns: hide the threads first (→ and `w`).
+
+A window with less than 100 columns shows only the chat, with the count of the threads at the top, and → brings them.
+
+### Side questions
+
+`/btw which port does the server use?` asks the model on the side, also while it works. It answers from what the session already knows, without tools, and neither the question nor the answer stays in the conversation. It costs one request, which counts for the [spending limit](#spending-limit). It works in both screens and inside a thread, but not with `--engine pi`.
 
 ### Several leaders
 

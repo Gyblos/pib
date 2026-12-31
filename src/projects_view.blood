@@ -30,13 +30,13 @@ fn open_shelf(mut ui: Ui, search: str) needs { std.sys.Stdio } {
     let s: Shelf = Shelf { list: new_picker("projects", "", [], "") }
     s.list.look_for(search)
     ui.shelf = .Some(s)
-    full_screen(true)
+    whole_screen(mut ui, true)
     ui.dirty = true
 }
 
 fn close_shelf(mut ui: Ui) needs { std.sys.Stdio } {
     ui.shelf = .None
-    full_screen(false)
+    whole_screen(mut ui, false)
     ui.dirty = true
 }
 

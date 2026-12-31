@@ -97,10 +97,14 @@ function plan(messages) {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		// What pib tells may quote a request with its script: that isn't a new one.
 		if (messages[i].role !== "user" || messages[i].text.startsWith("[Message from pib]\n")) continue;
-		const found = messages[i].text.match(/<<SCN ([\s\S]*) SCN>>/);
+		const found = messages[i].text.split("\n\n<pib-")[0].match(/<<SCN ([\s\S]*) SCN>>/);
 		if (found) {
+			try {
+				script = JSON.parse(found[1]);
+			} catch {
+				continue; // A message that only quotes part of a script.
+			}
 			at = i;
-			script = JSON.parse(found[1]);
 			break;
 		}
 	}
@@ -108,7 +112,7 @@ function plan(messages) {
 	// What pib says when a pause of the spending limit ends: the script goes on where it was.
 	const goesOn = last && last.role === "user" && script && /^\[Message from pib\]\nThe spending limit/.test(last.text);
 	if (last && !goesOn && last.role === "user" && messages.length - 1 !== at) {
-		return { step: { text: `noted: ${last.text.slice(0, 60)}` }, delay: 0, k: -1, key: "" };
+		return { step: { text: `noted: ${last.text.split("\n\n<pib-")[0].slice(0, 60)}` }, delay: 0, k: -1, key: "" };
 	}
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };
 	const k = messages.slice(at + 1).filter((m) => m.role === "assistant").length;

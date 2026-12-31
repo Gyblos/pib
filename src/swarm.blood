@@ -216,9 +216,17 @@ fn SwarmOrder.note(o: SwarmOrder) -> str {
 
 /// A message without what pib added to it.
 pub fn without_note(text: str) -> str {
-    if !text.ends_with(NOTE_END) { return text.clone() }
-    let at = std.text.rfind(text, NOTE_START) ?? return text.clone()
-    text[0..at].clone()
+    let out: str = text.clone()
+    for _ in 0..4 {
+        let before: str = out.clone()
+        for name in ["swarm", "route", "note"] {
+            if !out.ends_with("\n</pib-$name>") { continue }
+            let at: u64 = std.text.rfind(out, "\n\n<pib-$name") ?? continue
+            out = out[0..at].clone()
+        }
+        if out == before { break }
+    }
+    out
 }
 
 fn SwarmOrder.reminder(o: SwarmOrder) -> str {
@@ -410,6 +418,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     let ids: Vec<str> = []
     for job in jobs {
         let k: u64 = enlist_thread(mut h, i, job)
+        if i == 0 { question_taken(mut h, k, true, "") }
         h.threads[k].rush = true
         if level.len() > 0 { h.threads[k].thinking = level.clone() }
         ids.push(h.threads[k].id.clone())

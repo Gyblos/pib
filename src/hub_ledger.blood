@@ -256,6 +256,21 @@ fn append_record(path: str, line: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+/// Writes what the main session has not been told, with the threads. The last of these lines counts.
+fn record_asides(h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
+    let path: str = record_path(h)
+    if path.len() == 0 { return }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", "notes")
+    w.key("notes")
+    w.begin_array()
+    for text in h.asides { w.str(text) }
+    w.end_array()
+    w.end_object()
+    append_text(path, "${w.finish()}\n")
+}
+
 fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
         append_private(path, text)?
@@ -295,6 +310,7 @@ fn load_record(mut h: Hub) needs { Sys } {
         }
         let id: str = j_str_or(doc, "id", "")
         if id == "main" { read_kept(mut h.threads[0], doc) }
+        if id == "notes" { h.asides = text_list(doc, "notes") ?? [] }
         if !id.starts_with("t") { continue }
         let thread: Thread = Thread {
             id: id.clone(),

@@ -1,0 +1,50 @@
+/// Side questions, `/btw`: the model answers from what the session has, without tools, and neither the
+/// question nor the answer stays in the conversation. It is a request of its own, so it can be asked
+/// while the session works.
+namespace pib;
+
+/// A side question on its way.
+struct Aside {
+    /// The request of the client.
+    id: str
+    stream: LlmStream
+}
+
+const ASIDE_ADVICE: str = "This is a side question while the conversation above goes on. Answer it now in a few lines from what you already know. Don't call tools: none will run. Neither this question nor your answer stays in the conversation."
+
+/// Asks the model a side question. The request starts like those of the session, so that what the
+/// provider keeps of them serves for this one too.
+fn Agent.ask_aside(mut a: Agent, question: str) -> Result<LlmStream, str> needs { Sys } {
+    if a.over_limit() { return .Err(spending_text(a.spent, a.max_cost ?? 0.0)) }
+    let history: Vec<Message> = []
+    for item in a.session.context() { history.push(item.to_send()) }
+    history.push(user_message("$question\n\n$ASIDE_ADVICE", now_ms()))
+    let call: LlmRequest = build_request(a.model, for_model(a.system, a.model), history, a.tools, a.thinking, a.session.id, a.strict, ServerThread {}, a.settings.tuning)
+    let problem: str = authorize_request(mut a.keys, a.model, a.home, mut call)
+    if problem.len() > 0 { return .Err(problem) }
+    .Ok(start_llm(a.model, call, .None, a.settings.network))
+}
+
+/// What came of a side question: its text and what it cost, or why there is none.
+fn aside_answer(reply: Message) -> Result<str, str> {
+    if reply.stop_reason == "error" { return .Err(reply.error_message.clone()) }
+    let text: str = reply.text().trim().clone()
+    // It cost something all the same.
+    if text.len() == 0 { text = "It has no answer without looking further: ask it in the conversation." }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("text", text)
+    w.key("cost")
+    w.f64(reply.usage.cost_total())
+    w.end_object()
+    .Ok(w.finish())
+}
+
+test "a side question without words says so" {
+    let m: Message = user_message("It is on port 80.", 0)
+    m.role = "assistant"
+    m.stop_reason = "stop"
+    assert aside_answer(m) is .Ok(said) && j_str_or(j_parse(said) ?? .Null, "text", "") == "It is on port 80."
+    m.content = []
+    assert aside_answer(m) is .Ok(said) && said.contains("ask it in the conversation")
+}
