@@ -1,0 +1,13 @@
+/// Shows under the box the branch of git and how many files have changes. It stays running while pib is
+/// open, and looks again after each step of the model and every five seconds.
+namespace plugin;
+
+pub fn offers() -> Vec<Offer> { [stay(), on("session_start"), on("turn_end"), every(5)] }
+
+pub fn answer(ask: Ask) -> Answer needs { std.sys.Process } {
+    // "## main...origin/main", and a line for each file.
+    let said: str = run(["git", "status", "--porcelain", "--branch"], ask.cwd) ?? return status("")
+    let lines: Vec<str> = std.text.split(said.trim(), "\n")
+    let branch: str = std.text.split(std.text.replace(lines[0], "## ", ""), "...")[0].clone()
+    status(if lines.len() == 1 { branch } else { "$branch, ${lines.len() - 1} changed" })
+}

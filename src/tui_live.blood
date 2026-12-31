@@ -338,6 +338,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let sides: u64 = 3 + 2 * ui.settings.editor_padding
     lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
     lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
+    if h.plugin_line(width).len() > 0 { lines.push(h.plugin_line(width)) }
     let tabs: str = leader_tabs(ui, width)
     if tabs.len() > 0 { lines.push(tabs) }
     if ui.menu is .Some(m) {

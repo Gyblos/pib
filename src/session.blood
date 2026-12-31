@@ -432,6 +432,32 @@ pub fn Session.append_branch_summary(mut s: Session, target: str, c: Compacted) 
     } }, false)
 }
 
+/// Keeps what a plugin wants to find in this session later, as pi's extensions do.
+pub fn Session.append_plugin_note(mut s: Session, plugin: str, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    let _ = s.append("custom", { mut w => {
+        w.field_str("customType", "pib-plugin:$plugin")
+        w.field_str("data", text)
+    } }, false)
+}
+
+/// The last note of `plugin` on this branch of the session, or "".
+pub fn Session.plugin_note(s: Session, plugin: str) -> str {
+    let id: str = s.leaf.clone()
+    for _ in 0..s.entries.len() {
+        let i: u64 = match s.by_id.get_view(id) {
+            .Some(at) => at,
+            .None => return "",
+        }
+        let e: view Entry = s.entries[i]
+        if e.kind == "custom" {
+            let doc: std.json.Value = j_parse(e.line) ?? .Null
+            if j_str_or(doc, "customType", "") == "pib-plugin:$plugin" { return j_str_or(doc, "data", "") }
+        }
+        id = e.parent.clone()
+    }
+    ""
+}
+
 /// Names an entry in the tree. "" takes its name away.
 pub fn Session.append_label(mut s: Session, target: str, label: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
     let _ = s.append("label", { mut w => {

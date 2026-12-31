@@ -36,19 +36,26 @@ pub enum Event {
     Moved { text: Option<str>, summary: str, aborted: bool, error: str },
     /// A plugin wants the user to say if a call may run; `Agent.answer_user` takes the answer.
     AskUser { id: str, plugin: str, text: str },
+    /// What a plugin tells the user, and its part of the line under the box ("" for none).
+    PluginSaid { plugin: str, text: str, bad: bool },
+    PluginStatus { plugin: str, text: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
     ExternalCall { id: str, name: str, args: str },
 }
 
-priv enum Phase { Idle, Streaming, Tools, Retrying, Compacting }
+/// `Opening` is while plugins say what they add to the instructions.
+enum Phase { Idle, Opening, Streaming, Tools, Retrying, Compacting }
 
-priv struct CallSlot {
+struct CallSlot {
     call: Block
     started_ms: u64
     /// Whether the tool ran, rather than the call being refused.
     ran: bool = false
     /// The plugins that changed what it was called with.
     changed: Vec<str> = []
+    /// What it gave, while plugins look at that, and how long it took.
+    held: Option<ToolOutput> = .None
+    took_ms: Option<u64> = .None
     result: Option<Message> = .None
 }
 
@@ -109,6 +116,15 @@ pub struct Agent {
     /// Whether there is a user to ask, and what waits for an answer.
     pub has_user: bool = false
     priv questions: Vec<UserAsk> = []
+    /// Those that stay, and what the others are told, which nothing waits for.
+    priv stayers: Stayers = Stayers {}
+    priv watch: PluginWatch = PluginWatch {}
+    /// What waits for the plugins to add to the instructions, and what they added for this run.
+    priv opening: Vec<Message> = []
+    priv added: str = ""
+    /// A message of the user's that a plugin looks at.
+    priv sifting: Option<PluginJob> = .None
+    priv sifted: str = ""
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
     /// Dollars this process may spend; no request starts once it has.
@@ -251,8 +267,11 @@ pub fn Agent.rename(mut a: Agent, name: str) needs { Sys } {
 }
 
 pub fn Agent.context_size(a: Agent) -> u64 {
-    context_tokens(a.session.context(), a.system)
+    context_tokens(a.session.context(), a.instructions())
 }
+
+/// The system prompt, with what the plugins added for this run.
+fn Agent.instructions(a: Agent) -> str { if a.added.len() == 0 { a.system.clone() } else { "${a.system}\n\n${a.added}" } }
 
 /// The size of the context, unknown from a compaction until the next reply.
 pub fn Agent.known_size(a: Agent) -> Option<u64> {
@@ -264,7 +283,7 @@ pub fn Agent.known_size(a: Agent) -> Option<u64> {
         }
         if !known { return .None }
     }
-    .Some(context_tokens(items, a.system))
+    .Some(context_tokens(items, a.instructions()))
 }
 
 fn sleep_ns(ns: u64) needs { std.sys.Clock } {
@@ -282,12 +301,13 @@ pub fn Agent.step(mut a: Agent, wait_ns: u64) -> Vec<Event> needs { Sys } {
     let wait: u64 = if a.events.len() > 0 { 0 } else { wait_ns }
     match a.phase {
         .Idle => {},
+        .Opening => step_asks(mut a, wait),
         .Streaming => step_stream(mut a, wait),
         .Tools => step_tools(mut a, wait),
         .Retrying => step_retry(mut a, wait),
         .Compacting => step_compaction(mut a, wait),
     }
-    std.mem.replace(mut a.events, [])
+    a.drain()
 }
 
 priv fn put_stream(mut a: Agent, move stream: LlmStream) needs { Sys } {
@@ -334,12 +354,23 @@ priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
     a.turns = 0
     a.attempt = 0
     a.overflowed = false
+    a.added = ""
+    a.refresh_plugins()
     a.events.push(.AgentStart)
-    begin_turn(mut a, initial)
+    if !ask_to_open(mut a, initial) { begin_turn(mut a, initial) }
 }
 
-priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
+fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
     a.refresh_plugins()
+    take_in(mut a, incoming)
+    let (reserve, _) = a.settings.compaction_sizes(a.model)
+    let limit: u64 = if a.model.context_window > reserve { a.model.context_window - reserve } else { a.model.context_window }
+    if a.settings.compaction && !a.over_limit() && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "").len() == 0 { return }
+    request(mut a)
+}
+
+/// Starts a turn with `incoming` in the session.
+fn take_in(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
     a.events.push(.TurnStart)
     for m in incoming {
         let message: Message = m.clone_message()
@@ -349,15 +380,10 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
         a.events.push(.MessageEnd { message: message.clone_message() })
         a.run_messages.push(message)
     }
-    let (reserve, _) = a.settings.compaction_sizes(a.model)
-    let limit: u64 = if a.model.context_window > reserve { a.model.context_window - reserve } else { a.model.context_window }
-    if a.settings.compaction && !a.over_limit() && a.context_size() > limit && start_compaction(mut a, "threshold", 1, "").len() == 0 { return }
-    request(mut a)
 }
 
-/// Ends the run in place of a request that the spending limit forbids.
-priv fn refuse_request(mut a: Agent) needs { Sys } {
-    let why: str = spending_text(a.spent, a.max_cost ?? 0.0)
+/// Ends the run in place of a request that can't be sent.
+fn fail_run(mut a: Agent, why: str) needs { Sys } {
     if a.attempt > 0 {
         a.events.push(.RetryEnd { success: false, attempt: a.attempt, error: why.clone() })
         a.attempt = 0
@@ -370,7 +396,7 @@ priv fn refuse_request(mut a: Agent) needs { Sys } {
         level: a.thinking.clone(),
         timestamp: now_ms(),
         stop_reason: "error",
-        error_message: why,
+        error_message: why.clone(),
     }
     a.announced = false
     let _ = record(mut a, reply)
@@ -380,7 +406,7 @@ priv fn refuse_request(mut a: Agent) needs { Sys } {
 
 priv fn request(mut a: Agent) needs { Sys } {
     if a.over_limit() {
-        refuse_request(mut a)
+        fail_run(mut a, spending_text(a.spent, a.max_cost ?? 0.0))
         return
     }
     a.reply = Message {
@@ -406,7 +432,7 @@ priv fn start_reply(mut a: Agent, reply: Message) {
 priv fn ask_model(mut a: Agent) needs { Sys } {
     let history: Vec<Message> = []
     for item in a.session.context() { history.push(item.to_send()) }
-    let call: LlmRequest = build_request(a.model, for_model(a.system, a.model), history, a.tools, a.thinking, a.session.id, a.strict, a.server, a.settings.tuning)
+    let call: LlmRequest = build_request(a.model, for_model(a.instructions(), a.model), history, a.tools, a.thinking, a.session.id, a.strict, a.server, a.settings.tuning)
     a.sent = call.thread.clone()
     a.server.skip = false
     // Each reply can be continued once.
@@ -503,7 +529,7 @@ priv fn end_turn(mut a: Agent, reply: Message, results: Vec<Message>) {
     a.events.push(.TurnEnd { message: reply.clone_message(), results: kept })
 }
 
-priv fn finish_run(mut a: Agent) {
+fn finish_run(mut a: Agent) {
     let messages: Vec<Message> = std.mem.replace(mut a.run_messages, [])
     a.events.push(.AgentEnd { messages, will_retry: false })
     a.events.push(.Settled { aborted: a.aborted })
@@ -734,8 +760,14 @@ priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
     }
 }
 
-priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Clock } {
-    if a.slots[i].result is .Some(_) { return }
+/// Ends call `i` with what it gave, once the plugins that look at that have seen it.
+fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { Sys } {
+    if a.slots[i].result is .Some(_) || a.slots[i].held is .Some(_) && !a.aborted { return }
+    if a.slots[i].ran { a.slots[i].took_ms = .Some(mono_ms() - a.slots[i].started_ms) }
+    if !ask_of_result(mut a, i, output) { settle_call(mut a, i, output) }
+}
+
+fn settle_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Clock } {
     let call: Block = a.slots[i].call.clone()
     let content: Vec<Block> = []
     let shown: Vec<Block> = []
@@ -749,7 +781,7 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
         content.push(note.clone())
         shown.push(note)
     }
-    let took: Option<u64> = if a.slots[i].ran { .Some(mono_ms() - a.slots[i].started_ms) } else { .None }
+    let took: Option<u64> = a.slots[i].took_ms
     a.events.push(.ToolEnd {
         id: call.id.clone(),
         name: call.name.clone(),
@@ -770,7 +802,7 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
     })
 }
 
-priv fn slot_of(a: Agent, id: str) -> Option<u64> {
+fn slot_of(a: Agent, id: str) -> Option<u64> {
     for i in 0..a.slots.len() {
         if a.slots[i].call.id == id && a.slots[i].result is .None { return .Some(i) }
     }
@@ -782,6 +814,9 @@ pub fn Agent.command_groups(a: Agent) -> Vec<u64> {
     let groups: Vec<u64> = []
     for r in a.jobs { r.job.add_group(mut groups) }
     for q in a.asks { q.add_group(mut groups) }
+    a.stayers.add_groups(mut groups)
+    a.watch.add_groups(mut groups)
+    if a.sifting is .Some(q) { q.add_group(mut groups) }
     groups
 }
 
@@ -1103,6 +1138,13 @@ priv fn compact_session(mut a: Agent, p: Pending, text: str) needs { Sys } {
 pub fn Agent.abort(mut a: Agent) needs { Sys } {
     match a.phase {
         .Idle => {},
+        .Opening => {
+            a.aborted = true
+            stop_asks(mut a)
+            let opening: Vec<Message> = std.mem.replace(mut a.opening, [])
+            take_in(mut a, opening)
+            finish_run(mut a)
+        },
         .Streaming => {
             a.aborted = true
             match move std.mem.replace(mut a.stream, .None) {
@@ -1160,8 +1202,10 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
 }
 
 /// Events queued by calls made outside `step`.
-pub fn Agent.drain(mut a: Agent) -> Vec<Event> {
-    std.mem.replace(mut a.events, [])
+pub fn Agent.drain(mut a: Agent) -> Vec<Event> needs { std.sys.Clock } {
+    let events: Vec<Event> = std.mem.replace(mut a.events, [])
+    if a.plugins.list.len() > 0 { a.watch.hear(a.plugins, events) }
+    events
 }
 
 /// Kills what is still running and hands the session back.
@@ -1169,6 +1213,8 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     let owned: Agent = a
     drop_stream(mut owned)
     stop_asks(mut owned)
+    owned.part_from_plugins()
+    owned.stayers.finish()
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
@@ -1176,7 +1222,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
-        plugins: _, asks, checking: _, has_user: _, questions: _, max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        plugins: _, asks, checking: _, has_user: _, questions: _, stayers, watch, opening: _, added: _, sifting, sifted: _, max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {
@@ -1188,6 +1234,12 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     close_spare(move spare)
     for q in move asks { q.stop() }
+    match move sifting {
+        .Some(q) => q.stop(),
+        .None => {},
+    }
+    drop_stayers(move stayers)
+    drop_watch(move watch)
     for r in move rest {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()

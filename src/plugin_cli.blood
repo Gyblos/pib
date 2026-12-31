@@ -89,35 +89,36 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
     let doc: std.json.Value = j_parse(asked) ?? .Null
     let event: str = j_str_or(doc, "event", "")
     let name: str = j_str_or(doc, "name", "")
-    if event != "before" && event != "tool" && event != "command" {
-        std.sys.Stdio.eprintln("The question is JSON such as {\"event\": \"before\", \"name\": \"bash\", \"args\": {\"command\": \"ls\"}}; its event is before, tool or command")
+    if !is_event(event) && event != "tool" && event != "command" {
+        std.sys.Stdio.eprintln("The question is JSON such as {\"event\": \"tool_call\", \"name\": \"bash\", \"args\": {\"command\": \"ls\"}}; its event is tool, command, $DECIDES, $TELLS")
         return 2
     }
     let limit: Option<u64> = .None
     for o in p.offers {
-        if o.kind == event && (o.name == name || event == "before" && o.name == "*") { limit = .Some(o.limit_ms) }
+        if o.kind == event && (o.name == name || is_event(event) && o.name == "*") { limit = .Some(o.limit_ms) }
     }
     let ms: u64 = match limit {
         .Some(n) => n,
         .None => {
-            std.sys.Stdio.eprintln("${p.name} offers no $event for \"${plain_text(name)}\": pib would not ask it")
+            std.sys.Stdio.eprintln("${p.name} offers no $event${if name.len() > 0 { " for \"${plain_text(name)}\"" } else { "" }}: pib would not ask it")
             return 1
         },
     }
     let args: str = match doc.get_view("args") {
         .Some(a) => a.encode(),
-        .None => if event == "command" { "" } else { "{}" },
+        .None => if event == "tool" || event.starts_with("tool_") { "{}" } else { "" },
     }
-    let q: Question = Question { event, name, args, line: j_str_or(doc, "line", ""), cwd: j_str_or(doc, "cwd", cwd), session: "try" }
+    let q: Question = Question { event: event.clone(), name, args, text: j_str(doc, "text"), failed: j_bool_or(doc, "isError", false), seconds: j_u64(doc, "seconds"), cwd: j_str_or(doc, "cwd", cwd), session: "try", note: j_str_or(doc, "note", "") }
     let started: u64 = mono_ms()
-    let reply: PluginReply = ask_plugin_now(p.name, plugin_program(config.dir, p.sha), q, ms, config.settings.secret_env)
+    let (reply, says) = ask_plugin_now(p.name, plugin_program(config.dir, p.sha), q, ms, config.settings.secret_env)
     let took: u64 = mono_ms() - started
     let text: str = match reply {
-        .Allow => "It lets the call run",
-        .Block { why } => "It blocks the call: $why",
+        .Allow => if event == "tool_call" { "It lets the call run" } else if has_say(event) { "It changes nothing" } else { "It has been told" },
+        .Block { why } => "It blocks ${if event == "input" { "the message" } else { "the call" }}: $why",
         .Change { args: new } => "It lets the call run with $new",
         .Ask { text } => "It asks the user: $text",
         .Result { text, is_error } => if is_error { "It fails with:\n$text" } else { "It gives the model:\n$text" },
+        .Text { text } => if event == "input" { "It sends this instead:\n$text" } else { "It adds to the instructions:\n$text" },
         .Say { text } => "It says:\n$text",
         .Prompt { text } => "It sends the model:\n$text",
         .Failed { why } => {
@@ -125,12 +126,16 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
             return 1
         },
     }
+    if says.say.len() > 0 { text.push("\nIt says: ${says.say}") }
+    if says.status is .Some(s) { text.push(if s.len() > 0 { "\nIt shows under the box: $s" } else { "\nIt takes away what it shows under the box" }) }
+    if says.note is .Some(n) { text.push("\nIt keeps in the session: $n") }
+    if says.prompt.len() > 0 { text.push("\nIt sends the model:\n${says.prompt}") }
     let _ = out_line("${plain_text(text)}\n($took ms)")
     0
 }
 
-priv fn says_yes() -> bool needs { Sys } {
-    let _ = out_text("\nAllow it? (y/n) ")
+priv fn says_yes(question: str) -> bool needs { Sys } {
+    let _ = out_text("\n$question (y/n) ")
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let line: Option<str> = .None
     while line is .None && read_stdin(mut input, 1000000000) { line = take_line(mut input) }
@@ -149,7 +154,7 @@ priv fn allow_here(config: Config, cwd: str, wanted: str, yes: bool) -> u8 needs
     }
     if !found.compiled {
         let _ = out_line(found.warning(config.home))
-        if !yes && !says_yes() {
+        if !yes && !says_yes("Let the plugin ${found.name} run?") {
             let _ = out_line("It stays out, and has not run")
             return 1
         }
@@ -162,7 +167,8 @@ priv fn allow_here(config: Config, cwd: str, wanted: str, yes: bool) -> u8 needs
         },
     }
     let _ = out_line("${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
-    if found.compiled && !yes && !says_yes() {
+    // One in another language has had its yes, but not for this.
+    if (found.compiled || check.plugin.powers().len() > 0) && !yes && !says_yes(check.question()) {
         forget_check(config.dir, check.plugin.sha)
         let _ = out_line("It stays out")
         return 1

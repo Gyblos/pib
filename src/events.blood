@@ -173,7 +173,14 @@ pub fn event_json(e: Event) -> str {
             w.field_u64("attempt", attempt)
             if error.len() > 0 { w.field_str("finalError", error) }
         },
-        .ExternalCall { .. } | .AskUser { .. } | .Moved { .. } => return "",
+        .PluginSaid { plugin, text, bad } => {
+            // pib's own, for `--mode json`.
+            w.field_str("type", "plugin_said")
+            w.field_str("plugin", plugin)
+            w.field_str("message", text)
+            if bad { w.field_bool("isError", true) }
+        },
+        .ExternalCall { .. } | .AskUser { .. } | .Moved { .. } | .PluginStatus { .. } => return "",
     }
     w.end_object()
     w.finish()

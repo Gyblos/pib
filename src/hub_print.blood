@@ -11,7 +11,10 @@ priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("[$GRIND_ID] ${e.text}")
     } else if e.kind == "notice" {
         std.sys.Stdio.eprintln("[$label] ${e.text}")
-    } else if e.kind == "said" && i > 0 {
+    } else if e.kind == "said" && i == 0 {
+        // The answer of a command comes at the end.
+        if j_str(e.data, "plugin") is .Some(_) { std.sys.Stdio.eprintln(plain_text(e.text)) }
+    } else if e.kind == "said" {
         std.sys.Stdio.eprintln("[$label] ${plain_text(e.text)}")
     } else if e.kind == "status" && i > 0 {
         if e.text == "started" {

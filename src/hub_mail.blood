@@ -27,7 +27,16 @@ fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str
 /// Gives session `i` a message: it starts on it, or queues it behind what it is doing.
 fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
-    let line: str = prompt_line(h.requests, text, behavior, images)
+    hand_over(mut h, i, prompt_line(h.requests, text, behavior, images))
+}
+
+/// The same with one that the user wrote, which its plugins may see before the model.
+priv fn user_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
+    h.requests += 1
+    hand_over(mut h, i, "{\"source\":\"interactive\",${prompt_line(h.requests, text, behavior, images)[1..]}")
+}
+
+priv fn hand_over(mut h: Hub, i: u64, move line: str) needs { Sys } {
     h.threads[i].unacked += 1
     if h.threads[i].status == .Queued {
         h.threads[i].held.push(line)
@@ -70,10 +79,10 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
     let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
         // Queued first, so it goes to the model together with the answer to the wait.
-        hub_prompt(mut h, i, text, "steer", images)
+        user_prompt(mut h, i, text, "steer", images)
         end_wait(mut h, i, "The user sent you a message; answer it first.")
     } else {
-        hub_prompt(mut h, i, text, behavior, images)
+        user_prompt(mut h, i, text, behavior, images)
     }
     true
 }
