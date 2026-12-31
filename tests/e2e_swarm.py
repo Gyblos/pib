@@ -247,9 +247,9 @@ def test_swarm_word_is_not_forgotten(box):
 
 
 def test_swarm_only_when_asked(box):
-    """The tool does nothing on its own, and a word that is only mentioned asks for nothing."""
+    """There is no such tool on its own, and a word that is only mentioned asks for nothing."""
     out, err = start(box, "what is `swarm it`? " + scn(call("thread_swarm", agents=[agent("a.", "a"), agent("b.", "b")]), say("END"))).communicate(timeout=20)
-    assert out == "END\n" and "is for when the user asks for a swarm" in results(box.mock.requests()), err
+    assert out == "END\n" and "Tool thread_swarm not found" in results(box.mock.requests()), err
     assert "pib-swarm" not in said(box)[0]
 
 

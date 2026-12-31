@@ -194,6 +194,8 @@ fn light_word(w: SwarmWord, text: str, spans: Vec<(u64, u64)>, at: u64) -> Vec<s
 // ---------------------------------------------------------------------------------------------
 // What is said to the model
 
+/// What tells a message with a note, also as the session files have it.
+const NOTE_MARK: str = "<pib-swarm>"
 priv const NOTE_START: str = "\n\n<pib-swarm>\n"
 priv const NOTE_END: str = "\n</pib-swarm>"
 
@@ -215,10 +217,13 @@ fn SwarmOrder.note(o: SwarmOrder) -> str {
 }
 
 /// A message without what pib added to it.
-pub fn without_note(text: str) -> str {
-    if !text.ends_with(NOTE_END) { return text.clone() }
-    let at = std.text.rfind(text, NOTE_START) ?? return text.clone()
-    text[0..at].clone()
+pub fn without_note(text: str) -> str { text[0..text.len() - note_of(text).len()].clone() }
+
+/// What pib added to a message, or "".
+fn note_of(text: str) -> str {
+    if !text.ends_with(NOTE_END) { return "" }
+    let at = std.text.rfind(text, NOTE_START) ?? return ""
+    text[at..].clone()
 }
 
 fn SwarmOrder.reminder(o: SwarmOrder) -> str {
