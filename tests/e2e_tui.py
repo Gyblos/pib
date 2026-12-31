@@ -615,6 +615,18 @@ def test_tui_board_models(box):
         assert t.close() == 0, t.status
 
 
+def test_tui_logo(box):
+    """The logo at the start, and one line instead in a window without room for it."""
+    for cols, rows, logo in ((100, 30, True), (60, 30, False), (100, 12, False)):
+        t = box.term(cols=cols, rows=rows)
+        assert t.wait_for(r"/help lists", 10), t.screen.text()
+        text = t.screen.text()
+        assert ("███▀██▄  pib " in text and "██▄▄▄█▀  The coding agent for delusional engineers" in text) == logo, text
+        assert ("◆ pib " in text) != logo, text
+        t.send("\x04")
+        assert t.close() == 0, t.status
+
+
 def test_tui_many_threads(box):
     """Twenty threads that start together take seventeen lines of a tall window at most, and two when they end."""
     task = scn(call("bash", command="sleep 1"), say("fine"))
