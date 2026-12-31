@@ -536,7 +536,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
             let word: bool = starts_work(t.name)
             if word && hub_depth("PIB_DEPTH", 0) > 0 || names_tool(comma_list(o.exclude_tools), t.name) { continue }
             if !can_spawn && (word || t.name == "thread_spawn") { continue }
-            if word { kept.push(t.clone()) } else { tools.push(t.clone()) }
+            if word { kept.push(t.clone()) } else { tools.push(if hub_depth("PIB_DEPTH", 0) > 0 { t.for_thread() } else { t.clone() }) }
         }
     }
     let system: str = build_system_prompt(o, config, cwd, tools)

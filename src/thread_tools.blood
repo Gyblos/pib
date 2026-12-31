@@ -91,6 +91,25 @@ pub fn hub_variable(name: str) -> bool {
     name == "PIB_HUB" || name == "PIB_DEPTH" || name == "PIB_MAX_DEPTH" || name == "PIB_THREAD_ID" || name == "PIB_THREAD_NAME" || name == "PIB_API_KEY" || name == PLUGIN_HOME
 }
 
+/// The same without what only the main session has: the user's questions, which it hands out.
+fn ToolSpec.for_thread(t: ToolSpec) -> ToolSpec {
+    let own: ToolSpec = t.clone()
+    let from: u64 = find_at(t.schema, ",\"question\":{", 0) ?? return own
+    let end: u64 = find_at(t.schema, "}", from) ?? return own
+    let rest: str = t.schema[end + 1..].clone()
+    own.schema = "${t.schema[0..from]}${std.text.replace(rest, ",\"question\"]", "]")}"
+    own
+}
+
+test "a thread is not told of the user's questions" {
+    for t in thread_specs() {
+        let own: ToolSpec = t.for_thread()
+        assert !own.schema.contains("\"question\"") && j_parse(own.schema) is .Some(_)
+        if !t.schema.contains("\"question\"") { assert own.schema == t.schema }
+    }
+    assert thread_specs()[0].for_thread().schema.ends_with("\"}},\"required\":[\"task\"]}")
+}
+
 pub fn thread_tool_names() -> Vec<str> {
     let names: Vec<str> = []
     for t in thread_specs() { names.push(t.name.clone()) }
