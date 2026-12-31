@@ -247,7 +247,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         answer(mut h, i, call_id, problem, true)
         return
     }
-    let k: u64 = add_thread(mut h, i, args)
+    let k: u64 = enlist_thread(mut h, i, args)
     settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
 }
 
@@ -289,7 +289,7 @@ fn spawn_problem(h: Hub, i: u64, args: std.json.Value) -> str needs { std.sys.Fs
 }
 
 /// Adds the thread that `args` describes, which `spawn_problem` has nothing against.
-fn add_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } {
+fn enlist_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } {
     let (model, thinking): (str, str) = match thread_model(h, i, args) {
         .Ok(found) => found,
         .Err(_) => (h.threads[i].model.clone(), h.threads[i].thinking.clone()),
