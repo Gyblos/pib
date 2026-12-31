@@ -299,6 +299,31 @@ def test_projects_edit_goes_on(box):
 test_projects_edit_goes_on.sandbox = {"price": 0.1}
 
 
+def test_projects_open_paused(box):
+    """A chat that a limit had stopped says so when its project is opened again, and Enter goes on."""
+    api = folder(box, "api")
+    keep(box, {"name": "Api", "folder": api, "maxCost": 0.5})
+    t = start(box, cols=120)
+    do(t, "/project api\r", r"2 Api")
+    do(t, scn(*[call("bash", command=f"echo s{n} >>steps.txt") for n in range(6)], say("api is over")) + "\r", r"for Api used · Enter adds \$0\.50")
+    t.pump(0.4)
+    # Quitting asks twice when something is left.
+    t.send("/quit\r")
+    if t.pump(0.3):
+        t.send("/quit\r")
+    assert t.close() == 0, t.status
+    t = start(box, cols=120)
+    do(t, "/project api\r", r"The limit had stopped this session[^\n]*Enter goes on")
+    before = len(box.mock.requests())
+    t.pump(0.4)
+    assert len(box.mock.requests()) == before, "it went on by itself"
+    do(t, "\r", r"api is over\s*\n|for Api used")
+    end(t)
+
+
+test_projects_open_paused.sandbox = {"price": 0.1}
+
+
 def test_projects_limit_of_a_grind(box):
     """A try that does not fit in the limit of the project ends the grind, and it says which limit to raise."""
     from e2e_grind import grind, ledger, project, tidy
