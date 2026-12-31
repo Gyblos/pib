@@ -647,7 +647,8 @@ def test_plugins_cost_nothing_when_quiet(box):
     left = sorted(set(os.listdir(box.agent)) - {"models.json", "settings.json"})
     assert left == ["plugin-cache", "plugins", "plugins.json"] and len(cache(box)) == 1, left
     program = glob.glob(os.path.join(box.agent, "plugin-cache", "*", "*"))
-    assert sorted(map(os.path.basename, program)) == ["program", "source"] and sum(map(os.path.getsize, program)) < 2_000_000, [(p, os.path.getsize(p)) for p in program]
+    # With the C compiler of Xcode it has all of what comes with Blood, which is 6 MB.
+    assert sorted(map(os.path.basename, program)) == ["program", "source"] and sum(map(os.path.getsize, program)) < 8_000_000, [(p, os.path.getsize(p)) for p in program]
     assert stat.S_IMODE(os.stat(os.path.join(box.agent, "plugin-cache")).st_mode) == 0o700
 
 

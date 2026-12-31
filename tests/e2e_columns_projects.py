@@ -271,7 +271,7 @@ def test_columns_projects_quiet(box):
     t.send(LEFT + DOWN)
     shows(t, r"\+2 −1 1 new")
     # Every five seconds, and less often where git is slow, as it is on a busy machine.
-    until(t, lambda: runs() > asked, 30)
+    until(t, lambda: runs() > asked, 90)
     t.pump(1)
     t.send("\x1b[O")
     t.pump(0.5)

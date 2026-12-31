@@ -424,6 +424,9 @@ def test_projects_git_is_never_waited_for(box):
         began = time.time()
         do(t, DOWN, rf"❯ p{n:02}", 2)
         assert time.time() - began < 1, "a key waited for git"
+    # A busy machine can take longer to start them than the keys took.
+    until(t, lambda: os.path.exists(box.root + "/runs"))
+    t.pump(0.3)
     runs = len(open(box.root + "/runs").readlines())
     assert runs <= 6, f"{runs} at once"
     do(t, ESC, r"Ask for anything")

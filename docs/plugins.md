@@ -139,7 +139,7 @@ On disk, all of it is in pib's configuration directory:
 |---|---|
 | `plugins/` | Your plugins |
 | `plugins.json` | Those you allowed, and what each one offers |
-| `plugin-cache/` | A program for each one, of up to 1 MB if it is in Blood. The others are deleted |
+| `plugin-cache/` | A program for each one, of 1 to 6 MB if it is in Blood: it depends on the C compiler that Blood finds. The others are deleted |
 
 ## Why a program for each question
 
