@@ -356,7 +356,7 @@ Blood flows in the branches of the threads that work, with a beat now and then; 
 | `megacookEffect` | `fire`: the agents are there when it goes out. `charge`: it gathers in the word and explodes |
 | `effects` | `on`, or `off` for none of this, blood included |
 
-Each of the first three can be `off` too. `/settings` has them all. There are none without at least 256 colors.
+Each of the first three can be `off` too. `/settings` has them all. There are none without at least 256 colors. [The view with columns](#the-view-with-columns) has none either: it writes only what changes, a few times a second.
 
 ## Without the interface
 
