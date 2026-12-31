@@ -103,7 +103,7 @@ test "a row of the list fits every width" {
     // What the row leaves out is said below it.
     let c = shelf_columns([quiet.clone()], 40, 1000)
     let below = without_codes(std.text.join(project_details(quiet, c, 0, "/home/me", 1000), "\n"), "")
-    assert c.changes == 0 && below.contains("+0 −2")
+    assert c.narrow && below.contains("+0 −2")
 }
 
 priv fn model_there(given: Options, root: str) -> str needs { std.sys.Fs } {

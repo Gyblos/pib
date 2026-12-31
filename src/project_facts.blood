@@ -101,6 +101,8 @@ struct ProjectWatch {
     /// There is more to read right away.
     reading: bool = false
     priv cloning: Option<BashJob> = .None
+    /// The screen of projects was open the last time.
+    priv shown: bool = false
 }
 
 fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is .Some(_) }
@@ -108,7 +110,7 @@ fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is
 fn ProjectWatch.close(move w: ProjectWatch) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     drop_counts(mut w)
     stop_clone(mut w)
-    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning } = move w
+    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _ } = move w
     for j in move jobs { end_count(move j) }
     match move cloning {
         .Some(job) => { let _ = job.into_result() },
@@ -449,7 +451,14 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
 /// Keeps up with the projects: their names and limits always, and the rest while leader `at` shows them.
 fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { Sys } {
     let now: u64 = mono_ms()
-    if all[at].ui.shelf is .Some(s) && !s.known { w.renew() }
+    let shown: bool = false
+    if all[at].ui.shelf is .Some(s) {
+        shown = true
+        if !s.known { w.renew() }
+    }
+    // What was changed there counts at once.
+    if w.shown && !shown { w.renew() }
+    w.shown = shown
     refresh_list(mut w, now)
     tell_leaders(mut w, mut all)
     follow_clone(mut w, mut all, at, now)

@@ -19,6 +19,8 @@ struct Shelf {
     /// The chat to open after the answer.
     then: str = ""
     warning: str = ""
+    /// Why the list can't be read, or "".
+    broken: str = ""
     /// Whether it shows the list as it is on disk.
     known: bool = false
 }
@@ -71,10 +73,17 @@ fn shelf_news(mut ui: Ui, states: Vec<ProjectState>, problem: str) needs { std.s
     let list: Vec<Choice> = []
     for p in states { list.push(Choice { id: p.id.clone(), text: p.name.clone(), note: short_path(p.folder, ui.home), extra: "${p.branch} ${p.repo}" }) }
     let chosen: str = s.list.selected_id()
+    if chosen.len() == 0 {
+        // It starts where the user is.
+        for p in states {
+            if p.here { chosen = p.id.clone() }
+        }
+    }
     s.list.offer(list, chosen)
     if s.list.selected_id() != chosen { s.chat = 0 }
     s.known = true
-    if problem.len() > 0 { s.warning = problem.clone() }
+    if problem != s.broken { ui.dirty = true }
+    s.broken = problem.clone()
     ui.projects = states.clone()
     ui.shelf = .Some(s)
 }
@@ -138,6 +147,8 @@ priv struct ShelfColumns {
     name: u64
     changes: u64
     mood: u64
+    /// There was no room for the changes.
+    narrow: bool = false
 }
 
 priv fn shelf_columns(all: Vec<ProjectState>, width: u64, now: u64) -> ShelfColumns {
@@ -150,7 +161,10 @@ priv fn shelf_columns(all: Vec<ProjectState>, width: u64, now: u64) -> ShelfColu
         c.mood = std.num.max(c.mood, shown_width(project_mood(s, now, most)))
     }
     // The changes go first, and then the place.
-    if width < c.name + c.mood + c.changes + 28 { c.changes = 0 }
+    if width < c.name + c.mood + c.changes + 28 {
+        c.changes = 0
+        c.narrow = true
+    }
     c
 }
 
@@ -169,7 +183,7 @@ priv fn project_row(s: ProjectState, c: ShelfColumns, chosen: bool, home: str, n
 priv fn project_details(s: ProjectState, c: ShelfColumns, chat: u64, home: str, now: u64) -> Vec<str> {
     let inner: u64 = if c.width > 8 { c.width - 6 } else { 2 }
     let facts: Vec<str> = []
-    if c.changes == 0 {
+    if c.narrow {
         // What the row had no room for.
         let changes: str = project_changes(s)
         if changes.len() > 0 { facts.push(changes) }
@@ -178,7 +192,7 @@ priv fn project_details(s: ProjectState, c: ShelfColumns, chat: u64, home: str, 
     if s.model.len() > 0 { facts.push("$DIM${last_part(s.model)}$PLAIN") }
     if s.limit is .Some(most) { facts.push("$DIM$$${money(s.spent)} of $$${money_limit(most)}$PLAIN") } else if s.spent >= 0.0005 { facts.push("$DIM$$${money(s.spent)}$PLAIN") }
     let out: Vec<str> = []
-    if c.changes == 0 {
+    if c.narrow {
         let place: str = project_place(s, home, inner)
         if place.len() > 0 { out.push("  $FAINT$ICON_TRUNK$PLAIN $place") }
     }
@@ -208,6 +222,13 @@ priv fn project_details(s: ProjectState, c: ShelfColumns, chat: u64, home: str, 
 priv fn banded(line: str, width: u64) -> str {
     let used: u64 = shown_width(line)
     "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}${std.text.repeat(" ", if width > used { width - used } else { 0 })}$PLAIN"
+}
+
+/// A text with a sign before its first line.
+fn marked(text: str, sign: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in wrap_text(text, if width > 12 { width - 5 } else { 8 }) { out.push(" ${if out.len() == 0 { sign.clone() } else { " " }} $part") }
+    out
 }
 
 /// The whole screen, and where the cursor goes.
@@ -252,19 +273,18 @@ fn shelf_lines(ui: Ui, s: Shelf) -> (Vec<str>, u64, u64) needs { std.sys.Clock }
     }
     let keys: view Bindings = ui.bindings
     let enter: str = keys.shown("tui.select.confirm")
-    if ui.projects.len() == 0 && s.known {
+    if ui.projects.len() == 0 && s.known && s.broken.len() == 0 {
         for text in ["A project is a name for a folder and the chats you have in it.", "There are none yet. $enter makes the first one, and nothing becomes a project by itself."] {
             for part in wrap_text(text, width - 4) { rows.push("  $DIM$part$PLAIN") }
         }
-    } else if s.list.shown.len() == 0 && s.known {
+    } else if s.list.shown.len() == 0 && s.known && s.broken.len() == 0 {
         rows.push("  ${DIM}No project fits. ${keys.shown("app.project.new")} makes a new one$PLAIN")
     }
     let feet: Vec<str> = []
-    if s.warning.len() > 0 {
-        for part in wrap_text(s.warning, width - 4) { feet.push(" $WARN$ICON_WARNING$PLAIN $part") }
-    }
+    let warning: str = if s.broken.len() > 0 { s.broken.clone() } else { s.warning.clone() }
+    if warning.len() > 0 { feet = marked(warning, "$WARN$ICON_WARNING$PLAIN", width) }
     let help: str = if s.chat > 0 { "$enter opens this chat · up and down choose · left goes back" } else { "$enter opens · right for its chats · ${keys.shown("app.project.new")} new · ${keys.shown("app.project.edit")} change · ${keys.shown("app.project.remove")} remove · ${keys.shown("tui.select.cancel")} back" }
-    if ui.projects.len() == 0 { help = "$enter makes a project · ${keys.shown("tui.select.cancel")} back" }
+    if s.broken.len() > 0 { help = "${keys.shown("tui.select.cancel")} back" } else if ui.projects.len() == 0 { help = "$enter makes a project · ${keys.shown("tui.select.cancel")} back" }
     for part in wrap_text(help, width - 2) { feet.push(" $DIM$part$PLAIN") }
     // The chosen one stays in sight with all of its own, when that fits.
     let room: u64 = if height > feet.len() + 4 { height - feet.len() - 4 } else { 3 }
@@ -429,7 +449,7 @@ fn shelf_key(mut ui: Ui, h: Hub, key: Press) needs { Sys } {
         close_shelf(mut ui)
         return
     }
-    if !key.pasted && (b.has("app.project.new", key.key) || ui.projects.len() == 0 && s.known && b.has("tui.select.confirm", key.key)) {
+    if !key.pasted && s.broken.len() == 0 && (b.has("app.project.new", key.key) || ui.projects.len() == 0 && s.known && b.has("tui.select.confirm", key.key)) {
         let name: str = s.list.search.text.trim().clone()
         ui.shelf = .Some(s)
         show_form(mut ui, h, new_form(ui, h, read_projects(h.config.dir), name, ""), false)

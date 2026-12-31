@@ -245,8 +245,7 @@ fn form_lines(ui: Ui, f: ProjectForm, width: u64, height: u64) -> (Vec<str>, u64
     }
     let said: str = if f.problem.len() > 0 { f.problem.clone() } else { f.note.clone() }
     if said.len() > 0 {
-        let parts: Vec<str> = wrap_text(said, width - 5)
-        for k in 0..parts.len() { lines.push(" ${if k > 0 { " " } else if f.problem.len() > 0 { "$BAD$ICON_BAD$PLAIN" } else { "$WARN$ICON_WARNING$PLAIN" }} ${if f.problem.len() > 0 { "" } else { DIM }}${parts[k]}$PLAIN") }
+        for part in marked(said, if f.problem.len() > 0 { "$BAD$ICON_BAD$PLAIN" } else { "$WARN$ICON_WARNING$PLAIN" }, width) { lines.push(part.clone()) }
         lines.push("")
     }
     lines.push(" $FAINT${std.text.repeat("─", width - 2)}$PLAIN")
@@ -272,7 +271,7 @@ priv fn clone_lines(ui: Ui, f: ProjectForm, c: CloneStep, width: u64, height: u6
         cursor = (4, 7 + at)
         lines.push("")
         if f.problem.len() > 0 {
-            for part in wrap_text(f.problem, width - 5) { lines.push(" $BAD$ICON_BAD$PLAIN $part") }
+            for part in marked(f.problem, "$BAD$ICON_BAD$PLAIN", width) { lines.push(part.clone()) }
             lines.push("")
         }
         for part in wrap_text("${keys.shown("tui.select.confirm")} runs git clone · ${keys.shown("tui.select.cancel")} goes back", width - 2) { lines.push(" $DIM$part$PLAIN") }
@@ -354,11 +353,13 @@ fn form_key(mut ui: Ui, h: Hub, key: Press) needs { Sys } {
         let before: str = f.fields[f.at].text.clone()
         let _ = f.fields[f.at].field_key(b, key)
         if f.fields[f.at].text != before {
-            if f.at == NAME { f.named = f.fields[NAME].text.trim().len() > 0 }
+            if f.at == NAME { f.named = true }
             f.look(ui, h)
         }
     }
     if to != f.at {
+        // Left empty, the name follows the folder again.
+        if f.at == NAME && f.fields[NAME].text.trim().len() == 0 { f.named = false }
         f.at = to
         f.look(ui, h)
     }
@@ -405,7 +406,7 @@ fn submit_form(mut ui: Ui, h: Hub, form: ProjectForm) needs { Sys } {
     if p.limit is .Some(_) && p.model.len() > 0 && !runs_pi(h.options) {
         let (name, _) = split_thinking(p.model)
         for m in h.config.models {
-            if "${m.provider}/${m.id}" == name && !m.priced { f.problem = no_price(m) }
+            if "${m.provider}/${m.id}" == name && !m.priced { f.problem = "A limit needs the price of ${m.provider}/${m.id}, and pib does not know it: add its \"cost\" to models.json" }
         }
     }
     if f.problem.len() == 0 && place is .None && p.folder.len() == 0 { f.problem = if typed.len() == 0 { "A project needs a folder" } else { "There is no folder $typed" } }
@@ -507,7 +508,7 @@ fn clone_ended(mut ui: Ui, h: Hub, why: str) needs { Sys } {
     if why.len() > 0 {
         c.since = 0
         f.clone = .Some(c)
-        f.problem = "git could not bring it: ${plain_text(why).trim()}"
+        f.problem = "git could not bring it: ${one_line(why).trim()}"
         keep_form(mut ui, f)
         return
     }
