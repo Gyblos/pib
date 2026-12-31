@@ -1,0 +1,322 @@
+/// Plugins in TypeScript, for Node, Bun or Deno: `PLUGIN_TS` is what one is written with, and the rest
+/// finds what it imports from outside its file, which is not part of what the user allows.
+namespace pib;
+
+/// Goes beside the program of a plugin that imports it, and `pib plugins types` prints it.
+const PLUGIN_TS: str = r#"// What a plugin of pib is written with in TypeScript: import { on, plugin } from "./pib.ts"
+// pib puts this file beside the plugin that it runs. For your editor: pib plugins types > pib.ts
+
+/** Comes with every question. `note` is the last one that the plugin kept in this session. */
+export type Place = { cwd: string; session: string; thread?: string; note?: string }
+export type Call = { name: string; args: Record<string, any> }
+
+/** What pib can ask, and what the question has. */
+export type Asks = {
+  /** Before a tool runs, after it, and when the tool is one of the plugin. */
+  tool_call: Call
+  tool_result: Call & { text: string; isError: boolean }
+  tool: Call
+  /** A /command, and what the user wrote after it. */
+  command: { name: string; text: string }
+  /** What the user wrote, before it is sent, and before the reply starts. */
+  input: { text: string }
+  before_agent_start: { text: string }
+  /** From here on they only tell, and nobody waits for the answer. */
+  session_start: { name: "startup" | "resume" | "new" | "fork" | "reload" }
+  session_shutdown: {}
+  agent_start: {}
+  agent_settled: { name: "done" | "failed" | "aborted"; seconds: number }
+  turn_start: {}
+  turn_end: {}
+  message_end: { name: "user" | "assistant" | "toolResult"; text: string }
+  tick: {}
+}
+
+/** Any answer can tell the user something, show it under the box, and keep a note in the session. */
+export type Says = { say?: string; status?: string; note?: string }
+/** `prompt` sends the model a message, as if the user had written it. */
+export type Tells = Says & { prompt?: string }
+/** What can be answered to those that decide. To all the others, `Tells`. */
+export type Answers = {
+  tool_call: Says & { block?: string; ask?: string; args?: Record<string, any> }
+  tool_result: Says & { text?: string; isError?: boolean }
+  tool: Says & { text: string; isError?: boolean }
+  input: Says & { text?: string; block?: string }
+  before_agent_start: Says & { add?: string }
+}
+export type Answer<E> = E extends keyof Answers ? Answers[E] : Tells
+/** Answering nothing changes nothing, but for a tool, which has to give a text. */
+export type Run<E extends keyof Asks, A = Asks[E]> = (ask: Place & A) => Answer<E> | void | Promise<Answer<E> | void>
+
+/** An argument of a tool, in JSON Schema. The model may still send something else. */
+export type Arg = { type: string; description?: string; optional?: true; [more: string]: unknown }
+type Value<T> = T extends "string" ? string : T extends "number" | "integer" ? number : T extends "boolean" ? boolean : any
+type Values<S extends Record<string, Arg>> = { [K in keyof S]: Value<S[K]["type"]> | (S[K]["optional"] extends true ? undefined : never) }
+
+/** What the plugin offers. `seconds` is how long it may take: { ...tool(...), seconds: 300 } */
+export type Offer = { kind: string; name?: string; about?: string; schema?: object; seconds?: number; run?: (ask: any) => unknown }
+
+declare const process: any
+let stays = false
+let asked = false
+
+/** Hears of an event. Those of a tool can have its name: on("tool_call", "bash", ...) */
+export function on<E extends "tool_call" | "tool_result">(event: E, tool: string, run: Run<E>): Offer
+export function on<E extends Exclude<keyof Asks, "tool" | "command" | "tick">>(event: E, run: Run<E>): Offer
+export function on(kind: string, name: any, run?: any): Offer {
+  return run ? { kind, name, run } : { kind, name: "*", run: name }
+}
+/** Is asked every so many seconds. */
+export const every = (seconds: number, run: Run<"tick">): Offer => ({ kind: "tick", name: "*", seconds, run })
+/** A /name for the user. */
+export const command = (name: string, about: string, run: Run<"command">): Offer => ({ kind: "command", name, about, run })
+/** A tool for the model. */
+export function tool<const S extends Record<string, Arg>>(name: string, about: string, args: S, run: Run<"tool", { name: string; args: Values<S> }>): Offer {
+  const properties = Object.fromEntries(Object.entries(args).map(([key, { optional, ...rest }]) => [key, rest]))
+  return { kind: "tool", name, about, schema: { type: "object", properties, required: Object.keys(args).filter((key) => !args[key]?.optional) }, run }
+}
+/** Is kept running, instead of started for each question. */
+export const stay = (): Offer => ({ kind: "stay" })
+
+/** Says something that nobody asked for, in one that stays. Not before its first question: start in on("session_start", ...). */
+export function tell(said: Tells): void {
+  if (!stays) throw new Error("Only a plugin with stay() can tell something by itself")
+  if (asked) write(said)
+}
+
+const write = (said: object) => new Promise<void>((done) => process.stdout.write(JSON.stringify(said) + "\n", () => done()))
+
+async function answer(offers: Offer[], ask: any): Promise<void> {
+  let said: any
+  try {
+    if (ask.event === "offers") {
+      const same = (a: Offer, b: Offer) => a.kind === b.kind && (a.name === b.name || a.name === "*" || b.name === "*")
+      const twice = offers.find((a, i) => offers.some((b, k) => k < i && same(a, b)))
+      if (twice) throw new Error(`It has two answers for ${twice.kind} ${twice.name}`)
+      said = { offers: offers.map(({ run, ...offer }) => offer), stay: stays }
+    } else said = (await offers.find((o) => o.kind === ask.event && (o.name === "*" || o.name === ask.name))?.run?.(ask)) ?? {}
+    if (typeof said !== "object") throw new Error(`Its answer has to be an object, not ${said}`)
+  } catch (error) {
+    said = { error: error instanceof Error ? error.message : String(error) }
+  }
+  await write({ ...said, id: ask.id })
+}
+
+/** Answers pib until it has nothing more to ask. */
+export async function plugin(all: Offer[]): Promise<void> {
+  // The output is for pib: what is only for you goes to the errors.
+  console.log = console.info = console.debug = console.error
+  const offers = all.filter((o) => o.kind !== "stay")
+  stays = offers.length < all.length
+  const open = new Set<Promise<void>>()
+  let rest = ""
+  process.stdin.setEncoding("utf8")
+  for await (const piece of process.stdin) {
+    rest += piece
+    if (!piece.includes("\n")) continue
+    const lines = rest.split("\n")
+    rest = lines.pop() ?? ""
+    for (const line of lines) {
+      const ask = JSON.parse(line)
+      if (ask.id) asked = true
+      const work = answer(offers, ask).then(() => void open.delete(work))
+      open.add(work)
+    }
+  }
+  await Promise.all(open)
+  process.exit()
+}
+"#
+
+const PLUGIN_TS_NAME: str = "pib.ts"
+
+/// What Node has without installing anything, also when it is named without `node:`.
+priv const NODE_HAS: str = " assert async_hooks buffer bun child_process cluster console constants crypto dgram diagnostics_channel dns domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib "
+
+/// Whether the first line of a script starts `program`.
+fn started_by(text: str, program: str) -> bool {
+    if !text.starts_with("#!") { return false }
+    let line: str = text[2..find_at(text, "\n", 0) ?? text.len()].clone()
+    for word in std.text.split(line, " ") {
+        if last_part(word.trim()) == program { return true }
+    }
+    false
+}
+
+/// The ending that `file` has to keep because Node looks at it, or "".
+fn ts_ending(file: str) -> str {
+    for ending in [".ts", ".mts", ".cts"] {
+        if file.ends_with(ending) { return ending.clone() }
+    }
+    ""
+}
+
+priv fn is_javascript(file: str, text: str) -> bool {
+    if ts_ending(file).len() > 0 || file.ends_with(".js") || file.ends_with(".mjs") || file.ends_with(".cjs") { return true }
+    started_by(text, "node") || started_by(text, "bun") || started_by(text, "deno")
+}
+
+/// What to tell the user of the code that a plugin takes from outside its file, or "". It only reads
+/// what is written there: a plugin has other ways to bring code, and this does not look for them.
+fn outside_of(file: str, text: str) -> str {
+    if !is_javascript(file, text) { return "" }
+    let out: Vec<str> = []
+    let found: Vec<str> = outside_imports(text)
+    if found.len() > 0 {
+        let names: Vec<str> = []
+        for i in 0..std.num.min(found.len(), 5) { names.push(brief(plain_text(found[i]), 80)) }
+        let more: str = if found.len() > 5 { " and ${found.len() - 5} more" } else { "" }
+        out.push("imports ${std.text.join(names, ", ")}$more: pib keeps and checks only this file, so that may be missing, or change after you allow it")
+    }
+    let first: str = text[0..find_at(text, "\n", 0) ?? text.len()].clone()
+    if started_by(text, "bun") && !first.contains("--config") && !first.contains(" -c") {
+        out.push("runs with Bun, which first runs what the bunfig.toml of the folder where you work names: --config=/dev/null in its first line stops that")
+    }
+    std.text.join(out, "\n")
+}
+
+/// What `text` imports that is neither of the runtime nor `./pib.ts`, once each. Imports of only
+/// types bring no code, and what is in a comment, a text or a regular expression imports nothing.
+priv fn outside_imports(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    // The three tokens before this one: a word, a sign, or "\"" for a text.
+    let (one, two, three): (str, str, str) = ("", "", "")
+    let types: bool = false
+    // For each `${` of a template that is open, how many `{` are open in it.
+    let holes: Vec<u64> = []
+    let i: u64 = if text.starts_with("#!") { find_at(text, "\n", 0) ?? text.len() } else { 0 }
+    while i < text.len() {
+        let c: u8 = text.byte(i)
+        let next: u8 = if i + 1 < text.len() { text.byte(i + 1) } else { 0u8 }
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            i += 1
+            continue
+        }
+        if c == '/' && next == '/' {
+            i = find_at(text, "\n", i) ?? text.len()
+            continue
+        }
+        if c == '/' && next == '*' {
+            i = (find_at(text, "*/", i + 2) ?? text.len()) + 2
+            continue
+        }
+        let token: str = ""
+        if c == '"' || c == '\'' {
+            let end: u64 = text_end(text, i)
+            let name: str = text[i + 1..end].clone()
+            let asked: bool = one == "import" && two != "." || one == "(" && (two == "import" || two == "require") && three != "."
+            if (asked || one == "from" && two != "." && !types) && is_outside(name) && !out.contains(name) { out.push(name) }
+            token = "\""
+            i = end + 1
+        } else if c == '`' || c == '}' && holes.len() > 0 && holes[holes.len() - 1] == 0 {
+            if c == '}' { let _ = holes.pop() ?? 0 }
+            i = template_end(text, i + 1)
+            if i < text.len() && text.byte(i) == '{' {
+                holes.push(0)
+                token = "{"
+            } else { token = "\"" }
+            i += 1
+        } else if c == '/' && starts_regex(one) && regex_end(text, i) is .Some(end) {
+            token = "\""
+            i = end + 1
+        } else if in_word(c) {
+            let start: u64 = i
+            while i < text.len() && in_word(text.byte(i)) { i += 1 }
+            token = text[start..i].clone()
+            if token == "import" || token == "export" { types = false }
+        } else {
+            if holes.len() > 0 {
+                if c == '{' { holes[holes.len() - 1] += 1 }
+                if c == '}' { holes[holes.len() - 1] -= 1 }
+            }
+            token = text[i..i + 1].clone()
+            i += 1
+        }
+        // `import type { A } from`, and not `import type from` nor `import type, { a } from`.
+        if one == "type" && (two == "import" || two == "export") { types = token != "from" && token != "," }
+        three = two
+        two = one
+        one = token
+    }
+    out
+}
+
+priv fn is_outside(name: str) -> bool {
+    if name == "./$PLUGIN_TS_NAME" || name.starts_with("node:") || name.starts_with("bun:") || name.starts_with("data:") { return false }
+    // `fs/promises` is of Node too.
+    let first: str = name[0..find_at(name, "/", 0) ?? name.len()].clone()
+    first.len() == 0 || !NODE_HAS.contains(" $first ")
+}
+
+priv fn in_word(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 128 }
+
+/// Where the text that starts at `from` ends: at its quote, or with its line.
+priv fn text_end(text: str, from: u64) -> u64 {
+    let i: u64 = from + 1
+    while i < text.len() && text.byte(i) != text.byte(from) && text.byte(i) != '\n' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+    std.num.min(i, text.len())
+}
+
+/// Where a template stops being text: at its last quote, or at the `{` of the next `${`.
+priv fn template_end(text: str, from: u64) -> u64 {
+    let i: u64 = from
+    while i < text.len() && text.byte(i) != '`' {
+        if text.byte(i) == '$' && i + 1 < text.len() && text.byte(i + 1) == '{' { return i + 1 }
+        i += if text.byte(i) == '\\' { 2 } else { 1 }
+    }
+    std.num.min(i, text.len())
+}
+
+/// Whether a `/` after `before` starts a regular expression, and does not divide.
+priv fn starts_regex(before: str) -> bool {
+    if before.len() == 0 || " return typeof case in of do else void delete throw new await yield instanceof ".contains(" $before ") { return true }
+    let c: u8 = before.byte(0)
+    !in_word(c) && c != ')' && c != ']' && c != '}' && c != '"'
+}
+
+priv fn regex_end(text: str, from: u64) -> Option<u64> {
+    let i: u64 = from + 1
+    let listed: bool = false
+    while i < text.len() && text.byte(i) != '\n' {
+        let c: u8 = text.byte(i)
+        if c == '/' && !listed { return .Some(i) }
+        if c == '[' { listed = true }
+        if c == ']' { listed = false }
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    .None
+}
+
+test "what a plugin imports from outside its file is found" {
+    for (code, names) in [
+        ("import ms from \"npm:ms@2\"\nimport { a,\n  b } from 'jsr:@std/path'", "npm:ms@2 jsr:@std/path"),
+        ("import 'https://a.example/x.ts'; import * as z from \"zod\"; import z2 from \"zod\"", "https://a.example/x.ts zod"),
+        ("export * from \"./other.ts\"; const c = await import('../c.ts'); const d = require(\"d/e\")", "./other.ts ../c.ts d/e"),
+        ("import type, { a } from \"a\"\nimport type from \"b\"\nimport { type C } from \"c\"", "a b c"),
+        ("import type { A } from \"a\"\nimport b from \"b\"", "b"),
+        ("const s = `$${ f(`x`, { a: 1 }) } import \"no\"`\nimport \"yes\"", "yes"),
+        ("const q = /[/\"`]/g, n = 4 / 2 / 1\nimport \"yes\"", "yes"),
+        ("const it = 'don\\'t'; import \"yes\"", "yes"),
+        ("import \"/tmp/a.ts\"", "/tmp/a.ts"),
+    ] { assert std.text.join(outside_imports(code), " ") == names }
+}
+
+test "and what brings no code from outside is not taken for that" {
+    for code in [
+        "#!/usr/bin/env node\nimport { on } from \"./pib.ts\"\nimport fs from \"node:fs\"\nimport { rm } from 'fs/promises'\nimport { $$ } from \"bun\"\nimport { Database } from \"bun:sqlite\"",
+        "import type { A } from \"a\"\nexport type { B } from \"b\"\nimport type * as c from \"c\"\nimport type D from \"d\"",
+        "// import \"a\"\n/* import b from \"b\" */\nconst s = \"import 'c'\", t = `import \"d\"`, r = /import \"e\"/",
+        "x.require(\"a\"); y.import(\"b\"); Array.from(\"c\"); const o = { from: \"d\", import: \"e\" }; import.meta.url",
+        "", "`", "'", "/", "`$${", "`$${ {", "import", "/*", "\\", "'\\", "`\\", "/[\\",
+    ] { assert outside_imports(code).len() == 0 }
+}
+
+test "it is said of JavaScript only, in a line for each thing" {
+    let code: str = "import \"a\"; import \"b\"; import \"c\"; import \"d\"; import \"e\u{1b}[31m\"; import \"f\""
+    assert outside_of("x.ts", code).starts_with("imports a, b, c, d, e and 1 more: pib keeps and checks only this file")
+    assert outside_of("x.py", code) == "" && outside_of("x", "#!/bin/sh\n$code") == ""
+    assert outside_of("x", "#!/usr/bin/env -S deno run --allow-net\n$code").starts_with("imports a")
+    assert outside_of("x.ts", "#!/usr/bin/env bun\n").starts_with("runs with Bun, which first runs") && outside_of("x.ts", "#!/usr/bin/env -S bun --config=/dev/null\n") == ""
+    assert outside_of("x.ts", "#!/usr/bin/env -S bun\n$code").contains("\nruns with Bun")
+    assert started_by("#!/opt/my/node", "node") && !started_by("#!/opt/node/run", "node") && !started_by("node", "node")
+}

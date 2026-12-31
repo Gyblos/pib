@@ -2,9 +2,10 @@
 /// allow nothing; `allow` and `remove` are for the user.
 namespace pib;
 
-priv const PLUGIN_VERBS: [str; 5] = ["guide", "check", "try", "allow", "remove"]
+priv const PLUGIN_VERBS: [str; 6] = ["guide", "types", "check", "try", "allow", "remove"]
 priv const PLUGIN_USAGE: str = "usage: pib plugins                         the ones you have
        pib plugins guide                   how to write one
+       pib plugins types                   what one in TypeScript imports, for your editor
        pib plugins check <file>            RUNS it, to see what it offers
        pib plugins try <file> <question>   RUNS it, to see its answer to a question in JSON
        pib plugins allow <name or file>    asks you, and has it run from then on
@@ -33,8 +34,8 @@ pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
         // A question for `try` is taken as it is.
         if args[i] == "--approve" || args[i] == "-a" { o.approve = .Some(true) } else if args[i] == "--no-approve" || args[i] == "-na" { o.approve = .Some(false) } else if args[i] == "--json" { json = true } else if args[i] == "--yes" { yes = true } else if args[i].starts_with("--agreed=") { agreed = args[i][9..].clone() } else { words.push(args[i].clone()) }
     }
-    if words.len() > 0 && words[0] == "guide" {
-        let _ = out_text(PLUGIN_GUIDE)
+    if words.len() > 0 && (words[0] == "guide" || words[0] == "types") {
+        let _ = out_text(if words[0] == "guide" { PLUGIN_GUIDE } else { PLUGIN_TS })
         return 0
     }
     let cwd: str = real_path(".")
