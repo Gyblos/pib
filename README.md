@@ -18,6 +18,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 ## Why pib
 
 - **Swarms.** `swarm it 14` starts fourteen agents together, `zerg it` as many as your spending limit allows, and `megacook` has three of them solve the same thing and keeps the best ([how](docs/threads.md#starting-a-swarm)).
+- **Grinding.** `grind it: make startup 2x faster, stop at $5` tries one change after another, measures each, and keeps only what wins ([how](docs/threads.md#grinding)).
 - **Threads.** The model can also start sessions on its own, up to four at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
 - **Several projects in one terminal.** Up to nine [main sessions](docs/usage.md#several-leaders) side by side. A line of tabs says who is working, who is done and who has a question for you.
 - **Light.** One 3 MB binary. Eight sessions at once take 20 MB, against 940 MB for pi ([measurements](docs/performance.md)).
