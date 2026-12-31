@@ -511,7 +511,8 @@ def test_tui_login_with_a_key(box):
     box.write("models.json", models, box.agent)
     ui = Screen(box)
     ui.do("/login\r", r"Connect a provider[\s\S]*OpenAI\s+ChatGPT plan, or a key")
-    ui.do("plan", r"Kimi")
+    ui.do("coding plan", r"Z\.AI\s+key, or GLM Coding Plan")
+    ui.do("\x15plan", r"Kimi")
     ui.do("\x15deepseek", r"❯ DeepSeek")
     ui.do("\r", r"Key of DeepSeek[\s\S]*not shown")
     # Pasted, as terminals mark it, with the blanks that come along.

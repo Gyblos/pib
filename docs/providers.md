@@ -131,6 +131,7 @@ pib differs from pi on purpose in a few things:
 - With Anthropic's own API it uses the current API version and `fallbacks: "default"`.
 - pib uses Anthropic's [message threads](usage.md#good-to-know) as pi does, with three additions: if the model declines a request, pib repeats it without a thread, so that the API can try the fallback model; if the API can't keep the conversation, pib stops asking for it; and it also goes on from replies signed with the dated name of the model.
 - It says that it is pib, not pi, and does not send the headers with which pi credits its site at OpenRouter and other routers.
+- With [a plan](#plans-that-work-with-a-key), it counts no money, where pi shows what the API would charge.
 - With Radius, the list of models is the one in the catalog, not the one that the gateway publishes.
 
 ## Amazon Bedrock and Google Vertex AI

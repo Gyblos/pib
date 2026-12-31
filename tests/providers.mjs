@@ -281,6 +281,7 @@ const KNOWN = [
   ["anthropic", /^header\.anthropic-beta$/, "the beta of the next one"],
   ["anthropic", /^body\.fallbacks/, "the API chooses the fallback model"],
   ["anthropic-messages", /^url$/, "the SDK's ?beta=true, which means nothing to the API"],
+  ...["kimi-coding", "opencode-go", "qwen-token-plan", "qwen-token-plan-individual", "qwen-token-plan-cn", "qwen-token-plan-individual-cn", "xiaomi-token-plan-cn", "xiaomi-token-plan-ams", "xiaomi-token-plan-sgp"].map((plan) => [plan, /^message\.usage\.cost\./, "the plan is paid already, so no money is counted"]),
 ];
 
 function differences(a, b, path, out) {

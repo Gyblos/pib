@@ -440,7 +440,7 @@ priv fn SignIn.take_answer(mut s: SignIn, status: u64, doc: std.json.Value, erro
             // Without the list, every model of the catalog is offered.
             let models: Vec<str> = if status == 200 { offered_models(doc) } else { [] }
             let problem: str = save_account(s.path, "openai", plan_entry(s.tokens, s.account, models))
-            s.end(problem, "You're using your ChatGPT plan. Requests to openai's models count against it, and cost nothing more. See and limit its use at $PLAN_USAGE_PAGE")
+            s.end(problem, "You're using your ChatGPT plan. Requests to OpenAI's models count against it, and cost nothing more. See and limit its use at $PLAN_USAGE_PAGE")
         },
         .Find => {
             let url: str = j_str_or(doc, "revocation_endpoint", "")

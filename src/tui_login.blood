@@ -34,9 +34,11 @@ priv fn provider_choices(config: Config) -> Vec<Choice> needs { std.sys.Fs, std.
             for k in plans {
                 if k.provider == p.id { plan = k.name.clone() }
             }
+            // Not among the plans that count no money, since its keys look like the others.
+            if p.id == "zai" || p.id == "zai-coding-cn" { plan = "GLM Coding Plan" }
             let own: u64 = if signs_in(p.id) { 0 } else if plan.len() > 0 { 1 } else { 2 }
             if own != place { continue }
-            let what: str = if p.id == "openai" { "ChatGPT plan, or a key" } else if p.id == "openrouter" { "sign-in, or a key" } else if p.id == "fireworks" || p.id == "minimax" || p.id == "minimax-cn" { "key, or $plan" } else if plan.len() > 0 { "plan: $plan" } else { "key" }
+            let what: str = if p.id == "openai" { "ChatGPT plan, or a key" } else if p.id == "openrouter" { "sign-in, or a key" } else if p.id == "fireworks" || p.id == "minimax" || p.id == "minimax-cn" || plan == "GLM Coding Plan" { "key, or $plan" } else if plan.len() > 0 { "plan: $plan" } else { "key" }
             let how: str = connection(accounts, p)
             out.push(Choice {
                 id: p.id.clone(), text: p.name.clone(), note: if how.len() > 0 { "connected: $how" } else { what.clone() },
