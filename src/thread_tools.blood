@@ -23,6 +23,12 @@ pub fn thread_specs() -> Vec<ToolSpec> {
             ],
         },
         ToolSpec {
+            name: "thread_swarm",
+            description: "Start all the agents of a swarm together, wait for them and return their reports. Only for when the user asks for a swarm (\"swarm it\", \"zerg it\" or \"megacook\"): their message then says how many agents it needs. Each one is a thread that does not see this conversation, so give it a complete, self-contained task.",
+            schema: r#"{"type":"object","properties":{"agents":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string","description":"Short name shown in the UI"},"task":{"type":"string","description":"What the agent must do, with all the context it needs"},"model":{"type":"string","description":"Model, optionally with a thinking level as in sonnet:high (default: the same as yours)"},"cwd":{"type":"string","description":"Working directory (default: yours)"},"worktree":{"type":"boolean","description":"Run in a new git worktree on its own branch: for agents that change files"}},"required":["name","task"]}}},"required":["agents"]}"#,
+            snippet: "Start the swarm of agents that the user asked for",
+        },
+        ToolSpec {
             name: "thread_send",
             description: "Send a message to a thread (by id or name) or to your parent (\"parent\"). steer is delivered after its current tool calls, follow_up when it would stop; an idle thread starts on it right away.",
             schema: r#"{"type":"object","properties":{"to":{"type":"string","description":"Thread id, thread name, or parent"},"message":{"type":"string"},"mode":{"type":"string","enum":["steer","follow_up"],"description":"Default: steer"}},"required":["to","message"]}"#,

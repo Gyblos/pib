@@ -194,7 +194,15 @@ priv fn entry_html(e: Entry, results: Vec<Message>) -> str {
                 return "<details><summary><code>$ ${html_text(j_str_or(raw, "command", ""))}</code></summary><pre>${html_text(j_str_or(raw, "output", ""))}</pre></details>\n"
             }
             let m: Message = parse_message(raw)
-            if role == "user" { return "<div class=\"user\">${blocks_html(m.content, true)}</div>\n" }
+            if role == "user" {
+                let said: Vec<Block> = []
+                for b in m.content {
+                    let own: Block = b.clone()
+                    if own.kind == "text" { own.text = without_note(own.text) }
+                    said.push(own)
+                }
+                return "<div class=\"user\">${blocks_html(said, true)}</div>\n"
+            }
             if role == "assistant" { return reply_html(m, results) }
             ""
         },

@@ -2,7 +2,7 @@
 says no, huge messages, a slow git. `e2e.py` runs these too."""
 import os, signal, subprocess, time
 
-from e2e import PIB, alive, call, descendants, pids, results, say, scn
+from e2e import PIB, alive, call, descendants, pids, results, say, scn, thinking_models
 
 
 def start(box, *args):
@@ -203,3 +203,74 @@ def test_swarm_resume_after_kill(box):
     listed = "\n".join(r["text"] for r in box.mock.requests()[-1]["toolResults"]) + results(box.mock.requests())
     assert '"early" [done]' in listed and '"late" [stopped]' in listed and "early report" in listed, listed
 
+
+
+def agent(text, name, *steps):
+    return {"name": name, "task": scn(*steps, say(text))}
+
+
+def said(box):
+    return [q.get("lastUser") or "" for q in box.mock.requests()]
+
+
+def test_swarm_word_starts_them_all(box):
+    """`swarm it 7` starts seven agents together, whatever --max-threads says, and nothing else will do."""
+    jobs = [agent(f"part {i}.", f"p{i}", call("bash", command="sleep 1.5; date +%s")) for i in range(7)]
+    main = scn(call("thread_spawn", task="x"), call("thread_swarm", agents=jobs[:3]), call("thread_swarm", agents=jobs), say("END"))
+    began = time.time()
+    out, err = start(box, "--max-threads", "2", "swarm it 7 " + main).communicate(timeout=30)
+    took, seen = time.time() - began, results(box.mock.requests())
+    assert out == "END\n" and all(f"part {i}." in seen for i in range(7)), (err, seen)
+    assert "needs exactly 7 agents and you gave 3" in seen and "all its agents together with thread_swarm" in seen, seen
+    assert took < 6, f"they took {took:.1f} s: not all at once"
+    assert "exactly 7 agents" in str(box.mock.body(0)["messages"])
+    assert len([q for q in said(box) if "one of several agents" in q]) >= 7
+
+
+def test_swarm_all_or_none(box):
+    """One agent that can't start keeps the others from starting too."""
+    jobs = [agent("a.", "a"), {"name": "b", "task": "x", "model": "no-such-model"}]
+    out, err = start(box, "swarm it 2 " + scn(call("thread_swarm", agents=jobs), say("END"), say("END"))).communicate(timeout=20)
+    seen = results(box.mock.requests())
+    assert "None was started. Agent 2:" in seen and "a." not in [r for r in seen.split("\n")], (out, err, seen)
+
+
+def test_swarm_word_is_not_forgotten(box):
+    """A model that answers without starting them is told once more, and then the user hears of it."""
+    out, err = start(box, "swarm it " + scn(say("I would rather not"), say("no"), say("never"))).communicate(timeout=20)
+    asked = [q for q in said(box) if q.startswith("[Message from pib]")]
+    assert len(asked) == 1 and "from 2 to 8 agents" in asked[0], said(box)
+    assert "did not start the agents" in err, (out, err)
+
+
+def test_swarm_only_when_asked(box):
+    """The tool does nothing on its own, and a word that is only mentioned asks for nothing."""
+    out, err = start(box, "what is `swarm it`? " + scn(call("thread_swarm", agents=[agent("a.", "a"), agent("b.", "b")]), say("END"))).communicate(timeout=20)
+    assert out == "END\n" and "is for when the user asks for a swarm" in results(box.mock.requests()), err
+    assert "pib-swarm" not in said(box)[0]
+
+
+def test_swarm_fits_the_limit(box):
+    """What doesn't fit in the limit is not sent, and says what would."""
+    p = box.pib("-p", "--threads", "--max-cost", "4000", "swarm it 6 " + scn(say("x")), check=1)
+    assert "6 agents would cost about $15000" in p.stderr and "/max-cost 18" in p.stderr, p.stderr
+    p = box.pib("-p", "--threads", "zerg it " + scn(say("x")), check=1)
+    assert "zerg it starts as many agents as your spending limit allows" in p.stderr, p.stderr
+    assert not box.mock.requests(), "something was sent"
+    jobs = [agent(f"z{i}.", f"z{i}") for i in range(4)]
+    p = box.pib("-p", "--threads", "--max-cost", "13000", "zerg it " + scn(call("thread_swarm", agents=jobs), say("END")))
+    assert p.stdout == "END\n" and "from 2 to 4 agents" in said(box)[0], (p.stderr, said(box)[0])
+
+
+test_swarm_fits_the_limit.sandbox = {"price": 0.1}
+
+
+def test_swarm_megacook(box):
+    """Three agents on the same task with all the thinking there is."""
+    thinking_models(box)
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "think-one"}, box.agent)
+    jobs = [agent(f"way {i}.", f"m{i}") for i in range(3)]
+    out, err = start(box, "--thinking", "low", "megacook " + scn(call("thread_swarm", agents=jobs), say("END"))).communicate(timeout=20)
+    assert out == "END\n" and "exactly 3 agents that all do the whole task" in said(box)[0], (err, said(box)[0])
+    levels = [box.mock.body(i).get("reasoning_effort") for i in range(5)]
+    assert sorted(levels) == ["high", "high", "high", "low", "low"], levels

@@ -48,13 +48,19 @@ fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) 
 }
 
 /// A message from the user. It interrupts a `thread_wait` so the model hears it.
-pub fn Hub.prompt(mut h: Hub, id: str, text: str, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
+pub fn Hub.prompt(mut h: Hub, id: str, said: str, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
+    h.prompt_for(id, said, said_word(said), images, behavior)
+}
+
+/// The same when it is known where, if anywhere, it asks for a swarm.
+fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
     let i: u64 = match h.find(id) {
         .Some(i) => i,
         .None => return false,
     }
     h.threads[i].wakes = 0
     h.threads[i].paused = false
+    let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
         // Queued first, so it goes to the model together with the answer to the wait.
         hub_prompt(mut h, i, text, "steer", images)
@@ -176,7 +182,9 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     }
 }
 
+/// Answers a tool call of session `i`; one without an id was made by the hub itself.
 fn answer(mut h: Hub, i: u64, call_id: str, text: str, is_error: bool) needs { std.sys.Process, std.sys.Clock } {
+    if call_id.len() == 0 { return }
     let value: std.json.Writer = std.json.Writer.new()
     value.begin_object()
     value.field_str("text", text)
@@ -247,6 +255,9 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
         announce(mut h, i, "waiting")
         return
     }
+    if i == 0 && h.order is .Some(_) {
+        if aborted || h.threads[0].error.len() > 0 { h.order = .None } else if remind_order(mut h) { return }
+    }
     finish(mut h, i, if aborted { .Stopped } else { .Done })
 }
 
@@ -311,22 +322,25 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
     }
 }
 
-/// Starts queued threads while there is room. Threads blocked in a wait don't take a slot.
+/// Starts queued threads while there is room, and those of a swarm all at once. Threads blocked in
+/// a wait don't take a slot.
 fn start_queued(mut h: Hub) needs { Sys } {
     if mono_ms() < h.full_until { return }
-    let active: u64 = 0
+    let (active, rushing): (u64, u64) = (0, 0)
     for i in 1..h.threads.len() {
-        if h.threads[i].status == .Running { active += 1 }
+        if h.threads[i].status == .Running {
+            if h.threads[i].rush { rushing += 1 } else { active += 1 }
+        }
     }
     let limit: u64 = if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
     for i in 1..h.threads.len() {
-        if h.threads[i].status != .Queued || h.threads[i].preparing || active >= limit { continue }
+        if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing >= SWARM_LIMIT } else { active >= limit }) { continue }
         h.threads[i].status = .Running
         h.threads[i].started_ms = mono_ms()
         if launch(mut h, i) {
-            active += 1
+            if h.threads[i].rush { rushing += 1 } else { active += 1 }
             announce(mut h, i, "started")
-        } else if active > 0 {
+        } else if active + rushing > 0 {
             // Most likely there is no room for more processes: it can go when another one ends.
             h.threads[i].status = .Queued
             h.threads[i].error = ""

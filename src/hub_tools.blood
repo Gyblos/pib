@@ -28,6 +28,8 @@ fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
     }
     if tool == "thread_spawn" {
         tool_spawn(mut h, i, call_id, args)
+    } else if tool == "thread_swarm" {
+        tool_swarm(mut h, i, call_id, args)
     } else if tool == "thread_send" {
         tool_send(mut h, i, call_id, args)
     } else if tool == "thread_list" {
@@ -236,64 +238,63 @@ fn step_jobs(mut h: Hub) needs { Sys } {
 }
 
 fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
-    let task: str = j_str_or(args, "task", "")
-    if task.trim().len() == 0 {
-        answer(mut h, i, call_id, "thread_spawn needs a task", true)
+    if i == 0 && h.order is .Some(_) {
+        answer(mut h, i, call_id, "The user asked for a swarm: start all its agents together with thread_swarm.", true)
         return
     }
-    if h.threads[i].depth >= h.options.max_depth {
-        answer(mut h, i, call_id, "Threads cannot be nested deeper than ${h.options.max_depth}; do this yourself", true)
+    let problem: str = spawn_problem(h, i, args)
+    if problem.len() > 0 {
+        answer(mut h, i, call_id, problem, true)
         return
     }
+    let k: u64 = add_thread(mut h, i, args)
+    settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
+}
+
+/// The model and the thinking level for a thread of session `i`, or why there can't be one.
+priv fn thread_model(h: Hub, i: u64, args: std.json.Value) -> Result<(str, str), str> {
+    let (wanted, level) = split_thinking(j_str_or(args, "model", ""))
+    let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
+    if wanted.len() == 0 { return .Ok((h.threads[i].model.clone(), thinking)) }
+    match select_model(h.config, "", wanted) {
+        .Some(m) => if h.limit is .Some(_) && !m.priced && !runs_pi(h.options) { .Err(no_price(m)) } else { .Ok(("${m.provider}/${m.id}", thinking)) },
+        // pi knows more models than pib's catalog does: let it resolve the name.
+        .None => if runs_pi(h.options) { .Ok((wanted, thinking)) } else { .Err(missing_model(h.config, "", wanted)) },
+    }
+}
+
+priv fn thread_place(h: Hub, i: u64, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let place: str = j_str_or(args, "cwd", "")
+    if place.len() > 0 { resolve_tool_path(place, h.threads[i].cwd, h.config.home) } else { h.threads[i].cwd.clone() }
+}
+
+/// Why session `i` can't start the thread that `args` describes, or "".
+fn spawn_problem(h: Hub, i: u64, args: std.json.Value) -> str needs { std.sys.Fs } {
+    if j_str_or(args, "task", "").trim().len() == 0 { return "thread_spawn needs a task" }
+    if h.threads[i].depth >= h.options.max_depth { return "Threads cannot be nested deeper than ${h.options.max_depth}; do this yourself" }
     let open: u64 = 0
     for t in h.threads {
         if t.id != "main" && t.status.unfinished() { open += 1 }
     }
-    if open >= OPEN_LIMIT {
-        answer(mut h, i, call_id, "$open threads have not finished yet: wait for some of them first", true)
-        return
+    if open >= OPEN_LIMIT { return "$open threads have not finished yet: wait for some of them first" }
+    if h.threads.len() > THREAD_LIMIT { return "This session has started $THREAD_LIMIT threads, which is the limit" }
+    if thread_model(h, i, args) is .Err(why) { return why }
+    let cwd: str = thread_place(h, i, args)
+    let there: bool = try {
+        std.sys.Fs.exists(cwd)?
+    } catch {
+        std.sys.IoError { .. } => false,
     }
-    if h.threads.len() > THREAD_LIMIT {
-        answer(mut h, i, call_id, "This session has started $THREAD_LIMIT threads, which is the limit", true)
-        return
+    if there { "" } else { "Directory does not exist: $cwd" }
+}
+
+/// Adds the thread that `args` describes, which `spawn_problem` has nothing against.
+fn add_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } {
+    let (model, thinking): (str, str) = match thread_model(h, i, args) {
+        .Ok(found) => found,
+        .Err(_) => (h.threads[i].model.clone(), h.threads[i].thinking.clone()),
     }
-    let model: str = h.threads[i].model.clone()
-    let (wanted, level) = split_thinking(j_str_or(args, "model", ""))
-    let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
-    if wanted.len() > 0 {
-        match select_model(h.config, "", wanted) {
-            .Some(m) => {
-                if h.limit is .Some(_) && !m.priced && !runs_pi(h.options) {
-                    answer(mut h, i, call_id, no_price(m), true)
-                    return
-                }
-                model = "${m.provider}/${m.id}"
-            },
-            .None => {
-                // pi knows more models than pib's catalog does: let it resolve the name.
-                if runs_pi(h.options) {
-                    model = wanted.clone()
-                } else {
-                    answer(mut h, i, call_id, missing_model(h.config, "", wanted), true)
-                    return
-                }
-            },
-        }
-    }
-    let cwd: str = h.threads[i].cwd.clone()
-    let place: str = j_str_or(args, "cwd", "")
-    if place.len() > 0 {
-        cwd = resolve_tool_path(place, h.threads[i].cwd, h.config.home)
-        let there: bool = try {
-            std.sys.Fs.exists(cwd)?
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-        if !there {
-            answer(mut h, i, call_id, "Directory does not exist: $cwd", true)
-            return
-        }
-    }
+    let cwd: str = thread_place(h, i, args)
     h.spawned += 1
     let id: str = "t${h.spawned}"
     let apart: bool = j_bool_or(args, "worktree", false)
@@ -307,22 +308,25 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         name,
         parent: h.threads[i].id.clone(),
         depth: h.threads[i].depth + 1,
-        task,
-        cwd: cwd.clone(),
+        task: j_str_or(args, "task", ""),
+        cwd,
         model,
         thinking,
         session_file: file,
-        worktree: worktree.clone(),
+        worktree,
         branch: if apart { "pib/$id-${random_hex(3)}" } else { "" },
         trust,
         preparing: apart,
     }
     h.threads.push(thread)
     h.workers.push(.None)
-    let k: u64 = h.threads.len() - 1
-    let fork: bool = j_str_or(args, "context", "fresh") == "fork"
-    if apart {
-        h.jobs.push(SideJob { thread: id, asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
+    h.threads.len() - 1
+}
+
+/// Starts thread `k`, or has its worktree made first.
+fn settle_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sys } {
+    if h.threads[k].preparing {
+        h.jobs.push(SideJob { thread: h.threads[k].id.clone(), asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
         return
     }
     begin_thread(mut h, k, i, call_id, fork)
@@ -336,10 +340,11 @@ fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sy
     let file: str = h.threads[k].session_file.clone()
     if h.threads[k].trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
     let forked: bool = fork && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
+    let advice: str = if h.threads[k].rush { REPORT_ADVICE.clone() } else { "" }
     let first: str = if forked {
-        "You are now a separate thread, forked from the conversation above. Your task:\n\n${h.threads[k].task}"
+        "You are now a separate thread, forked from the conversation above. Your task:\n\n${h.threads[k].task}$advice"
     } else {
-        h.threads[k].task.clone()
+        "${h.threads[k].task}$advice"
     }
     h.requests += 1
     let none: Vec<Block> = []

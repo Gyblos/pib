@@ -77,7 +77,8 @@ priv fn tree_node(entry: std.json.Value, mut calls: Map<str, str>) -> TreeNode {
         if role == "user" {
             node.head = "user: "
             node.style = GLOW.clone()
-            node.text = said
+            node.whole = without_note(node.whole)
+            node.text = brief(node.whole, 400)
         } else if role == "assistant" {
             node.head = "assistant: "
             node.style = GOOD.clone()

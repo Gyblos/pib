@@ -73,6 +73,12 @@ pub fn run_hub_print(o: Options, config: Config, cwd: str, watcher: std.sys.Sign
         for b in prompt.content {
             if b.kind == "image" { images.push(b.clone()) }
         }
+        let problem: str = hub.swarm_problem(said_word(prompt.text()))
+        if problem.len() > 0 {
+            std.sys.Stdio.eprintln(problem)
+            hub.close()
+            return 1
+        }
         let _ = hub.prompt("main", prompt.text(), images, "followUp")
     }
     let code: u8 = 0
