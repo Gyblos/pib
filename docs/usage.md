@@ -64,7 +64,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 /leader server ~/work/api
 ```
 
-With more than one, a line under the box shows them all: how many threads each has at work, `✓` when it ended while you were elsewhere, "asks you" when its last reply is a question, and "failed". Alt and its number takes you there. What it did meanwhile comes under "while you were away". On macOS, Alt+1 needs Option to work as Meta or Esc+, a setting of your terminal; the screen of leaders works without it.
+With more than one, a line under the box shows them all: how many threads each has at work, `✓` when it ended while you were elsewhere, "asks you" when its last reply is a question, and "failed". To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
 Left in an empty box, or `/leaders`, shows a card for each one:
 

@@ -32,7 +32,7 @@ def test_leaders_work_at_once(box):
     assert "sleep 1.5" not in t.screen.text(), "the screen still shows the other leader"
     do(t, scn(say("the guide is written")) + "\r", r"guide is written\s*\n")
     assert "build passed" not in t.screen.text(), "a leader wrote on the screen of another"
-    assert t.wait_for(r"1 .* ✓ +2 docs", 10), t.screen.text(4)
+    assert t.wait_for(r"1 .* ✓ +│ +2 docs", 10), t.screen.text(4)
     do(t, "\x1b1", r"sleep 1\.5[\s\S]*while you were away[\s\S]*built[\s\S]*the build passed\s*\n")
     assert "✓ " not in t.screen.text(1), "seen, and still marked"
     do(t, "\x1b2", r"guide is written")
@@ -176,8 +176,8 @@ def test_leaders_with_threads(box):
     child = scn(call("bash", command="sleep 1"), say("child is done"))
     t = start(box)
     do(t, scn(call("thread_spawn", task=child, name="kid"), call("thread_wait"), say("all wrapped up")) + "\r", r"kid[\s\S]*sleep 1")
-    do(t, "/leader other\r", r"1 .*●1 +2 other")
-    assert t.wait_for(r"1 .*✓ +2 other", 10), t.screen.text(4)
+    do(t, "/leader other\r", r"1 .*● 1 +│ +2 other")
+    assert t.wait_for(r"1 .*✓ +│ +2 other", 10), t.screen.text(4)
     do(t, "\x1b1", r"while you were away[\s\S]*child is done[\s\S]*all wrapped up\s*\n")
     end(t)
 

@@ -219,7 +219,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
 
 /// How a leader is, in a word or two.
 priv fn leader_state(c: LeaderCard) -> str {
-    if c.busy { return "$GLOW●${if c.working > 0 { "${c.working}" } else { "" }}$PLAIN" }
+    if c.busy { return "$GLOW●${if c.working > 0 { " ${c.working}" } else { "" }}$PLAIN" }
     if c.news == "asks" { return "${WARN}asks you$PLAIN" }
     if c.news == "failed" { return "$BAD$ICON_BAD$PLAIN" }
     if c.news == "done" { return "$GOOD$ICON_GOOD$PLAIN" }
@@ -239,9 +239,14 @@ fn leader_tabs(ui: Ui, width: u64) -> str {
             let state: str = leader_state(c)
             let look: str = leader_ink(k)
             if state.len() > 0 { state = " $state" }
+            // Else the threads of one would read as the number of the next.
+            if k > 0 { line.push("$FAINT│$PLAIN") }
             line.push(if here { "$CHOSEN_BAND $look$BOLD${k + 1}$name$PLAIN$CHOSEN_BAND${std.text.replace(state, PLAIN, "$PLAIN$CHOSEN_BAND")} $PLAIN" } else { " $look${k + 1}$PLAIN$DIM$name$PLAIN$state " })
         }
-        if text_width(without_codes(line, "")) <= width || names == 0 { return line }
+        let used: u64 = text_width(without_codes(line, ""))
+        let hint: str = "← to choose"
+        if used + text_width(hint) + 2 <= width { return "$line${std.text.repeat(" ", width - used - text_width(hint))}$FAINT$hint$PLAIN" }
+        if used <= width || names == 0 { return line }
     }
     ""
 }
@@ -548,7 +553,7 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, asked: str) -> u64 need
     let to: u64 = all.len()
     ui_measure(mut ui, all[at].ui.width, all[at].ui.height)
     ui_line(mut ui, "${leader_ink(to)}$ICON_LEADER $BOLD${to + 1}${if name.len() > 0 { " ${one_line(name)}" } else { "" }}$PLAIN$DIM  ${short_path(cwd, home)}$PLAIN")
-    ui_line(mut ui, "$DIM  Alt+1 to Alt+9 change leader · ← in an empty box shows them all$PLAIN")
+    ui_line(mut ui, "$DIM  ← in an empty box shows them all: the arrows choose, Enter goes in$PLAIN")
     for l in all {
         if l.ui.cwd == cwd {
             ui_line(mut ui, "$DIM  It shares this folder with ${cut_text(leader_name(l), 24)}: give them different files$PLAIN")
