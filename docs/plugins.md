@@ -58,6 +58,7 @@ With it, pib asks you and shows the command. In a thread it is the same: the thr
 | [`branch`](../examples/plugins/branch.blood) | Shows the branch and how many files changed under the box, and stays running |
 | [`todo`](../examples/plugins/todo.blood) | A list for the model, and `/todos` for you |
 | [`web`](../examples/plugins/web.blood) | [Searches the web](#search-the-web) and reads its pages |
+| [`package-manager`](../examples/plugins/package-manager.ts) | Stops `npm install` in a project of pnpm, Yarn or Bun. It is [in TypeScript](#in-typescript) |
 
 ```sh
 pib plugins check my.blood      # see what it offers and what it can reach
@@ -67,6 +68,44 @@ pib plugins try my.blood '{"event": "tool_call", "name": "bash", "args": {"comma
 **Both run the file, because you ask for it.** Use them for what you wrote, not to look at what somebody sent you: a plugin that is not in Blood can do anything that you can.
 
 Plugins in Blood need its compiler. In other languages they need whatever runs them.
+
+## In TypeScript
+
+This is all of [`package-manager.ts`](../examples/plugins/package-manager.ts), without its comment:
+
+```ts
+#!/usr/bin/env node
+import { existsSync } from "node:fs"
+import { on, plugin } from "./pib.ts"
+
+const LOCKS = { "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn", "bun.lock": "bun", "package-lock.json": "npm" }
+
+plugin([
+  on("tool_call", "bash", ({ args, cwd }) => {
+    const right = Object.entries(LOCKS).find(([file]) => existsSync(`${cwd}/${file}`))?.[1]
+    const used = /(?:^|[;&|(])\s*(npm|pnpm|yarn|bun)\s+(?:install|i|ci|add|remove)\b/m.exec(args.command)?.[1]
+    if (right && used && used !== right) return { block: `This project uses ${right}, not ${used}` }
+  }),
+])
+```
+
+pib puts `pib.ts` beside the copy that it runs, so there is nothing to install. It has the types of every question and answer, and `on`, `every`, `command`, `tool`, `stay` and `tell`. For your editor to find it too, put it next to your file: `pib plugins types > pib.ts`.
+
+What runs it is what its first line says:
+
+| | First line | Each question | Memory, if it stays |
+|---|---|---|---|
+| Node 22.18 or later | `#!/usr/bin/env node` | 73 ms | 38 MB |
+| Bun | `#!/usr/bin/env -S bun --no-install --no-env-file --config=/dev/null` | 32 ms | 16 MB |
+| Deno | `#!/usr/bin/env -S deno run --no-remote --no-npm --allow-read=.` | 42 ms | 23 MB |
+| *In Blood, to compare* | | 5 ms | 1.2 MB |
+
+- **Deno, when you want limits.** Without more options it reads no files, uses no network and runs no programs. `--allow-read=.` lets it read the folder of the session. With `--allow-run` there are no limits left. pib does not look at these options: it still says that the plugin can do anything that you can.
+- **Bun, with those options.** Without them it runs what the `bunfig.toml` of the folder where you work names, before the plugin and also if you don't trust the folder. pib tells you when `--config` is missing.
+- **In a swarm, one in Blood is lighter.** One that [stays](#one-that-stays) and has a say runs once in each session: with eight threads, nine times those megabytes. One that does not stay takes them only while it answers.
+- **Only one file.** What it imports from elsewhere, such as an npm package, an address or a second file of yours, is not in what you allow: it may be missing, or change later without pib noticing. pib tells you what it finds, before you allow it and in `pib plugins check`. It only reads the imports, so it does not find all that a plugin can load. To bring something along, make one file of it all first, as with `bun build my.ts --target=node --outfile=my.js`.
+
+Those numbers are of a busy M1 Max. This is pib's own way of writing plugins, not pi's: [pi's extensions](#pis-extensions) don't run with it.
 
 ## Search the web
 
@@ -86,7 +125,7 @@ pib plugins allow web.blood
 
 - **What it searches for and the addresses that it reads leave your computer for Context.dev**, whole, with whatever the model puts in them. `--offline` does not stop that. `/plugins remove web` does.
 - **Without a key there is a limit for each day**, which all your threads share. Context.dev does not say how much it is. When it runs out, the model is told that it is the limit, until when, and not to try again.
-- **With a key** the limits are those of your account. Export it as `CONTEXT_DEV_API_KEY` where you start pib. The commands of the model can see it, as any other variable.
+- **With a key** the limits are those of your account. Export it as `CONTEXT_DEV_API_KEY` where you start pib. The commands of the model can see it, unless you put it in [`bashHiddenEnv`](usage.md#who-sees-your-keys).
 - **It is started for each call**, and so is `curl`: with any number of threads, nothing stays running. A call takes at most 50 seconds.
 - **What comes from the web is marked as data for the model. That does not protect you from a page that tries to give it orders**: the model may still follow them, and with `bash` it can do anything that you can.
 - The two tools add about 160 tokens to each request of each thread.
@@ -98,7 +137,7 @@ Change `SEARCH`, `READ`, the name of the key, the body that `answer` writes, and
 | | Search | Read | Without a key, on 31 December 2026 |
 |---|---|---|---|
 | [Exa](https://exa.ai/docs/reference/search) | `https://api.exa.ai/search` `{"query": "...", "numResults": 5, "contents": {"highlights": true}}` | `https://api.exa.ai/contents` `{"urls": ["..."], "text": true}` | These addresses ask for one. Its MCP server, `https://mcp.exa.ai/mcp`, did answer |
-| [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/search) | `https://api.firecrawl.dev/v2/search` `{"query": "...", "limit": 5}` | `https://api.firecrawl.dev/v2/scrape` `{"url": "...", "formats": ["markdown"]}` | Its documentation says that it works. It refused us, because our address looked like a VPN |
+| [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/search) | `https://api.firecrawl.dev/v2/search` `{"query": "...", "limit": 5}` | `https://api.firecrawl.dev/v2/scrape` `{"url": "...", "formats": ["markdown"]}` | Its documentation says that it works. It refused our calls |
 
 They take the key in the same header, but **they answer in JSON, not in text**. The model can read that as it comes; taking only the fields that matter costs fewer tokens. What `refusal` knows of errors is Context.dev's: with the others it still tells a limit (429) and a wrong key (401) by their number. Have one of them at a time: each adds its tools to every request.
 
@@ -137,11 +176,11 @@ Most plugins are started for each question. One that offers `stay()` is started 
 
 - **Nothing runs until you allow it.** `/plugins allow` asks first. One in Blood is compiled, and tells you what it offers before you answer: that part of it is given no files, network or programs, or it does not compile. One in another language has to run to say what it offers, so pib warns you that it can do anything that you can, and runs it only after your yes. If what it says then is wrong, it is not kept.
 - **The model can't allow one.** It can write a plugin and try it. pib gives it no tool or command to put it in place, and `write` and `edit` refuse to touch the files where plugins are kept.
-- **What runs is what you allowed.** pib keeps its own copy. If the file changes, pib tells you and goes on with the old one.
+- **What runs is what you allowed.** pib keeps its own copy. If the file changes, pib tells you and goes on with the old one. That is of the file alone, not of [what it imports](#in-typescript).
 - **The plugins of a project**, in `.pib/plugins/`, need two things: that you [trust the folder](usage.md#project-trust), and that you allow each one. Until you trust it, nothing runs or compiles them, `check` and `try` included. Then they also go with the threads that it starts, even in another folder.
 - **You see what it can reach.** One in Blood has to name the files, network or programs that it uses, or it does not compile. One in another language can do anything that you can.
 - **Reading the whole conversation, or changing what the model is told, is in the question itself**: "Let the plugin x run, and read the whole conversation?". The first is `message_end`; the second, `tool_result`, `input` and `before_agent_start`. When one in another language turns out to want that, pib asks you again.
-- **It gets no keys** of the model providers, nor your sign-ins, neither in its environment nor in what it is asked. But one that can use your files or run programs could read them in `auth.json`: pib says so before you allow it.
+- **It gets no keys** of the model providers, nor your sign-ins, neither in its environment nor in what it is asked. But one that can use your files or run programs could read them in `auth.json`: pib says so before you allow it. The variables that you hide from commands with `bashHiddenEnv` [do reach it](usage.md#who-sees-your-keys).
 - **If one with a say fails, what it had to decide on does not go on.** The call does not run, the model does not get what the tool gave, your message is not sent, or the reply does not start, and you are told why. That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds, or 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Only your own answer has no limit of time, except for [those agents](#write-one).
 - **If one that only looks on fails**, you are told and all goes on. After three times it is told nothing more in that session.
 

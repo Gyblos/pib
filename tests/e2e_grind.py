@@ -1,7 +1,7 @@
 """`grind it`: the hub measures and judges, whatever the agents do or say. `e2e.py` runs these too."""
 import glob, json, os, re, signal, stat, subprocess, tempfile, time
 
-from e2e import PI, alive, call, descendants, pids, results, say, scn
+from e2e import PI, alive, call, descendants, pids, results, say, scn, settings
 from e2e_swarm import said, start, until
 
 
@@ -93,6 +93,18 @@ def test_grind_keeps_wins(box):
     third = next(q for q in said(box) if "Improve one number" in q and "not kept, 80 ms" in q)
     assert "turn the dial: kept, 100 ms -> 60 ms" in third and "60 ms now" in third, third
     assert "[grind] try 1 kept, 100 ms -> 60 ms: turn the dial" in err, err
+
+
+def test_grind_hidden_variables(box):
+    """What the user hides from commands is hidden from those that the hub runs to judge."""
+    project(box)
+    out = os.path.join(box.root, "env")
+    box.env.update(EXA_API_KEY="secret-1", HARMLESS="kept")
+    settings(box, bashHiddenEnv=["EXA_API_KEY"])
+    look = lambda who: f'echo "{who}[$EXA_API_KEY][$HARMLESS]" >> {out}; '
+    run(box, grind(box, look("agent") + "echo 60 > value.txt", measure=look("measure") + "sh bench.sh", check=look("check") + "sh tests/ok.sh", patience=1, target="60"))
+    with open(out) as f:
+        assert set(f.read().splitlines()) == {f"{who}[][kept]" for who in ("agent", "measure", "check")}
 
 
 def test_grind_stops_without_wins(box):

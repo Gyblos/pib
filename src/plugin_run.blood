@@ -306,10 +306,19 @@ priv fn cut_answer(text: str) -> str {
     "$kept\n\n[Only the first ${format_size(kept.len())} of ${format_size(text.len())}]"
 }
 
-/// The end of what it complained about, on one line.
+/// What it complained about, on one line: from the last one that starts with an error, or else its end.
+/// Node writes where the error was after it, which would be all that is left.
 fn complaint_of(errors: std.bytes.Bytes) -> str {
-    let text: str = std.text.from_utf8_lossy(errors.view_of()).trim()
+    let text: str = plain_text(std.text.from_utf8_lossy(errors.view_of())).trim()
     if text.len() == 0 { return "" }
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    for line in std.text.split(text, "\n") {
+        let word: str = std.text.lower(line[0..find_at(line, " ", 0) ?? line.len()])
+        if word.ends_with("error") || word.ends_with("error:") { from = .Some(at) }
+        at += line.len() + 1
+    }
+    if from is .Some(start) { return ": ${brief(text[start..], 400)}" }
     ": ${brief(plain_text(tail_bytes(text, 400)), 400)}"
 }
 
@@ -330,8 +339,8 @@ priv fn PluginJob.understood(mut job: PluginJob, exit: std.sys.Exit) -> PluginRe
 fn PluginJob.meant(mut job: PluginJob, text: str) -> PluginReply {
     let doc: std.json.Value = j_parse(text.trim()) ?? .Null
     if !doc.is_object() { return .Failed { why: "its answer is not a JSON object: ${brief(plain_text(text), 100)}" } }
-    if job.event == "offers" || job.event == "check" { return .Result { text: text.trim(), is_error: false } }
     if j_str(doc, "error") is .Some(why) { return .Failed { why: brief(plain_text(why), 400) } }
+    if job.event == "offers" || job.event == "check" { return .Result { text: text.trim(), is_error: false } }
     job.says = says_of(doc)
     let kind: str = job.event.clone()
     if kind == "tool_call" || kind == "input" {

@@ -69,6 +69,9 @@ test "only the clear answers of a plugin count" {
         }
         assert why_failed(reply_to("tool_call", "echo '{}'; exit 7")).starts_with("it ended with code 7")
         assert why_failed(reply_to("tool_call", "echo broken >&2; kill -9 $$$$")) == "it crashed with signal 9: broken"
+        // The error itself, and not where it was, which Node writes after it.
+        assert why_failed(reply_to("tool_call", "printf 'x.ts:1\\n\\nTypeError: no such thing\\n    at x.ts:1\\n\\nNode.js v24\\n' >&2; exit 1")) == "it ended with code 1: TypeError: no such thing     at x.ts:1  Node.js v24"
+        assert why_failed(reply_to("offers", r#"echo '{"error":"two of them"}'"#)) == "two of them"
         assert why_failed(reply_to("tool_call", "sleep 9", 1000)) == "it did not answer in 1 seconds"
         // What it leaves running with its output open doesn't hold the answer back.
         assert reply_to("tool_call", "sleep 20 & echo '{}'") is .Allow
