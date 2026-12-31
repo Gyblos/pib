@@ -90,6 +90,17 @@ struct Ui {
     outside: str = ""
     cwd: str
     home: str
+    /// Which leader this is, and what it has to know of all of them.
+    leader: u64 = 0
+    cards: Vec<LeaderCard> = []
+    tabs_seen: str = ""
+    lobby: Option<Lobby> = .None
+    /// What it asks of the loop: `go 2`, `new docs` or `close 2`.
+    wish: str = ""
+    /// Until when another request to quit counts, with other leaders at work.
+    leave_until: u64 = 0
+    /// The last lines printed, to show them again when it comes back to the screen.
+    tail: Vec<str> = []
     /// Where the thread chosen on the board works.
     place: Whereabouts = Whereabouts {}
     /// The branch of the project.
@@ -480,7 +491,7 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
         .Some(v) => "of a limit of $$${money(v)}",
         .None => "with no limit",
     }
-    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent)}, $limit")
+    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit")
 }
 
 fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
@@ -542,19 +553,19 @@ priv const SCREEN_ON: str = "\u{1b}[22;0t\u{1b}[?2004h\u{1b}[?1004h\u{1b}[>1u"
 priv const SCREEN_OFF: str = "\u{1b}[<u\u{1b}[?1004l\u{1b}[?2004l\u{1b}[?25h\u{1b}[23;0t"
 
 /// Opens the text in the user's editor, while the sessions go on.
-priv fn ui_edit_outside(mut ui: Ui, mut h: Hub) needs { Sys } {
+priv fn ui_edit_outside(mut all: Vec<Leader>, at: u64) needs { Sys } {
     let folder: str = match private_folder() {
         .Some(f) => f,
         .None => {
-            ui_say(mut ui, BAD, "", "Cannot write a temporary file for the editor")
+            ui_say(mut all[at].ui, BAD, "", "Cannot write a temporary file for the editor")
             return
         },
     }
     let file: str = std.path.join(folder, "prompt.md")
-    let command: str = editor_command(ui.settings)
-    let why: str = save_text(file, ui.editor.expanded())
+    let command: str = editor_command(all[at].ui.settings)
+    let why: str = save_text(file, all[at].ui.editor.expanded())
     if why.len() > 0 {
-        ui_say(mut ui, BAD, "", why)
+        ui_say(mut all[at].ui, BAD, "", why)
         drop_folder(folder)
         return
     }
@@ -571,24 +582,25 @@ priv fn ui_edit_outside(mut ui: Ui, mut h: Hub) needs { Sys } {
                 if exit is .Code { code: c } { code = c.to_i64() }
                 break
             }
-            for e in h.step(0) { ui_event(mut ui, mut h, e) }
+            for k in 0..all.len() { step_leader(mut all, k, 0) }
         }
         let _ = child.close()?
     } catch {
         std.sys.IoError { .. } => {},
     }
     match edited_text(command, file, code) {
-        .Ok(written) => ui.editor.set(written),
-        .Err(problem) => ui_say(mut ui, BAD, "", problem),
+        .Ok(written) => all[at].ui.editor.set(written),
+        .Err(problem) => ui_say(mut all[at].ui, BAD, "", problem),
     }
     drop_folder(folder)
 }
 
 /// Gives the terminal back for a moment: to the user's editor, or to the shell.
-priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode) needs { Sys, std.sys.Tty } {
-    let what: str = std.mem.replace(mut ui.outside, "")
-    if ui.board is .Some(_) { close_board(mut ui) }
-    ui_clear_live(mut ui)
+priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.sys.TtyMode) needs { Sys, std.sys.Tty } {
+    let what: str = std.mem.replace(mut all[at].ui.outside, "")
+    if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
+    if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {
         std.sys.Tty.restore(term, saved)?
@@ -596,7 +608,7 @@ priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyM
         std.sys.IoError { .. } => {},
     }
     if what == "editor" {
-        ui_edit_outside(mut ui, mut h)
+        ui_edit_outside(mut all, at)
     } else {
         try {
             std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.os.SIGTSTP)?
@@ -609,10 +621,10 @@ priv fn ui_step_out(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyM
     try {
         let _ = std.sys.Tty.raw_mode(term)?
     } catch {
-        std.sys.IoError { .. } => { ui.quit = true },
+        std.sys.IoError { .. } => { all[at].ui.quit = true },
     }
     ui_write(SCREEN_ON)
-    ui.dirty = true
+    all[at].ui.dirty = true
 }
 
 /// How long the loop may wait for the sessions or a key: until something is due on the screen.
@@ -624,57 +636,166 @@ priv fn ui_patience(ui: Ui, active: bool, typed: bool, reading: bool, watched: b
     if watched || left < BLIND_WAIT_NS { left } else { BLIND_WAIT_NS }
 }
 
-priv fn ui_loop(mut ui: Ui, mut h: Hub, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) needs { Sys, std.sys.Signals, std.sys.Tty } {
-    let idle_wait: u64 = 100000000
-    let watched: bool = h.watch_keyboard()
+/// Reads what the sessions of leader `k` have to say, waiting at most `wait_ns`.
+priv fn step_leader(mut all: Vec<Leader>, k: u64, wait_ns: u64) needs { Sys } {
+    for e in all[k].hub.step(wait_ns) { ui_event(mut all[k].ui, mut all[k].hub, e) }
+}
+
+/// Handles the keys that have come. Returns whether there were any, or nothing once the terminal is gone.
+priv fn ui_keys(mut ui: Ui, mut h: Hub, wait_ns: u64) -> Option<bool> needs { Sys } {
+    if !read_stdin(mut ui.keys.pending, wait_ns) { return .None }
+    let flush: bool = false
+    let typed: bool = false
+    if ui.keys.pending.len() > 0 && ui.keys.pending.view_of()[0] == 27 && ui.keys.pending.len() < 3 {
+        // Give an escape sequence a moment to arrive whole.
+        let _ = read_stdin(mut ui.keys.pending, ui.escape_ms * 1000000)
+        flush = ui.keys.pending.len() < 3
+    }
     loop {
-        if h.shown != ui.focus { h.shown = ui.focus.clone() }
-        let active: bool = !h.idle() || ui.moving || ui.shell || h.listening()
-        let reading: bool = ui.listed.waiting.len() > 0
-        if !read_stdin(mut ui.keys.pending, if watched || active || ui.dirty || reading { 0 } else { idle_wait }) { break }
-        let flush: bool = false
-        let typed: bool = false
-        if ui.keys.pending.len() > 0 && ui.keys.pending.view_of()[0] == 27 && ui.keys.pending.len() < 3 {
-            // Give an escape sequence a moment to arrive whole.
-            let _ = read_stdin(mut ui.keys.pending, ui.escape_ms * 1000000)
-            flush = ui.keys.pending.len() < 3
+        match ui.keys.next(flush) {
+            .Some(press) => {
+                typed = true
+                ui_key(mut ui, mut h, press)
+            },
+            .None => break,
         }
-        loop {
-            match ui.keys.next(flush) {
-                .Some(press) => {
-                    typed = true
-                    ui_key(mut ui, mut h, press)
-                },
-                .None => break,
+        // The next key may be for another leader.
+        if ui.outside.len() > 0 || ui.quit || ui.wish.len() > 0 { break }
+    }
+    .Some(typed)
+}
+
+/// What is due on the screen of leader `at` by the time that it is.
+priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
+    if ui.started.len() > 0 && now >= ui.started_at + 120 { ui_print_started(mut ui, h) }
+    // The screen of leaders shows what the others do too, but that can wait a little longer.
+    if active && now >= ui.spun_at + 60 || elsewhere && ui.lobby is .Some(_) && now >= ui.spun_at + 250 {
+        ui.spinner = now / 90
+        ui.light = now / 40
+        ui.spun_at = now
+        ui.dirty = true
+    }
+    if ui.hint.len() > 0 && now >= ui.hint_until {
+        ui.hint = ""
+        ui.dirty = true
+    }
+}
+
+priv fn tick_leader(mut l: Leader, active: bool, elsewhere: bool, now: u64) {
+    ui_tick(mut l.ui, l.hub, active, elsewhere, now)
+}
+
+priv fn draw_leader(mut l: Leader, now: u64) needs { Sys } {
+    board_look(mut l.ui, l.hub, now)
+    ui_draw(mut l.ui, l.hub)
+}
+
+/// Whether to end, when others are still at work: only if asked twice.
+priv fn sure_to_quit(mut all: Vec<Leader>, at: u64, now: u64) -> bool {
+    let others: u64 = 0
+    for k in 0..all.len() {
+        if k != at && !all[k].hub.idle() { others += 1 }
+    }
+    if others == 0 || now < all[at].ui.leave_until { return true }
+    all[at].ui.quit = false
+    all[at].ui.hint = "$others other leader${if others == 1 { " is" } else { "s are" }} still at work: quit again to stop everything"
+    all[at].ui.hint_until = now + 4000
+    all[at].ui.leave_until = now + 4000
+    all[at].ui.dirty = true
+    false
+}
+
+/// Does what leader `at` asked for about the others. Returns which one is on screen then.
+priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys } {
+    let wish: str = std.mem.replace(mut all[at].ui.wish, "")
+    let space: u64 = find_at(wish, " ", 0) ?? return at
+    let what: str = wish[0..space].clone()
+    let rest: str = wish[space + 1..].clone()
+    if what == "go" {
+        let to: u64 = std.text.parse_u64(rest) ?? at
+        if to >= all.len() { return at }
+        show_leader(mut all, at, to)
+        return to
+    }
+    if what == "new" { return add_leader(mut all, at, o, rest) }
+    let gone: u64 = std.text.parse_u64(rest) ?? at
+    if gone >= all.len() { return at }
+    if all.len() == 1 {
+        all[at].ui.quit = true
+        return at
+    }
+    if gone == at && !all[at].hub.idle() && all[at].ui.lobby is .None {
+        ui_say(mut all[at].ui, WARN, "", "It is still at work: ${all[at].ui.bindings.shown("app.interrupt")} stops it, or close it from /leaders")
+        return at
+    }
+    let to: u64 = if gone != at { at } else if at > 0 { at - 1 } else { 1 }
+    let open: bool = all[at].ui.lobby is .Some(_)
+    show_leader(mut all, at, to)
+    let name: str = leader_name(all[gone])
+    all[to].inherited += all[gone].hub.spent + all[gone].inherited
+    let old: Vec<Leader> = std.mem.replace(mut all, [])
+    let k: u64 = 0
+    for l in move old {
+        if k == gone { close_leader(move l) } else { all.push(move l) }
+        k += 1
+    }
+    let here: u64 = if to > gone { to - 1 } else { to }
+    ui_say(mut all[here].ui, DIM, "  ", "Closed $name. /resume goes on with its session.")
+    if open && all[here].ui.lobby is .None { open_lobby(mut all[here].ui) }
+    here
+}
+
+priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    let idle_wait: u64 = 100000000
+    let at: u64 = 0
+    loop {
+        if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
+        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening()
+        let elsewhere: bool = false
+        if all.len() > 1 {
+            let outlets: Vec<i32> = []
+            let version: u64 = 0
+            for k in 0..all.len() {
+                if k == at { continue }
+                if !all[k].hub.idle() || all[k].hub.listening() || all[k].ui.moving || all[k].ui.shell { elsewhere = true }
+                let (fds, wired) = all[k].hub.outlets()
+                for fd in fds { outlets.push(fd) }
+                // The number too, for when another one takes the place of this.
+                version += wired * 31 + k + 1
             }
-            if ui.outside.len() > 0 || ui.quit { break }
+            all[at].hub.hear(outlets, version)
         }
-        if ui.outside.len() > 0 { ui_step_out(mut ui, mut h, term, saved) }
-        for e in h.step(ui_patience(ui, active, typed, reading, watched)) { ui_event(mut ui, mut h, e) }
-        if reading { read_cards(mut ui, h) }
-        if h.failure.len() > 0 {
-            ui_say(mut ui, BAD, "", h.failure)
-            ui.quit = true
+        let reading: bool = all[at].ui.listed.waiting.len() > 0
+        let watched: bool = all[at].watched
+        let typed: bool = ui_keys(mut all[at].ui, mut all[at].hub, if watched || active || elsewhere || all[at].ui.dirty || reading { 0 } else { idle_wait }) ?? break
+        if all[at].ui.outside.len() > 0 { ui_step_out(mut all, at, term, saved) }
+        let wait: u64 = if all[at].ui.wish.len() > 0 { 0 } else { ui_patience(all[at].ui, active, typed, reading, watched) }
+        step_leader(mut all, at, wait)
+        for k in 0..all.len() {
+            if k == at { continue }
+            step_leader(mut all, k, 0)
+            tick_leader(mut all[k], false, false, mono_ms())
+            trim_unseen(mut all[k].ui)
         }
-        ui_follow_size(mut ui, term)
+        if reading { read_cards(mut all[at].ui, all[at].hub) }
+        for k in 0..all.len() {
+            if all[k].hub.failure.len() == 0 || all[k].lost { continue }
+            // One leader less is no reason to end the others.
+            all[k].lost = true
+            ui_say(mut all[k].ui, BAD, "", all[k].hub.failure)
+            if all.len() == 1 { all[k].ui.quit = true } else { ui_say(mut all[k].ui, DIM, "  ", "This leader can't go on. /close closes it, and /resume in another one goes on with its session.") }
+        }
+        ui_follow_size(mut all[at].ui, term)
         let now: u64 = mono_ms()
-        if ui.started.len() > 0 && now >= ui.started_at + 120 { ui_print_started(mut ui, h) }
-        if active && now >= ui.spun_at + 60 {
-            ui.spinner = now / 90
-            ui.light = now / 40
-            ui.spun_at = now
-            ui.dirty = true
-        }
-        if ui.hint.len() > 0 && now >= ui.hint_until {
-            ui.hint = ""
-            ui.dirty = true
-        }
-        if ui.quit || interrupted(watcher) { break }
-        if ui.dirty && (typed || now >= ui.drawn_at + 16 || h.idle()) {
-            board_look(mut ui, h, now)
-            ui_draw(mut ui, h)
+        tick_leader(mut all[at], active, elsewhere, now)
+        if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o) }
+        follow_leaders(mut all, at, now)
+        if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
+        if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
+            draw_leader(mut all[at], now)
         }
     }
+    at
 }
 
 /// Asks the terminal what its background is and waits a moment for the answer. All terminals answer
@@ -717,6 +838,16 @@ priv fn escape_wait() -> u64 needs { std.sys.Env } {
     if env_get("SSH_CONNECTION") is .Some(_) || env_get("SSH_TTY") is .Some(_) { 100 } else { 10 }
 }
 
+/// The interface of a session that starts.
+fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs { std.sys.Fs, std.sys.Env } {
+    let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
+    Ui {
+        theme, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
+        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
+        bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
+    }
+}
+
 pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let prompts: Vec<Message> = try {
         prompts_of(o, cwd, config.home)?
@@ -757,15 +888,9 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         },
     }
     ui_write(SCREEN_ON)
-    let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
     let ready: std.bytes.Bytes = std.bytes.Bytes.new()
     let ground: Option<bool> = ask_background(mut ready, config.settings.theme)
-    let ui: Ui = Ui {
-        theme: ui_theme(config.settings, wants_dark(config.settings.theme, ground), color_depth(), few_characters()), urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal",
-        home: config.home.clone(), branch: branch_of(cwd),
-        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
-        bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
-    }
+    let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme, ground), color_depth(), few_characters()))
     ui.keys.pending.push_bytes(ready.view_of())
     ui_measure(mut ui, 80, 24)
     ui_follow_size(mut ui, term)
@@ -783,9 +908,13 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if o.continue_last || o.session.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
-    ui_loop(mut ui, mut hub, term, saved, watcher)
-    if ui.board is .Some(_) { close_board(mut ui) }
-    ui_clear_live(mut ui)
+    let watched: bool = hub.watch_keyboard()
+    let all: Vec<Leader> = []
+    all.push(Leader { ui, hub, watched })
+    let at: u64 = ui_loop(mut all, o, term, saved, watcher)
+    if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
+    if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {
         std.sys.Tty.restore(term, saved)?
@@ -793,10 +922,26 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         std.sys.IoError { .. } => {},
     }
     std.sys.Fs.close_quiet(move term)
-    let session: str = hub.threads[0].session_file.clone()
-    let failed: bool = hub.failure.len() > 0
-    if failed { std.sys.Stdio.eprintln(hub.failure) }
-    hub.close()
-    if !failed && session.len() > 0 && path_exists(session) { std.sys.Stdio.eprintln("Session saved. Continue it with: pib -c") }
+    let sessions: Vec<str> = []
+    let failed: bool = false
+    for l in move all {
+        let session: str = l.hub.threads[0].session_file.clone()
+        if l.hub.failure.len() > 0 {
+            failed = true
+            std.sys.Stdio.eprintln(l.hub.failure)
+        } else if session.len() > 0 {
+            sessions.push(session)
+        }
+        close_leader(move l)
+    }
+    let kept: Vec<str> = []
+    for session in sessions {
+        if path_exists(session) { kept.push(session.clone()) }
+    }
+    if kept.len() == 1 { std.sys.Stdio.eprintln("Session saved. Continue it with: pib -c") }
+    if kept.len() > 1 {
+        std.sys.Stdio.eprintln("${kept.len()} sessions saved. Continue them with /resume, or one of them with:")
+        for session in kept { std.sys.Stdio.eprintln("  pib --session ${short_path(session, config.home)}") }
+    }
     if failed { 1 } else { 0 }
 }
