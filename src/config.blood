@@ -135,6 +135,8 @@ pub struct Settings {
     pub default_trust: str = "ask"
     /// Variables with provider keys, which commands don't get to see.
     pub hidden_env: Vec<str> = []
+    /// The variables with provider keys, which plugins never get, whatever `bashApiKeys` says.
+    pub secret_env: Vec<str> = []
 }
 
 pub struct Config {
@@ -539,6 +541,7 @@ fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.
     let path: str = std.path.join(dir, "settings.json")
     apply_settings(mut s, path, "user")
     s.hidden_env = key_variables(dir)
+    s.secret_env = s.hidden_env.clone()
     if load_json(path) is .Some(doc) {
         if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
         if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }

@@ -13,6 +13,8 @@ priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("[$DELUSION_ID] ${e.text}")
     } else if e.kind == "notice" {
         std.sys.Stdio.eprintln("[$label] ${e.text}")
+    } else if e.kind == "said" && i > 0 {
+        std.sys.Stdio.eprintln("[$label] ${plain_text(e.text)}")
     } else if e.kind == "status" && i > 0 {
         if e.text == "started" {
             std.sys.Stdio.eprintln("[$label] started: ${brief(t.task, 100)}")
@@ -39,7 +41,7 @@ priv fn hub_json(e: HubEvent) -> str {
         w.end_object()
         return w.finish()
     }
-    if e.kind == "response" { return "" }
+    if e.kind == "response" || e.kind == "handled" { return "" }
     if e.thread == "main" { return e.data.encode() }
     w.begin_object()
     w.field_str("type", "thread_event")

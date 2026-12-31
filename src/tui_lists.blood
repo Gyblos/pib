@@ -810,6 +810,10 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
         } else {
             ui_ask(mut h, "main", "u-reload", "reload", [])
         }
+    } else if p.kind == "plugin" {
+        plugin_answered(mut ui, h, p.about, false)
+    } else if p.kind == "program" || p.kind == "question" {
+        plugin_choice(mut ui, mut h, p, false)
     } else if p.kind == "resume" {
         ui.listed = SessionList {}
         if p.before == "start" { ui.quit = true }
@@ -861,6 +865,10 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
+    } else if kind == "plugin" {
+        plugin_answered(mut ui, h, p.about, id == "yes")
+    } else if kind == "program" || kind == "question" {
+        plugin_choice(mut ui, mut h, p, id == "yes")
     }
     false
 }

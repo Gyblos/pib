@@ -1,0 +1,33 @@
+/// A list of what is left to do, which the model keeps in TODO.md and `/todos` shows.
+namespace plugin;
+
+pub fn offers() -> Vec<Offer> {
+    [
+        tool("todo", "Keeps the list of what is left to do in this project. Without arguments it gives the list.", [
+            text_arg("add", "Something to add").optional(),
+            number_arg("done", "The number of what has been done").optional(),
+        ]),
+        command("todos", "What is left to do"),
+    ]
+}
+
+pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let file: str = "${ask.cwd}/TODO.md"
+    let lines: Vec<str> = []
+    if std.sys.Fs.exists(file)? {
+        for line in std.text.split(read(file)?, "\n") {
+            if line.starts_with("- [") { lines.push(line.clone()) }
+        }
+    }
+    if ask.event == "tool" {
+        let n: u64 = (ask.number("done") ?? 0.0).to_u64()
+        if n > lines.len() { return failure("There are only ${lines.len()}") }
+        if n > 0 { lines[n - 1] = std.text.replace(lines[n - 1], "- [ ]", "- [x]") }
+        if ask.text("add").len() > 0 { lines.push("- [ ] ${ask.text("add")}") }
+        if n > 0 || ask.text("add").len() > 0 { write(file, "${std.text.join(lines, "\n")}\n")? }
+    }
+    let shown: str = ""
+    for i in 0..lines.len() { shown.push("${i + 1}. ${lines[i][2..]}\n") }
+    if shown.len() == 0 { shown = "Nothing to do" }
+    if ask.event == "command" { say(shown) } else { result(shown) }
+}

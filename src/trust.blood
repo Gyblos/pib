@@ -56,6 +56,10 @@ pub fn project_resources(cwd: str, home_in: str, agent_dir_in: str, for_pi: bool
             if path_exists(std.path.join(folder, name)) { found.push("$base/$name") }
         }
     }
+    for folder in project_plugin_dirs(here, home, agent_dir_in) {
+        // One by one: each is a program.
+        for file in plugin_files(folder) { found.push(if within(file, here) && here != "/" { file[here.len() + 1..].clone() } else { file.clone() }) }
+    }
     found
 }
 
@@ -183,6 +187,7 @@ fn trust_question(o: Options, config: Config, cwd: str) -> str needs { std.sys.F
     let text: str = "Do you trust this folder?\n  ${plain_text(cwd)}\n\nIt has files that tell the agent how to behave:\n"
     for name in project_resources(cwd, config.home, config.dir, runs_pi(o)) { text.push("  ${plain_text(name)}\n") }
     text.push("\nIn a folder you don't know, they could make the agent run harmful commands.\n")
+    if project_plugin_dirs(cwd, config.home, config.dir).len() > 0 { text.push("\nIts plugins are programs. Even in a folder that you trust, each one runs only after you allow it with /plugins.\n") }
     text
 }
 

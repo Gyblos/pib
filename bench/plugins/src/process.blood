@@ -1,0 +1,21 @@
+/// Route a: the plugin is a program. `once` answers one request and ends; without it, it stays.
+namespace routes.process;
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let once: bool = std.os.args().len() > 0
+        let input: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+        let part: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+        loop {
+            part.clear()
+            let got: u64 = std.sys.Stdio.read_in(mut part)?
+            if got == 0 { break }
+            input.push_bytes(part.view_of())
+            let seen: [u8] = input.view_of()
+            if seen[seen.len() - 1] != '\n' { continue }
+            std.sys.Stdio.write_out(std.bytes.of_str("${routes.gate(input.to_str()?)}\n"))?
+            if once { break }
+            input.clear()
+        }
+    }
+}

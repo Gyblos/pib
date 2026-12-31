@@ -222,6 +222,7 @@ pub const HELP: str = "pib - a coding agent with session threads, written in Blo
 
 usage: pib [options] [@files...] [messages...]
        pib auth               connect providers: ChatGPT, OpenRouter, plans or a key
+       pib plugins [guide | check <file> | try <file> <question> | allow <file> | remove <name>]
 
 Modes
   (default)                 interactive terminal UI with threads

@@ -85,6 +85,7 @@ fn percent_full(used: u64, window: u64) -> str {
 
 /// What a thread is up to, in words.
 fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
+    if h.needs_user(t.id) { return "needs you" }
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
     if t.status != .Running { return t.state() }
@@ -127,6 +128,7 @@ fn name_columns(h: Hub) -> u64 {
 /// What the session is doing, for the line that says so.
 priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
+    if h.needs_user(t.id) { return "Needs you" }
     if i == 0 && t.status == .Waiting && (h.grinding() || h.dreaming()) { return h.grind_doing() }
     if t.status == .Waiting {
         return "Waiting for ${threads_left(h, t.id)}"

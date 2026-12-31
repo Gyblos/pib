@@ -67,7 +67,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py`, [plugins](docs/plugins.md), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
@@ -95,6 +95,7 @@ interface or -p --threads
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/guard.blood` | The files that `write` and `edit` leave alone, and the one that `read` and `grep` don't show |
+| `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood`, `src/hub_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, `pib plugins`, what they ask and tell the user, and their place in the agent loop |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, and their tools |

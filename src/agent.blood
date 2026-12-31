@@ -34,6 +34,8 @@ pub enum Event {
     /// The session went on from another point of its tree, or could not. `text` is the message
     /// that was there, to write it again; `summary` the entry with what the branch left behind.
     Moved { text: Option<str>, summary: str, aborted: bool, error: str },
+    /// A plugin wants the user to say if a call may run; `Agent.answer_user` takes the answer.
+    AskUser { id: str, plugin: str, text: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
     ExternalCall { id: str, name: str, args: str },
 }
@@ -45,6 +47,8 @@ priv struct CallSlot {
     started_ms: u64
     /// Whether the tool ran, rather than the call being refused.
     ran: bool = false
+    /// The plugins that changed what it was called with.
+    changed: Vec<str> = []
     result: Option<Message> = .None
 }
 
@@ -97,6 +101,14 @@ pub struct Agent {
     /// Those programs may not be downloaded.
     pub offline: bool = false
     pub aborted: bool = false
+    /// The plugins that the user allowed, for this session.
+    pub plugins: PluginSet = PluginSet {}
+    /// The questions they are at, and whether those are about if the calls may run.
+    priv asks: Vec<PluginJob> = []
+    priv checking: bool = false
+    /// Whether there is a user to ask, and what waits for an answer.
+    pub has_user: bool = false
+    priv questions: Vec<UserAsk> = []
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
     /// Dollars this process may spend; no request starts once it has.
@@ -333,6 +345,7 @@ priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
 }
 
 priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
+    a.refresh_plugins()
     a.events.push(.TurnStart)
     for m in incoming {
         let message: Message = m.clone_message()
@@ -610,6 +623,7 @@ priv fn next_turn(mut a: Agent, had_tools: bool) needs { Sys } {
 priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sys } {
     a.slots = []
     a.phase = .Tools
+    a.refresh_plugins()
     for call in calls { a.slots.push(CallSlot { call: call.clone(), started_ms: mono_ms() }) }
     for i in 0..a.slots.len() {
         let call: Block = a.slots[i].call.clone()
@@ -621,10 +635,15 @@ priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sy
         }
         if move refused is .Some(why) { finish_call(mut a, i, why) }
     }
+    if !ask_first(mut a) { execute_all(mut a) }
+    maybe_finish_tools(mut a)
+}
+
+/// Runs the calls that nothing has refused, in order.
+priv fn execute_all(mut a: Agent) needs { Sys } {
     for i in 0..a.slots.len() {
         if a.slots[i].result is .None { execute(mut a, i) }
     }
-    maybe_finish_tools(mut a)
 }
 
 priv fn has_name(names: Vec<str>, name: str) -> bool {
@@ -672,7 +691,7 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
         finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
     } else if call.name == "grep" || call.name == "find" {
         run_search(mut a, i, args)
-    } else {
+    } else if !ask_tool(mut a, i) {
         finish_call(mut a, i, error_output("Tool ${call.name} not found"))
     }
 }
@@ -744,6 +763,12 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
         content.push(b.clone())
         shown.push(b.clone())
     }
+    if a.slots[i].ran && a.slots[i].changed.len() > 0 {
+        // The model still reads its own version of the call.
+        let note: Block = text_block(changed_note(a.slots[i]))
+        content.push(note.clone())
+        shown.push(note)
+    }
     let took: Option<u64> = if a.slots[i].ran { .Some(mono_ms() - a.slots[i].started_ms) } else { .None }
     a.events.push(.ToolEnd {
         id: call.id.clone(),
@@ -776,11 +801,12 @@ priv fn slot_of(a: Agent, id: str) -> Option<u64> {
 pub fn Agent.command_groups(a: Agent) -> Vec<u64> {
     let groups: Vec<u64> = []
     for r in a.jobs { r.job.add_group(mut groups) }
+    for q in a.asks { q.add_group(mut groups) }
     groups
 }
 
 /// Whether all it waits for are answers from outside, as those of the thread tools.
-pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 }
+pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 && a.asks.len() == 0 }
 
 /// Collects the commands that finished.
 priv fn reap(mut a: Agent) needs { Sys } {
@@ -797,7 +823,13 @@ priv fn reap(mut a: Agent) needs { Sys } {
     }
 }
 
-priv fn step_tools(mut a: Agent, wait: u64) needs { Sys } {
+priv fn step_tools(mut a: Agent, wait_in: u64) needs { Sys } {
+    let wait: u64 = wait_in
+    if a.asks.len() > 0 {
+        wait = wait_in / (a.jobs.len() + a.asks.len())
+        step_asks(mut a, wait)
+        wait = wait * a.jobs.len()
+    }
     if a.jobs.len() > 0 {
         let share: u64 = wait / a.jobs.len()
         for r in mut a.jobs { r.job.step(share) }
@@ -1111,6 +1143,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
         },
         .Tools => {
             a.aborted = true
+            stop_asks(mut a)
             for r in mut a.jobs { r.job.kill("Command aborted") }
             reap(mut a)
             for i in 0..a.slots.len() {
@@ -1157,6 +1190,7 @@ pub fn Agent.drain(mut a: Agent) -> Vec<Event> {
 pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     let owned: Agent = a
     drop_stream(mut owned)
+    stop_asks(mut owned)
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
@@ -1164,7 +1198,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        plugins: _, asks, checking: _, has_user: _, questions: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {
@@ -1175,6 +1209,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
         .None => {},
     }
     close_spare(move spare)
+    for q in move asks { q.stop() }
     for r in move rest {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()

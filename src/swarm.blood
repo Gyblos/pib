@@ -218,7 +218,7 @@ fn SwarmOrder.note(o: SwarmOrder) -> str {
 
 /// A message without what pib added to it.
 pub fn without_note(text: str) -> str {
-    if !text.ends_with(NOTE_END) { return text.clone() }
+    if !text.ends_with(NOTE_END) { return without_telling(text) }
     let at = std.text.rfind(text, NOTE_START) ?? return text.clone()
     text[0..at].clone()
 }

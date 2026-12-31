@@ -30,6 +30,7 @@ import|<path.jsonl>|go on with a session file from elsewhere
 copy||copy the last reply
 share||upload the session as a secret gist
 max-cost|[dollars or none]|what this run may spend
+plugins|[allow or remove, and which]|the plugins that run, and those that don't
 trust|[yes or no]|whether this folder is trusted
 reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
@@ -42,13 +43,14 @@ priv const HELP_END: str = "!command runs in the shell; !!command keeps it out o
 Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.
 Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits. /hotkeys lists the rest."
 
-priv fn help_text(ui: Ui) -> str {
+priv fn help_text(ui: Ui, theirs: Vec<(str, str)>) -> str {
     let out: Vec<str> = []
     for line in std.text.split(COMMAND_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
         let start: str = if f[1].len() > 0 { "/${f[0]} ${f[1]}" } else { "/${f[0]}" }
         out.push("$start${std.text.repeat(" ", if start.len() < 28 { 28 - start.len() } else { 1 })}${f[2]}")
     }
+    for c in theirs { out.push("/${c.0}  ${c.1}") }
     for t in ui.templates { out.push("/${t.name}  ${t.description}") }
     for s in ui.skills { out.push("/skill:${s.name}  ${s.description}") }
     out.push(HELP_END.clone())
@@ -56,12 +58,13 @@ priv fn help_text(ui: Ui) -> str {
 }
 
 /// What Tab and the arrows offer after `/`.
-priv fn offered_commands(ui: Ui) -> Vec<(str, str)> {
+priv fn offered_commands(ui: Ui, theirs: Vec<(str, str)>) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for line in std.text.split(COMMAND_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
         out.push((f[0].clone(), f[2].clone()))
     }
+    for c in theirs { out.push(c.clone()) }
     for t in ui.templates { out.push((t.name.clone(), t.description.clone())) }
     for s in ui.skills { out.push(("skill:${s.name}", s.description.clone())) }
     out
@@ -89,6 +92,9 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> needs
     } else if command == "/trust" {
         out.push(("yes", ""))
         out.push(("no", ""))
+    } else if command == "/plugins" {
+        out.push(("allow", "have it run, after seeing what it does"))
+        out.push(("remove", "stop running it"))
     }
     out
 }
@@ -99,7 +105,7 @@ fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
     let text: str = ui.editor.text.clone()
     let cursor: u64 = ui.editor.cursor
     if text.starts_with("/") {
-        ui.menu = command_menu(text, cursor, offered_commands(ui))
+        ui.menu = command_menu(text, cursor, offered_commands(ui, plugin_commands(ui, h)))
         if ui.menu is .None {
             let space: u64 = find_at(text, " ", 0) ?? text.len()
             ui.menu = argument_menu(text, cursor, offered_arguments(ui, h, text[0..space]))
@@ -288,7 +294,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     let rest: str = line[at..].trim().clone()
     let focus: str = ui.focus.clone()
     if command == "/help" {
-        let text: str = help_text(ui)
+        let text: str = help_text(ui, plugin_commands(ui, h))
         ui_say(mut ui, DIM, "  ", text)
     } else if command == "/hotkeys" {
         let text: str = ui.bindings.describe()
@@ -395,6 +401,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         }
     } else if command == "/max-cost" {
         ui_max_cost(mut ui, mut h, rest)
+    } else if command == "/plugins" {
+        ui_plugins(mut ui, mut h, rest)
     } else if command == "/trust" {
         ui_trust(mut ui, mut h, rest)
     } else if command == "/session" {
@@ -416,8 +424,11 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
     if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
-        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)") }
-        return
+        if ui_command(mut ui, mut h, text.trim()) { return }
+        if !calls_plugin(ui, h, text) {
+            ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)")
+            return
+        }
     }
     let focus: str = ui.focus.clone()
     if text.starts_with("!") {
@@ -690,4 +701,12 @@ priv fn ui_tab(mut ui: Ui, h: Hub) needs { Sys } {
         .None => .None,
     }
     if only is .Some(m) { ui_apply(mut ui, h, m) }
+}
+
+/// Whether `/name` is one of these.
+fn own_command(name: str) -> bool {
+    for line in std.text.split(COMMAND_LIST, "\n") {
+        if line.starts_with("$name|") { return true }
+    }
+    false
 }

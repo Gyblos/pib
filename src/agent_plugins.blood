@@ -1,0 +1,157 @@
+/// The plugins within the agent loop: they are asked about the calls of a reply before any of them
+/// runs, and do the work of the tools that are theirs.
+namespace pib;
+
+/// A call that waits for the user: the plugin that asks, its place in the list, and the call.
+struct UserAsk {
+    id: str
+    plugin: str
+    index: u64
+    about: str
+    text: str
+}
+
+/// Reads the plugins again if the user has allowed or removed one, and changes the tools.
+fn Agent.refresh_plugins(mut a: Agent) needs { std.sys.Fs } {
+    let theirs: Vec<str> = []
+    for t in a.plugins.tools() { theirs.push(t.name.clone()) }
+    if !a.plugins.refresh() { return }
+    a.tools.retain({ t => !theirs.contains(t.name) })
+    for t in a.plugins.tools() { a.tools.push(t.clone()) }
+    // What the server keeps of the conversation has the old ones.
+    a.server = ServerThread {}
+}
+
+/// Asks the plugins about the calls. Returns whether there is something to wait for.
+fn ask_first(mut a: Agent) -> bool needs { Sys } {
+    if a.plugins.problem.len() > 0 {
+        let why: str = "Not run: ${a.plugins.problem}. One of the plugins may forbid it, so no tool runs until the user fixes that file or removes it."
+        for i in 0..a.slots.len() { finish_call(mut a, i, error_output(why)) }
+        return false
+    }
+    for i in 0..a.slots.len() {
+        if a.slots[i].result is .None { ask_next(mut a, i, 0) }
+    }
+    a.checking = a.asks.len() > 0
+    a.checking
+}
+
+/// Asks about call `i` the next plugin that looks at that tool, from number `from`. They go one
+/// after another, because each one sees what those before it changed.
+priv fn ask_next(mut a: Agent, i: u64, from: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let (index, limit) = a.plugins.before(call.name, from) ?? return
+    ask_about(mut a, call, "before", index, limit)
+}
+
+priv fn ask_about(mut a: Agent, call: Block, event: str, index: u64, limit: u64) needs { Sys } {
+    let q: Question = Question { event: event.clone(), name: call.name.clone(), args: call.text.clone(), cwd: a.cwd.clone(), session: a.session.id.clone() }
+    a.asks.push(a.plugins.ask(index, call.id, q, limit))
+}
+
+/// Has the plugin that offers it do call `i`. False when none does.
+fn ask_tool(mut a: Agent, i: u64) -> bool needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let (index, limit) = a.plugins.owner("tool", call.name) ?? return false
+    ask_about(mut a, call, "tool", index, limit)
+    true
+}
+
+fn changed_note(s: CallSlot) -> str {
+    "\n[Before this ran, the plugin ${std.text.join(s.changed, " and then ")} changed what it was called with to ${brief(s.call.text, 2000)}]"
+}
+
+/// Goes on with the questions, waiting at most `share` for each, and then with the calls.
+fn step_asks(mut a: Agent, share: u64) needs { Sys } {
+    for q in mut a.asks { q.step(share) }
+    let asked: Vec<PluginJob> = std.mem.replace(mut a.asks, [])
+    for q in move asked {
+        if !q.done() {
+            a.asks.push(move q)
+            continue
+        }
+        let reply: PluginReply = q.answer()
+        let (plugin, index, about) = (q.plugin.clone(), q.index, q.about.clone())
+        q.stop()
+        let i: u64 = slot_of(a, about) ?? continue
+        match reply {
+            .Allow => ask_next(mut a, i, index + 1),
+            .Change { args } => {
+                a.slots[i].call.text = args
+                a.slots[i].changed.push(plugin)
+                ask_next(mut a, i, index + 1)
+            },
+            .Ask { text } => ask_the_user(mut a, i, plugin, index, text),
+            .Block { why } => finish_call(mut a, i, error_output("Blocked by the plugin $plugin: $why")),
+            .Result { text, is_error } => finish_call(mut a, i, if is_error { error_output(text) } else { text_output(text) }),
+            .Failed { why } => finish_call(mut a, i, error_output(if a.checking { "Not run: the plugin $plugin has to say whether it may, and $why" } else { "The plugin $plugin failed: $why" })),
+            _ => finish_call(mut a, i, error_output("The plugin $plugin answered something else")),
+        }
+    }
+    if_all_asked(mut a)
+}
+
+/// Runs the calls once no plugin and no question is left.
+priv fn if_all_asked(mut a: Agent) needs { Sys } {
+    if a.checking && a.asks.len() == 0 && a.questions.len() == 0 {
+        a.checking = false
+        execute_all(mut a)
+    }
+}
+
+priv fn unanswered(plugin: str, text: str) -> ToolOutput {
+    error_output("Not run: the plugin $plugin asks the user \"${brief(text, 500)}\", and nobody answered")
+}
+
+/// What a call does, for whoever has to say yes to it: the whole command, or how much of it is not
+/// there. For a tool that has a path, the file.
+fn about_to_run(call: Block) -> str {
+    let args: std.json.Value = j_parse(call.text) ?? .Null
+    let text: str = plain_text(j_str(args, "command") ?? j_str(args, "path") ?? call.text)
+    if text.len() <= 4000 { return text }
+    let end: u64 = text.floor_char_boundary(4000)
+    "${text[0..end]}\n[and ${text.len() - end} bytes more, which are not shown]"
+}
+
+/// Has the user say if call `i` may run. It waits for as long as that takes.
+priv fn ask_the_user(mut a: Agent, i: u64, plugin: str, index: u64, text: str) needs { Sys } {
+    if !a.has_user {
+        finish_call(mut a, i, unanswered(plugin, text))
+        return
+    }
+    let call: Block = a.slots[i].call.clone()
+    let id: str = random_hex(16)
+    a.questions.push(UserAsk { id: id.clone(), plugin: plugin.clone(), index, about: call.id.clone(), text: text.clone() })
+    // The plugin says what it likes; what is about to run is for pib to say.
+    a.events.push(.AskUser { id, plugin: plugin.clone(), text: "${brief(plain_text(text), 1000)}\n${call.name}: ${about_to_run(call)}" })
+}
+
+/// Takes the answer to question `id`, or nothing when nobody could give one. False when there is no
+/// such question.
+pub fn Agent.answer_user(mut a: Agent, id: str, yes: Option<bool>) -> bool needs { Sys } {
+    let asked: Vec<UserAsk> = std.mem.replace(mut a.questions, [])
+    let found: bool = false
+    for q in asked {
+        if q.id != id {
+            a.questions.push(q.clone())
+            continue
+        }
+        found = true
+        let i: u64 = slot_of(a, q.about) ?? continue
+        match yes {
+            .Some(true) => ask_next(mut a, i, q.index + 1),
+            .Some(false) => finish_call(mut a, i, error_output("Not run: the plugin ${q.plugin} asked the user \"${brief(q.text, 500)}\", and the answer was no")),
+            .None => finish_call(mut a, i, unanswered(q.plugin, q.text)),
+        }
+    }
+    if found { if_all_asked(mut a) }
+    found
+}
+
+/// Ends the plugins that are at work.
+fn stop_asks(mut a: Agent) needs { std.sys.Process } {
+    a.checking = false
+    a.questions = []
+    let asked: Vec<PluginJob> = std.mem.replace(mut a.asks, [])
+    for q in move asked { q.stop() }
+}

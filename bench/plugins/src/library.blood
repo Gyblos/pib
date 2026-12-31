@@ -1,0 +1,13 @@
+/// Route b, and c when it is built for WebAssembly: one exported function. Returns the length of
+/// the answer, or 0 if it doesn't fit.
+namespace routes.library;
+
+@export("pib_plugin_call")
+pub fn call(request: [u8], mut answer: [u8]) -> u64 {
+    let text: str = std.text.from_utf8_lossy(request)
+    let out: str = routes.gate(text)
+    let b: [u8] = out
+    if b.len() > answer.len() { return 0 }
+    for i in 0..b.len() { answer[i] = b[i] }
+    b.len()
+}
