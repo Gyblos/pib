@@ -164,7 +164,7 @@ priv fn ui_count_change(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
 fn ui_tool_done(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
     ui.turn.tools += 1
     if (call.name == "edit" || call.name == "write") && !o.failed { ui_count_change(mut ui, call, o) }
-    if (call.name == "thread_spawn" || call.name == "thread_wait" || call.name == "thread_swarm" || call.name == "thread_grind") && !o.failed && !ui.expanded { return }
+    if (call.name == "thread_spawn" || call.name == "thread_wait" || starts_work(call.name)) && !o.failed && !ui.expanded { return }
     let lines: Vec<str> = tool_card(call.name, j_parse(call.args) ?? .Null, o, ui_place(ui))
     ui_flush(mut ui)
     ui_card(mut ui, lines)

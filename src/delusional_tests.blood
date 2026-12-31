@@ -1,0 +1,207 @@
+/// The rules of `delusional:`: when the word counts, how wide the funnel is for the money there is, what
+/// is taken from what the models write, and what is said at the end.
+namespace pib;
+
+priv fn about_equal(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+/// Says which case it was, which `assert` alone does not.
+priv fn alike(got: str, expected: str, about: str) needs { std.test.Asserts } {
+    if got != expected { std.test.assert_eq("$about: $got", expected, "") }
+}
+
+priv fn word_in(text: str) -> str {
+    match find_swarm(text) {
+        .Some(w) => "${w.way.name()} ${w.from}-${w.to} ${w.count}",
+        .None => "",
+    }
+}
+
+priv fn funnel_of(ideas: u64, tries: u64, each: f64, money: Option<f64>) -> str {
+    match plan_funnel(ideas, tries, each, money) {
+        .Ok(f) => "${f.ideas} ${f.scouts}x${f.share} ${f.tries}",
+        .Err(least) => "needs ${number_text(least)}",
+    }
+}
+
+priv fn some_ideas(n: u64, wild: u64) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    for k in 0..n { out.push(Idea { number: k + 1, angle: "delete it", text: "idea ${k + 1}", wild: k < wild }) }
+    out
+}
+
+priv fn plain_base() -> GrindPlan { GrindPlan { goal: "instant", measure: "", check: "true", higher: false, files: ["tests"] } }
+
+priv fn pick_json(ideas: str, more: str) -> str { "{\"name\":\"p$ideas\",\"ideas\":[$ideas],\"why\":\"w\",\"build\":\"b\",\"gives_up\":\"\",\"measure\":\"echo 1\",\"better\":\"lower\",\"unit\":\"ms\",\"files\":[]$more}" }
+
+/// What `thread_pick` makes of these picks, among 12 ideas of which the first 3 sound impossible.
+priv fn picks_made(picks: Vec<str>, tries: u64) -> str {
+    let args: str = "{\"picks\":[${std.text.join(picks, ",")}],\"rest\":[{\"ideas\":[9,1,40],\"why\":\"too small\"}]}"
+    match read_picks(j_parse(args) ?? .Null, some_ideas(12, 3), tries, plain_base(), "/app") {
+        .Ok(found) => {
+            let (list, rest): (Vec<Prototype>, Vec<(u64, str)>) = found
+            let out: Vec<str> = []
+            for p in list { out.push("${p.number}:${p.name}:${std.text.join(p.plan.files, "+")}") }
+            for (n, why) in rest { out.push("$n $why") }
+            std.text.join(out, " | ")
+        },
+        .Err(why) => why,
+    }
+}
+
+priv fn tried(name: str, before: f64, after: f64) -> Prototype {
+    let plan: GrindPlan = GrindPlan { goal: "instant", measure: "m", check: "true", higher: false, unit: "ms" }
+    Prototype { number: 1, ideas: [1], name: name.clone(), plan, before: .Some(measured([before])), after: .Some(measured([after])), judged: true, works: true, branch: "pib/delusional-x-1", claim: "it is 100x faster" }
+}
+
+priv fn dream(picks: Vec<Prototype>) -> Delusion {
+    let order: SwarmOrder = SwarmOrder { way: .Delusional, least: 1, most: 1, each: 0.0 }
+    let ideas: Vec<Idea> = some_ideas(3, 1)
+    for p in picks {
+        for n in p.ideas { ideas[n - 1].pick = p.number }
+    }
+    Delusion { goal: "instant", check: "true", files: [], funnel: Funnel { tries: 2 }, name: "d", branch: "pib/delusional-x", cwd: "/app", bench: "/b", order, errands: [], began_ms: 0, begun: true, stage: .Over, complete: true, ending: "it went through every stage", from: "abc", ideas, picks: picks.clone() }
+}
+
+test "delusional starts only as a word with a colon that opens a line" {
+    assert word_in("delusional: this app should feel instant") == "delusional 0-10 0"
+    assert word_in("Delusional: make it instant") == "delusional 0-10 0"
+    assert word_in("delusional 3: make it instant") == "delusional 0-10 3"
+    assert word_in("  delusional : make it instant") == "delusional 2-12 0"
+    assert word_in("Look at the logs.\ndelusional:\nmake it instant") == "delusional 18-28 0"
+    // The first word counts.
+    assert word_in("delusional: make it instant, then swarm it") == "delusional 0-10 0"
+}
+
+test "delusional is an adjective everywhere else" {
+    for text in [
+        "a delusional idea", "delusional engineers", "Delusional engineers use pib: they like it", "delusional", "the coding agent for delusional engineers",
+        "this is delusional: nobody can do that", "Delusional, but I like it", "delusional!", "is that delusional? yes", "make it instant, delusional: yes",
+        "\"delusional: x\" is how you write it", "`delusional: x`", "```\ndelusional: x\n```", "/delusional: x", "!delusional: x", "delusional:true", "delusional://x",
+        "delusionally: x", "delusional3: x", "non-delusional: x", "- delusional: a word", "delusional 3 engineers: a story", "delusional.md: x", "delusional ideas: a list",
+    ] {
+        if word_in(text).len() > 0 { std.test.assert_eq(word_in(text), "", text) }
+    }
+}
+
+test "the funnel is as wide as the money allows" {
+    // Usual, without a limit and with plenty.
+    alike(funnel_of(0, 0, 1.0, .None), "30 6x5 6", "no limit")
+    alike(funnel_of(0, 0, 1.0, .Some(100.0)), "30 6x5 6", "plenty")
+    // Six with everything cost 10.8, and five 9.
+    alike(funnel_of(0, 0, 1.0, .Some(10.8)), "30 6x5 6", "just enough")
+    alike(funnel_of(0, 0, 1.0, .Some(10.7)), "25 5x5 5", "one less")
+    alike(funnel_of(0, 0, 1.0, .Some(4.0)), "10 2x5 2", "little")
+    // Two cost 3.6. With less they are cut shorter, down to a third.
+    alike(funnel_of(0, 0, 1.0, .Some(1.3)), "10 2x5 2", "tight")
+    alike(funnel_of(0, 0, 1.0, .Some(1.1)), "needs 1.199", "too little")
+    alike(funnel_of(0, 0, 0.0, .Some(0.0)), "needs 0", "nothing left")
+    // A free model costs nothing.
+    alike(funnel_of(0, 0, 0.0, .Some(1.0)), "30 6x5 6", "free")
+}
+
+test "the funnel follows the numbers that the user gives" {
+    alike(funnel_of(0, 3, 1.0, .None), "15 3x5 3", "three")
+    alike(funnel_of(40, 6, 1.0, .None), "40 8x5 6", "forty ideas")
+    alike(funnel_of(60, 6, 1.0, .None), "64 8x8 6", "sixty ideas")
+    alike(funnel_of(4, 2, 1.0, .None), "4 2x2 2", "four ideas")
+    alike(funnel_of(0, 1, 1.0, .None), "10 2x5 2", "one is no funnel")
+    alike(funnel_of(0, 99, 1.0, .None), "64 8x8 12", "too many")
+}
+
+test "every stage has its part of the money, and they add up" {
+    for money in [1.3f64, 3.0, 5.0, 10.8, 12.0, 100.0] {
+        let f: Funnel = match plan_funnel(0, 0, 1.0, .Some(money)) {
+            .Ok(f) => f,
+            .Err(_) => Funnel {},
+        }
+        assert about_equal(f.for_ideas + f.for_tries + f.for_doubts + f.for_grind, money) || f.for_grind == 0.0 && f.for_ideas + f.for_tries + f.for_doubts <= money + 0.000001
+        assert f.for_tries > f.for_doubts && f.for_doubts > 0.0 && f.for_ideas > 0.0 && f.for_grind >= 0.0
+        assert f.about <= money
+    }
+    assert plan_funnel(0, 0, 1.0, .Some(1.3)) is .Ok(tight) && tight.for_grind == 0.0 && tight.summary() == "10 ideas, 2 prototypes, 2 doubters, about $$1.30"
+    assert plan_funnel(0, 0, 1.0, .Some(100.0)) is .Ok(wide) && wide.for_grind > 80.0 && wide.summary() == "30 ideas, 6 prototypes, 6 doubters, about $$10.80, then grind it"
+}
+
+test "ideas are read however they are written" {
+    let line: str = "{\"idea\":\"drop the parser\",\"gain\":\"10x\",\"measure\":\"wc -l x\",\"impossible\":true,\"cannot\":\"\",\"measured\":\"\"}"
+    assert read_ideas("```json\n$line\n$line\n```", "delete it", 5).len() == 2
+    assert read_ideas("Here they are: [$line, $line]", "delete it", 5).len() == 2
+    assert read_ideas("{\"ideas\": [$line]}", "delete it", 5).len() == 1
+    assert read_ideas("{\n  \"idea\": \"a } in {\",\n  \"gain\": \"x\"\n}", "delete it", 5)[0].text == "a } in {"
+    // One that was cut leaves the others.
+    assert read_ideas("{\"idea\": \"cut\n$line", "delete it", 5).len() == 1
+    assert read_ideas("$line\n$line\n$line", "delete it", 2).len() == 2
+    assert read_ideas("I found nothing. {}", "delete it", 5).len() == 0
+    let one: Idea = read_ideas(line, "delete it", 5)[0].clone()
+    assert one.wild && one.gain == "10x" && one.measure == "wc -l x" && one.angle == "delete it"
+}
+
+test "that it can't be done counts only with a measurement" {
+    let said: Idea = read_ideas("{\"idea\":\"x\",\"impossible\":false,\"cannot\":\"the disk is slow\",\"measured\":\"I just know\"}", "a", 5)[0].clone()
+    assert said.brushed_off && said.wild && said.cannot == ""
+    let shown: Idea = read_ideas("{\"idea\":\"x\",\"impossible\":false,\"cannot\":\"the disk is slow\",\"measured\":\"dd: 80 MB/s\"}", "a", 5)[0].clone()
+    assert !shown.brushed_off && !shown.wild && shown.cannot == "the disk is slow" && shown.evidence == "dd: 80 MB/s"
+    let d: Delusion = dream([])
+    d.ideas = [said, shown]
+    assert d.offer().contains("nobody measured it") && d.offer().contains("leads nowhere: the disk is slow; measured: dd: 80 MB/s")
+}
+
+test "nobody is sent to the folder of the user" {
+    for (text, expected) in [
+        ("cd /home/me/app && sh t.sh", "cd . && sh t.sh"), ("In /home/me/app/src/x.py, and /home/me/app.", "In ./src/x.py, and .."), ("/home/me/app", "."), ("cat \"/home/me/app/a\"", "cat \"./a\""),
+        ("/home/me/app2/x", "/home/me/app2/x"), ("/home/me/app-old", "/home/me/app-old"), ("/srv/home/me/app/x", "/srv/home/me/app/x"), ("/home/me/app.bak", "/home/me/app.bak"), ("", ""),
+    ] {
+        alike(from_here(text, "/home/me/app"), expected, text)
+    }
+}
+
+test "a doubt is a verdict with a proof" {
+    let report: str = "I tried.\n```sh\nold\n```\n\n**Verdict:** broken\n**Doubt:** an empty file crashes it\n```sh\n./app empty\n```"
+    let (verdict, doubt, proof) = read_doubt(report)
+    assert verdict == .Broken && doubt == "an empty file crashes it" && proof == "./app empty"
+    assert read_doubt("Verdict: stands\nDoubt: tried five inputs").0 == .Stands
+    assert read_doubt("Verdict: Broken").0 == .Broken && read_doubt("Verdict: Broken").2 == ""
+    assert read_doubt("It looks fine").0 == .Unknown
+    assert last_script("```sh\ncut off") == ""
+}
+
+test "the session has to choose as many as were asked for, some of them impossible" {
+    alike(picks_made([pick_json("1", ""), pick_json("4,5", ",\"files\":[\"b.sh\"]")], 2), "1:p1:tests | 2:p4,5:tests+b.sh | 9 too small", "fine")
+    assert picks_made([pick_json("1", "")], 2).contains("exactly 2 picks and you gave 1")
+    assert picks_made([pick_json("1", ""), pick_json("2", ""), pick_json("5", "")], 2).contains("exactly 2")
+    assert picks_made([pick_json("5", ""), pick_json("6", "")], 2).contains("At least 1 of the picks has to come from the ideas with a star")
+    assert picks_made([pick_json("1", ""), pick_json("1,6", "")], 2).contains("Idea 1 is in more than one")
+    assert picks_made([pick_json("1", ""), pick_json("40", "")], 2).contains("they go from 1 to 12")
+    assert picks_made([pick_json("1", ""), pick_json("6", ",\"files\":[\"../x\"]")], 2).contains("not a file inside")
+    // Few ideas to choose from: fewer will do.
+    assert picks_made([pick_json("1", ""), pick_json("2", "")], 7).starts_with("1:p1")
+    assert wild_needed(6, 9) == 2 && wild_needed(6, 1) == 1 && wild_needed(2, 0) == 0 && wild_needed(12, 9) == 4
+}
+
+test "what survived is told with what was measured, and what was not is said" {
+    let good: Prototype = tried("cache", 412.0, 40.0)
+    good.verdict = .Stands
+    good.doubted = true
+    let text: str = dream([good.clone()]).report()
+    assert text.contains("1 of 1 prototype survived") && text.contains("412 ms -> 40 ms, 10x better, measured by pib") && text.contains("pib/delusional-x-1") && text.contains("2 ideas were not tried")
+    // What its agent says is said to be its own.
+    assert text.contains("Its agent says: it is 100x faster")
+    good.verdict = .Unknown
+    good.doubt = "its agent failed"
+    assert dream([good.clone()]).report().contains("Nobody doubted it: its agent failed")
+    good.plan.measure = ""
+    good.before = .None
+    good.after = .None
+    assert dream([good.clone()]).report().contains("how much it gains was not measured")
+}
+
+test "when nothing survived it says so" {
+    let bad: Prototype = tried("cache", 412.0, 40.0)
+    bad.verdict = .Broken
+    bad.doubt = "an empty file crashes it"
+    bad.reason = bad.doubt.clone()
+    let d: Delusion = dream([bad.clone()])
+    assert !bad.survives()
+    assert d.report().contains("Nothing survived, so there is no branch") && d.report().contains("broken, and pib has seen it: an empty file crashes it")
+    assert d.fate_of(d.ideas[0]).0 == "broken" && d.fate_of(d.ideas[1]).0 == "not picked"
+}

@@ -474,6 +474,9 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
     } else if kind == "grind" {
         ui_flush(mut ui)
         ui_card(mut ui, h.grind_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))
+    } else if kind == "delusional" {
+        ui_flush(mut ui)
+        ui_card(mut ui, h.delusion_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))
     } else if kind == "notice" {
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] ${e.text}")
     } else if kind == "response" {

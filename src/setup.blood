@@ -502,8 +502,8 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     if under_hub && !o.no_tools {
         for t in thread_specs() {
-            // Only the user asks for a swarm or a grind, and does so in the main session.
-            let word: bool = t.name == "thread_swarm" || t.name == "thread_grind"
+            // Only the user asks for these, with a word, and does so in the main session.
+            let word: bool = starts_work(t.name)
             if word && hub_depth("PIB_DEPTH", 0) > 0 { continue }
             if (can_spawn || t.name != "thread_spawn" && !word) && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
         }

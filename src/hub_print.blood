@@ -9,6 +9,8 @@ priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
     let label: str = if i == 0 || t.name == t.id { t.id.clone() } else { "${t.id} ${t.name}" }
     if e.kind == "grind" {
         std.sys.Stdio.eprintln("[$GRIND_ID] ${e.text}")
+    } else if e.kind == "delusional" {
+        std.sys.Stdio.eprintln("[$DELUSION_ID] ${e.text}")
     } else if e.kind == "notice" {
         std.sys.Stdio.eprintln("[$label] ${e.text}")
     } else if e.kind == "status" && i > 0 {
