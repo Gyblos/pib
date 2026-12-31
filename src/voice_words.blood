@@ -1,0 +1,218 @@
+/// Puts right what the recognizer makes of pib's own words: "swarmis" and "su armit" are "swarm it".
+/// Those words start agents that cost money, so there is no guessing by likeness here. Each mistake is
+/// written down, was seen in a trial, and is nothing that anyone would say in Spanish or English.
+namespace pib;
+
+/// The words that the recognizer is told to expect.
+pub const VOICE_WORDS: str = "swarm it,zerg it,megacook,grind it,delusional"
+
+/// What stands for each word wherever it is.
+priv const MISHEARD: str = "swarm it: swarmit, swarmet, swarmid, swarmis, swarmith, swarmad, swarmud, swarm ite, swormit, swermit, surmit, swardmith, swardmit, swomedge, suarmit, suarmith, suarmis, suarmid, soarmit, soarmid, es wermit, es wermith, wermit, wermith, su armis, su armit, su armite, su armiz, su armir, su armic, suar mis, soar mis
+zerg it: zergit, zerget, zergid, zurgit, zurget, zurgid, sergit, cergit, cerget, cirgit, cergip
+megacook: megacoch, megacok, megacock, mega coch, mega cok, mega cock, mega cog, me la cook
+grind it: grindit, grindid, grainded
+delusional: delucional, deluzional, de lucinal, del cional"
+
+/// What is only that when it is alone at the start or the end of what was said.
+priv const MISHEARD_APART: str = "zerg it: zerged, zergus
+grind it: grinded, grandege, grand edge"
+
+/// The same, at the start and with more after it.
+priv const MISHEARD_FIRST: str = "megacook: mega cooked, megacooked"
+
+/// Numbers as they are said, from 2.
+priv const SPOKEN: str = "two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty
+dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve veinte"
+
+priv struct Spoken {
+    from: u64
+    to: u64
+    /// In lower case.
+    word: str
+    /// Whether only a space is between it and the one before.
+    close: bool
+    /// Whether a sentence starts with it.
+    first: bool
+}
+
+priv fn letter(c: u32) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0xC0 && c < 0x250
+}
+
+priv fn spoken_words(text: str) -> Vec<Spoken> {
+    let out: Vec<Spoken> = []
+    let at: u64 = 0
+    let from: Option<u64> = .None
+    let last: u64 = 0
+    // One more turn than there are characters ends the last word.
+    for c: u32 in "$text ".chars() {
+        if letter(c) {
+            if from is .None { from = .Some(at) }
+        } else if from is .Some(start) {
+            let between: str = text[last..start].clone()
+            out.push(Spoken {
+                from: start, to: at, word: std.text.lower(text[start..at]), close: between == " ",
+                first: out.len() == 0 || between.contains(".") || between.contains("?") || between.contains("!"),
+            })
+            last = at
+            from = .None
+        }
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    out
+}
+
+/// How many words from `at` are `said`, or 0.
+priv fn matches(words: Vec<Spoken>, at: u64, said: str) -> u64 {
+    let parts: Vec<str> = std.text.split(said, " ")
+    if at + parts.len() > words.len() { return 0 }
+    for k in 0..parts.len() {
+        if words[at + k].word != parts[k] || k > 0 && !words[at + k].close { return 0 }
+    }
+    parts.len()
+}
+
+/// The word of pib that starts at `at` under another name, and how many words that takes.
+priv fn misheard(words: Vec<Spoken>, at: u64, table: str) -> Option<(str, u64)> {
+    for line in std.text.split(table, "\n") {
+        let colon: u64 = find_at(line, ": ", 0) ?? continue
+        for said in std.text.split(line[colon + 2..].clone(), ", ") {
+            let count: u64 = matches(words, at, said)
+            if count > 0 { return .Some((line[0..colon].clone(), count)) }
+        }
+    }
+    .None
+}
+
+/// The number that a word says, or 0.
+priv fn spoken_number(word: str) -> u64 {
+    let digits: u64 = std.text.parse_u64(word) ?? 0
+    if digits > 1 { return digits }
+    for line in std.text.split(SPOKEN, "\n") {
+        let names: Vec<str> = std.text.split(line, " ")
+        for k in 0..names.len() {
+            if names[k] == word { return k + 2 }
+        }
+    }
+    0
+}
+
+/// `text` with pib's words as they are written, and what was changed: what was heard and what it is now.
+pub fn own_words(text: str) -> (str, Vec<(str, str)>) {
+    let changes: Vec<(str, str)> = []
+    let named: str = put_right(text, name_at, mut changes)
+    // "Swarm it fourteen" is `swarm it 14`.
+    (put_right(named, agents_at, mut changes), changes)
+}
+
+/// Replaces what `find` finds: the new text and how many words it stands for.
+priv fn put_right(text: str, find: fn(Vec<Spoken>, u64) -> Option<(str, u64)>, mut changes: Vec<(str, str)>) -> str {
+    let words: Vec<Spoken> = spoken_words(text)
+    let b: [u8] = text
+    let out: str = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < words.len() {
+        if find(words, i) is .Some(change) {
+            let (name, count) = change
+            let from: u64 = words[i].from
+            let to: u64 = words[i + count - 1].to
+            // A capital in the middle is one that the recognizer gives to names.
+            let big: bool = words[i].first && b[from] >= 'A' && b[from] <= 'Z'
+            let right: str = if big { "${std.text.upper(name[0..1].clone())}${name[1..]}" } else { name.clone() }
+            out.push(text[done..from])
+            out.push(right)
+            changes.push((text[from..to].clone(), right))
+            done = to
+            i += count
+        } else {
+            i += 1
+        }
+    }
+    out.push(text[done..])
+    out
+}
+
+/// The word of pib that surely was said at `i`.
+priv fn name_at(words: Vec<Spoken>, i: u64) -> Option<(str, u64)> {
+    if misheard(words, i, MISHEARD) is .Some(found) { return .Some(found) }
+    if misheard(words, i, MISHEARD_APART) is .Some(found) {
+        let (_, count) = found
+        let end: u64 = i + count
+        let starts: bool = i == 0 && end < words.len() && !words[end].close
+        let ends: bool = i > 0 && end == words.len() && !words[i].close
+        if starts || ends { return .Some(found) }
+    }
+    if i == 0 && words.len() > 2 {
+        if misheard(words, i, MISHEARD_FIRST) is .Some(found) { return .Some(found) }
+    }
+    // "Swarm with six agents", "swarm at fourteen": the "it" gets lost.
+    if words[i].word != "swarm" || i > 0 && words[i].close || i + 2 >= words.len() || spoken_number(words[i + 2].word) == 0 { return .None }
+    if words[i + 1].word != "with" && words[i + 1].word != "at" { return .None }
+    if i + 3 == words.len() { return .Some(("swarm it", 2)) }
+    if words[i + 3].word == "agents" { .Some(("swarm it", 1)) } else { .None }
+}
+
+/// The number of agents that is said at `i`. "Swarm it two times" says nothing about agents.
+priv fn agents_at(words: Vec<Spoken>, i: u64) -> Option<(str, u64)> {
+    if i < 2 || !words[i].close || !words[i - 1].close || words[i - 1].word != "it" { return .None }
+    if words[i - 2].word != "swarm" && words[i - 2].word != "zerg" { return .None }
+    let next: u64 = i + 1
+    if next < words.len() && words[next].close && words[next].word != "agents" && words[next].word != "agentes" { return .None }
+    let n: u64 = spoken_number(words[i].word)
+    if n > 0 && words[i].word != "$n" { .Some(("$n", 1)) } else { .None }
+}
+
+priv fn righted(text: str) -> str {
+    let (out, _) = own_words(text)
+    out
+}
+
+test "what the recognizer makes of pib's words is put right" {
+    for (heard, right) in [
+        ("Arregla los tests que fallan Swarmis.", "Arregla los tests que fallan swarm it."),
+        ("Arregla los tests que fallan, es Wermit.", "Arregla los tests que fallan, swarm it."),
+        ("Su armiz con seis agentes.", "Swarm it con seis agentes."),
+        ("Suar mis con seis agentes.", "Swarm it con seis agentes."),
+        ("Quiero que revises la documentación, su armis 14.", "Quiero que revises la documentación, swarm it 14."),
+        ("Revisa la documentación. Swarmet catorce.", "Revisa la documentación. Swarm it 14."),
+        ("Busca todos los errores del proyecto Sergit.", "Busca todos los errores del proyecto zerg it."),
+        ("Revisa la seguridad de toda la aplicación Swardmit.", "Revisa la seguridad de toda la aplicación swarm it."),
+        ("CirGit, revisa cada archivo.", "Zerg it, revisa cada archivo."),
+        ("Mega Coch, la página de inicio.", "Megacook, la página de inicio."),
+        ("Me la cook la página de inicio.", "Megacook la página de inicio."),
+        ("Mejora la velocidad de la búsqueda. Grinded.", "Mejora la velocidad de la búsqueda. Grind it."),
+        ("Grand Edge, haz que arranque dos veces más rápido.", "Grind it, haz que arranque dos veces más rápido."),
+        ("De la gente para Ingenieros de Lucinal.", "De la gente para Ingenieros delusional."),
+        ("Grinded, make startup two times faster.", "Grind it, make startup two times faster."),
+        ("Look for every bug in the project, Zerged.", "Look for every bug in the project, zerg it."),
+        ("Mega cooked the landing page.", "Megacook the landing page."),
+        ("Swarm with six agents.", "Swarm it with six agents."),
+        ("Review the docs, swarm at fourteen.", "Review the docs, swarm it 14."),
+        ("Swarm it fourteen.", "Swarm it 14."),
+        ("Fix it, zerg it twelve agents", "Fix it, zerg it 12 agents"),
+    ] {
+        if righted(heard) != right { std.test.assert_eq("$heard: ${righted(heard)}", right, "") }
+    }
+}
+
+test "what is not surely one of pib's words stays as it was heard" {
+    for text in [
+        "", " ", "¿Qué?", "Su armario está lleno de ropa vieja.", "Me acabó la página de inicio.", "Me acabo de dar cuenta de que falta un archivo.",
+        "Según él, el grande es el mejor de todos.", "Revisa la alarma y su arma de defensa.", "Mira el ejército, su army es enorme.", "Sus armas, su armadura y su armiño.",
+        "Haz un mega documento con todo.", "Un mega coche.", "Revisa el commit y el merge de Sergio.", "Sergi y Sergey terminan el proyecto.", "Es una idea ilusional y emocional.",
+        "Service revisa cada archivo.", "De la cocina, me la como.", "A swarm of bees and a storm at eight.", "It was warm in the room.", "Warm it up before you start the server.",
+        "The bees swarmed with six agents.", "Tell me what a swarm with six agents does.", "A swarm with two queens", "Swarm with care.", "I grinded all day.", "They grinded, and then slept.",
+        "Kermit is a frog.", "It's urgent, surge it to eleven.", "They got zerged by the others.", "He mega cooked it.", "Megacooked", "The Grand Edge hotel.", "This is a delusion of the team.",
+        "Swarm it two times.", "Merge it fourteen times.", "Swarm it", "swarm it, 14", "Fix it, zerg it!", "su  armis", "su, armis", "Cuesta catorce.",
+    ] {
+        if righted(text) != text { std.test.assert_eq("$text: ${righted(text)}", text, "") }
+    }
+}
+
+test "what was changed is told" {
+    let (_, changes) = own_words("Busca errores, Sergit doce. Swarmis")
+    let told: Vec<str> = []
+    for (heard, now) in changes { told.push("$heard=$now") }
+    assert std.text.join(told, " ") == "Sergit=zerg it Swarmis=Swarm it doce=12"
+}
