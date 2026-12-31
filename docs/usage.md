@@ -43,7 +43,7 @@ The keys are pi's; `/hotkeys` lists them all.
 | Ctrl+C twice, Ctrl+D, Ctrl+Z | Quit, quit when the box is empty, go to the shell until `fg` |
 | Ctrl+L, Ctrl+P, Shift+Tab | Choose the model, next model, next thinking level |
 | Ctrl+O, Ctrl+T | Show what tools give in full; hide what it thinks |
-| Ctrl+R | [Talk](#talking): start and stop listening |
+| Ctrl+S | [Talk](#talking): start and stop listening |
 | Ctrl+G, Ctrl+V, Ctrl+X | Write in your own editor; paste files, an image or text; copy the last reply |
 
 `keybindings.json` in the configuration directory changes them, in pi's format:
@@ -76,7 +76,7 @@ The bar at its left has the color of the session that gets what you type. Inside
 
 ### Talking
 
-Ctrl+R or `/voice` starts listening, and what you say appears where the cursor is. Ctrl+R or Enter writes the last words and stops; Esc or Ctrl+C leaves the box as it was. Any other key stops it too, and does what it always does once the text is there. pib never sends the text by itself: read it, change it and press Enter.
+Ctrl+S or `/voice` starts listening, and what you say appears where the cursor is. Ctrl+S or Enter writes the last words and stops; Esc or Ctrl+C leaves the box as it was. Any other key stops it too, and does what it always does once the text is there. pib never sends the text by itself: read it, change it and press Enter.
 
 It understands English, Spanish, Italian and Portuguese, and tells them apart. If it takes yours for another one, choose it in `/settings` → "The language you speak to pib", or give several with `"voiceLanguage": "es,en"`.
 

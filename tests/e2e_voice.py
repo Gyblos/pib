@@ -4,7 +4,7 @@ import json, os, re, signal, sys, time
 from e2e import ROOT, settings
 from e2e_tui import CTRL_C, ENTER, ESC, Ui, read
 
-VOICE = "\x12"
+VOICE = "\x13"
 UNDO = "\x1f"
 
 # Says what is in the file `script`, a line at a time. `stop` waits for that order and `wait` forever.
@@ -74,7 +74,7 @@ def test_voice_writes_at_the_cursor(box):
     ui.do("ya: pronto" + "\x1b[D" * 7)
     ui.do(VOICE, r"Listening ▁+█ 0:0\d")
     ui.see(r"▌ ya: Arregla los tests swarm it pronto")
-    ui.see(r"Ctrl\+R writes it · Escape cancels")
+    ui.see(r"Ctrl\+S writes it · Escape cancels")
     ui.do(VOICE, r"▌ ya: Arregla los tests, swarm it 14\. pronto")
     ui.see(r'"su armis" is now "swarm it", "catorce" is now "14"')
     # What pib put right goes back first, and then all of it.
@@ -217,7 +217,7 @@ def test_voice_download(box):
     # It can be stopped, and meanwhile pib works.
     stand_in("curl", curl % 'echo part >"$2"; sleep 60')
     ui.do(VOICE, asks)
-    ui.do(ENTER, r"Getting the voice model · 0% of 38 MB · Ctrl\+R stops it")
+    ui.do(ENTER, r"Getting the voice model · 0% of 38 MB · Ctrl\+S stops it")
     ui.ask("meanwhile")
     assert len(left()) == 2, left()
     ui.do(VOICE, r"Stopped getting the voice model")
@@ -235,7 +235,7 @@ def test_voice_download(box):
     # And then it works. The microphone waits until the user asks again.
     stand_in("curl", curl % ":")
     ui.do(VOICE, asks)
-    ui.do(ENTER, r"Voice is ready: Ctrl\+R starts and stops listening")
+    ui.do(ENTER, r"Voice is ready: Ctrl\+S starts and stops listening")
     assert left() == ["pib-ear", "pib-ear-models"], left()
     assert sorted(os.listdir(os.path.join(bin, "pib-ear-models"))) == sorted(pinned)
     assert not os.path.exists(os.path.join(bin, "asked"))

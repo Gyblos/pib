@@ -44,4 +44,4 @@ mkdir -p "$bin"
 # Another name first, so that a pib that is listening keeps the one it has.
 cp "$here/target/release/pib-ear" "$bin/pib-ear.new"
 mv "$bin/pib-ear.new" "$bin/pib-ear"
-echo "Installed $bin/pib-ear. In pib, Ctrl+R or /voice starts it."
+echo "Installed $bin/pib-ear. In pib, Ctrl+S or /voice starts it."
