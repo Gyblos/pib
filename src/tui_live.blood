@@ -212,7 +212,8 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
 
 /// The line inside the box: the model and how much it thinks, then how full its context is, what
 /// everything cost and where it works. What does not fit goes from the end.
-priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
+priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str needs { std.sys.Clock } {
+    if voice_facts(ui, width) is .Some(line) { return line }
     let i: u64 = h.find(ui.focus) ?? 0
     let t: view Thread = h.threads[i]
     let at: u64 = std.text.rfind(t.model, "/") ?? 0
@@ -254,6 +255,7 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
 
 /// What to say in an empty box.
 priv fn ui_whisper(ui: Ui, h: Hub, busy: bool) -> str {
+    if ui.voice is .Some(v) && v.stage != "fetching" { return "Speak. Nothing is sent until you press Enter" }
     if busy { return "Enter steers it · ${ui.bindings.shown("app.message.followUp")} waits for the end · ${ui.bindings.shown("app.interrupt")} stops it" }
     if h.threads.len() > 1 { return "Ask for anything · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     "Ask for anything · / commands · @ files · ! shell"

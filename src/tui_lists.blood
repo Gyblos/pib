@@ -577,6 +577,7 @@ steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
 theme|Colors|system dark light
+voice|The language you speak to pib|auto en es it pt
 icons|Icons, with the Pib Mono font|false true
 shine|A light over what is working|true false
 idle|How long a provider may be silent|30s 1m 2m 5m disabled
@@ -598,6 +599,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "followUp" { return order(s.follow_all) }
     if id == "thinking" { return "${s.hide_thinking}" }
     if id == "theme" { return s.theme.clone() }
+    if id == "voice" { return s.voice_language.clone() }
     if id == "icons" { return "${s.icons}" }
     if id == "shine" { return "${s.shine}" }
     if id == "images" { return "${s.tuning.no_images}" }
@@ -666,6 +668,8 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
             // The answer comes as a key, when it does.
             if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
         }
+    } else if id == "voice" {
+        if ui_saved(mut ui, h, "", "voiceLanguage", quoted) { ui.settings.voice_language = next.clone() }
     } else if id == "icons" {
         if ui_saved(mut ui, h, "", "icons", next) {
             ui.settings.icons = on
@@ -849,6 +853,8 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
+    } else if kind == "voice" && id == "yes" {
+        start_fetching(mut ui, mut h)
     }
     false
 }

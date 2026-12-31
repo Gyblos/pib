@@ -1,0 +1,179 @@
+/// What voice needs and pib does not come with: the program that hears, `pib-ear`, and its models.
+namespace pib;
+
+/// The models, in the folder of programs, where the guard protects them too.
+priv const MODELS: str = "pib-ear-models"
+
+/// Where they come from: a fixed version, so that the sums below stay true.
+priv const MODELS_URL: str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models"
+
+/// Bytes to download in all.
+const MODELS_SIZE: u64 = 38016698
+
+/// Downloads the models into the folder `work`, checks them and moves them to `into`. Each line that it
+/// writes is one of those of `pib-ear`, or `{"type":"size","bytes":N}` for what there is so far. Its last
+/// one is `ready` or `error`. pib removes `work` when it stops this half way.
+priv const FETCH: str = r#"
+into=$1 work=$2 url=$3
+fail() { rm -rf "$work"; printf '{"type":"error","message":"The voice model %s"}\n' "$1"; exit 1; }
+command -v curl >/dev/null || fail "could not be downloaded: that needs curl"
+mkdir -p "${into%/*}" 2>/dev/null && mkdir -m 700 "$work" 2>/dev/null || fail "could not be written in the folder of programs of pib"
+before=0
+while read -r name size sha256; do
+  curl -qfsSL --proto =https --connect-timeout 20 --speed-limit 1000 --speed-time 60 --max-filesize "$size" -o "$work/$name.gz" "$url/$name.gz" 2>/dev/null &
+  while kill -0 $! 2>/dev/null; do
+    sleep 0.2
+    [ -f "$work/$name.gz" ] && printf '{"type":"size","bytes":%d}\n' $((before + $(wc -c <"$work/$name.gz")))
+  done
+  wait $! || fail "could not be downloaded from huggingface.co"
+  got=$({ sha256sum <"$work/$name.gz" || shasum -a 256 <"$work/$name.gz"; } 2>/dev/null)
+  got=${got%% *}
+  [ -n "$got" ] || fail "was not installed: neither sha256sum nor shasum could check it, so it was deleted"
+  [ "$got" = "$sha256" ] || fail "was not installed: $name.gz does not have the expected SHA-256 (expected $sha256, got $got), so it was deleted"
+  gunzip "$work/$name.gz" 2>/dev/null || fail "could not be unpacked"
+  before=$((before + size))
+done <<EOF
+en-es-it-pt.tzf 32201841 7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20
+silero_vad.onnx 1936861 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13
+tinylid.bin 3877996 40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876
+EOF
+rm -rf "$into"
+mv "$work" "$into" 2>/dev/null || fail "could not be put in its place"
+echo '{"type":"ready"}'
+"#
+
+fn voice_models(dir: str) -> str {
+    std.path.join(std.path.join(dir, "bin"), MODELS)
+}
+
+/// They are put there all at once, so one tells about the others.
+fn has_voice_models(dir: str) -> bool needs { std.sys.Fs } {
+    path_exists(std.path.join(voice_models(dir), "en-es-it-pt.tzf"))
+}
+
+/// `pib-ear`: the one of pib's folder of programs, or else one that is installed.
+fn find_ear(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let places: Vec<str> = [std.path.join(dir, "bin")]
+    for p in std.text.split(env_get("PATH") ?? "", ":") {
+        // Never what lies in the project's folder.
+        if p.starts_with("/") { places.push(p.clone()) }
+    }
+    for p in places {
+        let path: str = std.path.join(p, "pib-ear")
+        if path_exists(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// The arguments for `sh` to get the models.
+fn fetch_models(dir: str, work: str) -> Vec<str> {
+    ["-c", FETCH, "pib", voice_models(dir), work.clone(), MODELS_URL]
+}
+
+/// Whether the user wants no other connections than those to the model.
+fn stays_offline(o: Options) -> bool needs { std.sys.Env } {
+    let v: str = std.text.lower(env_get("PI_OFFLINE") ?? "")
+    o.offline || v == "1" || v == "true" || v == "yes"
+}
+
+// ---------------------------------------------------------------------------------------------
+// The process, which the hub keeps
+
+priv fn put_ear(mut h: Hub, move w: Worker) needs { std.sys.Process } {
+    match move std.mem.replace(mut h.ear, .Some(move w)) {
+        .Some(old) => drop_worker(move old),
+        .None => {},
+    }
+}
+
+/// Starts `program`, which writes JSON lines, or says why it can't.
+fn Hub.open_ear(mut h: Hub, program: str, args: Vec<str>) -> str needs { Sys } {
+    h.close_ear()
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        // It has no use for the keys of the providers.
+        if !hub_variable(name) && !h.config.settings.hidden_env.contains(name) { env.push("$name=$value") }
+    }
+    cmd.env = .Some(env)
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        put_ear(mut h, Worker { child, out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() })
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Could not start $program: $kind",
+    }
+}
+
+/// Ends it at once, and what it had half done.
+fn Hub.close_ear(mut h: Hub) needs { std.sys.Process, std.sys.Fs } {
+    match move std.mem.replace(mut h.ear, .None) {
+        .Some(w) => drop_worker(move w),
+        .None => {},
+    }
+    let folder: str = std.mem.replace(mut h.ear_folder, "")
+    if folder.len() > 0 { drop_folder(folder) }
+}
+
+/// Asks it for the end of what was said.
+fn Hub.stop_ear(mut h: Hub) needs { std.sys.Process } {
+    match move std.mem.replace(mut h.ear, .None) {
+        .Some(w) => {
+            let worker: Worker = move w
+            try {
+                worker.child.write_all("stop\n")?
+            } catch {
+                // Then it has ended, and what it wrote says why.
+                std.sys.IoError { .. } => {},
+            }
+            put_ear(mut h, move worker)
+        },
+        .None => {},
+    }
+}
+
+/// The lines that it has written, whether it has ended, and what it complained about.
+fn Hub.read_ear(mut h: Hub) -> (Vec<str>, bool, str) needs { std.sys.Process } {
+    let lines: Vec<str> = []
+    let ended: bool = false
+    let errors: str = ""
+    match move std.mem.replace(mut h.ear, .None) {
+        .Some(w) => {
+            let worker: Worker = move w
+            let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+            loop {
+                chunk.clear()
+                let got: u64 = try {
+                    let n: u64 = worker.child.read_stdout_within(mut chunk, 0)?
+                    if n == 0 { ended = true }
+                    n
+                } catch {
+                    std.sys.IoError { kind, .. } => {
+                        if !(kind is .TimedOut || kind is .WouldBlock) { ended = true }
+                        0
+                    },
+                }
+                if got == 0 { break }
+                worker.out.push_bytes(chunk.view_of())
+            }
+            chunk.clear()
+            try {
+                let _ = worker.child.read_stderr_within(mut chunk, 0)?
+                if worker.errors.len() < 4096 { worker.errors.push_bytes(chunk.view_of()) }
+            } catch {
+                std.sys.IoError { .. } => {},
+            }
+            loop {
+                match take_line_from(mut worker.out, mut worker.seen) {
+                    .Some(line) => lines.push(line),
+                    .None => break,
+                }
+            }
+            errors = std.text.from_utf8_lossy(worker.errors.view_of())
+            put_ear(mut h, move worker)
+        },
+        .None => { ended = true },
+    }
+    (lines, ended, errors)
+}
