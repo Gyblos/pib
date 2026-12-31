@@ -45,10 +45,11 @@ def test_crew_swarm(box):
     tests_that(box, 0)
     for n in ("a", "b", "c"):
         box.write(n + ".py", "one\ntwo\nthree\n")
+    # Each state lasts for a second or more: a fast machine must not go through one between two looks.
     jobs = {
-        "north": scn(edit("a.py", "two", "2\n2"), call("bash", command="npm test"), say("north is over")),
-        "south": scn(edit("b.py", "two", "2"), call("bash", command="npm test 2>&1"), call("bash", command="sleep 1.5"), say("south is over")),
-        "west": scn(edit("c.py", "two\n", ""), call("bash", command="sleep 3"), call("bash", command="npm test"), say("west is over")),
+        "north": scn(call("bash", command="sleep 1"), edit("a.py", "two", "2\n2"), call("bash", command="npm test"), say("north is over")),
+        "south": scn(edit("b.py", "two", "2"), call("bash", command="npm test 2>&1"), call("bash", command="sleep 2.5"), say("south is over")),
+        "west": scn(edit("c.py", "two\n", ""), call("bash", command="sleep 4"), call("bash", command="npm test"), say("west is over")),
     }
     t, see = start(box, cols=120)
     t.send(swarm(jobs, "All three are fixed.") + ENTER)
