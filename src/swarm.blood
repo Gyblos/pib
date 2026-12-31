@@ -58,6 +58,13 @@ pub struct SwarmOrder {
     pub reminded: bool = false
 }
 
+/// The last swarm that started, to call its agents by the word that the user said.
+pub struct StartedSwarm {
+    pub way: SwarmWay
+    pub each: f64
+    pub ids: Vec<str>
+}
+
 // ---------------------------------------------------------------------------------------------
 // The words
 
@@ -323,8 +330,8 @@ fn remind_order(mut h: Hub) -> bool needs { Sys } {
 const REPORT_ADVICE: str = "\n\nYou are one of several agents that work at the same time: change only what your task is about. End with a report of at most 250 words."
 
 fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
-    let (least, most, level): (u64, u64, str) = match h.order {
-        .Some(o) if i == 0 => (o.least, o.most, o.level.clone()),
+    let (least, most, level, way, each): (u64, u64, str, SwarmWay, f64) = match h.order {
+        .Some(o) if i == 0 => (o.least, o.most, o.level.clone(), o.way, o.each),
         _ => {
             answer(mut h, i, call_id, "thread_swarm is for when the user asks for a swarm. Use thread_spawn.", true)
             return
@@ -359,6 +366,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         // Nobody waits for an answer about each of them.
         settle_thread(mut h, k, i, "", j_str_or(job, "context", "fresh") == "fork")
     }
+    h.swarm = .Some(StartedSwarm { way, each, ids: ids.clone() })
     h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + 86400000 })
     h.threads[i].status = .Waiting
     announce(mut h, i, "waiting")

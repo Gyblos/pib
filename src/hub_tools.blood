@@ -83,6 +83,7 @@ pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 
 /// Ends every thread, before the main session moves to another conversation.
 pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
+    h.swarm = .None
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)

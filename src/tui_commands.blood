@@ -331,7 +331,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         h.forget_threads()
         ui.focus = "main"
         ui.pulses = []
-        ui.started = []
+        ui.crew = Crew { quiet_ms: ui.crew.quiet_ms }
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)
@@ -425,7 +425,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
 priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
 
 /// Whether a queued message is a thread's rather than the user's.
-priv fn from_thread(text: str) -> bool {
+fn from_thread(text: str) -> bool {
     text.starts_with("Report from thread") || text.starts_with("[Message from")
 }
 

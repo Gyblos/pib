@@ -41,6 +41,9 @@ struct LeaderCard {
     /// Threads at work, and all it has started.
     working: u64 = 0
     threads: u64 = 0
+    /// Threads that asked something, and how many were ready when the last ones ended.
+    asks: u64 = 0
+    ready: u64 = 0
     /// The session it has open.
     file: str = ""
     /// The rest is only filled for the screen of leaders.
@@ -84,9 +87,7 @@ priv fn few_words(text: str) -> str {
 /// How a leader that has just stopped left things.
 priv fn verdict(h: Hub) -> str {
     if h.threads[0].error.len() > 0 || h.failure.len() > 0 || h.capped.len() > 0 { return "failed" }
-    let said: str = h.threads[0].report.trim().clone()
-    while said.ends_with("*") || said.ends_with("_") || said.ends_with("`") || said.ends_with(")") || said.ends_with("\"") { said = said[0..said.len() - 1].clone() }
-    if said.ends_with("?") { "asks" } else { "done" }
+    if question_of(h.threads[0].report).len() > 0 { "asks" } else { "done" }
 }
 
 /// The last thing that the user or another session asked of a leader.
@@ -135,6 +136,9 @@ priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
     for k in 1..h.threads.len() {
         if h.threads[k].status == .Running || h.threads[k].status == .Waiting { card.working += 1 }
     }
+    card.asks = crew_asking(l.ui.crew, h).len()
+    if card.news == "asks" && card.asks == 0 { card.asks = 1 }
+    card.ready = l.ui.crew.ready
     if !whole { return card }
     let t: view Thread = h.threads[0]
     card.task = last_asked(t)
@@ -205,7 +209,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
         }
     }
     let seen: str = ""
-    for c in cards { seen.push("${c.name}|${c.news}|${c.busy}|${c.working}\n") }
+    for c in cards { seen.push("${c.name}|${c.news}|${c.busy}|${c.working}|${c.asks}\n") }
     if seen != all[at].ui.tabs_seen {
         all[at].ui.tabs_seen = seen
         all[at].ui.dirty = true
@@ -217,12 +221,13 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
 // ---------------------------------------------------------------------------------------------
 // The line under the box
 
-/// How a leader is, in a word or two.
+/// How a leader is, with the marks of the threads and how many there are of each.
 priv fn leader_state(c: LeaderCard) -> str {
-    if c.busy { return "$GLOW●${if c.working > 0 { " ${c.working}" } else { "" }}$PLAIN" }
-    if c.news == "asks" { return "${WARN}asks you$PLAIN" }
+    let asks: str = if c.asks > 0 { "$BOLD$WARN? ${c.asks}$PLAIN" } else { "" }
+    if c.busy { return "$asks${if asks.len() > 0 { " " } else { "" }}$GLOW●${if c.working > 0 { " ${c.working}" } else { "" }}$PLAIN" }
+    if asks.len() > 0 { return asks }
     if c.news == "failed" { return "$BAD$ICON_BAD$PLAIN" }
-    if c.news == "done" { return "$GOOD$ICON_GOOD$PLAIN" }
+    if c.news == "done" { return "$GOOD$ICON_GOOD${if c.ready > 1 { " ${c.ready}" } else { "" }}$PLAIN" }
     ""
 }
 
@@ -340,7 +345,7 @@ fn lobby_lines(ui: Ui, b: Lobby) -> (Vec<str>, u64, u64) {
     let cost: f64 = 0.0
     for c in ui.cards {
         if c.busy { working += 1 }
-        if c.news == "asks" { asking += 1 }
+        if !c.busy && c.asks > 0 { asking += 1 }
         cost += c.cost
     }
     let sum: Vec<str> = []
