@@ -121,6 +121,9 @@ struct Ui {
     spaced: bool = true
     /// Whether it ends in a card of one line.
     compact: bool = false
+    /// How many lines it has got, and how many it had when it showed what a thread asks.
+    printed: u64 = 0
+    told: Vec<(str, u64)> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -154,6 +157,8 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock
             ui_flush(mut ui)
             ui_card(mut ui, card)
         }
+        ui.told = []
+        for k in some { ui.told.push((h.threads[k].id.clone(), ui.printed)) }
         crew_close(mut ui.crew, h)
     }
 }

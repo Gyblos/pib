@@ -88,7 +88,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped |
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. A line above the box repeats it when the question has gone up out of the screen |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |

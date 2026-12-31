@@ -546,14 +546,24 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
     out
 }
 
-/// What threads that have finished ask of the user, once the main session has stopped too.
+/// Whether the transcript still shows what a thread asked: above the box there are at least five more
+/// lines, for the blank ones, the box and what is under it.
+priv fn question_in_sight(ui: Ui, id: str) -> bool {
+    for (who, at) in ui.told {
+        if who == id { return ui.printed + 5 < at + ui.height }
+    }
+    false
+}
+
+/// What threads that have finished ask of the user, once the main session has stopped too and what
+/// they said has gone up out of the screen.
 fn asking_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
     let out: Vec<str> = []
     if ui.crew.members.len() > 0 || ui.crew.asking.len() == 0 || is_busy(h.threads[0]) { return out }
     let all: Vec<u64> = crew_asking(ui.crew, h)
     let key: str = ui.bindings.shown("tui.input.tab")
     for i in all {
-        if !needs_user(h, i) || out.len() == 3 { continue }
+        if !needs_user(h, i) || question_in_sight(ui, h.threads[i].id) || out.len() == 3 { continue }
         let t: view Thread = h.threads[i]
         let line: str = "$BOLD$WARN?$PLAIN ${thread_ink(t.id)}${cut_text(one_line(t.name), if width >= 72 { 24 } else { width / 3 })}$PLAIN$WARN needs you$PLAIN  "
         let used: u64 = text_width(without_codes(line, ""))
@@ -562,7 +572,7 @@ fn asking_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
         line.push("${cut_text(thread_asks(t), if width > used { width - used } else { 0 })}$DIM$how$PLAIN")
         out.push(line)
     }
-    if all.len() > 3 { out.push("  $DIM… and ${all.len() - 3} more$PLAIN") }
+    if out.len() == 3 && all.len() > 3 { out.push("  $DIM… and ${all.len() - 3} more$PLAIN") }
     out
 }
 

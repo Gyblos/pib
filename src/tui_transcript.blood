@@ -12,6 +12,7 @@ struct Turn {
 
 fn ui_line(mut ui: Ui, line: str) {
     ui.above.push(line.clone())
+    ui.printed += 1
     ui.spaced = line.len() == 0
     ui.compact = false
     ui.dirty = true
