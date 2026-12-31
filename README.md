@@ -106,6 +106,7 @@ Just ask: "use threads to check the tests, the docs and the error handling". The
 | `/threads`, or Tab | See all the threads on one [board](docs/usage.md#the-board-of-threads) |
 | `/go <name>` | Watch a thread and talk to it (`/main` to return) |
 | `/stop <name>` | Stop a thread |
+| `/columns`, or Ctrl+N | Your projects, the chat and its threads side by side: keep asking while they work |
 
 ![The board of threads: a tree with the model, activity, context, time and cost of each session, and the chosen one in detail below](docs/assets/board.svg)
 

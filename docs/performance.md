@@ -205,3 +205,15 @@ python3 bench/quality.py --max-cost 5                 # Claude Haiku 5.5 and 5 r
 python3 bench/quality.py --selftest                    # only check the tasks, free
 python3 bench/quality.py --report bench/results/quality-claude-haiku-5-5.json
 ```
+
+## Does telling the model about Blood's manual help?
+
+In a project written in Blood, pib tells the model once to read [the language's manual](usage.md#its-own-documentation-and-source) before writing. On 2026-12-31 Claude Haiku 5.5 wrote ten small programs with and without that note, in 31 pairs of runs, and a hidden check judged each one:
+
+| | Without the note | With it |
+|---|---|---|
+| Solved | 29 of 31 | 30 of 31 |
+| Cost for each solved program | $0.0205 | $0.0133 |
+| Median time | 78 s | 65 s |
+
+So it is **cheaper, not better**: 35% less for each solved program (95% interval: 22% to 45%), and the difference in what it solves can be chance. The compiler was installed in both, and it brings a longer guide that the model nearly always found alone. The money ended before the 50 pairs we had planned. [The plan, the rule and what went wrong](https://github.com/Gyblos/pib/blob/main/bench/manual/PLAN.md).
