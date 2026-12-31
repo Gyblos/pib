@@ -487,6 +487,7 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
         let at: Option<u64> = w.list.of_folder(all[k].ui.cwd)
         let name: str = ""
         let quota: Option<Quota> = .None
+        all[k].hub.project_threads = w.list.threads_in(all[k].ui.cwd)
         if at is .Some(i) {
             let p: view Project = w.list.all[i]
             // The first one has the name of the project: others in the same folder keep theirs.
@@ -563,6 +564,7 @@ fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64, typed: bo
     if w.shown && !shelf { w.renew() }
     w.shown = shelf
     refresh_list(mut w, now)
+    share_thread_model(mut all, at)
     tell_leaders(mut w, mut all)
     follow_clone(mut w, mut all, at, now)
     let many: bool = w.list.all.len() > 1

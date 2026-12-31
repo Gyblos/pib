@@ -192,6 +192,8 @@ pub struct Hub {
     priv elsewhere_on_plan: f64 = 0.0
     /// The limit of its project, if it has one of its own.
     pub quota: Option<Quota> = .None
+    /// The name of its project and the model of its threads, if it has one of its own.
+    project_threads: Option<(str, str)> = .None
     /// The model that keeps it from counting, or "".
     unkept: str = ""
     /// Why the hub stopped every session, once it has, and since when.
@@ -200,6 +202,8 @@ pub struct Hub {
     /// When a plan ran out: the model that asked for more, and the one of the main session then.
     priv out_model: str = ""
     priv out_main: str = ""
+    /// And what was chosen for the threads.
+    priv out_usual: str = ""
     /// The limit as the user gave it last: Enter adds as much again.
     priv step: f64 = 0.0
     /// The user knows that the limit is near.
@@ -787,7 +791,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
     allow_more_files()
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch() }
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd) }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

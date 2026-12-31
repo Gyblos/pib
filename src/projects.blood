@@ -10,6 +10,8 @@ pub struct Project {
     pub folder: str
     /// `provider/id`, with `:level` if it has one; "" for the usual model.
     pub model: str = ""
+    /// The same for its threads; "" for the one of the user's settings.
+    pub threads: str = ""
     /// Dollars that it may spend in one run of pib.
     pub limit: Option<f64> = .None
     /// When it was last opened, in milliseconds.
@@ -36,9 +38,10 @@ priv fn read_project(v: std.json.Value) -> Option<Project> {
     if p.id.len() == 0 || p.id.contains(" ") || !p.folder.starts_with("/") { return .None }
     if p.name.len() == 0 { p.name = last_part(p.folder) }
     p.model = one_line(j_str_or(v, "model", ""))
+    p.threads = one_line(j_str_or(v, "threadModel", "")).trim()
     if j_f64(v, "maxCost") is .Some(most) && most > 0.0 { p.limit = .Some(most) }
     p.opened = j_u64_or(v, "opened", 0)
-    let known: Vec<str> = ["id", "name", "folder", "model", "maxCost", "opened"]
+    let known: Vec<str> = ["id", "name", "folder", "model", "threadModel", "maxCost", "opened"]
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
             if !known.contains(keys.get(i)) { p.others.push((keys.get(i).clone(), values.get(i).encode())) }
@@ -96,6 +99,7 @@ priv fn projects_text(l: ProjectList) -> str {
         w.field_str("name", p.name)
         w.field_str("folder", p.folder)
         if p.model.len() > 0 { w.field_str("model", p.model) }
+        if p.threads.len() > 0 { w.field_str("threadModel", p.threads) }
         if p.limit is .Some(most) { w.field_f64("maxCost", most) }
         w.field_u64("opened", p.opened)
         for (name, value) in p.others {
@@ -189,6 +193,7 @@ pub fn save_project(dir: str, p: Project) -> str needs { std.sys.Fs, std.sys.Clo
             l.all[k].name = p.name.clone()
             l.all[k].folder = p.folder.clone()
             l.all[k].model = p.model.clone()
+            l.all[k].threads = p.threads.clone()
             l.all[k].limit = p.limit
             return ""
         }
@@ -221,6 +226,12 @@ pub fn ProjectList.of_folder(l: ProjectList, folder: str) -> Option<u64> {
         if l.all[k].folder == folder { return .Some(k) }
     }
     .None
+}
+
+/// The name of the project of `folder` and the model of its threads, if it has one of its own.
+fn ProjectList.threads_in(l: ProjectList, folder: str) -> Option<(str, str)> {
+    let p: view Project = l.all[l.of_folder(folder)?]
+    if p.threads.len() > 0 { .Some((p.name.clone(), p.threads.clone())) } else { .None }
 }
 
 /// The project that `name` calls, whatever its capitals: whole, or else the only one that starts so.

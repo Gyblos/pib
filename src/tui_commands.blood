@@ -403,7 +403,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui.wanted_level = rest.clone()
         ui_ask(mut h, focus, "u-levels", "get_available_thinking_levels", [])
     } else if command == "/settings" {
-        open_settings(mut ui)
+        open_settings(mut ui, "")
     } else if command == "/new" {
         h.forget_threads()
         ui.focus = "main"

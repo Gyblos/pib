@@ -431,11 +431,8 @@ priv fn try_cost(h: Hub, n: u64, at_work: u64) -> f64 {
         count += 1
     }
     if count > 0 { return sum / count.to_f64() }
-    if at_work > 0 && try_model(h, g.plan) is .Some(m) { h.cost_of_one(m) } else { 0.0 }
+    if at_work > 0 && h.agents_model(g.plan.model) is .Some(m) { h.cost_of_one(m) } else { 0.0 }
 }
-
-/// The model of the tries.
-priv fn try_model(h: Hub, p: GrindPlan) -> Option<Model> { h.pick_model(if p.model.len() > 0 { split_thinking(p.model).0 } else { h.threads[0].model.clone() }) }
 
 // ---------------------------------------------------------------------------------------------
 // The tool
@@ -473,8 +470,10 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     // Said once: it may well not be a limit.
     if plan.max_cost is .None && money_unsaid(mut h, call_id) { return }
     let problem: str = spawn_problem(h, 0, try_args(plan, 1, "x"))
+    // All the tries have the same one, whatever the user chooses for the threads meanwhile.
+    if plan.model.len() == 0 { plan.model = h.said_thread_model().0 }
     if problem.len() == 0 && plan.max_cost is .Some(_) && !runs_pi(h.options) {
-        if try_model(h, plan) is .Some(m) && !m.priced { problem = no_price(m) }
+        if h.agents_model(plan.model) is .Some(m) && !m.priced { problem = no_price(m) }
     }
     if problem.len() == 0 && plan.max_cost is .Some(most) {
         if h.spent - order.since >= most { problem = "This session has already spent $$${money(h.spent - order.since)} on it, and max_cost is $$${money(most)}. Tell the user." }

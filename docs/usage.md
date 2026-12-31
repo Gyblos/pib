@@ -291,11 +291,12 @@ Each row has the lines that differ from the last commit, the files that git does
 /project edit, rename, remove [name]   without a name, the one of this folder
 ```
 
-The form asks for four things:
+The form asks for five things:
 
 - **Name.** It follows the folder until you write one.
 - **Folder.** Tab completes it, and says the branch and the repository of each folder. With nothing written it offers folders that already have chats, but nothing becomes a project until you make it one. For an address of GitHub, pib asks where to put it and then runs your `git clone`, with your own access; Esc stops it and leaves nothing behind.
 - **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
+- **Threads**, if you want. The [model of the threads](threads.md#their-model) that start from its chats, instead of the one in `/settings`.
 - **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit). When it is used up they pause, and Enter adds the same amount again.
 
 Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project. [The view with columns](#the-projects-at-the-left) keeps the list at the left of the chat.
@@ -402,6 +403,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | Setting | What it does |
 |---|---|
 | `defaultProvider`, `defaultModel`, `defaultThinkingLevel` | Where a new session starts |
+| `threadModel` | The [model of the threads](threads.md#their-model), whole and with a level if you want: `"anthropic/claude-haiku-5-5:low"`. Only yours counts, not a project's file |
 | `modelThinkingLevels` | The thinking level of some models: `{"anthropic/claude-opus-5-6": "high"}` |
 | `enabledModels` | The models to switch among, as with `--models`: `["anthropic/*", "*sonnet*:high"]` |
 | `thinkingBudgets` | Tokens to think with, for models that take a number: `{"low": 3000}` |
@@ -514,7 +516,7 @@ It says nothing about how much of your plan is left: only its owner knows that. 
 ```
 
 - Enter goes on from the same place, once the plan has renewed. If it has not, it pauses again. You can quit and come back with `--continue`.
-- If you choose another model first, the threads that used that plan go on with it too, unless you quit in between. pib never does that by itself, because a key costs money.
+- If you choose another model first, the threads that used that plan go on with it too, unless you quit in between. If the plan was only that of [the threads' own model](threads.md#their-model), choose another one for them in `/settings`: `/model` does not change it. pib never does that by itself, because a key costs money.
 - `/max-cost` does not end this pause: more money is not what is missing.
 - With `-p` pib ends and says why. A session without threads just shows the error, and your next message tries again.
 - ChatGPT, OpenCode and Z.AI say clearly that a plan ran out. With the others, pib takes it from a "too many requests" that is still there after the last retry.

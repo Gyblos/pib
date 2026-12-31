@@ -1,4 +1,4 @@
-/// The form of a project: its name, its folder, and the model and the limit it may have of its own.
+/// The form of a project: its name, its folder, and the models and the limit it may have of its own.
 namespace pib;
 
 /// Something that completes what is in a field.
@@ -18,7 +18,7 @@ priv struct CloneStep {
 struct ProjectForm {
     /// "" for a new one.
     id: str = ""
-    /// The name, the folder, the model and the limit.
+    /// The name, the folder, the model, the one of the threads and the limit.
     priv fields: Vec<Editor>
     /// The one that is being written.
     priv at: u64 = 0
@@ -38,11 +38,12 @@ struct ProjectForm {
     priv clone: Option<CloneStep> = .None
 }
 
-priv const FIELD_NAMES: [str; 4] = ["Name", "Folder", "Model", "Limit"]
+priv const FIELD_NAMES: [str; 5] = ["Name", "Folder", "Model", "Threads", "Limit"]
 priv const NAME: u64 = 0
 priv const FOLDER: u64 = 1
 priv const MODEL: u64 = 2
-priv const LIMIT: u64 = 3
+priv const THREADS: u64 = 3
+priv const LIMIT: u64 = 4
 priv const OFFERS_SHOWN: u64 = 6
 
 priv fn field_with(text: str) -> Editor {
@@ -55,7 +56,7 @@ priv fn field_with(text: str) -> Editor {
 fn new_form(ui: Ui, h: Hub, list: ProjectList, name: str, folder: str) -> ProjectForm needs { std.sys.Fs, std.sys.Env } {
     let start: str = folder.clone()
     if start.len() == 0 && list.of_folder(ui.cwd) is .None && ui.cwd != ui.home && ui.cwd != "/" { start = short_path(ui.cwd, ui.home) }
-    let f: ProjectForm = ProjectForm { fields: [field_with(name), field_with(start), field_with(""), field_with("")], named: name.len() > 0 }
+    let f: ProjectForm = ProjectForm { fields: [field_with(name), field_with(start), field_with(""), field_with(""), field_with("")], named: name.len() > 0 }
     let own: Config = Config { dir: h.config.dir.clone(), home: ui.home.clone(), settings: h.config.settings.clone(), models: [] }
     for used in used_folders(h.options, own, ui.cwd) {
         if list.of_folder(used.0) is .None && used.0 != ui.home { f.used.push(used.clone()) }
@@ -67,7 +68,7 @@ fn new_form(ui: Ui, h: Hub, list: ProjectList, name: str, folder: str) -> Projec
 /// The form of a project that is there.
 fn edit_form(ui: Ui, h: Hub, p: Project) -> ProjectForm needs { std.sys.Fs, std.sys.Env } {
     let limit: str = if p.limit is .Some(most) { money_limit(most) } else { "" }
-    let f: ProjectForm = ProjectForm { id: p.id.clone(), fields: [field_with(p.name), field_with(short_path(p.folder, ui.home)), field_with(p.model), field_with(limit)], named: true, before: p.folder.clone() }
+    let f: ProjectForm = ProjectForm { id: p.id.clone(), fields: [field_with(p.name), field_with(short_path(p.folder, ui.home)), field_with(p.model), field_with(p.threads), field_with(limit)], named: true, before: p.folder.clone() }
     for s in ui.projects {
         if s.id == p.id { f.chats = s.chats_in_all }
     }
@@ -135,9 +136,8 @@ priv fn folder_offers(f: ProjectForm, cwd: str, home: str, now: u64) -> Vec<Form
 
 /// The models that what is written may be, or the levels of the one that is written whole.
 priv fn model_offers(f: ProjectForm, h: Hub) -> Vec<FormOffer> {
-    let typed: str = f.fields[MODEL].text.trim().clone()
+    let typed: str = f.fields[f.at].text.trim().clone()
     let out: Vec<FormOffer> = []
-    if typed.len() == 0 && f.at != MODEL { return out }
     for m in h.config.models {
         let name: str = "${m.provider}/${m.id}"
         if !typed.starts_with("$name:") { continue }
@@ -173,7 +173,7 @@ priv fn ProjectForm.look(mut f: ProjectForm, ui: Ui, h: Hub) needs { std.sys.Fs,
     f.pick = .None
     f.problem = ""
     f.note = ""
-    f.offers = if f.at == FOLDER { folder_offers(f, ui.cwd, ui.home, now_ms()) } else if f.at == MODEL { model_offers(f, h) } else { [] }
+    f.offers = if f.at == FOLDER { folder_offers(f, ui.cwd, ui.home, now_ms()) } else if f.at == MODEL || f.at == THREADS { model_offers(f, h) } else { [] }
     let typed: str = f.fields[FOLDER].text.trim().clone()
     let place: Option<GitHubPlace> = github_place(typed)
     if !f.named {
@@ -217,7 +217,7 @@ fn form_lines(ui: Ui, f: ProjectForm, width: u64, height: u64) -> (Vec<str>, u64
     let room: u64 = if width > 18 { width - 14 } else { 4 }
     for k in 0..f.fields.len() {
         let here: bool = k == f.at
-        let empty: str = if k == NAME { "what you call it" } else if k == FOLDER { "~/work/shop, or an address of GitHub" } else if k == MODEL { "the usual one" } else { "none of its own" }
+        let empty: str = if k == NAME { "what you call it" } else if k == FOLDER { "~/work/shop, or an address of GitHub" } else if k == MODEL { "the usual one" } else if k == THREADS { "the one in /settings" } else { "none of its own" }
         let (text, at) = field_part(f.fields[k], here, room)
         if here {
             row = lines.len()
@@ -238,7 +238,7 @@ fn form_lines(ui: Ui, f: ProjectForm, width: u64, height: u64) -> (Vec<str>, u64
         }
     }
     lines.push("")
-    let hint: str = if f.at == MODEL { "Its new chats start with it. Those that are there keep the one they have." } else if f.at == LIMIT { "In dollars, for all its leaders in each run of pib. The limit of the whole run counts too." } else { "" }
+    let hint: str = if f.at == MODEL { "Its new chats start with it. Those that are there keep the one they have." } else if f.at == THREADS { "For the threads that its chats start, unless you name another one in the message." } else if f.at == LIMIT { "In dollars, for all its leaders in each run of pib. The limit of the whole run counts too." } else { "" }
     if hint.len() > 0 {
         for part in wrap_text(hint, width - 3) { lines.push("  $DIM$part$PLAIN") }
         lines.push("")
@@ -393,6 +393,10 @@ fn submit_form(mut ui: Ui, h: Hub, form: ProjectForm) needs { Sys } {
         .Ok(name) => p.model = name,
         .Err(why) => f.problem = why,
     }
+    match form_model(h, f.fields[THREADS].text.trim()) {
+        .Ok(name) => p.threads = name,
+        .Err(why) => f.problem = why,
+    }
     let limit: str = f.fields[LIMIT].text.trim().clone()
     if limit.len() > 0 {
         match parse_cost(limit) {
@@ -403,10 +407,11 @@ fn submit_form(mut ui: Ui, h: Hub, form: ProjectForm) needs { Sys } {
             .None => f.problem = "The limit is an amount in dollars, such as 20, or empty for none",
         }
     }
-    if p.limit is .Some(_) && p.model.len() > 0 && !runs_pi(h.options) {
-        let (name, _) = split_thinking(p.model)
-        for m in h.config.models {
-            if "${m.provider}/${m.id}" == name && !m.priced { f.problem = "A limit needs the price of ${m.provider}/${m.id}, and pib does not know it: add its \"cost\" to models.json" }
+    if p.limit is .Some(_) && !runs_pi(h.options) {
+        for name in [p.model.clone(), p.threads.clone()] {
+            if h.config.exactly(name) is .Some(found) && !found.0.priced {
+                f.problem = "A limit needs the price of ${found.0.provider}/${found.0.id}, and pib does not know it: add its \"cost\" to models.json"
+            }
         }
     }
     if f.problem.len() == 0 && place is .None && p.folder.len() == 0 { f.problem = if typed.len() == 0 { "A project needs a folder" } else { "There is no folder $typed" } }

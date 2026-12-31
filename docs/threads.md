@@ -15,13 +15,36 @@ Say one of these words anywhere in your message:
 | `grind it` | One try after another at improving one number: see [Grinding](#grinding) |
 | `delusional:` | Many wild ideas for a whole app, a few prototypes, and agents that try to break them: see [Delusional](#delusional). Only at the start of a line and with the colon |
 
-While you type, the line under your message says how many agents will start and about how much they will cost. The estimate comes from what threads usually use, or from this run once three of them have finished. If they don't fit in 80% of what is left of the limit, the message stays in the box and pib says what to change.
+While you type, the line under your message says how many agents will start and about how much they will cost, and on which model if it isn't the one of the main session:
+
+```
+swarm it · 4 agents on claude-haiku-5-5:low, about $0.13 · Enter starts it
+```
+
+The estimate comes from what threads usually use, or from this run once three of them have finished. If they don't fit in 80% of what is left of the limit, the message stays in the box and pib says what to change.
 
 The model divides the work, but pib counts: `thread_swarm` starts nothing until it gets as many tasks as you asked for. Then all of them start at once, whatever `--max-threads` says. Words inside code or quotes, or in text that you paste, start nothing. `-p` needs `--threads`.
 
 The model gets the tools of a word once you say it, and they stay for the rest of that conversation. So someone who never says one doesn't pay for them in every request: about 1,750 tokens. The first time in a long conversation, the provider has to read all of it again without its cache, once.
 
 While they work, [one block](usage.md#the-threads-at-work) says how many are ready, what they have cost of the estimate, and which ones need something.
+
+## Their model
+
+Threads use the model of the session that starts them, unless you choose another one for them all: `/settings` → "Model of the threads", and then how much it thinks. It is `"threadModel"` in your `settings.json`. A [project](usage.md#projects) can have its own. The first of these that says something counts:
+
+1. The model that you name in your message, for that thread only.
+2. The one of the project, "Threads" in `/project edit`.
+3. The one in your settings. A repository can't choose it, even one that you trust.
+4. The one of the session that starts the thread.
+
+If no level is said, a thread thinks as much as that session, or as close to it as its model can.
+
+- It is for every thread: also the agents of `swarm it`, `zerg it`, `megacook`, `grind it` and `delusional:`, and threads that threads start. `megacook` still uses all the thinking that the model has. Estimates and [spending limits](usage.md#spending-limit) go by the price of that model.
+- A thread that starts with a copy of the conversation keeps the model of its session, unless you name one: another model can't use what the provider has cached. That is so for the threads that you start yourself in the view with columns.
+- Main sessions, `/btw`, `/fork` and summaries don't change. Nor do threads that were there before.
+- If that model can't run (there is no key, nobody knows it, or a limit needs its price), nothing starts, and pib says why and where to change it. It never uses another one instead.
+- With `--engine pi` it counts too. pib passes the name to pi as it is written, so it is pi that says if it doesn't know it.
 
 ## Grinding
 
@@ -134,7 +157,7 @@ The model gets these tools:
 
 | Tool | What it does |
 |---|---|
-| `thread_spawn` | Starts a thread on a task. Accepts `name`, `model`, `cwd`, `context` (`fresh`, or `fork` to copy the conversation), `worktree` and `question` ([whom it is for](#who-takes-a-question)) |
+| `thread_spawn` | Starts a thread on a task. Accepts `name`, `model` (only [if you named one](#their-model)), `cwd`, `context` (`fresh`, or `fork` to copy the conversation), `worktree` and `question` ([whom it is for](#who-takes-a-question)) |
 | `thread_swarm` | Starts all the agents of a swarm and returns their reports. It only works when you [ask for one](#starting-a-swarm) |
 | `thread_grind` | Starts a [grind](#grinding) and returns how it went. It only works when you ask for it |
 | `thread_delusional`, `thread_pick` | Get the ideas of [`delusional:`](#delusional), and choose which to build. They only work when you ask for it |

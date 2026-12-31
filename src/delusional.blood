@@ -237,10 +237,11 @@ fn wild_needed(tries: u64, wild: u64) -> u64 {
 }
 
 /// `30 ideas, 6 prototypes, 6 doubters, about $$10.20, then grind it`.
-/// `of` says of whom the money is, when it is not charged.
-fn Funnel.summary(f: Funnel, of: str) -> str {
+/// `on` says the model of the agents when it is not that of the session, and `of` of whom the money is
+/// when it is not charged.
+fn Funnel.summary(f: Funnel, on: str, of: str) -> str {
     let cost: str = if f.about > 0.0 { ", about $$${money(f.about)}$of" } else { "" }
-    "${f.ideas} ideas, ${f.tries} prototypes, ${f.tries} doubters$cost${if f.for_grind > 0.0 || f.money is .None { ", then grind it" } else { "" }}"
+    "${f.ideas} ideas, ${f.tries} prototypes, ${f.tries} doubters$on$cost${if f.for_grind > 0.0 || f.money is .None { ", then grind it" } else { "" }}"
 }
 
 /// What is left for the agents of a run that may take `most` and has taken `spent`: a part is for the

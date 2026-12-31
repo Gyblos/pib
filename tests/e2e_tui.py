@@ -348,8 +348,8 @@ def test_tui_settings(box):
         for _ in range(times):
             ui.do(ENTER)
 
-    ui.do("/settings\r", r"Settings ─")
-    ui.do(" ", r"conversations by themselves +false")
+    ui.do("/settings\r", r"❯ Model of the threads +the same as the main session")
+    ui.do(DOWN + " ", r"conversations by themselves +false")
     change("while it works")
     change("Hide what")
     change("silent")

@@ -83,7 +83,7 @@ def test_effects_settings(box):
     box.env["COLORTERM"] = "truecolor"
     t = start(box)
     t.send("/settings" + ENTER)
-    assert t.wait_for(r"❯ Compact long", 5), t.screen.text()
+    assert t.wait_for(r"❯ Model of the threads", 5), t.screen.text()
     for want, times, saved in (("Effect of swarm it", 1, ("swarmEffect", "swarm")), ("Effect of zerg it", 2, ("zergEffect", "off")), ("Effect of megacook", 1, ("megacookEffect", "charge")), ("Blood in the branches", 1, ("effects", "off"))):
         for _ in range(40):
             if re.search(rf"❯ {want}", t.screen.text()):
