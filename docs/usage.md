@@ -95,7 +95,7 @@ Leaders do not know of each other. Two in the same folder can write over each ot
 | `⣿` red | Ran a command |
 | `·` | Waited for its threads |
 
-Threads that start their own hang from them, as in a tree. With 100 columns or more, each line says how full its context is and how many tools it used. The chosen one tells the rest: which tools, which skills, its folder and branch, whether it has a worktree to itself, its repository online, and what everything under it costs. In the chat a context is only mentioned once it is 70% full.
+Threads that start their own hang from them, as in a tree. Each line says its model, without the `claude-` of Claude's, and how much it thinks; in a wide window, also how full its context is and how many tools it used. A narrow one leaves these out. The chosen one tells the rest: which tools, which skills, its folder and branch, whether it has a worktree to itself, its repository online, and what everything under it costs. In the chat a context is only mentioned once it is 70% full.
 
 What took most of a stretch of time gets its mark. Something brief, such as reading a file, gets one too, so that it shows.
 
