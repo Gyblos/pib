@@ -44,7 +44,7 @@ pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session n
     if o.session.len() > 0 {
         match look_up_session(o, config, cwd, o.session) {
             .Here { path } => {
-                if read_text_file(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
+                if session_text(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
                 fresh.file = path
                 return fresh
             },

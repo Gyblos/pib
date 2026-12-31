@@ -125,7 +125,7 @@ pub fn parse_session(path: str, text: str) -> Session fails { SessionError } {
 }
 
 pub fn open_session(path: str) -> Session needs { std.sys.Fs } fails { SessionError } {
-    match read_text_file(path) {
+    match session_text(path) {
         .Some(text) => parse_session(path, text)?,
         .None => fail SessionError { message: "Cannot read session file $path" },
     }
@@ -169,11 +169,32 @@ priv fn append_lines(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+/// Adds `line` to a session. When pib was killed while it wrote, the last line has no end, and what
+/// came right after it would be lost with it.
+priv fn append_line(path: str, line: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        append_private_line(path, line)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write the session file $path"),
+    }
+}
+
+/// The text of a session file. One that was cut in the middle of a letter is still read.
+fn session_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        std.sys.Fs.read_into(path, mut bytes)?
+        Option.Some(std.text.from_utf8_lossy(bytes.view_of()))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
 /// Writes pending entries. Like pi, nothing is written until the first assistant reply.
 priv fn flush_entry(mut s: Session, line: str, is_assistant: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if s.file.len() == 0 { return }
     if s.flushed {
-        append_lines(s.file, "$line\n")
+        append_line(s.file, line)
         return
     }
     if !is_assistant { return }
@@ -540,4 +561,33 @@ test "compaction keeps the summary and the recent entries" {
     assert items[1].kept && !items[2].kept
     assert items[2].entry == "e"
     assert s.kept_from("e") == "e" && s.kept_from("c") == "c"
+}
+
+test "what is added to a session whose last line was cut is not lost" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        let s = new_session("$root/sessions", "/x")
+        let _ = s.append_message(user_message("hello", 1))
+        let _ = s.append("message", { mut w => {
+            w.key("message")
+            write_raw_value(mut w, r#"{"role":"assistant","content":[{"type":"text","text":"hi"}]}"#)
+        } }, true)
+        // pib was killed while it wrote a line, in the middle of a letter.
+        let half: std.bytes.Bytes = std.bytes.Bytes.new()
+        half.push_str("{\"type\":\"message\",\"id\":\"cut\",\"x\":\"")
+        half.push_byte(195)
+        let fd: std.os.Fd = std.sys.Fs.open(s.file, std.sys.OpenHow.Append)?
+        {
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, half.view_of())?
+        }
+
+        let again = open_session(s.file)?
+        assert again.context().len() == 2
+        let id = again.append_message(user_message("are you there?", 2))
+        let last = open_session(s.file)?
+        assert last.leaf == id
+        assert last.context().len() == 3
+        std.sys.Fs.remove_tree(root)?
+    }
 }

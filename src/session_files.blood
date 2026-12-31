@@ -69,7 +69,7 @@ struct SessionCard {
 /// Reads the card of the session at `path`, or nothing when it isn't one.
 fn session_card(path: str) -> Option<SessionCard> needs { std.sys.Fs } {
     let head: std.json.Value = session_head(path) ?? return .None
-    let text: str = read_text_file(path) ?? return .None
+    let text: str = session_text(path) ?? return .None
     let card: SessionCard = SessionCard { path: path.clone(), id: j_str_or(head, "id", ""), cwd: j_str_or(head, "cwd", ""), parent: j_str_or(head, "parentSession", ""), used: (written_at(path) / 1000000).to_u64() }
     for line in std.text.split(text, "\n") {
         let named: bool = line.contains("\"session_info\"")
