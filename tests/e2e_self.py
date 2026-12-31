@@ -5,7 +5,7 @@ from e2e import PIB, ROOT, call, say, scn
 
 HAS_NOTE = "If this is about pib itself"
 BLOOD_NOTE = "Blood, the programming language, is newer than what you know."
-NO_BLOOD = {"PATH": "/usr/bin:/bin"}
+NO_BLOOD = {"PATH": "/usr/bin:/bin", "HOME": "/nowhere"}
 GIT = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid"]
 
 
@@ -43,8 +43,14 @@ def run(box, *args, program=PIB, **env):
     return subprocess.run([program, *args], cwd=box.work, env={**box.env, **env}, capture_output=True, text=True, timeout=600)
 
 
-def temp(box):
-    """A folder for temporary files that only this test uses."""
+with open(os.path.join(ROOT, "package.blood")) as f:
+    PINNED = re.search(r'toolchain: "([^"]+)"', f.read())[1]
+
+
+def builds(box):
+    """Puts the compiler that the source asks for first, since it is not found from the home of a test.
+    Returns a folder for temporary files that only this test uses."""
+    box.env["PATH"] = os.path.expanduser(f"~/.blood/toolchains/v{PINNED}") + ":" + box.env["PATH"]
     folder = os.path.join(box.root, "tmp")
     os.makedirs(folder, exist_ok=True)
     box.env["TMPDIR"] = folder
@@ -71,7 +77,7 @@ def test_self_plain(box):
 
 def test_self_generations(box):
     """A pib builds the next one from the source it carries, and they are the same, byte for byte. Nothing private goes in."""
-    left = temp(box)
+    left = builds(box)
     first = source(os.path.join(box.root, "first"))
     put(first, ".env", "KEY=PRIVATE-1")
     put(first, "drafts/post.md", "PRIVATE-2")
@@ -101,9 +107,11 @@ def test_self_generations(box):
 
     # What it has of Blood is what the compiler says, and serves where there is none.
     guide = lambda *args, **env: run(box, "docs", "blood", *args, program=one, **env)
-    theirs = subprocess.run(["blood", "guide", "traps"], cwd=first, check=True, capture_output=True, text=True).stdout
+    theirs = subprocess.run(["blood", "guide", "traps"], cwd=first, env=box.env, check=True, capture_output=True, text=True).stdout
     assert guide("traps", **NO_BLOOD).stdout.endswith(theirs) and "no compiler answers here" in guide("traps", **NO_BLOOD).stdout.splitlines()[0]
     assert guide("traps").stdout.endswith(theirs) and "from the compiler that is installed" in guide("traps").stdout.splitlines()[0]
+    # The version that the source asks for, whatever the usual one is here.
+    assert guide(**NO_BLOOD).stdout.startswith(f"Blood {PINNED}, "), guide(**NO_BLOOD).stdout
     assert re.search(r"^overview +\S", guide(**NO_BLOOD).stdout, re.M) and "has no topic" in guide("nope", **NO_BLOOD).stderr
     both = run(box, "docs", "find", "plugin", program=one, **NO_BLOOD).stdout + run(box, "docs", "find", "totality_violation", program=one, **NO_BLOOD).stdout
     assert re.search(r"^plugins:\d+: ", both, re.M) and re.search(r"^blood/traps:\d+: ", both, re.M), both
@@ -123,7 +131,7 @@ def test_self_generations(box):
 
 def test_self_build_that_fails(box):
     """What can't be built, or is stopped, leaves the folder as it was and nothing behind."""
-    left = temp(box)
+    left = builds(box)
     folder = source(os.path.join(box.root, "source"))
     put(folder, "bin/pib", "the one before")
     before = files(folder)
@@ -131,7 +139,7 @@ def test_self_build_that_fails(box):
     assert p.returncode == 1 and "https://blood-lang.org" in p.stderr, p
 
     # A topic that can't be read stops it.
-    real = shutil.which("blood")
+    real = shutil.which("blood", path=box.env["PATH"])
     put(box.root, "fake/blood", f"""#!/bin/sh\ncase "$*" in *"guide traps"*) exit 1;; esac\nexec '{real}' "$@"\n""")
     os.chmod(os.path.join(box.root, "fake/blood"), 0o755)
     p = run(box, "self", "build", folder, PATH=f"{box.root}/fake:/usr/bin:/bin")

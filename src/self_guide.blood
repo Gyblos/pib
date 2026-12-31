@@ -22,9 +22,10 @@ which carries its own. PIB is the program that printed this.
 2. FIND YOUR WAY. CONTRIBUTING.md has a table of what each file in src/ does, how the tests work and
 the rules. docs/architecture.md says how the parts work together, and why. Use grep before you read a whole file.
 
-3. LEARN BLOOD: it is newer than what you know. Before you write any, read `PIB docs blood overview`,
-then language, std and traps. `blood map --sig 'std.text.*'` finds the functions there are. If there is
-no `blood` here or in ~/.blood/bin, tell the user that building needs it: https://blood-lang.org
+3. LEARN BLOOD: it is newer than what you know. Before you write any, run `PIB docs blood overview`, then
+the same with language, std and traps. Do it in <folder>, which says what version of Blood it needs.
+`blood map --sig 'std.text.*'` finds the functions there are. If there is no `blood` here or in
+~/.blood/bin, tell the user that building needs it: https://blood-lang.org
 
 4. CHANGE IT in small steps, with a test that fails without the change:
 

@@ -21,9 +21,9 @@ struct BloodGuide {
     topics: Vec<BloodTopic> = []
 }
 
-/// What the compiler answers. It is asked in `cwd`, whose project may want another version of it; only
+/// What the compiler answers, or why it does not. It is asked in `cwd`, whose project may want another version of it; only
 /// with `fetch` it may download that one.
-priv fn ask_blood(blood: str, args: Vec<str>, cwd: str, fetch: bool) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+priv fn ask_blood(blood: str, args: Vec<str>, cwd: str, fetch: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
     let cmd: std.sys.Command = std.sys.command(blood)
     std.sys.arg(mut cmd, "--no-color")
     for a in args { std.sys.arg(mut cmd, a.clone()) }
@@ -38,29 +38,40 @@ priv fn ask_blood(blood: str, args: Vec<str>, cwd: str, fetch: bool) -> Option<s
     }
     try {
         let said: str = std.sys.Process.run(cmd)?.stdout
-        if said.trim().len() > 0 { .Some(said) } else { .None }
+        if said.trim().len() > 0 { .Ok(said) } else { .Err("`blood ${std.text.join(args, " ")}` says nothing") }
     } catch {
-        std.sys.IoError { .. } => .None,
-        std.sys.Nonzero { .. } => .None,
+        std.sys.IoError { kind, .. } => .Err("`blood ${std.text.join(args, " ")}` fails: ${kind.message()}"),
+        std.sys.Nonzero { output } => .Err("`blood ${std.text.join(args, " ")}` fails: ${plain_text(brief(one_line("${output.stdout}${output.stderr}"), 400))}"),
     }
 }
 
-priv fn blood_version(blood: str, cwd: str, fetch: bool) -> Option<str> needs { std.sys.Process, std.sys.Env } {
-    let said: str = ask_blood(blood, ["--version"], cwd, fetch) ?? return .None
-    .Some((if said.starts_with("blood ") { said[6..].clone() } else { said }).trim())
+priv fn blood_version(blood: str, cwd: str, fetch: bool) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    match ask_blood(blood, ["--version"], cwd, fetch) {
+        .Ok(said) => .Ok((if said.starts_with("blood ") { said[6..].clone() } else { said.clone() }).trim()),
+        .Err(why) => .Err(why),
+    }
 }
 
 /// The whole guide of a compiler. A topic that can't be read is an error, and not left out.
 fn read_blood(blood: str, cwd: str, fetch: bool) -> Result<BloodGuide, str> needs { std.sys.Process, std.sys.Env } {
-    let version: str = blood_version(blood, cwd, fetch) ?? return .Err("$blood does not say its version")
-    let list: std.json.Value = j_parse(ask_blood(blood, ["guide", "list", "--json"], cwd, fetch) ?? "") ?? .Null
+    let version: str = match blood_version(blood, cwd, fetch) {
+        .Ok(said) => said,
+        .Err(why) => return .Err(why),
+    }
+    let list: std.json.Value = match ask_blood(blood, ["guide", "list", "--json"], cwd, fetch) {
+        .Ok(said) => j_parse(said) ?? .Null,
+        .Err(why) => return .Err("The guide of Blood can't be read: $why"),
+    }
     let guide: BloodGuide = BloodGuide { version, installed: true }
     if list.get_view("topics") is .Some(all) {
         for k in 0..all.len() {
             let .Some(one) = all.at_view(k) else { continue }
             let name: str = j_str_or(one, "id", "")
             if name.len() == 0 || name.contains("/") || !stays_inside(name) { return .Err("The guide of Blood has a topic that pib does not understand: ${plain_text(name)}") }
-            let text: str = ask_blood(blood, ["guide", name.clone()], cwd, fetch) ?? return .Err("The guide of Blood can't be read: `blood guide $name` fails")
+            let text: str = match ask_blood(blood, ["guide", name.clone()], cwd, fetch) {
+                .Ok(said) => said,
+                .Err(why) => return .Err("The guide of Blood can't be read: $why"),
+            }
             guide.topics.push(BloodTopic { name, about: one_line(j_str_or(one, "summary", "")), text })
         }
     }
@@ -99,7 +110,7 @@ fn blood_guide(files: Vec<SelfFile>) -> BloodGuide needs { std.sys.Fs, std.sys.P
     let carried: BloodGuide = carried_blood(files)
     let blood: str = find_blood(env_get("HOME") ?? "")
     if blood.len() == 0 { return carried }
-    if blood_version(blood, ".", false) is .Some(version) && version == carried.version {
+    if blood_version(blood, ".", false) is .Ok(version) && version == carried.version {
         // The same words, without asking for them.
         carried.installed = true
         return carried
