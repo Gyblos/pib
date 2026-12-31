@@ -250,7 +250,22 @@ The first time you start pib in a folder that has files for the agent, it lists 
 
 ## Spending limit
 
-`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
+`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. A project's settings cannot change it. pib warns you once, when 80% is spent.
+
+When it is used up, everything **pauses** and nothing is lost. The line over the box says so:
+
+```
+▲ $5.00 of $5 used · Enter adds $5 and continues · /max-cost for another amount
+```
+
+Enter in an empty box adds the same amount again and lets everyone go on, in all your leaders. A higher `/max-cost`, or `/max-cost none`, does too. Only you can do it: the model has no way to raise the limit.
+
+- Each session goes on from where it was, without repeating what it had finished. A command that the limit cut short is marked as aborted, and the model is told to look at what it did before running it again. Reports that were ready are delivered, and so are messages that nobody had read yet.
+- A message you write to a thread during the pause is kept, and sent when you go on. One to the main session stays in the box.
+- You can leave it for another day. When you come back to the session with `--continue` or `/resume`, pib says what is waiting: Enter goes on and Esc leaves it as it is. If you write something else, the reports go with it and the threads keep waiting. A swarm that was cut comes back as separate threads, and a [grind](threads.md#grinding) does not go on after you quit: its report is kept.
+- With `-p` and `--mode json` nothing waits: pib ends with an error, and the session keeps what was left for later.
+
+Also:
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.

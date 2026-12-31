@@ -33,7 +33,7 @@ flowchart LR
 | Part | Does | Files in `src/` |
 |---|---|---|
 | Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
-| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `swarm` `grind*` `thread_tools` `pi_engine` |
+| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `watch` `swarm` `grind*` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` |
@@ -57,6 +57,7 @@ One turn: `agent` builds a request → the API's file writes it → `http` strea
 | Twelve worktrees at once | They are made one by one, because `git` fails otherwise |
 | Hundreds of threads in one session | Up to 256 unfinished ones, and 2,000 in all |
 | The system allows few open files | pib asks for more. If it can't have them, the threads that don't fit wait their turn |
+| The spending limit is reached | Every session pauses, and [goes on where it was](usage.md#spending-limit) when you say so |
 | Resuming after a crash | Finished reports are still there |
 
 What the file lock does not solve: a thread can still decide on a change after reading a file that another has changed since, and commands run with `bash` don't use the lock. For threads that touch the same files, use worktrees.
