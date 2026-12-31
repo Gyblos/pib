@@ -1495,13 +1495,15 @@ def test_max_cost_in_the_ui(box):
     t.send("\x03")
     t.send("/max-cost 1\r")
     assert t.wait_for(r"has spent \$0\.20, of a limit of \$1\b", 10), t.screen.text()
+    # It goes on from where it was, and does what was left.
+    assert t.wait_for(r"never said\s*\n[\s\S]*\$0\.40 of \$1\b", 10), t.screen.text()
     t.send(scn(STEP, say("carried on")) + "\r")
     assert t.wait_for(r"carried on\s*\n", 10), t.screen.text()
-    assert t.wait_for(r"\$0\.40 of \$1\b", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.60 of \$1\b", 10), t.screen.text()
     t.send("/new\r")
     assert t.wait_for(r"New session", 10), t.screen.text()
     t.pump(0.3)
-    assert "$0.40 of $1 " in t.screen.text(), "a new session reset what the run has spent"
+    assert "$0.60 of $1 " in t.screen.text(), "a new session reset what the run has spent"
     t.send("\x04")
     assert t.close() == 0, t.status
 
@@ -2030,8 +2032,8 @@ def test_rpc_own_commands(box):
 
 def main():
     wanted = sys.argv[1:]
-    import e2e_grind, e2e_leaders, e2e_swarm, e2e_tui
-    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders), **vars(e2e_grind)}
+    import e2e_grind, e2e_leaders, e2e_pause, e2e_swarm, e2e_tui
+    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders), **vars(e2e_grind), **vars(e2e_pause)}
     tests = [(n[5:], f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if wanted:
         tests = [(n, f) for n, f in tests if n in wanted]
