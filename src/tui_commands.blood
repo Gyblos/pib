@@ -31,7 +31,8 @@ reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
 abort||stop what the session is doing
 help||this list
-quit||exit"
+exit||leave pib
+quit||leave pib"
 
 priv const HELP_END: str = "!command runs in the shell; !!command keeps it out of the conversation. @ names a file.
 Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.
@@ -74,6 +75,7 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
             for l in thinking_levels(m) { out.push((l.clone(), "")) }
         }
     } else if command == "/go" || command == "/stop" {
+        if command == "/stop" && h.grinding() { out.push((GRIND_ID, "all its tries")) }
         for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
     } else if command == "/trust" {
         out.push(("yes", ""))
@@ -299,6 +301,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         }
     } else if command == "/main" {
         ui_focus(mut ui, mut h, 0)
+    } else if command == "/stop" && rest == GRIND_ID && h.grinding() {
+        stop_grind(mut h, "you stopped it")
     } else if command == "/stop" {
         match h.find(rest) {
             .Some(i) => if i == 0 {
@@ -332,6 +336,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui.focus = "main"
         ui.pulses = []
         ui.crew = Crew { quiet_ms: ui.crew.quiet_ms }
+        ui.tries = Crew { quiet_ms: ui.crew.quiet_ms }
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)

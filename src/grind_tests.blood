@@ -1,0 +1,165 @@
+/// The rules of `grind it`: which number counts, what is kept, what is refused and when it stops.
+namespace pib;
+
+priv fn ms_plan() -> GrindPlan { GrindPlan { goal: "faster", measure: "sh bench.sh", check: "true", higher: false, unit: "ms" } }
+priv fn score_plan() -> GrindPlan { GrindPlan { goal: "better", measure: "sh bench.sh", check: "true", higher: true, unit: "%" } }
+priv fn close_to(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+/// Says which case it was, which `assert` alone does not.
+priv fn same(got: str, expected: str, about: str) needs { std.test.Asserts } {
+    if got != expected { std.test.assert_eq("$about: $got", expected, "") }
+}
+
+priv fn number_read(output: str) -> str {
+    match number_in(output) {
+        .Ok(v) => number_text(v),
+        .Err(why) => why,
+    }
+}
+
+priv fn plan_of(more: str) -> str {
+    let args: str = "{\"goal\":\"faster\",\"measure\":\"m\",\"check\":\"c\",\"better\":\"lower\"$more}"
+    match read_plan(j_parse(args) ?? .Null, "/home/me/app") {
+        .Ok(p) => "${std.text.join(p.files, " ")}|${p.patience}|${p.at_once}|${if p.max_cost is .Some(v) { number_text(v) } else { "none" }}",
+        .Err(why) => why,
+    }
+}
+
+test "the number is the only one in the last line" {
+    for (output, expected) in [("412", "412"), ("warming up 3\n412.5 ms\n\n", "412.5"), ("time: 12ms", "12"), ("-3.5", "-3.5"), ("1.5e3", "1500"), (".25", "0.25"), ("-.5", "-0.5"), ("v8 took 90", "90"), ("bundle-7", "7")] {
+        same(number_read(output), expected, output)
+    }
+    assert number_read("").contains("no number")
+    assert number_read("100\ndone").contains("no number")
+    assert number_read("3 runs, 90 ms").contains("2 numbers")
+    assert number_read("nan").contains("no number")
+    assert number_read("1e999").contains("too large")
+}
+
+test "several runs give their median and how far apart they are" {
+    let m: Measured = measured([90.0, 100.0, 95.0, 300.0, 93.0])
+    assert close_to(m.number, 95.0)
+    assert close_to(m.spread, 210.0)
+    // As they came.
+    assert close_to(m.runs[0], 90.0)
+    assert close_to(measured([1.0, 2.0]).number, 1.5)
+    assert close_to(measured([7.0]).spread, 0.0)
+}
+
+test "a try is kept only when it wins by more than the noise" {
+    let p: GrindPlan = ms_plan()
+    let best: Measured = measured([98.0, 100.0, 104.0])
+    assert p.verdict(best, measured([80.0, 81.0, 82.0])) == ""
+    assert p.verdict(best, measured([96.0, 97.0, 98.0])).contains("within the noise, which is 6 ms")
+    // The noise of the try counts as well.
+    assert p.verdict(best, measured([50.0, 80.0, 90.0])).contains("within the noise, which is 40 ms")
+    assert p.verdict(best, measured([120.0, 120.0, 120.0])) == "120 ms, no better than 100 ms"
+    let still: Measured = measured([100.0, 100.0, 100.0])
+    assert p.verdict(still, still).contains("no better")
+    assert p.verdict(still, measured([99.0, 99.0, 99.0])) == ""
+    // As much as the noise is not more than it.
+    assert p.verdict(best, measured([94.0, 94.0, 94.0])).contains("within the noise")
+}
+
+test "higher is better when the plan says so" {
+    let p: GrindPlan = score_plan()
+    let best: Measured = measured([50.0, 50.0, 50.0])
+    assert p.verdict(best, measured([60.0, 60.0, 60.0])) == ""
+    assert p.verdict(best, measured([40.0, 40.0, 40.0])) == "40%, no better than 50%"
+    assert p.meets(90.0, 90.0) && !p.meets(89.0, 90.0)
+    assert ms_plan().meets(9.0, 10.0) && !ms_plan().meets(11.0, 10.0)
+}
+
+test "a target is a number or a factor" {
+    let p: GrindPlan = ms_plan()
+    assert p.aim("40 ms", 100.0) is .Ok(v) && close_to(v, 40.0)
+    assert p.aim("4x", 100.0) is .Ok(v) && close_to(v, 25.0)
+    assert score_plan().aim("2x", 30.0) is .Ok(v) && close_to(v, 60.0)
+    assert p.aim("fast", 100.0) is .Err(_)
+    assert p.aim("1x", 100.0) is .Err(_)
+    assert p.aim("2x", 0.0) is .Err(_)
+}
+
+test "it stops at the target or after the tries without a win, not before" {
+    let p: GrindPlan = ms_plan()
+    assert p.enough(100.0, .None, 0) == ""
+    assert p.enough(100.0, .None, 4) == ""
+    assert p.enough(100.0, .None, 5) == "5 tries in a row were not kept"
+    assert p.enough(41.0, .Some(40.0), 4) == ""
+    assert p.enough(40.0, .Some(40.0), 0) == "it reached the target, 40 ms"
+}
+
+test "a try has to fit in the money that is left" {
+    assert try_fits(.None, 100.0)
+    assert try_fits(.Some(1.0), 0.5)
+    // A part is for the session that tells how it went.
+    assert !try_fits(.Some(1.0), 0.9)
+    assert !try_fits(.Some(0.0), 0.0)
+    assert !try_fits(.Some(-1.0), 0.0)
+}
+
+test "the files of the measurement are inside the folder" {
+    for (file, expected) in [("bench.sh", "bench.sh"), ("./tests/", "tests"), ("/home/me/app/bench/run.py", "bench/run.py"), ("a..b", "a..b")] {
+        same(measured_file(file, "/home/me/app") ?? "outside", expected, file)
+    }
+    for file in ["", ".", "./", "/etc/passwd", "../other", "a/../../b", "~/bench", "/home/me/app2/x"] {
+        same(measured_file(file, "/home/me/app") ?? "outside", "outside", file)
+    }
+}
+
+test "a plan says what is missing and has limits" {
+    assert plan_of("") == "|5|1|none"
+    assert plan_of(",\"files\":[\"./bench.sh\",\"tests/\"],\"patience\":3,\"max_cost\":5,\"at_once\":2") == "bench.sh tests|3|2|5"
+    assert plan_of(",\"patience\":0,\"max_cost\":0,\"at_once\":40") == "|5|4|none"
+    assert plan_of(",\"files\":[\"../x\"]").contains("not a file inside")
+    assert read_plan(j_parse("{\"goal\":\"g\",\"measure\":\"m\",\"check\":\"c\",\"better\":\"faster\"}") ?? .Null, "/") is .Err(wrong) && wrong.contains("lower")
+}
+
+test "how much better is never more than it is" {
+    let p: GrindPlan = ms_plan()
+    assert p.times_text(100.0, 37.0) == "2.7x"
+    assert p.times_text(100.0, 60.0) == "1.66x"
+    assert p.times_text(100.0, 1.0) == "100x"
+    assert p.times_text(1999.0, 1000.0) == "1.99x"
+    assert score_plan().times_text(20.0, 50.0) == "2.5x"
+    assert p.times_text(0.0, 5.0) == ""
+    assert p.times_text(5.0, -1.0) == ""
+}
+
+test "numbers are short" {
+    let cases: Vec<(f64, str)> = [(412.0, "412"), (38.4123, "38.41"), (0.01234, "0.01234"), (12345.6, "12346"), (0.0, "0"), (-2.5, "-2.5"), (2.50, "2.5")]
+    for (v, expected) in cases {
+        same(number_text(v), expected, expected)
+    }
+    assert ms_plan().shown(1.5) == "1.5 ms"
+    assert score_plan().shown(38.0) == "38%"
+}
+
+test "the dollars of a message" {
+    assert dollars_in("faster, stop at $$5.") == "$$5"
+    assert dollars_in("at most $$0.50 in all") == "$$0.50"
+    assert dollars_in("echo $$HOME, 5 dollars") == ""
+}
+
+test "the idea is the line that says so" {
+    assert idea_of("I looked around.\n\n**Idea:** cache the config\nMore.") == "cache the config"
+    assert idea_of("Idea: read it once") == "read it once"
+    assert idea_of("# Idea: do less") == "do less"
+    assert idea_of("Read the file once.\nIt helps.").contains("Read the file once")
+    assert idea_of("") == ""
+}
+
+test "a try is told what was tried, with its result" {
+    let p: GrindPlan = ms_plan()
+    p.files = ["bench.sh"]
+    let best: Measured = measured([60.0, 60.0, 60.0])
+    let tries: Vec<GrindTry> = [
+        GrindTry { number: 1, thread: "t1", base: "", worktree: "", branch: "", started_ms: 0, judged: true, idea: "cache", got: .Some(best.clone()), kept: true, before: 100.0 },
+        GrindTry { number: 2, thread: "t2", base: "", worktree: "", branch: "", started_ms: 0, judged: true, idea: "threads", reason: "the check failed" },
+        GrindTry { number: 3, thread: "t3", base: "", worktree: "", branch: "", started_ms: 0, idea: "not judged yet" },
+    ]
+    let task: str = p.task(100.0, best, tries, 4)
+    assert task.contains("- cache: kept, 100 ms -> 60 ms\n- threads: not kept, the check failed\n")
+    assert task.contains("It started at 100 ms") && task.contains("Do not change these") && task.contains("bench.sh")
+    assert !task.contains("not judged yet")
+}

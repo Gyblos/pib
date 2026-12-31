@@ -13,7 +13,7 @@ struct Whereabouts {
 }
 
 /// The folder where git keeps what it knows of `cwd`, or "".
-priv fn git_folder(cwd: str) -> str needs { std.sys.Fs } {
+fn git_folder(cwd: str) -> str needs { std.sys.Fs } {
     let folder: str = cwd.clone()
     loop {
         let git: str = std.path.join(folder, ".git")

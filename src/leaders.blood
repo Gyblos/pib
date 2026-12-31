@@ -504,8 +504,9 @@ fn opened_by(ui: Ui, path: str) -> Option<u64> {
     .None
 }
 
-/// Starts another leader: `asked` is its name, its folder, or both. Returns which one is on screen.
-fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, asked: str) -> u64 needs { Sys } {
+/// Starts another leader: `asked` is its name, its folder, or both, and `origin` is the folder pib was
+/// started in. Returns which one is on screen.
+fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str) -> u64 needs { Sys } {
     if all.len() >= LEADER_LIMIT {
         ui_say(mut all[at].ui, WARN, "", "A terminal has room for $LEADER_LIMIT leaders: close one first")
         return at
@@ -538,6 +539,8 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, asked: str) -> u64 need
     mine.messages = []
     mine.files = []
     mine.name = name.clone()
+    // `--approve` is about the folder pib was started in, as for threads.
+    if mine.approve is .Some(true) && real_path(cwd) != real_path(origin) { mine.approve = .None }
     let config: Config = load_config()
     let trust: str = find_trust(mine, config, cwd)
     let undecided: bool = trust == "ask"

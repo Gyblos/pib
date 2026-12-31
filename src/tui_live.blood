@@ -127,6 +127,7 @@ fn name_columns(h: Hub) -> u64 {
 /// What the session is doing, for the line that says so.
 priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
+    if i == 0 && t.status == .Waiting && h.grinding() { return h.grind_doing() }
     if t.status == .Waiting {
         return "Waiting for ${threads_left(h, t.id)}"
     }
@@ -222,7 +223,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let work: Vec<str> = []
     let place: CardPlace = ui_place(ui)
     for call in ui.running {
-        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" { continue }
+        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" || call.name == "thread_grind" { continue }
         let took: u64 = if now > call.since { now - call.since } else { 0 }
         work.push(working_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width, ui.light + work.len() * 3))
         if call.line.len() > 0 { work.push("  $FAINT│ $PLAIN$DIM${cut_text(call.line, width - 4)}$PLAIN") }
@@ -231,13 +232,19 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     for line in work { lines.push(line.clone()) }
     let crew: Vec<str> = crew_lines(ui, h, i, now, width)
     let state: Vec<str> = []
-    if status == .Waiting && crew_heads(ui, h, i) {
+    let grinding: bool = i == 0 && h.grinding()
+    if status == .Waiting && !grinding && crew_heads(ui, h, i) {
         // The first line of the block says all that this one would.
     } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
     } else if crew.len() > 0 && !crew_heads(ui, h, i) {
         state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads at work$PLAIN")
+    }
+    if grinding {
+        for line in grind_lines(ui, h, now, width) { state.push(line.clone()) }
+        for line in h.grind_panel(width) { state.push(line.clone()) }
+        if crew.len() > 0 { state.push("") }
     }
     for line in crew { state.push(line.clone()) }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }

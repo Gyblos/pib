@@ -1,0 +1,327 @@
+/// `grind it`: improving one number, try by try. A model only has ideas and writes them; whether one
+/// is any good is decided here, from what the hub itself has measured. This file has the rules and the
+/// words; `grind_run` carries them out and `grind_view` shows them.
+namespace pib;
+
+/// How tools and commands name the grind that is going on.
+const GRIND_ID: str = "grind"
+/// Tries in a row without a win before it stops, unless the user says another number.
+priv const USUAL_PATIENCE: u64 = 5
+/// Tries that may be at work at once, at most.
+priv const TRIES_AT_ONCE: u64 = 4
+
+/// What to improve and how it is measured, as the session that looked at the project gave it.
+struct GrindPlan {
+    goal: str
+    /// Prints the number.
+    measure: str
+    /// Has to keep passing.
+    check: str
+    higher: bool
+    unit: str = ""
+    /// Where to stop, and the least that is any use: a number, or `2x` for twice as good as the start.
+    target: str = ""
+    minimum: str = ""
+    /// What belongs to the measurement, from the folder of the session.
+    files: Vec<str> = []
+    patience: u64 = USUAL_PATIENCE
+    /// Dollars for all of it, when the user said so.
+    max_cost: Option<f64> = .None
+    at_once: u64 = 1
+    model: str = ""
+}
+
+/// What several runs of the measurement gave.
+struct Measured {
+    /// The median.
+    number: f64
+    /// From the lowest to the highest.
+    spread: f64
+    runs: Vec<f64>
+}
+
+/// One attempt and what came of it.
+struct GrindTry {
+    number: u64
+    thread: str
+    /// The commit it started from.
+    base: str
+    worktree: str
+    branch: str
+    started_ms: u64
+    judged: bool = false
+    idea: str = ""
+    got: Option<Measured> = .None
+    kept: bool = false
+    /// Why it was not kept.
+    reason: str = ""
+    /// The best before it.
+    before: f64 = 0.0
+    commit: str = ""
+    cost: f64 = 0.0
+    ms: u64 = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Numbers
+
+/// The only number in the last line that has something in it, or why there isn't one. What sticks to
+/// a word is part of it: `v8` has no number and `12ms` has.
+fn number_in(output: str) -> Result<f64, str> {
+    let lines: Vec<str> = std.text.split(output.trim(), "\n")
+    let last: str = lines[lines.len() - 1].trim().clone()
+    let b: [u8] = last
+    let found: Vec<str> = []
+    let digit: fn(u8) -> bool = { c => c >= '0' && c <= '9' }
+    let word: fn(u8) -> bool = { c => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 128 }
+    let i: u64 = 0
+    while i < b.len() {
+        let starts: bool = digit(b[i]) || b[i] == '.' && i + 1 < b.len() && digit(b[i + 1])
+        if !starts {
+            i += 1
+            continue
+        }
+        let named: bool = i > 0 && word(b[i - 1])
+        let from: u64 = i
+        if i > 0 && b[i - 1] == '-' && (i == 1 || !word(b[i - 2]) && !digit(b[i - 2])) { from = i - 1 }
+        while i < b.len() && (digit(b[i]) || b[i] == '.' && i + 1 < b.len() && digit(b[i + 1])) { i += 1 }
+        if i + 1 < b.len() && (b[i] == 'e' || b[i] == 'E') {
+            let sign: u64 = if b[i + 1] == '-' || b[i + 1] == '+' { 1 } else { 0 }
+            if i + 1 + sign < b.len() && digit(b[i + 1 + sign]) {
+                i += 1 + sign
+                while i < b.len() && digit(b[i]) { i += 1 }
+            }
+        }
+        if !named { found.push(last[from..i].clone()) }
+    }
+    if found.len() == 0 { return .Err("it printed no number in its last line${if last.len() > 0 { ", \"${brief(last, 120)}\"" } else { "" }}") }
+    if found.len() > 1 { return .Err("its last line has ${found.len()} numbers, \"${brief(last, 120)}\": it has to print only the one that counts") }
+    let text: str = if found[0].starts_with(".") { "0${found[0]}" } else { std.text.replace(found[0], "-.", "-0.") }
+    let value: f64 = std.num.parse_f64(text) ?? return .Err("\"$text\" is not a number")
+    // Neither infinity nor what is not a number.
+    if !(value - value == 0.0) { return .Err("\"$text\" is too large") }
+    .Ok(value)
+}
+
+fn measured(runs: Vec<f64>) -> Measured {
+    let sorted: Vec<f64> = runs.clone()
+    for k in 1..sorted.len() {
+        let at: u64 = k
+        while at > 0 && sorted[at - 1] > sorted[at] {
+            let other: f64 = sorted[at]
+            sorted[at] = sorted[at - 1]
+            sorted[at - 1] = other
+            at -= 1
+        }
+    }
+    let n: u64 = sorted.len()
+    let middle: f64 = if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 }
+    Measured { number: middle, spread: sorted[n - 1] - sorted[0], runs: runs.clone() }
+}
+
+/// `412`, `0.0123` or `38.41`: four figures at most, but never fewer than a whole number has.
+fn number_text(v: f64) -> str {
+    let size: f64 = if v < 0.0 { 0.0 - v } else { v }
+    let places: u64 = 0
+    let edge: f64 = 1000.0
+    while size < edge && places < 3 {
+        places += 1
+        edge = edge / 10.0
+    }
+    if size > 0.0 && size < 1.0 {
+        while size < edge && places < 12 {
+            places += 1
+            edge = edge / 10.0
+        }
+    }
+    let text: str = std.text.fmt_f64_fixed(v, places)
+    if text.contains(".") {
+        while text.ends_with("0") { text = text[0..text.len() - 1].clone() }
+        if text.ends_with(".") { text = text[0..text.len() - 1].clone() }
+    }
+    if text == "-0" { "0" } else { text }
+}
+
+/// A number with its unit: `412 ms`, `38%`.
+fn GrindPlan.shown(p: GrindPlan, v: f64) -> str {
+    let unit: str = one_line(p.unit.trim())
+    if unit.len() == 0 { return number_text(v) }
+    if unit == "%" { "${number_text(v)}%" } else { "${number_text(v)} $unit" }
+}
+
+/// How many times better `now` is than `before`; nothing where that has no meaning.
+fn GrindPlan.times(p: GrindPlan, before: f64, now: f64) -> Option<f64> {
+    if !(before > 0.0) || !(now > 0.0) { return .None }
+    .Some(if p.higher { now / before } else { before / now })
+}
+
+/// `2.7x`, or "" where there is no such thing.
+fn GrindPlan.times_text(p: GrindPlan, before: f64, now: f64) -> str {
+    let times: f64 = p.times(before, now) ?? return ""
+    // Cut, not rounded: nobody is told of more than there is.
+    let (places, unit): (u64, f64) = if times < 2.0 { (2, 100.0) } else if times < 10.0 { (1, 10.0) } else { (0, 1.0) }
+    let cut: f64 = if times < 1000000000.0 { (times * unit + 0.000001).to_u64().to_f64() / unit } else { times }
+    "${std.text.fmt_f64_fixed(cut, places)}x"
+}
+
+/// How much better `now` is; below zero when it is worse.
+fn GrindPlan.gain(p: GrindPlan, before: f64, now: f64) -> f64 { if p.higher { now - before } else { before - now } }
+
+// ---------------------------------------------------------------------------------------------
+// The rules
+
+/// The number that a target means, once the start is known. `100x` is a hundred times better.
+fn GrindPlan.aim(p: GrindPlan, text: str, start: f64) -> Result<f64, str> {
+    let said: str = text.trim().clone()
+    let value: f64 = match number_in(said) {
+        .Ok(v) => v,
+        .Err(_) => return .Err("\"$said\" is neither a number nor a factor such as 2x"),
+    }
+    if !said.ends_with("x") { return .Ok(value) }
+    if !(value > 1.0) { return .Err("\"$said\" would not be an improvement: 2x is twice as good") }
+    if !(start > 0.0) { return .Err("\"$said\" means nothing when the start is ${number_text(start)}: give the number itself") }
+    .Ok(if p.higher { start * value } else { start / value })
+}
+
+/// Whether `now` is at `aim` or beyond it.
+fn GrindPlan.meets(p: GrindPlan, now: f64, aim: f64) -> bool { if p.higher { now >= aim } else { now <= aim } }
+
+/// Why what a try measured is not kept, or "" when it is. The runs of both have to differ less among
+/// themselves than the two medians do.
+fn GrindPlan.verdict(p: GrindPlan, best: Measured, got: Measured) -> str {
+    let gain: f64 = p.gain(best.number, got.number)
+    if !(gain > 0.0) { return "${p.shown(got.number)}, no better than ${p.shown(best.number)}" }
+    let noise: f64 = if got.spread > best.spread { got.spread } else { best.spread }
+    if !(gain > noise) { return "${p.shown(got.number)} against ${p.shown(best.number)} is within the noise, which is ${p.shown(noise)}" }
+    ""
+}
+
+/// Whether one more try, which costs about `each`, fits in what is `left`. A part of it is for the
+/// session that has to tell the user how it went.
+fn try_fits(left: Option<f64>, each: f64) -> bool {
+    match left {
+        .Some(v) => v > 0.0 && each <= v * SWARM_SHARE,
+        .None => true,
+    }
+}
+
+/// Why it is time to stop whatever is at work, or "" to go on. `lost` is how many tries in a row have
+/// not been kept. What the agents think of it has no say.
+fn GrindPlan.enough(p: GrindPlan, best: f64, aim: Option<f64>, lost: u64) -> str {
+    if aim is .Some(to) && p.meets(best, to) { return "it reached the target, ${p.shown(to)}" }
+    if lost >= p.patience { return if p.patience == 1 { "a try was not kept" } else { "${p.patience} tries in a row were not kept" } }
+    ""
+}
+
+/// A file as the session wrote it, from its folder. Nothing when it is somewhere else.
+fn measured_file(file: str, cwd: str) -> Option<str> {
+    let path: str = file.trim().clone()
+    if path.starts_with("$cwd/") { path = path[cwd.len() + 1..].clone() }
+    while path.starts_with("./") { path = path[2..].clone() }
+    while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.len() == 0 || path == "." || path.starts_with("/") || path.starts_with("~") { return .None }
+    for part in std.text.split(path, "/") {
+        if part == ".." { return .None }
+    }
+    .Some(path)
+}
+
+/// The first amount of dollars in a message: `$$5`.
+fn dollars_in(text: str) -> str {
+    let b: [u8] = text
+    for i in 0..b.len() {
+        if b[i] != '$' || i + 1 >= b.len() || b[i + 1] < '0' || b[i + 1] > '9' { continue }
+        let end: u64 = i + 1
+        while end < b.len() && (b[end] >= '0' && b[end] <= '9' || b[end] == '.' && end + 1 < b.len() && b[end + 1] >= '0' && b[end + 1] <= '9') { end += 1 }
+        return text[i..end].clone()
+    }
+    ""
+}
+
+/// What a call of `thread_grind` asks for, or what is wrong with it.
+fn read_plan(args: std.json.Value, cwd: str) -> Result<GrindPlan, str> {
+    for (name, what) in [("goal", "what to improve"), ("measure", "the command that prints the number"), ("check", "the command that has to keep passing; without tests, one that builds or runs the program")] {
+        if j_str_or(args, name, "").trim().len() == 0 { return .Err("thread_grind needs ${name}: $what") }
+    }
+    let better: str = j_str_or(args, "better", "")
+    if better != "lower" && better != "higher" { return .Err("better has to be \"lower\" or \"higher\"") }
+    let files: Vec<str> = []
+    if args.get_view("files") is .Some(list) && list.is_array() {
+        for k in 0..list.len() {
+            if list.at_view(k) is .Some(v) && v.as_str() is .Some(file) {
+                match measured_file(file, cwd) {
+                    .Some(path) => files.push(path),
+                    .None => return .Err("\"$file\" is not a file inside $cwd: files has to name each one from there"),
+                }
+            }
+        }
+    }
+    let max_cost: Option<f64> = j_f64(args, "max_cost")
+    if max_cost is .Some(v) && !(v > 0.0) { max_cost = .None }
+    let patience: u64 = j_u64_or(args, "patience", USUAL_PATIENCE)
+    let at_once: u64 = j_u64_or(args, "at_once", 1)
+    .Ok(GrindPlan {
+        goal: j_str_or(args, "goal", "").trim().clone(),
+        measure: j_str_or(args, "measure", ""),
+        check: j_str_or(args, "check", ""),
+        higher: better == "higher",
+        unit: brief(j_str_or(args, "unit", ""), 20),
+        target: j_str_or(args, "target", "").trim().clone(),
+        minimum: j_str_or(args, "minimum", "").trim().clone(),
+        files,
+        patience: if patience == 0 { USUAL_PATIENCE } else { patience },
+        max_cost,
+        at_once: if at_once == 0 { 1 } else if at_once > TRIES_AT_ONCE { TRIES_AT_ONCE } else { at_once },
+        model: j_str_or(args, "model", ""),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is said to the models
+
+/// What follows a message with the word: how to set it up.
+fn grind_advice() -> str {
+    "The user wrote \"grind it\", which asks pib to improve one number in a loop: try a change, measure it, keep it only if the number got better, and again. pib runs the measurement and the tries itself. Your part is to say what to measure. Look at the project only as much as you need for that, run the commands to see that they work, and call thread_grind once. Do not improve anything yourself and do not change the project's files: the measurement can be a whole shell script inside the command. Everything runs in checkouts of the last commit, without what git ignores, so the commands have to install or build what they need. If thread_grind says that something does not work, correct it and call it again. When it returns, tell the user how it went with the numbers that it gives, and no others. Do not merge anything."
+}
+
+/// What a try is asked to do.
+fn GrindPlan.task(p: GrindPlan, start: f64, best: Measured, tries: Vec<GrindTry>, number: u64) -> str {
+    let better: str = if p.higher { "higher" } else { "lower" }
+    let out: str = "Improve one number of the project in this folder. The goal, in the words of whoever asked for it: ${p.goal}\n\n"
+    out.push("The number is ${p.shown(best.number)} now, and $better is better. ")
+    if best.number != start { out.push("It started at ${p.shown(start)}; what was kept since then is already in this folder. ") }
+    if p.target.len() > 0 { out.push("The target is ${p.target}${if p.target.ends_with("x") { " better than the start" } else { "" }}. ") }
+    out.push("When you finish, pib runs these two itself, in a clean checkout with your change and nothing else that you leave behind:\n\n")
+    out.push("1. This has to pass:\n```sh\n${p.check}\n```\n2. This prints the number:\n```sh\n${p.measure}\n```\n\n")
+    out.push("Your change is kept only if the first one passes and the number gets better by more than ${if best.spread > 0.0 { "the noise, which is ${p.shown(best.spread)}" } else { "nothing: it has no noise" }}. You may run both as often as you need.\n")
+    if p.files.len() > 0 { out.push("\nDo not change these, which are part of the measurement. A try that does is thrown away: ${std.text.join(p.files, ", ")}\n") }
+    out.push("\nWork on ONE idea, the one that you expect to move the number most. Find out first where the number comes from. If nothing obvious is left, try something less obvious: another algorithm, doing less, doing it once or doing it later. The program has to go on doing all that it does now. Take out whatever you added only to try things. Do not commit.\n")
+    if p.at_once > 1 { out.push("\nOthers are at work on ideas of their own right now. You are number ${number % p.at_once + 1} of ${p.at_once}: choose an idea that would not be the first to come to everybody's mind.\n") }
+    let judged: Vec<str> = []
+    for t in tries {
+        if !t.judged || t.idea.len() == 0 { continue }
+        judged.push("- ${t.idea}: ${if t.kept { "kept, ${p.shown(t.before)} -> ${if t.got is .Some(m) { p.shown(m.number) } else { "" }}" } else { "not kept, ${t.reason}" }}")
+    }
+    if judged.len() > 0 {
+        out.push("\nThis was tried already. Do not repeat it:\n")
+        let from: u64 = if judged.len() > 60 { judged.len() - 60 } else { 0 }
+        for k in from..judged.len() { out.push("${judged[k]}\n") }
+    }
+    out.push("\nStart your report with one line that says in at most fifteen words what you changed: \"Idea: ...\"")
+    out
+}
+
+/// What a try did, in its own words: the line that says so, or else the first one.
+fn idea_of(report: str) -> str {
+    for line in std.text.split(plain_text(report), "\n") {
+        let from: u64 = std.text.skip_bytes(line, 0, { c => c == ' ' || c == '#' || c == '*' || c == '-' || c == '"' })
+        let text: str = line[from..].clone()
+        if !std.text.lower(text).starts_with("idea") { continue }
+        let at: u64 = find_at(text, ":", 0) ?? continue
+        if at > 8 { continue }
+        let bare: str = std.text.replace(text[at + 1..].clone(), "*", "")
+        let rest: str = bare.trim().clone()
+        if rest.len() > 0 { return brief(rest, 160) }
+    }
+    brief(gist(report), 160)
+}

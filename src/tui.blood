@@ -43,6 +43,8 @@ struct Ui {
     running: Vec<ToolCall> = []
     /// The threads at work.
     crew: Crew = Crew {}
+    /// The tries of a grind at work, which are told apart: its own view says what came of each.
+    tries: Crew = Crew {}
     /// What each session has been doing.
     pulses: Vec<Pulse> = []
     board: Option<Board> = .None
@@ -131,6 +133,12 @@ fn ui_thread_name(h: Hub, i: u64) -> str {
 
 priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock } {
     if i == 0 { return }
+    if h.threads[i].of_grind {
+        // What came of it is said once it has been judged.
+        ui_pulse(mut ui, h, i, if status == "started" { .Thinking } else { .Nothing })
+        if status == "started" { ui.tries.join(h.threads[i], mono_ms()) } else if !h.threads[i].status.unfinished() { ui.tries.leave(h.threads[i].id) }
+        return
+    }
     if status == "started" {
         ui_pulse(mut ui, h, i, .Thinking)
         ui.crew.join(h.threads[i], mono_ms())
@@ -167,7 +175,11 @@ fn ui_pulse(mut ui: Ui, h: Hub, i: u64, doing: Doing) needs { std.sys.Clock } {
 
 /// What an event says of what its session does.
 priv fn ui_follow(mut ui: Ui, h: Hub, i: u64, kind: str, data: std.json.Value) needs { std.sys.Clock } {
-    if i > 0 { crew_event(mut ui.crew, h.threads[i], kind, data, ui.home, mono_ms()) }
+    if i > 0 && h.threads[i].of_grind {
+        crew_event(mut ui.tries, h.threads[i], kind, data, ui.home, mono_ms())
+    } else if i > 0 {
+        crew_event(mut ui.crew, h.threads[i], kind, data, ui.home, mono_ms())
+    }
     if i == 0 && kind == "message_start" && data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" && !from_thread(parse_message(m).text()) {
         // Whatever the threads asked, the user has had a say.
         ui.crew.asking = []
@@ -455,6 +467,9 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] retrying (${j_u64_or(e.data, "attempt", 0)}/${j_u64_or(e.data, "maxAttempts", 0)}) in ${j_u64_or(e.data, "delayMs", 0) / 1000}s: ${brief(j_str_or(e.data, "errorMessage", ""), 300)}")
     } else if kind == "status" {
         ui_status(mut ui, h, i, e.text)
+    } else if kind == "grind" {
+        ui_flush(mut ui)
+        ui_card(mut ui, h.grind_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))
     } else if kind == "notice" {
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] ${e.text}")
     } else if kind == "response" {
@@ -693,7 +708,7 @@ priv fn ui_keys(mut ui: Ui, mut h: Hub, wait_ns: u64) -> Option<bool> needs { Sy
 priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
     // Those that wait for their turn give no sign of it.
     for k in 1..h.threads.len() {
-        if h.threads[k].status.unfinished() && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
+        if h.threads[k].status.unfinished() && !h.threads[k].of_grind && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
     }
     // The screen of leaders shows what the others do too, but that can wait a little longer.
     if active && now >= ui.spun_at + 60 || elsewhere && ui.lobby is .Some(_) && now >= ui.spun_at + 250 {
@@ -733,7 +748,7 @@ priv fn sure_to_quit(mut all: Vec<Leader>, at: u64, now: u64) -> bool {
 }
 
 /// Does what leader `at` asked for about the others. Returns which one is on screen then.
-priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys } {
+priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u64 needs { Sys } {
     let wish: str = std.mem.replace(mut all[at].ui.wish, "")
     let space: u64 = find_at(wish, " ", 0) ?? return at
     let what: str = wish[0..space].clone()
@@ -744,7 +759,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys
         show_leader(mut all, at, to)
         return to
     }
-    if what == "new" { return add_leader(mut all, at, o, rest) }
+    if what == "new" { return add_leader(mut all, at, o, origin, rest) }
     let gone: u64 = std.text.parse_u64(rest) ?? at
     if gone >= all.len() { return at }
     if all.len() == 1 {
@@ -759,6 +774,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys
     let open: bool = all[at].ui.lobby is .Some(_)
     show_leader(mut all, at, to)
     let name: str = leader_name(all[gone])
+    let farewell: str = all[gone].hub.grind_farewell()
     all[to].inherited += all[gone].hub.spent + all[gone].inherited
     let old: Vec<Leader> = std.mem.replace(mut all, [])
     let k: u64 = 0
@@ -768,11 +784,12 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys
     }
     let here: u64 = if to > gone { to - 1 } else { to }
     ui_say(mut all[here].ui, DIM, "  ", "Closed $name. /resume goes on with its session.")
+    if farewell.len() > 0 { ui_say(mut all[here].ui, DIM, "  ", farewell) }
     if open && all[here].ui.lobby is .None { open_lobby(mut all[here].ui) }
     here
 }
 
-priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
+priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
     loop {
@@ -815,7 +832,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sy
         ui_follow_size(mut all[at].ui, term)
         let now: u64 = mono_ms()
         tick_leader(mut all[at], active, elsewhere, now)
-        if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o) }
+        if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
         follow_leaders(mut all, at, now)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
@@ -873,7 +890,7 @@ fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs {
     let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
     Ui {
         theme, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
-        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(), crew: Crew { quiet_ms: quiet_wait() },
+        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(), crew: Crew { quiet_ms: quiet_wait() }, tries: Crew { quiet_ms: quiet_wait() },
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
     }
 }
@@ -954,7 +971,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let watched: bool = hub.watch_keyboard()
     let all: Vec<Leader> = []
     all.push(Leader { ui, hub, watched })
-    let at: u64 = ui_loop(mut all, o, term, saved, watcher)
+    let at: u64 = ui_loop(mut all, o, cwd, term, saved, watcher)
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
@@ -969,6 +986,8 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let failed: bool = false
     for l in move all {
         let session: str = l.hub.threads[0].session_file.clone()
+        let farewell: str = l.hub.grind_farewell()
+        if farewell.len() > 0 { std.sys.Stdio.eprintln(farewell) }
         if l.hub.failure.len() > 0 {
             failed = true
             std.sys.Stdio.eprintln(l.hub.failure)

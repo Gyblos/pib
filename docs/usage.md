@@ -20,7 +20,8 @@
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
-| `/hotkeys`, `/help`, `/quit` | |
+| `/hotkeys`, `/help` | |
+| `/exit`, `/quit` | Leave pib |
 | `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
 
 Commands, their arguments and files after `@` are offered while you type: the arrows choose and Tab completes. In every list, typing searches.
@@ -52,6 +53,20 @@ The keys are pi's; `/hotkeys` lists them all.
 ### Swarms
 
 `swarm it`, `zerg it` and `megacook` in a message start several agents at once: see [Starting a swarm](threads.md#starting-a-swarm).
+
+### Grinding
+
+`grind it` in a message improves one number, try by try, and pib measures each one: see [Grinding](threads.md#grinding). Meanwhile you see it under the chat:
+
+```
+  100 ms → 37 ms  2.7x   4 tries, 2 kept   $0.84 of $5   to 10 ms
+  100 ms  ●─
+              ·
+            ●───✗─
+   37 ms          ●─✗─
+```
+
+`●` is the start and each try that was kept, `·` one that was measured and not kept, and `✗` one that failed before that. Esc or `/stop grind` ends it, and what was kept stays on its branch.
 
 ### The box
 
@@ -227,7 +242,7 @@ The first time you start pib in a folder that has files for the agent, it lists 
 
 - Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
 - If `trust.json` is there but cannot be read or is not valid, no folder is trusted, whatever `defaultProjectTrust` says, and pib writes nothing to it until you fix or remove it. `--approve` still works.
-- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer.
+- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer. `--approve` is only for the folder you start pib in: leaders in other folders need those to be trusted.
 - A thread in the same folder, below it or in a worktree inherits the answer. One that is sent elsewhere needs that folder to be trusted too.
 - Unlike pi, pib also holds back `AGENTS.md` and `CLAUDE.md`. With `--engine pi`, a folder you don't trust runs with `--no-context-files`, which leaves out your global `AGENTS.md` as well.
 

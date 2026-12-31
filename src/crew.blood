@@ -56,6 +56,12 @@ fn Crew.join(mut c: Crew, t: Thread, now: u64) {
     }
 }
 
+/// Takes a thread out, as if it had never been there.
+fn Crew.leave(mut c: Crew, id: str) {
+    let k: u64 = c.at(id) ?? return
+    let _ = c.members.remove(k) ?? return
+}
+
 // ---------------------------------------------------------------------------------------------
 // What they do
 
@@ -276,7 +282,7 @@ priv fn crew_under(c: Crew, h: Hub, root: u64) -> Vec<u64> {
 
 /// What to call a group, and what it may cost if that was said when it started.
 priv fn crew_name(h: Hub, root: u64, some: Vec<u64>) -> (str, f64) {
-    let plain: str = "${some.len()} threads"
+    let plain: str = plural(some.len(), "thread")
     match h.swarm {
         .Some(s) => {
             let nested: bool = false
@@ -359,8 +365,7 @@ priv fn crew_result(m: CrewMember, t: Thread) -> Vec<Span> {
 }
 
 /// The mark of a thread, what it is up to in `room` columns, and what goes at its right.
-priv fn crew_row(ui: Ui, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, str) {
-    let c: view Crew = ui.crew
+priv fn crew_row(ui: Ui, c: Crew, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, str) {
     let t: view Thread = h.threads[i]
     let took: str = elapsed_text(ran_for(t, now))
     let doing: str = thread_doing(ui, h, t)
@@ -382,11 +387,11 @@ priv fn crew_row(ui: Ui, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, str) {
     ("$GOOD$ICON_GOOD", crew_result(m, t), took)
 }
 
-/// The strip of a thread since the batch started, with dots once it has finished.
-priv fn crew_strip(ui: Ui, t: Thread, now: u64, cells: u64) -> str {
+/// The strip of a thread since `since`, with dots once it has finished.
+priv fn crew_strip(ui: Ui, t: Thread, since: u64, now: u64, cells: u64) -> str {
     for p in ui.pulses {
         if p.id != t.id { continue }
-        let marks: Vec<Doing> = p.cells(ui.crew.since, now, cells)
+        let marks: Vec<Doing> = p.cells(since, now, cells)
         if !t.status.unfinished() {
             let k: u64 = marks.len()
             while k > 0 && marks[k - 1] == .Nothing {
@@ -459,9 +464,9 @@ priv fn clash_line(ui: Ui, h: Hub, path: str, who: Vec<str>, width: u64) -> str 
 }
 
 /// A line for each file that several threads changed, few of them.
-priv fn clash_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
+priv fn clash_lines(ui: Ui, c: Crew, h: Hub, width: u64) -> Vec<str> {
     let out: Vec<str> = []
-    let all: Vec<(str, Vec<str>)> = crew_clashes(ui.crew)
+    let all: Vec<(str, Vec<str>)> = crew_clashes(c)
     for (path, who) in all {
         if out.len() < 2 { out.push(clash_line(ui, h, path, who, width)) }
     }
@@ -476,12 +481,30 @@ fn crew_heads(ui: Ui, h: Hub, root: u64) -> bool { crew_under(ui.crew, h, root).
 /// The threads of the batch under session `root`, a line each, with a strip of what they did. They
 /// hang from a line that sums them up, or from the one of `root` when there is only one.
 fn crew_lines(ui: Ui, h: Hub, root: u64, now: u64, room: u64) -> Vec<str> {
-    let c: view Crew = ui.crew
+    let some: Vec<u64> = crew_under(ui.crew, h, root)
+    // Under a grind there is no line of `root` to hang from.
+    crew_block(ui, ui.crew, h, root, some, ui.crew.since, some.len() > 1 || root == 0 && h.grinding(), now, room)
+}
+
+/// The tries of a grind that are at work, for under the line that says what it does. Those that are
+/// over are in its chart, and in the transcript.
+fn grind_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
+    let some: Vec<u64> = []
+    let since: u64 = now
+    for i in crew_under(ui.tries, h, 0) {
+        let t: view Thread = h.threads[i]
+        if !is_busy(t) { continue }
+        some.push(i)
+        if t.started_ms > 0 && t.started_ms < since { since = t.started_ms }
+    }
+    crew_block(ui, ui.tries, h, 0, some, since, false, now, room)
+}
+
+priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, headed: bool, now: u64, room: u64) -> Vec<str> {
     let width: u64 = if room > CREW_WIDTH { CREW_WIDTH } else { room }
-    let some: Vec<u64> = crew_under(c, h, root)
     let out: Vec<str> = []
     if some.len() == 0 { return out }
-    if some.len() > 1 { out.push(crew_head(c, h, root, some, now, width)) }
+    if headed { out.push(crew_head(c, h, root, some, now, width)) }
     let (rows, hidden) = crew_tree(c, h, root, some, now)
     let depths: Vec<u64> = []
     let names: u64 = 4
@@ -497,9 +520,9 @@ fn crew_lines(ui: Ui, h: Hub, root: u64, now: u64, room: u64) -> Vec<str> {
     for n in 1..rows.len() {
         let t: view Thread = h.threads[rows[n].0]
         let deep: u64 = 2 * depths[n]
-        let (mark, about, took) = crew_row(ui, h, rows[n].0, now)
+        let (mark, about, took) = crew_row(ui, c, h, rows[n].0, now)
         let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN$mark $PLAIN${thread_ink(t.id)}${padded(one_line(t.name), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
-        if cells > 0 { line.push("${crew_strip(ui, t, now, cells)}  ") }
+        if cells > 0 { line.push("${crew_strip(ui, t, since, now, cells)}  ") }
         let right: str = if took.len() > 0 { "$DIM$took$PLAIN" } else { "" }
         // Only a context that is running out is worth a word here; the board has them all.
         let window: u64 = h.window_of(t.model)
@@ -519,7 +542,7 @@ fn crew_lines(ui: Ui, h: Hub, root: u64, now: u64, room: u64) -> Vec<str> {
         let text: str = "… ${hidden.len()} more: ${std.text.join(parts, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board"
         out.push("$FAINT${branch_lead(depths, depths.len() - 1)}$PLAIN$DIM${cut_text(text, width - 2)}$PLAIN")
     }
-    for line in clash_lines(ui, h, width) { out.push(line.clone()) }
+    for line in clash_lines(ui, c, h, width) { out.push(line.clone()) }
     out
 }
 
@@ -558,7 +581,7 @@ fn crew_over(mut c: Crew, h: Hub, i: u64, now: u64) -> Vec<u64> {
         if !m.over { return none }
     }
     for n in 1..h.threads.len() {
-        if h.threads[n].status.unfinished() { return none }
+        if h.threads[n].status.unfinished() && !h.threads[n].of_grind { return none }
     }
     crew_under(c, h, 0)
 }
@@ -622,7 +645,7 @@ fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
     }
     let out: Vec<str> = [if head.len() > 0 { head } else { title }, "$FAINT${if more.len() > 0 { ICON_FORK } else { ICON_BEND }}$ICON_REACH$PLAIN${crew_names(h, some, ui.bindings.shown("tui.input.tab"), width - 2)}"]
     for k in 0..more.len() { out.push("$FAINT${if k + 1 < more.len() { ICON_FORK } else { ICON_BEND }}$ICON_REACH$PLAIN${more[k]}") }
-    for line in clash_lines(ui, h, width) { out.push(line.clone()) }
+    for line in clash_lines(ui, c, h, width) { out.push(line.clone()) }
     out
 }
 

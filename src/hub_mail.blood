@@ -58,7 +58,14 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .Some(i) => i,
         .None => return false,
     }
+    if h.tried(i) { return false }
     h.threads[i].wakes = 0
+    if h.threads[i].paused {
+        // What was held back for this message is due with it, whatever is still at work.
+        let due: Vec<Note> = []
+        for n in h.threads[i].inbox { due.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: true }) }
+        h.threads[i].inbox = due
+    }
     h.threads[i].paused = false
     let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
@@ -105,6 +112,7 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
     }
     h.threads[i].paused = true
     h.threads[i].wait = .None
+    if i == 0 { stop_grind(mut h, if h.capped.len() > 0 { "the spending limit is used up" } else { "you stopped it" }) }
     let _ = tell(mut h, i, r#"{"type":"clear_queue"}"#)
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
 }
@@ -165,21 +173,16 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     announce(mut h, i, outcome.text())
     if i == 0 { return }
     hub_record(mut h, i)
+    if h.threads[i].of_grind { return }
     let p: u64 = match h.find(h.threads[i].parent) {
         .Some(p) => p,
         .None => return,
     }
+    // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
     let id: str = h.threads[i].id.clone()
-    let awaited: bool = match h.threads[p].wait {
-        .Some(w) => listed(w.ids, id),
-        .None => false,
-    }
-    if awaited {
-        check_wait(mut h, p, false)
-    } else {
-        let note: Note = Note { from: id, text: report_text(h, i) }
-        h.threads[p].inbox.push(note)
-    }
+    let note: Note = Note { from: id.clone(), text: report_text(h, i) }
+    h.threads[p].inbox.push(note)
+    if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
 }
 
 /// Answers a tool call of session `i`; one without an id was made by the hub itself.
@@ -208,6 +211,10 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
     let parts: Vec<str> = []
     if reason.len() > 0 { parts.push(reason.clone()) }
     for id in wait.ids {
+        if id == GRIND_ID && h.grinds.len() > 0 {
+            parts.push(h.grind_state())
+            continue
+        }
         let j: u64 = match h.find(id) {
             .Some(j) => j,
             .None => continue,
@@ -218,7 +225,7 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             parts.push(report_text(h, j))
             let rest: Vec<Note> = []
             for n in h.threads[p].inbox {
-                if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone() }) }
+                if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: n.overdue }) }
             }
             h.threads[p].inbox = rest
         }
@@ -233,7 +240,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
         .Some(w) => w.ids.clone(),
         .None => return,
     }
-    let all: bool = true
+    let all: bool = !(ids.contains(GRIND_ID) && h.grinding())
     for id in ids {
         if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
     }
@@ -266,8 +273,10 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.
         h.threads[i].closing = false
-        if h.threads[i].held.len() == 0 || launch(mut h, i) { return }
+        if h.threads[i].status == .Queued || h.threads[i].held.len() == 0 || launch(mut h, i) { return }
     }
+    // One that waits for its turn gets another process when it comes.
+    if h.threads[i].status == .Queued { return }
     let status: ThreadStatus = h.threads[i].status
     h.threads[i].wait = .None
     h.threads[i].unacked = 0
@@ -301,12 +310,21 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
         let status: ThreadStatus = h.threads[p].status
         if status != .Done && status != .Waiting { continue }
         if h.threads[p].wait is .Some(_) { continue }
-        if busy_children(h, h.threads[p].id) { continue }
+        let busy: bool = busy_children(h, h.threads[p].id)
+        let overdue: bool = false
+        for n in h.threads[p].inbox {
+            if n.overdue { overdue = true }
+        }
+        if busy && !overdue { continue }
         if h.threads[p].inbox.len() == 0 {
             if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
-        if h.threads[p].paused { continue }
+        if h.threads[p].paused {
+            // The reports stay for the user's next message, which must not leave it waiting.
+            if status == .Waiting && !busy { finish(mut h, p, .Done) }
+            continue
+        }
         if h.threads[p].wakes >= WAKE_LIMIT {
             h.threads[p].inbox = []
             warn(mut h, p, "Thread reports were not delivered: the session has been woken $WAKE_LIMIT times without a message from you")
@@ -322,27 +340,68 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
     }
 }
 
-/// Starts queued threads while there is room, and those of a swarm all at once. Threads blocked in
-/// a wait don't take a slot.
-fn start_queued(mut h: Hub) needs { Sys } {
-    if mono_ms() < h.full_until { return }
+/// How many threads are at work: those that take turns, and the agents of swarms. Threads blocked
+/// in a wait don't count.
+fn at_work(h: Hub) -> (u64, u64) {
     let (active, rushing): (u64, u64) = (0, 0)
     for i in 1..h.threads.len() {
         if h.threads[i].status == .Running {
             if h.threads[i].rush { rushing += 1 } else { active += 1 }
         }
     }
-    let limit: u64 = if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
+    (active, rushing)
+}
+
+/// How many like thread `i` may be at work at once.
+fn turn_limit(h: Hub, i: u64) -> u64 {
+    if h.threads[i].rush { SWARM_LIMIT } else if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
+}
+
+/// Puts thread `i`, which has finished, back in the queue if it would be one too many at work.
+/// Returns whether it did.
+fn requeue(mut h: Hub, i: u64) -> bool {
+    if i == 0 || h.threads[i].status.unfinished() { return false }
+    let (active, rushing) = at_work(h)
+    if (if h.threads[i].rush { rushing } else { active }) < turn_limit(h, i) { return false }
+    h.threads[i].status = .Queued
+    h.threads[i].ended_ms = 0
+    h.threads[i].error = ""
+    true
+}
+
+/// Gives thread `i`, whose turn has come, what is held for it. One that has worked before may still
+/// have its process; one that hasn't gets it now, as its folder may not have been there earlier.
+priv fn take_turn(mut h: Hub, i: u64) -> bool needs { Sys } {
+    let again: bool = h.threads[i].started_ms > 0
+    h.threads[i].status = .Running
+    if !again { h.threads[i].started_ms = mono_ms() }
+    if h.workers[i] is .None { return launch(mut h, i) }
+    if !again {
+        unwatch(mut h, i)
+        return launch(mut h, i)
+    }
+    let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
+    for line in held { let _ = tell(mut h, i, line) }
+    true
+}
+
+/// Starts queued threads while there is room, and those of a swarm all at once.
+fn start_queued(mut h: Hub) needs { Sys } {
+    if mono_ms() < h.full_until { return }
+    let (active, rushing) = at_work(h)
     for i in 1..h.threads.len() {
-        if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing >= SWARM_LIMIT } else { active >= limit }) { continue }
-        h.threads[i].status = .Running
-        h.threads[i].started_ms = mono_ms()
-        if launch(mut h, i) {
+        if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing } else { active }) >= turn_limit(h, i) { continue }
+        let since: u64 = h.threads[i].started_ms
+        // Its last process has to end first. One that was only started to look at the thread is about
+        // to be replaced, so it gets a moment to answer.
+        if h.threads[i].closing || h.workers[i] is .Some(_) && since == 0 && h.threads[i].unanswered > 0 && mono_ms() < h.threads[i].used_at + LINGER_MS { continue }
+        if take_turn(mut h, i) {
             if h.threads[i].rush { rushing += 1 } else { active += 1 }
             announce(mut h, i, "started")
         } else if active + rushing > 0 {
             // Most likely there is no room for more processes: it can go when another one ends.
             h.threads[i].status = .Queued
+            h.threads[i].started_ms = since
             h.threads[i].error = ""
             h.full_until = mono_ms() + 500
             return

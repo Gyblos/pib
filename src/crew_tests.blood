@@ -215,3 +215,23 @@ test "the time of day is that of the user, and only for today" {
     let west: LocalClock = LocalClock { minutes: .Some(0 - 180), now: at }
     assert time_of_day(west, at) == "19:13" && time_of_day(LocalClock { now: at }, at) == ""
 }
+
+test "the tries of a grind are not of the batch" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        let own: u64 = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
+        let try_one: u64 = add_thread(mut h, "t2", "main", .Running)
+        h.threads[try_one].of_grind = true
+        h.threads[try_one].started_ms = 1000
+        ui.tries.join(h.threads[try_one], 1000)
+        same_lines(seen(grind_lines(ui, h, 3000, 60)), ["╰─● name-t2 thinking 2.0s"])
+        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["╰─● t1 thinking 2.0s"])
+        // Nor does the batch wait for it.
+        assert over(mut ui, mut h, own, .Done, "Fine.", 4000).len() == 1
+        h.threads[try_one].status = .Done
+        assert grind_lines(ui, h, 5000, 60).len() == 0
+        close_test_hub(move h)
+    }
+}
