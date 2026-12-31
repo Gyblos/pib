@@ -236,7 +236,7 @@ fn ui_print_started(mut ui: Ui, h: Hub) {
 }
 
 /// The first thing a report says, without its Markdown.
-priv fn gist(report: str) -> str {
+fn gist(report: str) -> str {
     for line in std.text.split(plain_text(report), "\n") {
         let text: str = line.trim().clone()
         let start: u64 = std.text.skip_bytes(text, 0, { c => c == '#' || c == ' ' || c == '-' || c == '>' })

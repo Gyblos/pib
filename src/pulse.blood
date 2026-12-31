@@ -93,12 +93,39 @@ fn doing_legend(width: u64) -> str {
 /// `cells` marks for the time between `from` and `to`: each one is what took most of its share.
 /// Reading a file takes no time, so what was done there and would not show gets a mark too, but never
 /// two in a row, so that they don't hide the rest.
-fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str {
+fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str { marks_line(p.cells(from, to, cells), cells) }
+
+/// The first `width` marks of a strip.
+fn marks_line(marks: Vec<Doing>, width: u64) -> str {
     let out: str = ""
+    let before: Doing = .Nothing
+    for k in 0..marks.len() {
+        if k >= width { break }
+        if marks[k] != before { out.push(marks[k].look()) }
+        before = marks[k]
+        out.push(before.bar())
+    }
+    "$out$PLAIN"
+}
+
+/// How much something stands out among what others did at the same time.
+fn Doing.weight(d: Doing) -> u64 {
+    match d {
+        .Nothing => 0,
+        .Waiting => 1,
+        .Thinking => 2,
+        .Writing => 3,
+        .Reading => 4,
+        .Editing => 5,
+        .Running => 6,
+    }
+}
+
+fn Pulse.cells(p: Pulse, from: u64, to: u64, cells: u64) -> Vec<Doing> {
+    let out: Vec<Doing> = []
     let kinds: [Doing; 7] = [.Nothing, .Waiting, .Thinking, .Writing, .Reading, .Editing, .Running]
     let n: u64 = p.moments.len()
     let k: u64 = 0
-    let before: Doing = .Nothing
     let brief: bool = false
     for c in 0..cells {
         let start: u64 = from + (to - from) * c / cells
@@ -125,11 +152,9 @@ fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str {
         }
         brief = !brief && most < 4 && did > 0
         if brief { most = did }
-        if kinds[most] != before { out.push(kinds[most].look()) }
-        before = kinds[most]
-        out.push(before.bar())
+        out.push(kinds[most])
     }
-    "$out$PLAIN"
+    out
 }
 
 /// How long it did each thing, as `Doing` goes.

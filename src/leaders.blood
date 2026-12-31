@@ -1,0 +1,570 @@
+/// Several main sessions in one terminal. Each leader has its own session, threads, folder and
+/// transcript; one is on screen and the rest go on behind it. A line under the box names them all,
+/// and a screen of its own shows each one as a card.
+namespace pib;
+
+const LEADER_LIMIT: u64 = 9
+/// Printed lines to show again when a leader comes back to the screen.
+const TAIL_LIMIT: u64 = 200
+/// Lines that a leader may keep for when it comes back.
+priv const UNSEEN_LIMIT: u64 = 3000
+
+struct Leader {
+    ui: Ui
+    hub: Hub
+    /// What it was first asked, in a few words, and in which session.
+    label: str = ""
+    labeled: str = ""
+    busy: bool = false
+    busy_since: u64 = 0
+    /// How it ended while nobody looked: `done`, `asks`, `failed`, or "" once seen.
+    news: str = ""
+    branch_at: u64 = 0
+    /// Its hub can wait for the keyboard too.
+    watched: bool = false
+    /// Its main session has ended by itself.
+    lost: bool = false
+    /// What leaders that were closed had spent, which still counts for the limit.
+    inherited: f64 = 0.0
+}
+
+fn close_leader(move l: Leader) needs { Sys } {
+    let Leader { ui: _, hub, label: _, labeled: _, busy: _, busy_since: _, news: _, branch_at: _, watched: _, lost: _ } = move l
+    hub.close()
+}
+
+/// What the others need to know of a leader to draw it.
+struct LeaderCard {
+    name: str
+    busy: bool = false
+    news: str = ""
+    /// Threads at work, and all it has started.
+    working: u64 = 0
+    threads: u64 = 0
+    /// The session it has open.
+    file: str = ""
+    /// The rest is only filled for the screen of leaders.
+    task: str = ""
+    said: str = ""
+    strip: Vec<Doing> = []
+    context: str = ""
+    cost: f64 = 0.0
+    place: str = ""
+    branch: str = ""
+}
+
+/// The screen with a card for each leader.
+struct Lobby {
+    /// The chosen card; after the last leader comes the one to start another.
+    at: u64
+    /// What the line at the bottom asks: `new`, `close`, or "" for nothing.
+    asking: str = ""
+    answer: Editor
+}
+
+/// The color of a leader.
+fn leader_ink(number: u64) -> str {
+    let looks: [str; 9] = [ACCENT, WARN, GOOD, MAUVE, ROSE, ink(45), GLOW, ink(47), BAD]
+    looks[number % 9].clone()
+}
+
+// ---------------------------------------------------------------------------------------------
+// What each one is up to
+
+/// The first words of a text, for a name.
+priv fn few_words(text: str) -> str {
+    let out: str = ""
+    for word in std.text.split(one_line(text), " ") {
+        if out.len() > 0 && text_width(out) + text_width(word) > 17 { break }
+        if word.len() > 0 { out.push("${if out.len() > 0 { " " } else { "" }}$word") }
+    }
+    cut_text(out, 18)
+}
+
+/// How a leader that has just stopped left things.
+priv fn verdict(h: Hub) -> str {
+    if h.threads[0].error.len() > 0 || h.failure.len() > 0 || h.capped.len() > 0 { return "failed" }
+    let said: str = h.threads[0].report.trim().clone()
+    while said.ends_with("*") || said.ends_with("_") || said.ends_with("`") || said.ends_with(")") || said.ends_with("\"") { said = said[0..said.len() - 1].clone() }
+    if said.ends_with("?") { "asks" } else { "done" }
+}
+
+/// The last thing that the user or another session asked of a leader.
+priv fn last_asked(t: Thread) -> str {
+    let k: u64 = t.log.len()
+    while k > 0 {
+        k -= 1
+        if t.log[k].starts_with("user: ") { return t.log[k][6..].clone() }
+    }
+    ""
+}
+
+fn leader_name(l: Leader) -> str {
+    let title: str = one_line(l.hub.threads[0].title)
+    if title.len() > 0 { return title }
+    if l.label.len() > 0 { l.label.clone() } else { last_part(l.ui.cwd) }
+}
+
+/// What the sessions of a leader did lately, as one strip: in each moment, whoever did most.
+priv fn joint_strip(ui: Ui, now: u64, busy: bool, cells: u64) -> Vec<Doing> {
+    let (first, last): (u64, u64) = (now, 0)
+    for p in ui.pulses {
+        let n: u64 = p.moments.len()
+        if n == 0 { continue }
+        if p.moments[0].at < first { first = p.moments[0].at }
+        if p.moments[n - 1].at > last { last = p.moments[n - 1].at }
+    }
+    let to: u64 = if busy || last == 0 { now } else { last }
+    // The last ten minutes at most.
+    if to > first + 600000 { first = to - 600000 }
+    let out: Vec<Doing> = []
+    for _ in 0..cells { out.push(.Nothing) }
+    if last == 0 || to <= first { return out }
+    for p in ui.pulses {
+        let one: Vec<Doing> = p.cells(first, to, cells)
+        for c in 0..cells {
+            if one[c].weight() > out[c].weight() { out[c] = one[c] }
+        }
+    }
+    out
+}
+
+priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
+    let h: view Hub = l.hub
+    let card: LeaderCard = LeaderCard { name: leader_name(l), busy: l.busy, news: l.news.clone(), threads: h.threads.len() - 1, file: h.threads[0].session_file.clone() }
+    for k in 1..h.threads.len() {
+        if h.threads[k].status == .Running || h.threads[k].status == .Waiting { card.working += 1 }
+    }
+    if !whole { return card }
+    let t: view Thread = h.threads[0]
+    card.task = last_asked(t)
+    card.said = if l.busy { thread_doing(l.ui, h, t) } else if t.error.len() > 0 { one_line(t.error) } else { gist(t.report) }
+    card.strip = joint_strip(l.ui, now, l.busy, 48)
+    card.context = percent_full(t.context_tokens, h.window_of(t.model))
+    card.cost = h.spent
+    card.place = short_path(l.ui.cwd, l.ui.home)
+    card.branch = l.ui.branch.clone()
+    card
+}
+
+priv fn same_limit(a: Option<f64>, b: Option<f64>) -> bool {
+    match a {
+        .Some(x) => if b is .Some(y) { x == y } else { false },
+        .None => b is .None,
+    }
+}
+
+/// Keeps up with what every leader does: who works, who ended while nobody looked, and what they have
+/// spent together. Leader `at` is on screen.
+fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
+    let spent: f64 = 0.0
+    for l in all { spent += l.hub.spent + l.inherited }
+    let looking: bool = all[at].ui.looking
+    let limit: Option<f64> = all[at].hub.limit
+    for k in 0..all.len() {
+        all[k].hub.note_elsewhere(spent - all[k].hub.spent)
+        // `/max-cost` is for all of them.
+        if k != at && !same_limit(all[k].hub.limit, limit) { let _ = all[k].hub.set_limit(limit) }
+        let session: str = all[k].hub.threads[0].session_id.clone()
+        if all[k].labeled != session {
+            all[k].label = ""
+            all[k].labeled = session
+        }
+        if all[k].label.len() == 0 {
+            for line in all[k].hub.threads[0].log {
+                if line.starts_with("user: ") {
+                    all[k].label = few_words(line[6..].clone())
+                    break
+                }
+            }
+        }
+        let idle: bool = all[k].hub.idle()
+        if !idle && !all[k].busy {
+            all[k].busy = true
+            all[k].busy_since = now
+            all[k].news = ""
+        } else if idle && all[k].busy {
+            all[k].busy = false
+            if k != at || !looking {
+                all[k].news = verdict(all[k].hub)
+                // The one on screen rings by itself.
+                if k != at && (now > all[k].busy_since + 10000 || all[k].news != "done") { ui_write("\u{7}") }
+            }
+        }
+    }
+    if looking { all[at].news = "" }
+    let open: bool = all[at].ui.lobby is .Some(_)
+    let cards: Vec<LeaderCard> = []
+    if all.len() > 1 || open {
+        for k in 0..all.len() {
+            if open && now >= all[k].branch_at + 2000 {
+                all[k].ui.branch = branch_of(all[k].ui.cwd)
+                all[k].branch_at = now
+            }
+            cards.push(leader_card(all[k], open, now))
+        }
+    }
+    let seen: str = ""
+    for c in cards { seen.push("${c.name}|${c.news}|${c.busy}|${c.working}\n") }
+    if seen != all[at].ui.tabs_seen {
+        all[at].ui.tabs_seen = seen
+        all[at].ui.dirty = true
+    }
+    all[at].ui.leader = at
+    all[at].ui.cards = cards
+}
+
+// ---------------------------------------------------------------------------------------------
+// The line under the box
+
+/// How a leader is, in a word or two.
+priv fn leader_state(c: LeaderCard) -> str {
+    if c.busy { return "$GLOW●${if c.working > 0 { "${c.working}" } else { "" }}$PLAIN" }
+    if c.news == "asks" { return "${WARN}asks you$PLAIN" }
+    if c.news == "failed" { return "$BAD$ICON_BAD$PLAIN" }
+    if c.news == "done" { return "$GOOD$ICON_GOOD$PLAIN" }
+    ""
+}
+
+/// Every leader with its number and how it is; "" when there is only one.
+fn leader_tabs(ui: Ui, width: u64) -> str {
+    if ui.cards.len() < 2 { return "" }
+    // With less room, first shorter names, then only those of the one on screen, then none.
+    for names in [18u64, 10, 1, 0] {
+        let line: str = ""
+        for k in 0..ui.cards.len() {
+            let c: view LeaderCard = ui.cards[k]
+            let here: bool = k == ui.leader
+            let name: str = if names > 1 || (here && names == 1) { " ${cut_text(c.name, if names > 1 { names } else { 10 })}" } else { "" }
+            let state: str = leader_state(c)
+            let look: str = leader_ink(k)
+            if state.len() > 0 { state = " $state" }
+            line.push(if here { "$CHOSEN_BAND $look$BOLD${k + 1}$name$PLAIN$CHOSEN_BAND${std.text.replace(state, PLAIN, "$PLAIN$CHOSEN_BAND")} $PLAIN" } else { " $look${k + 1}$PLAIN$DIM$name$PLAIN$state " })
+        }
+        if text_width(without_codes(line, "")) <= width || names == 0 { return line }
+    }
+    ""
+}
+
+/// Where the user is: the leader, and the threads from it to the one on screen.
+fn breadcrumb(ui: Ui, h: Hub, i: u64) -> str {
+    let out: str = "$BOLD${thread_ink(h.threads[i].id)}${one_line(h.threads[i].name)}$PLAIN"
+    let k: u64 = i
+    let steps: u64 = 0
+    while k != 0 && steps < 20 {
+        k = h.find(h.threads[k].parent) ?? 0
+        steps += 1
+        let name: str = if k > 0 { one_line(h.threads[k].name) } else if ui.cards.len() > 1 && ui.leader < ui.cards.len() { ui.cards[ui.leader].name.clone() } else { "main" }
+        out = "${if k == 0 { leader_ink(ui.leader) } else { thread_ink(h.threads[k].id) }}$name$PLAIN$FAINT › $PLAIN$out"
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// The screen of leaders
+
+fn open_lobby(mut ui: Ui) needs { std.sys.Stdio } {
+    ui.menu = .None
+    ui.lobby = .Some(Lobby { at: ui.leader, answer: Editor {} })
+    full_screen(true)
+    ui.dirty = true
+}
+
+fn close_lobby(mut ui: Ui) needs { std.sys.Stdio } {
+    ui.lobby = .None
+    full_screen(false)
+    ui.dirty = true
+}
+
+/// `text`, which has colors, in `width` columns.
+priv fn filled(text: str, width: u64) -> str {
+    let used: u64 = text_width(without_codes(text, ""))
+    "$text${std.text.repeat(" ", if width > used { width - used } else { 0 })}"
+}
+
+/// How many cards go side by side, and how wide each one is.
+priv fn lobby_grid(width: u64) -> (u64, u64) {
+    let across: u64 = if width >= 160 { 4 } else if width >= 100 { 3 } else if width >= 64 { 2 } else { 1 }
+    (across, (width - 1 - across) / across)
+}
+
+priv fn boxed(text: str, edge: str) -> str { "$edge│$PLAIN $text $edge│$PLAIN" }
+
+/// A card, six lines of `width` columns.
+priv fn lobby_card(c: LeaderCard, k: u64, chosen: bool, width: u64) -> Vec<str> {
+    let look: str = leader_ink(k)
+    let edge: str = if chosen { look.clone() } else { FAINT.clone() }
+    let inner: u64 = width - 4
+    let state: str = leader_state(c)
+    let said: str = if state.len() > 0 { " $state " } else { "" }
+    let room: u64 = width - 6 - text_width(without_codes(said, ""))
+    let name: str = cut_text("${k + 1} ${c.name}", if room > 6 { room - 2 } else { 4 })
+    let head: str = "${if chosen { "$ACCENT❯$PLAIN" } else { "$edge─$PLAIN" }} $look$BOLD$name$PLAIN "
+    let line: u64 = width - 3 - text_width(without_codes(head, "")) - text_width(without_codes(said, ""))
+    let strip: str = marks_line(c.strip, inner)
+    // The colors are for the ones at work.
+    if !c.busy { strip = "$FAINT${without_codes(strip, "")}$PLAIN" }
+    let facts: Vec<str> = []
+    if c.context.len() > 0 { facts.push(c.context.clone()) }
+    if c.threads > 0 { facts.push("$DIM${c.threads} thread${if c.threads == 1 { "" } else { "s" }}$PLAIN") }
+    if c.cost >= 0.0005 { facts.push("$DIM$$${money(c.cost)}$PLAIN") }
+    let left: str = std.text.join(facts, "$FAINT · $PLAIN")
+    let used: u64 = text_width(without_codes(left, ""))
+    let left_over: u64 = if inner > used + 2 { inner - used - 2 } else { 0 }
+    // Whole or not at all: first goes the branch, then the folders above.
+    let place: str = "${c.place}${if c.branch.len() > 0 { " $ICON_BRANCH ${c.branch}" } else { "" }}"
+    if text_width(place) > left_over { place = c.place.clone() }
+    if text_width(place) > left_over { place = last_part(c.place) }
+    if text_width(place) > left_over { place = "" }
+    let gap: u64 = if inner > used + text_width(place) { inner - used - text_width(place) } else { 0 }
+    [
+        "$edge╭$PLAIN$head$edge${std.text.repeat("─", line)}$PLAIN$said$edge─╮$PLAIN",
+        boxed(filled(if c.task.len() > 0 { cut_text(one_line(c.task), inner) } else { "${DIM}Nothing asked yet$PLAIN" }, inner), edge),
+        boxed(filled(strip, inner), edge),
+        boxed(filled("$DIM${cut_text(one_line(c.said), inner)}$PLAIN", inner), edge),
+        boxed("$left${std.text.repeat(" ", gap)}$DIM$place$PLAIN", edge),
+        "$edge╰${std.text.repeat("─", width - 2)}╯$PLAIN",
+    ]
+}
+
+/// The whole screen, and where the cursor goes when there is something to type.
+fn lobby_lines(ui: Ui, b: Lobby) -> (Vec<str>, u64, u64) {
+    let width: u64 = ui_room(ui)
+    let height: u64 = if ui.height > 10 { ui.height } else { 10 }
+    let (working, asking): (u64, u64) = (0, 0)
+    let cost: f64 = 0.0
+    for c in ui.cards {
+        if c.busy { working += 1 }
+        if c.news == "asks" { asking += 1 }
+        cost += c.cost
+    }
+    let sum: Vec<str> = []
+    if working > 0 { sum.push("$WARN$working working$PLAIN") }
+    if asking > 0 { sum.push("$WARN$asking asking you$PLAIN") }
+    let head: str = " $ROSE$ICON_HOME$PLAIN ${BOLD}Leaders$PLAIN   ${std.text.join(sum, "$FAINT · $PLAIN")}"
+    let right: str = if cost >= 0.0005 { "$$${money(cost)}" } else { "" }
+    let lines: Vec<str> = ["${filled(head, width - right.len())}$DIM$right$PLAIN", ""]
+    let (across, wide) = lobby_grid(width)
+    let cells: Vec<Vec<str>> = []
+    for k in 0..ui.cards.len() { cells.push(lobby_card(ui.cards[k], k, k == b.at, wide)) }
+    if ui.cards.len() < LEADER_LIMIT {
+        let chosen: bool = b.at == ui.cards.len()
+        let more: str = "${if chosen { "$ACCENT❯$PLAIN $BOLD" } else { "  $DIM" }}+ New leader$PLAIN$FAINT  n$PLAIN"
+        cells.push(["", "", filled(more, wide), "", "", ""])
+    }
+    let rows: u64 = (cells.len() + across - 1) / across
+    let fit: u64 = (height - 4) / 6
+    let shown: u64 = if fit == 0 { 1 } else if fit < rows { fit } else { rows }
+    let row_at: u64 = b.at / across
+    let first: u64 = if row_at < shown { 0 } else { row_at + 1 - shown }
+    for r in first..first + shown {
+        for n in 0..6u64 {
+            let line: str = ""
+            for c in 0..across {
+                let k: u64 = r * across + c
+                if k < cells.len() { line.push(" ${filled(cells[k][n], wide)}") }
+            }
+            if lines.len() + 2 < height { lines.push(line) }
+        }
+    }
+    if shown < rows { lines.push("$DIM  ${b.at + 1} of ${ui.cards.len()}$PLAIN") }
+    while lines.len() + 1 < height { lines.push("") }
+    if b.asking == "new" {
+        let lead: str = " Name or folder ❯ "
+        let (typed, _row, column) = b.answer.drawn(100000)
+        lines.push("$ACCENT$lead$PLAIN${if b.answer.text.len() == 0 { "$FAINT${cut_text("docs, ~/work/api, or nothing", if width > 24 { width - 20 } else { 2 })}$PLAIN" } else { cut_text(typed[0], if width > text_width(lead) + 2 { width - text_width(lead) - 1 } else { 1 }) }}")
+        let place: u64 = text_width(lead) + column
+        return (lines, lines.len() - 1, if place < width { place } else { width - 1 })
+    }
+    if b.asking == "close" && b.at < ui.cards.len() {
+        lines.push(" ${WARN}Stop ${cut_text(ui.cards[b.at].name, 18)} and close it?$PLAIN$DIM  ${ui.bindings.shown("tui.select.confirm")} closes · any other key goes back$PLAIN")
+        return (lines, 0, 0)
+    }
+    let enter: str = ui.bindings.shown("tui.select.confirm")
+    let help: str = " arrows or 1-9 choose · $enter opens · n new · x closes · ${ui.bindings.shown("tui.input.tab")} goes back"
+    if text_width(help) > width { help = " $enter opens · n new · x closes" }
+    lines.push("$DIM$help$PLAIN")
+    (lines, 0, 0)
+}
+
+/// A key on the screen of leaders. What it asks for goes in `ui.wish`.
+fn lobby_key(mut ui: Ui, key: Press) needs { std.sys.Stdio } {
+    let b: Lobby = std.mem.replace(mut ui.lobby, .None) ?? return
+    let keys: view Bindings = ui.bindings
+    let n: u64 = ui.cards.len()
+    // The one to start another counts as a card.
+    let last: u64 = if n < LEADER_LIMIT { n } else { n - 1 }
+    let (across, _) = lobby_grid(ui_room(ui))
+    if b.asking == "new" {
+        if keys.has("tui.select.cancel", key.key) {
+            b.asking = ""
+        } else if keys.has("tui.select.confirm", key.key) {
+            ui.wish = "new ${b.answer.text.trim()}"
+            close_lobby(mut ui)
+            return
+        } else {
+            let _ = b.answer.field_key(keys, key)
+        }
+    } else if b.asking == "close" {
+        b.asking = ""
+        if keys.has("tui.select.confirm", key.key) { ui.wish = "close ${b.at}" }
+    } else if keys.has("tui.editor.cursorLeft", key.key) {
+        b.at = if b.at == 0 { last } else { b.at - 1 }
+    } else if keys.has("tui.editor.cursorRight", key.key) {
+        b.at = if b.at >= last { 0 } else { b.at + 1 }
+    } else if keys.has("tui.select.up", key.key) {
+        if b.at >= across { b.at -= across }
+    } else if keys.has("tui.select.down", key.key) {
+        b.at = if b.at + across <= last { b.at + across } else { last }
+    } else if keys.has("tui.select.confirm", key.key) {
+        if b.at < n {
+            ui.wish = "go ${b.at}"
+            close_lobby(mut ui)
+            return
+        }
+        b.asking = "new"
+        b.answer = Editor {}
+    } else if keys.has("tui.select.cancel", key.key) || keys.has("tui.input.tab", key.key) || key.text == "q" {
+        close_lobby(mut ui)
+        return
+    } else if key.text == "n" && n < LEADER_LIMIT {
+        b.at = n
+        b.asking = "new"
+        b.answer = Editor {}
+    } else if key.text == "x" && b.at < n {
+        if ui.cards[b.at].busy { b.asking = "close" } else { ui.wish = "close ${b.at}" }
+    } else if key.text.len() == 1 && key.text >= "1" && key.text <= "9" {
+        let k: u64 = (std.text.parse_u64(key.text) ?? 1) - 1
+        if k < n {
+            ui.wish = "go $k"
+            close_lobby(mut ui)
+            return
+        }
+    }
+    ui.lobby = .Some(b)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Going from one to another
+
+/// Keeps what a leader behind the screen has to print from growing without end.
+fn trim_unseen(mut ui: Ui) {
+    if ui.above.len() < UNSEEN_LIMIT + 500 { return }
+    let kept: Vec<str> = ["$DIM… earlier lines are in /tree$PLAIN"]
+    for k in ui.above.len() - UNSEEN_LIMIT..ui.above.len() { kept.push(ui.above[k].clone()) }
+    ui.above = kept
+}
+
+/// Puts leader `to` on the screen in the place of `from`.
+fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, std.sys.Clock } {
+    if from == to { return }
+    if all[from].ui.board is .Some(_) { close_board(mut all[from].ui) }
+    if all[from].ui.lobby is .Some(_) { close_lobby(mut all[from].ui) }
+    ui_clear_live(mut all[from].ui)
+    // What was on the screen comes back with its leader; the lines above it stay where they are.
+    ui_write("\u{1b}[H\u{1b}[J")
+    all[to].ui.keys = std.mem.replace(mut all[from].ui.keys, new_key_reader())
+    all[to].ui.looking = all[from].ui.looking
+    all[to].ui.theme = all[from].ui.theme.clone()
+    let (width, height): (u64, u64) = (all[from].ui.width, all[from].ui.height)
+    if width != all[to].ui.width || height != all[to].ui.height { ui_measure(mut all[to].ui, width, height) }
+    let tail: Vec<str> = std.mem.replace(mut all[to].ui.tail, [])
+    let unseen: Vec<str> = std.mem.replace(mut all[to].ui.above, [])
+    let room: u64 = if height > 12 { height - 9 } else { 3 }
+    let lines: Vec<str> = []
+    for k in (if tail.len() > room { tail.len() - room } else { 0 })..tail.len() { lines.push(tail[k].clone()) }
+    if lines.len() > 0 && unseen.len() > 0 {
+        if lines[lines.len() - 1].len() > 0 { lines.push("") }
+        lines.push("$FAINT── ${DIM}while you were away$FAINT ${std.text.repeat("─", if width > 28 { width - 28 } else { 0 })}$PLAIN")
+        if unseen[0].len() > 0 { lines.push("") }
+    }
+    for line in unseen { lines.push(line.clone()) }
+    all[to].ui.above = lines
+    all[to].ui.row = 0
+    all[to].ui.title = ""
+    all[to].ui.dirty = true
+    all[to].news = ""
+}
+
+/// The other leader that has the session at `path` open: two of them would write over each other.
+fn opened_by(ui: Ui, path: str) -> Option<u64> {
+    for k in 0..ui.cards.len() {
+        if k != ui.leader && path.len() > 0 && ui.cards[k].file == path { return .Some(k) }
+    }
+    .None
+}
+
+/// Starts another leader: `asked` is its name, its folder, or both. Returns which one is on screen.
+fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, asked: str) -> u64 needs { Sys } {
+    if all.len() >= LEADER_LIMIT {
+        ui_say(mut all[at].ui, WARN, "", "A terminal has room for $LEADER_LIMIT leaders: close one first")
+        return at
+    }
+    let home: str = all[at].ui.home.clone()
+    let cwd: str = all[at].ui.cwd.clone()
+    let words: Vec<str> = std.text.split(asked.trim(), " ")
+    let name: str = asked.trim().clone()
+    let folder: str = words[words.len() - 1].clone()
+    if folder.starts_with("/") || folder.starts_with("~") || folder.starts_with(".") || folder.ends_with("/") {
+        name = asked.trim()[0..asked.trim().len() - folder.len()].trim().clone()
+        let place: str = try {
+            std.sys.Fs.resolve(absolute(expand_home(folder, home), cwd))?
+        } catch {
+            std.sys.IoError { .. } => "",
+        }
+        if place.len() == 0 || !is_folder(place) {
+            ui_say(mut all[at].ui, BAD, "", "There is no folder $folder")
+            return at
+        }
+        if name.len() == 0 && place != cwd { name = last_part(place) }
+        cwd = place
+    }
+    let mine: Options = o.clone()
+    mine.session = ""
+    mine.session_id = .None
+    mine.fork = ""
+    mine.continue_last = false
+    mine.resume = false
+    mine.messages = []
+    mine.files = []
+    mine.name = name.clone()
+    let config: Config = load_config()
+    let trust: str = find_trust(mine, config, cwd)
+    let undecided: bool = trust == "ask"
+    config.use_project(cwd, if undecided { "no" } else { trust })
+    config.use_key(mine, "")
+    let warnings: Vec<str> = config.choose_scope(mine)
+    let hub: Hub = try {
+        start_hub(mine, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            ui_say(mut all[at].ui, BAD, "", message)
+            return at
+        },
+    }
+    // The terminal has one limit for everyone.
+    let _ = hub.set_limit(all[at].hub.limit)
+    let ui: Ui = new_ui(mine, config, cwd, move all[at].ui.theme.clone())
+    let to: u64 = all.len()
+    ui_measure(mut ui, all[at].ui.width, all[at].ui.height)
+    ui_line(mut ui, "${leader_ink(to)}$ICON_LEADER $BOLD${to + 1}${if name.len() > 0 { " ${one_line(name)}" } else { "" }}$PLAIN$DIM  ${short_path(cwd, home)}$PLAIN")
+    ui_line(mut ui, "$DIM  Alt+1 to Alt+9 change leader · ← in an empty box shows them all$PLAIN")
+    for l in all {
+        if l.ui.cwd == cwd {
+            ui_line(mut ui, "$DIM  It shares this folder with ${cut_text(leader_name(l), 24)}: give them different files$PLAIN")
+            break
+        }
+    }
+    if undecided { ui_say(mut ui, WARN, "", "This folder is not trusted yet, so its instructions, settings, skills and prompts were left out. /trust yes trusts it from the next time.") }
+    for w in warnings { ui_say(mut ui, WARN, "", w) }
+    ui_blank(mut ui)
+    let watched: bool = hub.watch_keyboard()
+    all.push(Leader { ui, hub, watched })
+    show_leader(mut all, at, to)
+    to
+}
+
+test "what a leader is called and how it ended" {
+    assert few_words("Prepare the shop for the launch, with a swarm") == "Prepare the shop"
+    assert few_words("internationalization-of-everything now") == "internationalizat…"
+}

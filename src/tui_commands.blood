@@ -6,6 +6,9 @@ priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
+leaders||every leader of this terminal, as cards
+leader|[name or folder]|start another main session beside this one
+close||close this leader
 model|[search]|choose the model
 scoped-models||choose the models to switch among
 thinking|[level]|choose how much it thinks
@@ -281,6 +284,12 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_say(mut ui, DIM, "  ", text)
     } else if command == "/quit" || command == "/exit" {
         ui.quit = true
+    } else if command == "/leaders" {
+        open_lobby(mut ui)
+    } else if command == "/leader" {
+        ui.wish = "new $rest"
+    } else if command == "/close" {
+        ui.wish = "close ${ui.leader}"
     } else if command == "/threads" {
         if h.threads.len() > 1 { open_board(mut ui, h) } else { ui_say(mut ui, DIM, "  ", "No threads yet. Ask for work that can be split, and the model starts them.") }
     } else if command == "/go" {
@@ -564,6 +573,18 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
         return
     }
     ui.dirty = true
+    if ui.cards.len() > 1 && !key.pasted {
+        for k in 0..ui.cards.len() {
+            if ui.bindings.has("app.leader.${k + 1}", key.key) {
+                ui.wish = "go $k"
+                return
+            }
+        }
+    }
+    if ui.lobby is .Some(_) {
+        lobby_key(mut ui, key)
+        return
+    }
     if ui.board is .Some(_) {
         if board_key(mut ui, mut h, key) is .Some(i) && h.threads[i].id != ui.focus { ui_focus(mut ui, mut h, i) }
         return
@@ -588,6 +609,11 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
             } else {
                 ui_submit(mut ui, mut h, false)
             }
+            return
+        }
+        // To the left of an empty box are the leaders.
+        if ui.editor.text.len() == 0 && ui.bindings.has("tui.editor.cursorLeft", key.key) {
+            open_lobby(mut ui)
             return
         }
         if ui.bindings.has("tui.input.tab", key.key) {

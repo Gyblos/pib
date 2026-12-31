@@ -301,14 +301,13 @@ fn open_board(mut ui: Ui, h: Hub) needs { std.sys.Stdio } {
     let chosen: str = if ui.focus != "main" || h.threads.len() < 2 { ui.focus.clone() } else { h.threads[1].id.clone() }
     ui.menu = .None
     ui.board = .Some(Board { chosen, answer: Editor {} })
-    // Without wrapping, a line that is too long cannot move the others.
-    ui_write("\u{1b}[?1049h\u{1b}[?7l\u{1b}[?25l")
+    full_screen(true)
     ui.dirty = true
 }
 
 fn close_board(mut ui: Ui) needs { std.sys.Stdio } {
     ui.board = .None
-    ui_write("\u{1b}[?7h\u{1b}[?1049l")
+    full_screen(false)
     ui.dirty = true
 }
 

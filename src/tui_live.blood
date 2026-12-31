@@ -212,7 +212,7 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     }
     let cost: f64 = 0.0
     for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.limit is .Some(limit) { parts.push("$$${money(h.spent)} of $$${money(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.
@@ -287,9 +287,9 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     // The input box: a band with a bar at its left, in the color of whoever gets what is typed.
     let shell: bool = ui.editor.text.starts_with("!")
-    let edge: str = if shell { GOOD.clone() } else { thread_ink(ui.focus) }
+    let edge: str = if shell { GOOD.clone() } else if ui.focus == "main" { leader_ink(ui.leader) } else { thread_ink(ui.focus) }
     let margin: str = std.text.repeat(" ", ui.settings.editor_padding)
-    let label: str = if ui.focus != "main" { "$edge$BOLD${one_line(h.threads[i].name)}$PLAIN$DIM  thread ${ui.focus} · /main to go back$PLAIN" } else if shell { "$edge${BOLD}shell$PLAIN" } else { "" }
+    let label: str = if ui.focus != "main" { "${breadcrumb(ui, h, i)}$DIM  thread ${ui.focus} · /main to go back$PLAIN" } else if shell { "$edge${BOLD}shell$PLAIN" } else { "" }
     // Room to breathe, where there is some.
     let airy: bool = ui.height >= 20
     if airy || label.len() > 0 { lines.push(box_line(edge, margin, label)) }
@@ -306,6 +306,8 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let sides: u64 = 3 + 2 * ui.settings.editor_padding
     lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
     lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
+    let tabs: str = leader_tabs(ui, width)
+    if tabs.len() > 0 { lines.push(tabs) }
     if ui.menu is .Some(m) {
         for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
     }
@@ -326,7 +328,9 @@ priv fn fit_screen(ui: Ui, lines: Vec<str>, at_row: u64, column: u64) -> (Vec<st
 
 /// Tells the window what is going on, for whoever is looking at another one.
 priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
-    let mark: str = if !h.idle() { "● " } else if ui.finished_away { "✓ " } else { "" }
+    let asked: bool = false
+    for c in ui.cards { asked = asked || c.news.len() > 0 }
+    let mark: str = if !h.idle() { "● " } else if asked || ui.finished_away { "✓ " } else { "" }
     let title: str = "${mark}pib · ${one_line(if h.threads[0].title.len() > 0 { h.threads[0].title } else { last_part(ui.cwd) })}"
     if title == ui.title { return }
     out.push_str("\u{1b}]0;$title\u{7}")
@@ -337,9 +341,16 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
     ui_title(mut ui, h, mut out)
-    if ui.board is .Some(b) {
-        // The board has a screen of its own. What the chat has to print waits for it to close.
-        let (lines, row, column) = board_lines(ui, h, b, mono_ms())
+    let whole: Option<(Vec<str>, u64, u64)> = match ui.lobby {
+        .Some(b) => .Some(lobby_lines(ui, b)),
+        .None => match ui.board {
+            .Some(b) => .Some(board_lines(ui, h, b, mono_ms())),
+            .None => .None,
+        },
+    }
+    if whole is .Some(screen) {
+        // These have a screen of their own. What the chat has to print waits for them to close.
+        let (lines, row, column) = screen
         out.push_str("\u{1b}[H")
         for k in 0..lines.len() {
             if k > 0 { out.push_str("\r\n") }
@@ -366,12 +377,29 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
         if column > 0 { out.push_str("\u{1b}[${column}C") }
         out.push_str("\u{1b}[?25h")
         ui.row = row
-        ui.above = []
+        keep_tail(mut ui)
     }
     out.push_str("\u{1b}[?2026l")
     ui_write(out.to_str() ?? "")
     ui.dirty = false
     ui.drawn_at = mono_ms()
+}
+
+/// Goes to a screen apart from the chat, or back.
+fn full_screen(on: bool) needs { std.sys.Stdio } {
+    // Without wrapping, a line that is too long cannot move the others.
+    ui_write(if on { "\u{1b}[?1049h\u{1b}[?7l\u{1b}[?25l" } else { "\u{1b}[?7h\u{1b}[?1049l" })
+}
+
+/// Keeps the last lines that were printed, to show them again when the leader comes back.
+priv fn keep_tail(mut ui: Ui) {
+    for line in ui.above { ui.tail.push(line.clone()) }
+    if ui.tail.len() > 2 * TAIL_LIMIT {
+        let kept: Vec<str> = []
+        for k in ui.tail.len() - TAIL_LIMIT..ui.tail.len() { kept.push(ui.tail[k].clone()) }
+        ui.tail = kept
+    }
+    ui.above = []
 }
 
 fn ui_write(text: str) needs { std.sys.Stdio } {
@@ -388,7 +416,7 @@ fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
         out.push_str("\r\n")
     }
     ui_write(out.to_str() ?? "")
-    ui.above = []
+    keep_tail(mut ui)
     ui.row = 0
 }
 

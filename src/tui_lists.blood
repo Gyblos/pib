@@ -380,6 +380,8 @@ priv fn resume_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> 
         let chosen: Choice = p.selected() ?? return .Some(true)
         if chosen.id == h.threads[0].session_file {
             p.warning = "The session in use can't be deleted"
+        } else if opened_by(ui, chosen.id) is .Some(k) {
+            p.warning = "Leader ${k + 1} has it open"
         } else {
             p.ask("delete", "Delete \"${cut_text(one_line(chosen.text), 60)}\"?", chosen.id, "")
         }
@@ -393,6 +395,11 @@ priv fn resume_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> 
 
 /// Goes on with the session at `path`. One of another folder is copied to this one.
 fn ui_reopen(mut ui: Ui, mut h: Hub, path: str) needs { Sys } {
+    if opened_by(ui, path) is .Some(k) {
+        // It is already on this terminal: just go there.
+        ui.wish = "go $k"
+        return
+    }
     let file: str = path.clone()
     for c in ui.listed.cards {
         if c.path != path || c.cwd == ui.cwd || c.cwd.len() == 0 { continue }
@@ -415,6 +422,9 @@ fn ui_reopen(mut ui: Ui, mut h: Hub, path: str) needs { Sys } {
 priv fn ui_rename(mut ui: Ui, mut h: Hub, path: str, name: str) needs { Sys } {
     if path == h.threads[0].session_file {
         ui_ask(mut h, "main", "u-name", "set_session_name", [("name", j_quote(name))])
+    } else if opened_by(ui, path) is .Some(k) {
+        ui_say(mut ui, WARN, "", "Leader ${k + 1} has it open: rename it there, with /name")
+        return
     } else {
         try {
             let s: Session = open_session(path)?
