@@ -63,21 +63,46 @@ priv fn trust_path(config: Config) -> str {
     std.path.join(config.dir, "trust.json")
 }
 
-/// The saved decisions, or `.None` when the file cannot be understood.
-priv fn read_trust(path: str) -> Option<Vec<(str, bool)>> needs { std.sys.Fs } {
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lstat(path)?.kind is std.sys.FileKind.Symlink
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// The saved decisions, and why they cannot be used, or "". A missing or empty file holds none.
+/// Anything else that cannot be read whole is a problem: what it says is unknown, and a part of
+/// it must not pass for all of it.
+priv fn read_trust(path: str) -> (Vec<(str, bool)>, str) needs { std.sys.Fs } {
     let out: Vec<(str, bool)> = []
-    if !path_exists(path) { return .Some(out) }
-    let doc: std.json.Value = match j_parse(read_text_file(path) ?? return .None) {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { return (out, "$path cannot be read: ${kind.message()}") }
+            // A link that leads nowhere is there all the same, and saving would replace it.
+            let problem: str = if is_link(path) { "$path cannot be read: it is a link to a file that is not there" } else { "" }
+            return (out, problem)
+        },
+        std.Malformed { .. } => return (out, "$path is not valid: it is not UTF-8 text"),
+    }
+    if text.trim().len() == 0 { return (out, "") }
+    let doc: std.json.Value = match j_parse(text) {
         .Some(v) => v,
-        .None => return .None,
+        .None => return (out, "$path is not valid JSON"),
     }
     if doc is .Object { keys, values } {
         for i in 0..keys.len() {
-            if values.get(i).as_bool() is .Some(decision) { out.push((keys.get(i).clone(), decision)) }
+            if values.get(i).as_bool() is .Some(decision) {
+                out.push((keys.get(i).clone(), decision))
+            } else if !(values.get(i) is .Null) {
+                return ([], "$path is not valid: the decision for ${plain_text(keys.get(i))} is not true, false or null")
+            }
         }
-        return .Some(out)
+        return (out, "")
     }
-    .None
+    (out, "$path is not valid: it is not a JSON object")
 }
 
 /// The closest decision for `folder`: `yes`, `no` or "".
@@ -93,23 +118,25 @@ priv fn closest(entries: Vec<(str, bool)>, folder: str) -> str {
     decision
 }
 
-pub fn saved_trust(config: Config, folder: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
-    match read_trust(trust_path(config)) {
-        .Some(entries) => closest(entries, real_path(folder)),
-        .None => {
-            std.sys.Stdio.eprintln("Warning: ${trust_path(config)} is not valid, ignoring it")
-            ""
-        },
-    }
+/// Why the saved decisions cannot be used, or "".
+pub fn trust_problem(config: Config) -> str needs { std.sys.Fs } {
+    read_trust(trust_path(config)).1
+}
+
+/// What to tell the user when `folder`, the one of a session, was left out because the saved
+/// decisions cannot be used, or "".
+pub fn trust_error(o: Options, config: Config, folder: str) -> str needs { std.sys.Fs } {
+    if o.approve is .Some(_) { return "" }
+    let problem: str = trust_problem(config)
+    if problem.len() == 0 { return "" }
+    "$problem. ${plain_text(folder)} is not trusted, so these were left out: ${left_out(o, config, folder)}. Fix or remove the file, or use --approve."
 }
 
 /// Saves a decision for `folder`, or forgets it (`.None`). Returns why it could not, or "".
 pub fn save_trust(config: Config, folder: str, decision: Option<bool>) -> str needs { std.sys.Fs } {
     let path: str = trust_path(config)
-    let entries: Vec<(str, bool)> = match read_trust(path) {
-        .Some(list) => list,
-        .None => return "$path is not valid; fix or remove it first",
-    }
+    let (entries, problem) = read_trust(path)
+    if problem.len() > 0 { return "$problem; fix or remove it first" }
     let key: str = real_path(folder)
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -128,11 +155,14 @@ pub fn save_trust(config: Config, folder: str, decision: Option<bool>) -> str ne
 }
 
 /// Whether to load what `folder` brings: `yes`, `no`, `ask` when nobody has decided, or "" when
-/// there is nothing to load.
-pub fn find_trust(o: Options, config: Config, folder: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+/// there is nothing to load. Saved decisions that cannot be used give `no`, whatever the default:
+/// one of them may say so. `trust_error` then says why.
+pub fn find_trust(o: Options, config: Config, folder: str) -> str needs { std.sys.Fs } {
     if o.approve is .Some(yes) { return if yes { "yes" } else { "no" } }
     if project_resources(folder, config.home, config.dir, runs_pi(o)).len() == 0 { return "" }
-    let saved: str = saved_trust(config, folder)
+    let (entries, problem) = read_trust(trust_path(config))
+    if problem.len() > 0 { return "no" }
+    let saved: str = closest(entries, real_path(folder))
     if saved.len() > 0 { return saved }
     if config.settings.default_trust == "always" { "yes" } else if config.settings.default_trust == "never" { "no" } else { "ask" }
 }
@@ -203,4 +233,64 @@ test "the closest decision applies, and only to what is under it" {
     assert closest(entries, "/w/evil2") == "yes"
     assert closest(entries, "/wide") == ""
     assert within("/any", "/") && !within("/ab", "/a")
+}
+
+test "saved decisions that cannot be used trust nothing, and are not written over" {
+    provide { std.sys.Host } {
+        try {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pib-trust-")?
+            let root: str = tmp.path()
+            let dir: str = std.path.join(root, "agent")
+            let work: str = std.path.join(root, "work")
+            let path: str = std.path.join(dir, "trust.json")
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.make_dir_all(work)?
+            std.sys.write_text(std.path.join(work, "AGENTS.md"), "rules")?
+            let config: Config = Config { dir: dir.clone(), home: root.clone(), settings: Settings { default_trust: "always" }, models: [] }
+            let o: Options = Options {}
+            let yes: Options = Options { approve: .Some(true) }
+
+            // No file and an empty one hold no decision.
+            assert find_trust(o, config, work) == "yes" && trust_error(o, config, work) == ""
+            for empty in ["", " \n"] {
+                std.sys.write_text(path, empty)?
+                assert find_trust(o, config, work) == "yes" && trust_error(o, config, work) == ""
+            }
+            assert save_trust(config, work, .Some(false)) == ""
+            assert find_trust(o, config, work) == "no" && trust_error(o, config, work) == ""
+            std.sys.write_text(path, "{\"/elsewhere\": null}")?
+            assert find_trust(o, config, work) == "yes"
+            // A folder written twice: the last one counts, as for pi, so a later "no" is not lost.
+            std.sys.write_text(path, "{\"$work\": true, \"$work\": false}")?
+            assert find_trust(o, config, work) == "no"
+
+            for bad in ["{\"broken", "[]", "true", "{} {}", "{\"/w\": false, \"/x\": \"false\"}"] {
+                std.sys.write_text(path, bad)?
+                assert find_trust(o, config, work) == "no"
+                assert trust_error(o, config, work).contains("is not valid")
+                assert save_trust(config, work, .Some(true)).contains("is not valid")
+                assert std.sys.Fs.read_text(path)? == bad
+                assert find_trust(yes, config, work) == "yes" && trust_error(yes, config, work) == ""
+            }
+            std.sys.Fs.write(path, [255, 254])?
+            assert find_trust(o, config, work) == "no" && trust_error(o, config, work).contains("not UTF-8")
+            tmp.close()?
+
+            // A directory where the file should be: there, but it cannot be read.
+            let other: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pib-trust-")?
+            let at: str = other.path()
+            std.sys.Fs.make_dir_all(std.path.join(at, "trust.json"))?
+            let held: Config = Config { dir: at.clone(), home: "/nowhere", settings: Settings { default_trust: "always" }, models: [] }
+            let project: str = std.path.join(at, "work")
+            std.sys.Fs.make_dir_all(project)?
+            std.sys.write_text(std.path.join(project, "AGENTS.md"), "rules")?
+            assert find_trust(o, held, project) == "no"
+            assert trust_error(o, held, project).contains("cannot be read")
+            assert save_trust(held, project, .Some(true)).contains("cannot be read")
+            other.close()?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+            std.Malformed { .. } => assert false,
+        }
+    }
 }

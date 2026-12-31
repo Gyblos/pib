@@ -561,6 +561,10 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, asked: str) -> u64 need
         }
     }
     if undecided { ui_say(mut ui, WARN, "", "This folder is not trusted yet, so its instructions, settings, skills and prompts were left out. /trust yes trusts it from the next time.") }
+    if trust == "no" {
+        let problem: str = trust_error(mine, config, cwd)
+        if problem.len() > 0 { ui_say(mut ui, BAD, "", problem) }
+    }
     for w in warnings { ui_say(mut ui, WARN, "", w) }
     ui_blank(mut ui)
     let watched: bool = hub.watch_keyboard()

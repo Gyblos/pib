@@ -1109,6 +1109,63 @@ def test_trust_saved_decisions(box):
     assert run({}) == (True, "")
 
 
+def test_trust_unusable_decisions_fail_closed(box):
+    project(box)
+    path = os.path.join(box.agent, "trust.json")
+    always = {"defaultProvider": "mock", "defaultModel": "mock-model", "defaultProjectTrust": "always"}
+    box.write("settings.json", always, box.agent)
+
+    def run(*flags):
+        p = box.pib("-p", "--no-session", *flags, scn(say("a")))
+        return loaded(box), p.stderr
+
+    # An empty file holds no decision, like none at all.
+    box.write("trust.json", "", box.agent)
+    assert run() == (True, "")
+    # A "no" next to something that cannot be read must not be lost to the default.
+    for bad in ('{"broken', "[]", json.dumps({box.work: False, "/x": "no"})):
+        box.write("trust.json", bad, box.agent)
+        shown, err = run()
+        assert not shown and "Error:" in err and "not valid" in err and "AGENTS.md" in err, (bad, err)
+        assert run("--approve") == (True, ""), "an explicit decision still counts"
+        assert run("--no-approve") == (False, "")
+        with open(path) as f:
+            assert f.read() == bad
+    os.remove(path)
+    os.mkdir(path)
+    shown, err = run()
+    assert not shown and "cannot be read" in err, err
+    assert run("--approve") == (True, "")
+    # A link to a file that is not there, as to a volume that is not mounted.
+    os.rmdir(path)
+    target = os.path.join(box.root, "gone", "trust.json")
+    os.symlink(target, path)
+    shown, err = run()
+    assert not shown and "cannot be read" in err, err
+    assert run("--approve") == (True, "")
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("/trust yes\r")
+    assert t.wait_for(r"fix or remove it first", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    assert os.readlink(path) == target, "the link was replaced"
+
+
+def test_trust_unusable_decisions_in_the_terminal(box):
+    project(box)
+    box.write("trust.json", '{"broken', box.agent)
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    assert "not valid" in t.screen.text() and "Choose" not in t.screen.text(), t.screen.text()
+    t.send("/trust yes\r")
+    assert t.wait_for(r"fix or remove it first", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    with open(os.path.join(box.agent, "trust.json")) as f:
+        assert f.read() == '{"broken'
+
+
 def test_trust_question(box):
     project(box)
     t = box.term()
@@ -1171,6 +1228,27 @@ def test_trust_of_threads(box):
     assert "PROJECT-RULE" in by_task[scn(say("below"))]
     assert "PROJECT-RULE" not in by_task[scn(say("away"))], "a thread took a folder nobody trusted at its word"
     assert "outside is not trusted" in p.stderr, p.stderr
+
+
+def test_trust_of_threads_with_unusable_decisions(box):
+    project(box)
+    inside = os.path.join(box.work, "sub")
+    os.makedirs(inside)
+    box.write("trust.json", '{"broken', box.agent)
+    main = scn(
+        {"parallel": [
+            call("thread_spawn", task=scn(say("same")), name="same"),
+            call("thread_spawn", task=scn(say("below")), name="below", cwd=inside),
+        ]},
+        call("thread_wait"),
+        say("DONE"),
+    )
+    p = box.pib("-p", "--threads", "--approve", main)
+    assert p.stdout == "DONE\n", p
+    by_task = {q["lastUser"]: q["system"] for q in box.mock.requests() if q.get("lastUser")}
+    assert "PROJECT-RULE" in by_task[scn(say("same"))], "--approve covers the folder it was given for"
+    assert "PROJECT-RULE" not in by_task[scn(say("below"))], "a saved no for this folder could not be read"
+    assert "not valid" in p.stderr and "sub is not trusted" in p.stderr, p.stderr
 
 
 def test_pi_engine_trust(box):
