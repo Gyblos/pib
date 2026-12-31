@@ -78,13 +78,29 @@ In the interface, `/help` lists the commands and Esc interrupts.
 
 Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch. To start a whole swarm at once, say `swarm it`, or `swarm it 14` for exactly fourteen agents ([more words](docs/threads.md#starting-a-swarm)).
 
+![A message that ends in "swarm it 6", the line under it with 6 agents and about what they cost, and then the six agents at work](docs/assets/swarm.svg)
+
+<sub>Before and after Enter: how many agents start and about what they cost, then all six at work. More in [Swarms](docs/usage.md#swarms).</sub>
+
 | Command | What it does |
 |---|---|
 | `/threads`, or Tab | See all the threads on one [board](docs/usage.md#the-board-of-threads) |
 | `/go <name>` | Watch a thread and talk to it (`/main` to return) |
 | `/stop <name>` | Stop a thread |
 
+![The board of threads: a tree with the model, activity, context, time and cost of each session, and the chosen one in detail below](docs/assets/board.svg)
+
+<sub>The board: what every thread has been doing, and the chosen one in detail. More in [The board of threads](docs/usage.md#the-board-of-threads).</sub>
+
 Each session is a separate process, so a thread that crashes does not take the others with it. More in [Threads](docs/threads.md).
+
+### Several projects
+
+`/leader ~/api` starts another main session next to yours, in that folder, and `/leaders` shows them all.
+
+![Four main sessions as cards: two at work, one with a question and one done, each with its task, threads, cost and folder](docs/assets/leaders.svg)
+
+<sub>Four main sessions in one terminal: two work, one asks you something and one is done. More in [Several leaders](docs/usage.md#several-leaders).</sub>
 
 ## Documentation
 
