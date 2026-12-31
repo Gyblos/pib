@@ -179,6 +179,13 @@ pub struct Hub {
     /// Until when not to try to start another process, after one that could not be.
     priv full_until: u64 = 0
     priv watch: Watch
+    /// How many times what it watches has changed.
+    priv wired: u64 = 0
+    /// What the other hubs of this terminal watch and is watched here too, and how it was then.
+    priv heard: Vec<i32> = []
+    priv heard_at: u64 = 0
+    /// What the other hubs of this terminal have spent, which counts for the limit.
+    pub elsewhere: f64 = 0.0
     /// The session on screen, which keeps its process.
     pub shown: str = "main"
 }
@@ -527,6 +534,31 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
 /// Lets `step` return as soon as a key is pressed. False when the system can't do that.
 pub fn Hub.watch_keyboard(mut h: Hub) -> bool needs { std.sys.Poll } { h.watch.add_keyboard() }
 
+/// The descriptors it watches, for another hub that waits for both, and how often they have changed.
+pub fn Hub.outlets(h: Hub) -> (Vec<i32>, u64) {
+    let out: Vec<i32> = []
+    for t in h.threads {
+        for fd in t.watched { out.push(fd) }
+    }
+    (out, h.wired)
+}
+
+/// Makes `step` return too when one of `outlets`, which other hubs read, has something. `version`
+/// changes whenever they do: a number that was closed may come back as something else.
+pub fn Hub.hear(mut h: Hub, outlets: Vec<i32>, version: u64) needs { std.sys.Poll } {
+    let stamp: u64 = version + h.wired
+    if h.heard_at == stamp && h.heard.len() == outlets.len() { return }
+    let own: Vec<i32> = h.outlets().0
+    for fd in h.heard {
+        if !own.contains(fd) { h.watch.remove(fd) }
+    }
+    h.heard = []
+    for fd in outlets {
+        if h.watch.add(fd, ELSEWHERE) { h.heard.push(fd) }
+    }
+    h.heard_at = stamp
+}
+
 /// Whether nothing is left to do: the main session and every thread have finished.
 pub fn Hub.idle(h: Hub) -> bool {
     for t in h.threads {
@@ -540,7 +572,7 @@ pub fn Hub.idle(h: Hub) -> bool {
 pub fn Hub.close(move h: Hub) needs { Sys } {
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, shown: _, jobs: _, making, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, limit: _, spent: _, capped: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },
