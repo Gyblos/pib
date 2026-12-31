@@ -163,10 +163,7 @@ pub fn session_header(s: Session) -> str needs { std.sys.Clock } {
 
 priv fn append_lines(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        std.sys.Fs.make_dir_all(parent_dir(path))?
-        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, text)?
+        append_private(path, text)?
     } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write the session file $path"),
     }

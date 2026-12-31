@@ -238,6 +238,16 @@ fn save_text(path: str, text: str) -> str needs { std.sys.Fs } {
     }
 }
 
+/// Writes a session file that only the user can read. Returns why it can't, or "".
+fn save_session(path: str, text: str) -> str needs { std.sys.Fs } {
+    try {
+        replace_private(path, text)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: $kind",
+    }
+}
+
 /// The page's name when nobody gave one.
 priv fn page_name(session_file: str) -> str {
     let name: str = last_part(session_file)
@@ -262,7 +272,7 @@ pub fn write_branch(s: Session, path: str) -> str needs { std.sys.Fs, std.sys.Cl
         out.push_str(s.entries[i].line)
         out.push_byte('\n')
     }
-    save_text(path, out.to_str() ?? "")
+    save_session(path, out.to_str() ?? "")
 }
 
 /// `--export`: turns a session file into a page.
@@ -309,7 +319,7 @@ pub fn import_session(path: str, dir: str) -> Result<str, str> needs { std.sys.F
         to = std.path.join(dir, "$stem-$n.jsonl")
         n += 1
     }
-    let why: str = save_text(to, text)
+    let why: str = save_session(to, text)
     if why.len() > 0 { .Err(why) } else { .Ok(to) }
 }
 

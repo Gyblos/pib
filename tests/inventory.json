@@ -199,6 +199,12 @@
     ]
   },
   {
+    "title": "Private sessions",
+    "status": "different",
+    "text": "pib makes session files and the record of threads readable by you alone (mode 600, in folders of mode 700), since they hold what the tools gave. One that others could read is closed to them when pib next writes to it. Folders that were already there keep their mode.",
+    "items": []
+  },
+  {
     "title": "Exported pages",
     "status": "different",
     "text": "The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.",
