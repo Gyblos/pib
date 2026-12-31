@@ -53,7 +53,7 @@ priv fn tried(name: str, before: f64, after: f64) -> Prototype {
     Prototype { number: 1, ideas: [1], name: name.clone(), plan, before: .Some(measured([before])), after: .Some(measured([after])), judged: true, works: true, branch: "pib/delusional-x-1", claim: "it is 100x faster" }
 }
 
-priv fn dream(picks: Vec<Prototype>) -> Delusion {
+fn dream(picks: Vec<Prototype>) -> Delusion {
     let order: SwarmOrder = SwarmOrder { way: .Delusional, least: 1, most: 1, each: 0.0 }
     let ideas: Vec<Idea> = some_ideas(3, 1)
     for p in picks {
@@ -204,4 +204,20 @@ test "when nothing survived it says so" {
     assert !bad.survives()
     assert d.report().contains("Nothing survived, so there is no branch") && d.report().contains("broken, and pib has seen it: an empty file crashes it")
     assert d.fate_of(d.ideas[0]).0 == "broken" && d.fate_of(d.ideas[1]).0 == "not picked"
+}
+
+test "the end of a grind is drawn with its own numbers when the next one has started" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let told: std.json.Value = std.json.decode<std.json.Value>(r#"{"type":"grind_end","grind":"pib/one"}"#)?
+        let h: Hub = test_hub()
+        let order: SwarmOrder = SwarmOrder { way: .Grind, least: 1, most: 1, each: 0.0 }
+        let ended: Grind = Grind { plan: plain_base(), name: "one", branch: "pib/one", cwd: "", bench: "", order: order.clone(), call_id: "", began_ms: 1000, ledger: "" }
+        ended.ended_ms = 3000
+        ended.ending = "no more money"
+        h.grinds.push(ended)
+        h.grinds.push(Grind { plan: plain_base(), name: "two", branch: "pib/two", cwd: "", bench: "", order: order.clone(), call_id: "", began_ms: 9000, ledger: "" })
+        let card: str = std.text.join(h.grind_card("grind_end", told, 80), "\n")
+        assert card.contains("no more money") && card.contains("2.0s")
+        close_test_hub(move h)
+    }
 }

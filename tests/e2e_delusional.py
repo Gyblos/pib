@@ -398,3 +398,16 @@ def test_tui_delusional_stop_check(box):
 
 
 test_tui_delusional.sandbox = {"price": 0.000001}
+
+
+def test_tui_delusional_grinds_two(box):
+    """The end of a grind is drawn when the next one has already started."""
+    before = project(box)
+    t = box.term(rows=60, cols=120)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(delusional(box, builders=[f"case $PWD in */grind-*) ;; *) echo {n} > value.txt ;; esac" for n in (20, 50)]) + "\r")
+    assert t.wait_for(r"\nEND *\n", 40), t.screen.text()
+    assert len(re.findall(r"Nothing was better  it stays at (20|50) ms *\n  \1 ms  ●.*\n  2 tries, 0 kept", t.screen.text())) == 2, t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    tidy(box, before, 2)

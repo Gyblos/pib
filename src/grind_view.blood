@@ -162,9 +162,15 @@ fn Hub.grind_panel(h: Hub, width: u64) -> Vec<str> {
 // ---------------------------------------------------------------------------------------------
 // What stays in the transcript
 
-/// The lines for something that has happened: `kind` is the one of the record.
+/// The lines for something that has happened: `kind` is the one of the record. They are of the grind that the
+/// record names: `delusional` starts the next one before the end of the last one is drawn.
 fn Hub.grind_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<str> {
-    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    let branch: str = j_str_or(data, "grind", "")
+    let at: u64 = h.grinds.len() - 1
+    for k in 0..h.grinds.len() {
+        if h.grinds[k].branch == branch { at = k }
+    }
+    let g: view Grind = h.grinds[at]
     let p: view GrindPlan = g.plan
     if kind == "grind_start" {
         let about: Vec<str> = []
@@ -191,7 +197,10 @@ fn Hub.grind_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<st
         [span(BOLD, "Nothing was better"), span("", "  it stays at ${p.shown(g.start.number)}")]
     }, "", width)]
     if g.tries.len() > 0 {
-        for row in g.chart(width - 4) { out.push("  $row") }
+        // When nothing was better the chart is one line, without the room for the others.
+        for row in g.chart(width - 4) {
+            if kept > 0 || std.text.trim(without_codes(row, "")).len() > 0 { out.push("  $row") }
+        }
     }
     let facts: Vec<str> = ["${how_many_of(g.tries.len(), "try", "tries")}, $kept kept", elapsed_text(g.ended_ms - g.began_ms)]
     if g.spent >= 0.0005 { facts.push("$$${money(g.spent)}") }
