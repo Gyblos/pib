@@ -25,9 +25,10 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 - **Your choice of model.** Claude, GPT, Gemini, and over a thousand more from [40 providers](docs/providers.md), or your own server.
 - **Careful with your money.** `--max-cost 2` stops everything, threads included, once a run has spent about 2 dollars.
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
+- **Plugins.** Ask for one, "make me a plugin that stops forced pushes", and allow it after seeing what it can reach ([how](docs/plugins.md)).
 - **At home with pi.** Same session files, settings, skills, prompt templates and JSON modes. It can also run your installed pi in every thread.
 
-If you want a mature agent with extensions, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
+If you want a mature agent with extensions that change the screen, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
 
 ## Quick start
 

@@ -128,7 +128,7 @@
   {
     "title": "TypeScript extensions",
     "status": "never",
-    "text": "They need a JavaScript engine. `pib --engine pi` runs each session with pi itself, extensions included. The same goes for packages, custom providers, virtual models and the SDK.",
+    "text": "They need a JavaScript engine. pib has [plugins of its own](plugins.md), which add tools and commands and look at each call before it runs, but can't draw on the screen. `pib --engine pi` runs each session with pi itself, extensions included. The same goes for packages, custom providers, virtual models and the SDK.",
     "items": [
       "flags:--extension",
       "flags:-e",

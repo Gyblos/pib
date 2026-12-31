@@ -19,6 +19,7 @@
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
+| `/plugins` | The [plugins](plugins.md) you have, allow one or remove it |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help` | |
 | `/exit`, `/quit` | Leave pib |
@@ -152,7 +153,7 @@ pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
 ```
 
-RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of.
+RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of. What the command of a [plugin](plugins.md) says arrives as pi sends it, in an `extension_ui_request` with `"method": "notify"`; `plugin_check` (`plugin`) makes one ready and says what it offers.
 
 Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 
@@ -225,6 +226,7 @@ Unlike pi, `write` and `edit` refuse to change what configures pib, so that a mo
 - `models.json`, `auth.json`, `settings.json`, `trust.json` and `keybindings.json`
 - `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
 - `bin/` and `pib-threads.ts`, which are run
+- `plugins/`, `plugins.json` and `plugin-cache/`, the [plugins](plugins.md) that you allowed
 - `mcp.json`, `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
 
 The check follows symbolic links, `..` and `~`, ignores capitals, and also covers the place a linked file really is, as in a folder of dotfiles. Sessions, worktrees and anything else there can still be written. To change a protected file, do it yourself.
@@ -238,7 +240,7 @@ The check follows symbolic links, `..` and `~`, ignores capitals, and also cover
 
 ## Project trust
 
-The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, and settings, skills, prompts and system prompts in `.pib/` or `.pi/`. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
+The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, settings, skills, prompts and system prompts in `.pib/` or `.pi/`, and each [plugin](plugins.md) in `.pib/plugins/`, which you also have to allow. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
 
 - Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
 - If `trust.json` is there but cannot be read or is not valid, no folder is trusted, whatever `defaultProjectTrust` says, and pib writes nothing to it until you fix or remove it. `--approve` still works.
