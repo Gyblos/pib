@@ -1,0 +1,297 @@
+/// Projects: a name for a folder and its chats, maybe with a model and a spending limit of its own.
+/// They are kept in `projects.json`, in pib's configuration directory. Its chats are the sessions
+/// that the folder already has: nothing about them is written down here.
+namespace pib;
+
+pub struct Project {
+    pub id: str
+    pub name: str
+    /// Its links are resolved, as in the folder of a session.
+    pub folder: str
+    /// `provider/id`, with `:level` if it has one; "" for the usual model.
+    pub model: str = ""
+    /// Dollars that it may spend in one run of pib.
+    pub limit: Option<f64> = .None
+    /// When it was last opened, in milliseconds.
+    pub opened: u64 = 0
+    /// What another version of pib may have written, as `(name, JSON)`: it is kept.
+    priv others: Vec<(str, str)> = []
+}
+
+pub struct ProjectList {
+    /// The last opened first.
+    pub all: Vec<Project> = []
+    /// Why the file can't be used, or "".
+    pub problem: str = ""
+    /// What is in the list and is not a project, as JSON: it is left as it is.
+    priv strange: Vec<str> = []
+    /// The rest of the file, as `(name, JSON)`.
+    priv around: Vec<(str, str)> = []
+}
+
+fn projects_path(dir: str) -> str { std.path.join(dir, "projects.json") }
+
+priv fn read_project(v: std.json.Value) -> Option<Project> {
+    let p: Project = Project { id: j_str_or(v, "id", ""), name: one_line(j_str_or(v, "name", "")).trim().clone(), folder: j_str_or(v, "folder", "") }
+    if p.id.len() == 0 || p.id.contains(" ") || !p.folder.starts_with("/") { return .None }
+    if p.name.len() == 0 { p.name = last_part(p.folder) }
+    p.model = one_line(j_str_or(v, "model", ""))
+    if j_f64(v, "maxCost") is .Some(most) && most > 0.0 { p.limit = .Some(most) }
+    p.opened = j_u64_or(v, "opened", 0)
+    let known: Vec<str> = ["id", "name", "folder", "model", "maxCost", "opened"]
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !known.contains(keys.get(i)) { p.others.push((keys.get(i).clone(), values.get(i).encode())) }
+        }
+    }
+    .Some(p)
+}
+
+/// The projects in `text`. What is damaged costs only itself, unless nothing can be read.
+priv fn parse_projects(text: str, path: str) -> ProjectList {
+    let out: ProjectList = ProjectList {}
+    if text.trim().len() == 0 { return out }
+    let doc: std.json.Value = j_parse(text) ?? .Null
+    let list: std.json.Value = match doc.get_view("projects") {
+        .Some(v) => v.to_owned(),
+        .None => .Null,
+    }
+    if !doc.is_object() || !(list is .Null || list.is_array()) {
+        out.problem = "$path is damaged. Fix or remove it: until then pib writes nothing to it"
+        return out
+    }
+    for i in 0..j_len(list) {
+        let v: view std.json.Value = list.at_view(i) ?? continue
+        let p: Project = match read_project(v) {
+            .Some(found) => found,
+            .None => {
+                out.strange.push(v.encode())
+                continue
+            },
+        }
+        // An id names one project.
+        if out.all.any({ q => q.id == p.id }) { out.strange.push(v.encode()) } else { out.all.push(p) }
+    }
+    if doc is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != "projects" { out.around.push((keys.get(i).clone(), values.get(i).encode())) }
+        }
+    }
+    out.all.sort_by { a, b => b.opened.cmp(a.opened) }
+    out
+}
+
+priv fn projects_text(l: ProjectList) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    for (name, value) in l.around {
+        w.key(name)
+        write_raw_value(mut w, value)
+    }
+    w.key("projects")
+    w.begin_array()
+    for p in l.all {
+        w.begin_object()
+        w.field_str("id", p.id)
+        w.field_str("name", p.name)
+        w.field_str("folder", p.folder)
+        if p.model.len() > 0 { w.field_str("model", p.model) }
+        if p.limit is .Some(most) { w.field_f64("maxCost", most) }
+        w.field_u64("opened", p.opened)
+        for (name, value) in p.others {
+            w.key(name)
+            write_raw_value(mut w, value)
+        }
+        w.end_object()
+    }
+    for value in l.strange { write_raw_value(mut w, value) }
+    w.end_array()
+    w.end_object()
+    let nothing: std.bytes.Bytes = std.bytes.Bytes.new()
+    pretty_value(mut nothing, j_parse(w.finish()) ?? .Null, 0)
+    "${nothing.to_str() ?? "{}"}\n"
+}
+
+pub fn read_projects(dir: str) -> ProjectList needs { std.sys.Fs } {
+    let path: str = projects_path(dir)
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound && !is_link(path) { return ProjectList {} }
+            return ProjectList { problem: "$path cannot be read: ${kind.message()}" }
+        },
+        std.Malformed { .. } => return ProjectList { problem: "$path is damaged: it is not text. Fix or remove it: until then pib writes nothing to it" },
+    }
+    parse_projects(text, path)
+}
+
+/// Changes the list as it is now, which another pib may have changed: `change` says why it can't be
+/// done, or "". Nobody else writes meanwhile. Returns why it could not, or "".
+pub fn change_projects(dir: str, change: (mut ProjectList) -> str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => return "Cannot write to $dir: ${kind.message()}",
+    }
+    // The folder is what is held, so that no other file is needed: this one is replaced, not changed.
+    let held: Option<std.os.Fd> = hold_file(dir)
+    let why: str = change_held(dir, change)
+    let_go(move held)
+    why
+}
+
+priv fn change_held(dir: str, change: (mut ProjectList) -> str) -> str needs { std.sys.Fs } {
+    let list: ProjectList = read_projects(dir)
+    if list.problem.len() > 0 { return list.problem }
+    let why: str = change(mut list)
+    if why.len() > 0 { return why }
+    // A link, as in a folder of dotfiles, stays a link.
+    let path: str = real_path(projects_path(dir))
+    try {
+        replace_private(path, projects_text(list))?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: ${kind.message()}",
+    }
+}
+
+/// Whether both paths are the same folder, even if they are not written the same.
+priv fn same_folder(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a == b { return true }
+    let x: std.sys.Stat = identity(real_path(a)) ?? return false
+    let y: std.sys.Stat = identity(real_path(b)) ?? return false
+    x.inode == y.inode && x.dev == y.dev && x.inode_hi == y.inode_hi
+}
+
+/// Why `p` can't be in the list as it is, or "".
+fn ProjectList.objection(l: ProjectList, p: Project) -> str needs { std.sys.Fs } {
+    if p.name.trim().len() == 0 { return "A project needs a name" }
+    for q in l.all {
+        if q.id == p.id { continue }
+        if std.text.lower(q.name) == std.text.lower(p.name) { return "There is already a project called ${q.name}" }
+        if same_folder(q.folder, p.folder) { return "${q.name} already has this folder" }
+    }
+    ""
+}
+
+/// Adds `p`, or puts it in the place of the one with its id. Returns why it could not, or "".
+pub fn save_project(dir: str, p: Project) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let before: ProjectList = read_projects(dir)
+    let why: str = if before.problem.len() > 0 { before.problem } else { before.objection(p) }
+    if why.len() > 0 { return why }
+    change_projects(dir, { mut l =>
+        for q in l.all {
+            if q.id != p.id && (std.text.lower(q.name) == std.text.lower(p.name) || q.folder == p.folder) { return "${q.name} has just taken this name or folder" }
+        }
+        for k in 0..l.all.len() {
+            if l.all[k].id != p.id { continue }
+            l.all[k].name = p.name.clone()
+            l.all[k].folder = p.folder.clone()
+            l.all[k].model = p.model.clone()
+            l.all[k].limit = p.limit
+            return ""
+        }
+        l.all.push(p.clone())
+        ""
+    })
+}
+
+/// Takes a project off the list. Its folder and its chats stay as they are.
+pub fn forget_project(dir: str, id: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    change_projects(dir, { mut l =>
+        l.all.retain({ p => p.id != id })
+        ""
+    })
+}
+
+/// Notes that a project has been opened: the list starts with the last ones.
+pub fn note_opened(dir: str, id: str, now: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    change_projects(dir, { mut l =>
+        for k in 0..l.all.len() {
+            if l.all[k].id == id { l.all[k].opened = now }
+        }
+        ""
+    })
+}
+
+/// The project of the folder `folder`, whose links are resolved.
+pub fn ProjectList.of_folder(l: ProjectList, folder: str) -> Option<u64> {
+    for k in 0..l.all.len() {
+        if l.all[k].folder == folder { return .Some(k) }
+    }
+    .None
+}
+
+/// The project that `name` calls, whatever its capitals: whole, or else the only one that starts so.
+pub fn ProjectList.called(l: ProjectList, name: str) -> Option<u64> {
+    let wanted: str = std.text.lower(name.trim())
+    if wanted.len() == 0 { return .None }
+    let found: Vec<u64> = []
+    for k in 0..l.all.len() {
+        let own: str = std.text.lower(l.all[k].name)
+        if own == wanted { return .Some(k) }
+        if own.starts_with(wanted) { found.push(k) }
+    }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Addresses of GitHub
+
+/// A repository on GitHub.
+struct GitHubPlace {
+    /// `https://github.com/owner/name`, or `git@github.com:owner/name`.
+    url: str
+    /// `github.com/owner/name`
+    shown: str
+    name: str
+}
+
+priv fn plain_name(text: str) -> bool {
+    let b: [u8] = text
+    // One that starts with a dash would be an option, and one with a dot goes elsewhere.
+    if b.len() == 0 || b.len() > 100 || b[0] == '-' || b[0] == '.' { return false }
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+/// The repository that an address of GitHub leads to, wherever in it: a page of the web, or what
+/// `git` takes.
+fn github_place(text: str) -> Option<GitHubPlace> {
+    let rest: str = text.trim().clone()
+    let ssh: bool = false
+    for (start, by_ssh) in [("https://", false), ("http://", false), ("ssh://git@", true), ("git@", true)] {
+        if rest.starts_with(start) {
+            rest = rest[start.len()..].clone()
+            ssh = by_ssh
+            break
+        }
+    }
+    if rest.starts_with("www.") { rest = rest[4..].clone() }
+    if !(rest.starts_with("github.com/") || ssh && rest.starts_with("github.com:")) { return .None }
+    let parts: Vec<str> = std.text.split(rest[11..].clone(), "/")
+    if parts.len() < 2 { return .None }
+    let name: str = parts[1].clone()
+    for mark in ["?", "#"] {
+        if find_at(name, mark, 0) is .Some(at) { name = name[0..at].clone() }
+    }
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    if !plain_name(parts[0]) || !plain_name(name) { return .None }
+    let shown: str = "github.com/${parts[0]}/$name"
+    .Some(GitHubPlace { url: if ssh { "git@github.com:${parts[0]}/$name.git" } else { "https://$shown.git" }, shown, name })
+}
+
+test "addresses of GitHub" {
+    let of: fn(str) -> str = { text => match github_place(text) {
+        .Some(p) => "${p.url} ${p.name}",
+        .None => "",
+    } }
+    let web: str = "https://github.com/acme/shop.git shop"
+    for text in ["https://github.com/acme/shop", "github.com/acme/shop", " https://github.com/acme/shop.git ", "https://github.com/acme/shop/tree/main/src", "http://www.github.com/acme/shop?tab=readme", "https://github.com/acme/shop#top"] { assert of(text) == web }
+    for text in ["git@github.com:acme/shop.git", "ssh://git@github.com/acme/shop"] { assert of(text) == "git@github.com:acme/shop.git shop" }
+    for text in ["~/github.com/acme/shop", "https://gitlab.com/acme/shop", "https://github.com/acme", "https://github.com.evil.org/a/b", "https://github.com/-x/y", "https://github.com/a/--upload-pack=x", "https://github.com/a/..", "https://github.com/a/b;c", "me@github.com/a/b"] { assert of(text) == "" }
+}
