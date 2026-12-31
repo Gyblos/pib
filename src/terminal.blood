@@ -1,0 +1,53 @@
+/// Takes the keyboard from the terminal and gives it back. Blood's library does it too, but it throws
+/// away what was typed before, and people type while pib starts.
+namespace pib;
+
+/// `struct termios`, which is not as long everywhere: 72 bytes on macOS and 60 on Linux.
+@derive(Copy)
+@repr(C)
+struct TerminalMode { words: [u64; 9] }
+
+shareable extern service Termios {
+    fn get_mode(fd: i32, mut mode: TerminalMode) -> i32 = "tcgetattr"
+    fn set_mode(fd: i32, when: i32, mode: TerminalMode) -> i32 = "tcsetattr"
+    fn make_raw(mut mode: TerminalMode) = "cfmakeraw"
+}
+
+/// Now, leaving what was typed where it is.
+priv const AT_ONCE: i32 = 0
+/// Once all is written, without what was typed.
+priv const AND_FORGET: i32 = 2
+
+/// Every key comes as it is pressed from here on, and nothing writes it on the screen. What was typed
+/// before goes to `typed`. Returns how the terminal was, or nothing when that can't be done.
+fn take_terminal(term: std.os.Fd, mut typed: std.bytes.Bytes) -> Option<TerminalMode> needs { Termios, std.os.Libc } {
+    let fd: i32 = term.borrow().raw_fd()
+    let before: TerminalMode = TerminalMode { words: [0; 9] }
+    if Termios.get_mode(fd, mut before) != 0 { return .None }
+    let raw: TerminalMode = before
+    Termios.make_raw(mut raw)
+    if Termios.set_mode(fd, AT_ONCE, raw) != 0 { return .None }
+    let early: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = read_stdin(mut early, 0)
+    typed.push_bytes(early_keys(early.view_of()).view_of())
+    .Some(before)
+}
+
+fn give_terminal_back(term: std.os.Fd, before: TerminalMode) needs { Termios } {
+    let _ = Termios.set_mode(term.borrow().raw_fd(), AND_FORGET, before)
+}
+
+/// The keys behind what the terminal took while it still edited lines itself: there Enter is the end of
+/// a line, and Ctrl-D on Linux is a zero.
+priv fn early_keys(bytes: [u8]) -> std.bytes.Bytes {
+    let keys: std.bytes.Bytes = std.bytes.Bytes.new()
+    for b in bytes {
+        if b != 0 { keys.push_byte(if b == '\n' { '\r' } else { b }) }
+    }
+    keys
+}
+
+test "what was typed before comes as the keys that were pressed" {
+    let keys: std.bytes.Bytes = early_keys("fix é\n\u{0}\u{1b}[A")
+    assert (keys.to_str() ?? "") == "fix é\r\u{1b}[A"
+}

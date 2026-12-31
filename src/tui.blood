@@ -649,18 +649,14 @@ priv fn ui_edit_outside(mut all: Vec<Leader>, at: u64) needs { Sys } {
 }
 
 /// Gives the terminal back for a moment: to the user's editor, or to the shell.
-priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.sys.TtyMode) needs { Sys, std.sys.Tty } {
+priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: TerminalMode) needs { Sys, std.sys.Tty, Termios } {
     let what: str = std.mem.replace(mut all[at].ui.outside, "")
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
-    try {
-        std.sys.Tty.restore(term, saved)?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
+    give_terminal_back(term, saved)
     if what == "editor" {
         ui_edit_outside(mut all, at)
     } else {
@@ -672,11 +668,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
         // It goes on here after `fg`.
         std.time.sleep(std.time.millis(20))
     }
-    try {
-        let _ = std.sys.Tty.raw_mode(term)?
-    } catch {
-        std.sys.IoError { .. } => { all[at].ui.quit = true },
-    }
+    if take_terminal(term, mut all[at].ui.keys.pending) is .None { all[at].ui.quit = true }
     ui_write(SCREEN_ON)
     all[at].ui.dirty = true
 }
@@ -852,7 +844,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
 /// After how many rounds without anything new, of 100 ms, pib sleeps until something comes.
 priv const CALM_ROUNDS: u64 = 3
 
-priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher, mut bell: Bell) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
+priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: TerminalMode, watcher: std.sys.SignalWatcher, mut bell: Bell) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
     let watch: ProjectWatch = ProjectWatch { dir: all[0].hub.config.dir.clone() }
@@ -977,7 +969,7 @@ fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs {
     }
 }
 
-pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher) -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
     let prompts: Vec<Message> = try {
         prompts_of(o, cwd, config.home)?
     } catch {
@@ -1007,11 +999,11 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             return 1
         },
     }
-    let saved: std.sys.TtyMode = try {
-        std.sys.Tty.raw_mode(term)?
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Stdio.eprintln("Cannot use the terminal: $kind")
+    let typed: std.bytes.Bytes = std.bytes.Bytes.new()
+    let saved: TerminalMode = match take_terminal(term, mut typed) {
+        .Some(mode) => mode,
+        .None => {
+            std.sys.Stdio.eprintln("Cannot use the terminal")
             std.sys.Fs.close_quiet(move term)
             hub.close()
             return 1
@@ -1020,6 +1012,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     ui_write(SCREEN_ON)
     ask_background(config.settings.theme)
     let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme), color_depth(), few_characters()))
+    ui.keys.pending.push_bytes(typed.view_of())
     ui_measure(mut ui, 80, 24)
     ui_follow_size(mut ui, term)
 
@@ -1060,11 +1053,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
-    try {
-        std.sys.Tty.restore(term, saved)?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
+    give_terminal_back(term, saved)
     std.sys.Fs.close_quiet(move term)
     let sessions: Vec<str> = []
     let failed: bool = false

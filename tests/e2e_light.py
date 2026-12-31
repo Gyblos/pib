@@ -3,6 +3,7 @@ import ctypes, fcntl, json, os, re, signal, struct, subprocess, sys, termios, ti
 
 from e2e import PI, PIB, call, descendants, results, say, scn
 from e2e_swarm import agent, until
+from vt import Term
 
 WORDS = ["thread_swarm", "thread_grind", "thread_delusional", "thread_pick"]
 
@@ -347,3 +348,40 @@ def test_light_first_screen(box):
     drawn = len(t.raw)
     t.send(GROUND["light"], 0.3)
     assert t.screen.text() == text and LIGHT in t.raw[drawn:] and b"line 58" not in t.raw[drawn:], t.raw[drawn:]
+
+
+def test_light_early_keys(box):
+    """What is typed while pib starts is not lost: at once, a moment later, and with Enter."""
+    for k in range(12):
+        t = box.term("--no-threads")
+        text = f"word{k} é"
+        time.sleep(k * 0.001)
+        # One write in the middle of the start, and another one right after.
+        os.write(t.fd, text.encode())
+        os.write(t.fd, b" and more")
+        assert t.wait_for(rf"▌ {text} and more", 5), (k, t.screen.text())
+        t.pump(0.05)
+        # What the terminal itself wrote of it is gone, and nothing is there twice.
+        assert t.screen.text().count(text) == 1, (k, t.screen.text())
+        t.send("\x03\x04")
+        assert t.close(3) == 0
+    # Enter sends it, as in a shell.
+    t = box.term("--no-threads")
+    os.write(t.fd, (scn(say("early answer")) + "\rnext").encode())
+    assert t.wait_for(r"early answer\s*\n[\s\S]*▌ next", 10), t.screen.text()
+    assert len(box.mock.requests()) == 1
+    t.send("\x03\x04")
+    assert t.close(3) == 0
+    # The same for what is typed while the user's editor closes, and at the end the terminal is as it was.
+    box.env["EDITOR"] = box.write("slow.sh", "sleep 0.6\n")
+    os.chmod(box.env["EDITOR"], 0o755)
+    box.env["EDITOR"] = "sh " + box.env["EDITOR"]
+    t = Term(["/bin/sh", "-c", f"stty -g >before; '{PIB}' --no-threads; stty -g >after"], env=box.env, cwd=box.work)
+    box.terms.append(t)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("one\x07", 0.3)
+    os.write(t.fd, b" two")
+    assert t.wait_for(r"▌ one two", 5), t.screen.text()
+    t.send("\x03\x04")
+    assert t.close(3) == 0
+    assert box.read("before") == box.read("after") != "", (box.read("before"), box.read("after"))

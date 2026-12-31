@@ -2,7 +2,7 @@
 namespace pib;
 
 pub fn main() -> u8 needs { std.os.Libc } {
-    provide { std.sys.Host, Libcurl, Limits } {
+    provide { std.sys.Host, Libcurl, Limits, Termios } {
         run_main()
     }
 }
@@ -28,7 +28,7 @@ priv fn column(text: str, width: u64) -> str {
     out
 }
 
-priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
     let o: Options = try {
         parse_args(std.os.args())?
     } catch {
