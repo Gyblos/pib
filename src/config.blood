@@ -120,6 +120,12 @@ pub struct Settings {
     pub icons: bool = false
     /// A light goes over what is working.
     pub shine: bool = true
+    /// Blood in the branches of the threads that work, and what a swarm appears with: `veins` or
+    /// `swarm`, `plague` or `stampede`, `fire` or `charge`, and `off` for none.
+    pub effects: bool = true
+    pub swarm_effect: str = "veins"
+    pub zerg_effect: str = "plague"
+    pub cook_effect: str = "fire"
     pub external_editor: str = ""
     /// Columns left free at both sides of the input box.
     pub editor_padding: u64 = 0
@@ -642,6 +648,12 @@ pub fn Settings.level_of(s: Settings, m: Model) -> str {
     ""
 }
 
+/// The value of a setting that takes one of `known`, or `before` when it says something else.
+priv fn known_value(doc: std.json.Value, name: str, known: str, before: str) -> str {
+    let said: str = j_str_or(doc, name, before)
+    if std.text.split(known, " ").contains(said) { said } else { before.clone() }
+}
+
 /// `scope` is `user` or `project`.
 priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.Fs, std.sys.Stdio } {
     let doc: std.json.Value = match load_json(path) {
@@ -700,6 +712,10 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     s.theme = j_str_or(doc, "theme", s.theme)
     s.icons = j_bool_or(doc, "icons", s.icons)
     s.shine = j_bool_or(doc, "shine", s.shine)
+    s.effects = j_str_or(doc, "effects", if j_bool_or(doc, "effects", s.effects) { "on" } else { "off" }) != "off"
+    s.swarm_effect = known_value(doc, "swarmEffect", "veins swarm off", s.swarm_effect)
+    s.zerg_effect = known_value(doc, "zergEffect", "plague stampede off", s.zerg_effect)
+    s.cook_effect = known_value(doc, "megacookEffect", "fire charge off", s.cook_effect)
     s.hide_thinking = j_bool_or(doc, "hideThinkingBlock", s.hide_thinking)
     if j_str(doc, "externalEditor") is .Some(v) { s.external_editor = v }
     if j_u64(doc, "editorPaddingX") is .Some(v) { s.editor_padding = if v < 3 { v } else { 3 } }

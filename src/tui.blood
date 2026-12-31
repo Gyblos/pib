@@ -59,6 +59,7 @@ struct Ui {
     spun_at: u64 = 0
     /// Where the light that crosses what is working is, in columns.
     light: u64 = 0
+    show: Show = Show {}
     /// The word in the box that asks for a swarm.
     word: Option<SwarmWord> = .None
     busy_since: u64 = 0
@@ -745,6 +746,7 @@ priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
     }
     // Those that were paused and were left so say nothing either.
     ui_crew_over(mut ui, h, now)
+    effects_tick(mut ui, h, active, now)
     // The screen of leaders shows what the others do too, but that can wait a little longer.
     if active && now >= ui.spun_at + 60 || elsewhere && (ui.lobby is .Some(_) || ui.shelf is .Some(_)) && now >= ui.spun_at + 250 {
         ui.spinner = now / 90
@@ -835,7 +837,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let visit: Option<SignIn> = .None
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_) || watch.busy()
+        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_) || all[at].ui.show.since > 0 || watch.busy()
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []

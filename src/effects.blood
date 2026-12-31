@@ -1,0 +1,513 @@
+/// What moves over the threads at work: the blood that flows in the branches of those that work, and
+/// the effect with which a swarm appears. It is only drawing. An effect is a function of the time since
+/// it began and of the size of the block, in dots of braille, two by four in each cell and with one
+/// color for all those of a cell; it also says which cells of the block can be seen already.
+namespace pib;
+
+/// How long an effect lasts, at most.
+const EFFECT_MS: u64 = 2450
+/// The time from one beat of the blood to the next.
+priv const BEAT: f64 = 1450.0
+/// How long the fire is fed, and how long it takes to go out from the bottom to the top.
+priv const FED_MS: f64 = 1250.0
+priv const RISE_MS: f64 = 1080.0
+
+/// From the darkest to the hottest, for a dark background and for a light one, where what is hottest
+/// has to be the darkest.
+priv const HEAT: [str; 14] = ["#2a0a10", "#5e1422", "#a3182f", "#ff4258", "#ff8a4a", "#ffd08a", "#fff3ec", "#f7d9dd", "#eba3ae", "#db5c70", "#c8142f", "#d2480a", "#8f2d00", "#3d0610"]
+/// The numbers of the inks: fifteen of heat, with the red in the middle, and six from the red to white.
+priv const HEAT_INK: u64 = 85
+priv const HOTTEST: u64 = 14
+priv const GLINT_INK: u64 = 74
+
+/// The colors of all this, for a theme.
+fn effect_codes(mut codes: Vec<str>, dark: bool, depth: Depth) {
+    let first: u64 = if dark { 0 } else { 7 }
+    for k in 0..HOTTEST + 1 {
+        let at: u64 = k * 60 / HOTTEST
+        let n: u64 = if at == 60 { 5 } else { at / 10 }
+        codes[HEAT_INK + k] = color_code(depth, between(HEAT[first + n], HEAT[first + n + 1], at - n * 10), "91", false)
+    }
+    for k in 0..6 { codes[GLINT_INK + k] = color_code(depth, between(HEAT[first + 3], HEAT[first + 6], (k + 1) * 10 / 6), "97", false) }
+}
+
+priv fn unit(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
+priv fn ease(v: f64) -> f64 {
+    let t: f64 = unit(v)
+    t * t * (3.0 - 2.0 * t)
+}
+priv fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn wave(v: f64) -> f64 { 0.5 + 0.5 * std.f64.sin(v) }
+
+/// A number from 0 to 1 that is always the same for the same `n`, and tells nothing of the next one.
+@overflow(wrap)
+priv fn chance(n: u64) -> f64 {
+    let z: u64 = (n + 1) * 11400714819323198485
+    z = (z ^ (z >> 30)) * 13787848793156543929
+    z = (z ^ (z >> 27)) * 10723151780598845931
+    ((z ^ (z >> 31)) >> 12).to_f64() / 4503599627370496.0
+}
+
+/// The ink of a heat from 0 to 1, and that of the way from the red to white.
+priv fn heat(v: f64) -> u64 { HEAT_INK + (unit(v) * HOTTEST.to_f64() + 0.5).to_u64() }
+priv fn glint(v: f64) -> u64 {
+    let k: u64 = (unit(v) * 6.0 + 0.5).to_u64()
+    if k == 0 { heat(0.5) } else { GLINT_INK + k - 1 }
+}
+/// From the dark red, or what is under it, to the red.
+priv fn reds(from: f64, v: f64) -> u64 { heat(from + (0.5 - from) * unit(v)) }
+
+// ---------------------------------------------------------------------------------------------
+// The blood
+
+/// How strong the beat is at `p` cells from the heart; it goes away `tail` cells behind.
+priv fn surge(t: f64, p: f64, tail: f64) -> f64 {
+    let top: f64 = 0.0
+    let since: f64 = t - std.f64.floor(t / BEAT) * BEAT
+    for _ in 0..4 {
+        for (lag, weight) in [(0.0f64, 1.0f64), (330.0, 0.75)] {
+            let past: f64 = (since - lag) / 75.0 - p
+            let v: f64 = weight * (1.0 - past / tail)
+            if past >= 0.0 && v > top { top = v }
+        }
+        since += BEAT
+    }
+    unit(top)
+}
+
+priv fn blood_ink(t: f64, p: f64) -> u64 {
+    let calm: f64 = wave(p * 1.25 - t / 170.0)
+    let still: f64 = 0.18 + 0.42 * calm * calm
+    let beat: f64 = surge(t, p, 3.0)
+    reds(1.0 / 6.0, if beat > still { beat } else { still })
+}
+
+/// Whether this terminal can show any of this, and the user wants it.
+fn blood_flows(ui: Ui) -> bool { ui.settings.effects && !ui.theme.simple && (ui.theme.depth == .Many || ui.theme.depth == .All) }
+
+/// `branch_lead`, with blood on the way to each row that `works`.
+fn flowing_lead(depths: Vec<u64>, k: u64, works: Vec<bool>, now: u64) -> str {
+    let t: f64 = now.to_f64()
+    let out: str = ""
+    let last: u64 = 999
+    let cell: u64 = 0
+    for ch in branch_lead(depths, k).chars() {
+        // Two cells for each level: the trunk, and the way out of it when it is that of this row.
+        let level: u64 = cell / 2 + 1
+        let on: bool = false
+        if cell % 2 == 1 {
+            // What works further down the branch gets its blood through here too.
+            for j in k..depths.len() {
+                if j > k && depths[j] <= depths[k] { break }
+                on = on || works[j]
+            }
+        } else {
+            let under: bool = level == depths[k]
+            for j in k..depths.len() {
+                if depths[j] < level { break }
+                // The rows before the next one of this trunk hang from another place.
+                under = under || depths[j] == level
+                on = on || under && works[j]
+            }
+        }
+        let next: u64 = if on { blood_ink(t, (k - 1 + cell).to_f64()) } else { 12 }
+        if ch != ' ' && next != last {
+            out.push(ink(next))
+            last = next
+        }
+        std.text.push_char(mut out, ch)
+        cell += 1
+    }
+    out.push(PLAIN)
+    out
+}
+
+/// The mark of a thread that works, lit when the beat gets to it.
+fn beating(mark: str, k: u64, depth: u64, now: u64) -> str {
+    let beat: f64 = surge(now.to_f64(), (k - 1 + 2 * depth).to_f64(), 7.0)
+    if beat > 0.5 { "${ink(glint(beat * 2.0 - 1.0))}●" } else { mark.clone() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// When an effect is seen
+
+/// The effect that is on the screen, if any.
+struct Show {
+    /// The first agent of the last swarm there was: each one is shown once.
+    seen: str = ""
+    way: SwarmWay = .Swarm
+    name: str = ""
+    /// When it began, or 0.
+    since: u64 = 0
+    fire: Fire = Fire {}
+}
+
+/// The effect chosen for a word, or "".
+priv fn effect_name(ui: Ui, way: SwarmWay) -> str {
+    if !blood_flows(ui) { return "" }
+    let s: view Settings = ui.settings
+    let name: str = match way {
+        .Swarm => s.swarm_effect.clone(),
+        .Zerg => s.zerg_effect.clone(),
+        .Cook => s.cook_effect.clone(),
+        _ => "",
+    }
+    if name == "off" { "" } else { name }
+}
+
+/// Begins the effect of a swarm whose block is about to be on the screen, and ends it in time. One
+/// that starts behind another screen has no effect, not even later.
+fn effects_tick(mut ui: Ui, h: Hub, active: bool, now: u64) {
+    if ui.show.since > 0 && (now >= ui.show.since + EFFECT_MS || ui.crew.members.len() == 0) {
+        ui.show = Show { seen: ui.show.seen.clone() }
+        ui.dirty = true
+    }
+    match h.swarm {
+        .Some(s) => if s.ids.len() > 0 && s.ids[0] != ui.show.seen && ui.crew.at(s.ids[0]) is .Some(_) {
+            let name: str = effect_name(ui, s.way)
+            let here: bool = active && ui.focus == "main" && ui.picker is .None && ui.board is .None && ui.lobby is .None && ui.shelf is .None
+            ui.show = Show { seen: s.ids[0].clone(), way: s.way, since: if here && name.len() > 0 { now } else { 0 }, name }
+        },
+        .None => { ui.show.seen = "" },
+    }
+    if ui.show.since > 0 && ui.show.name == "fire" {
+        let (agents, most): (u64, u64) = (ui.crew.members.len(), crew_rows(ui.height))
+        ui.show.fire.burn((now - ui.show.since).to_f64(), 2 * ui_room(ui), 4 * (1 + if agents < most { agents } else { most }))
+    }
+}
+
+/// Until when something here changes with nothing but the time: 0 when all is still, and the largest
+/// number while blood flows, which ends with an event. Who sleeps between frames has to ask.
+fn effects_until(ui: Ui, h: Hub) -> u64 {
+    if ui.show.since > 0 { return ui.show.since + EFFECT_MS }
+    if blood_flows(ui) {
+        for k in 1..h.threads.len() {
+            if h.threads[k].status == .Running || h.threads[k].status == .Waiting { return 18446744073709551615 }
+        }
+    }
+    0
+}
+
+/// The lines of the block with the effect over them.
+fn with_effect(ui: Ui, move lines: Vec<str>, headed: bool, now: u64) -> Vec<str> {
+    if ui.show.since == 0 || lines.len() == 0 { return lines }
+    let word: str = ui.show.way.name()
+    let glows: bool = headed && without_codes(lines[0], "").starts_with(word)
+    let letters: Vec<u64> = []
+    let b: [u8] = word
+    for k in 0..b.len() { if b[k] != ' ' { letters.push(k) } }
+    let inks: Vec<u64> = []
+    for line in lines { inks.push(row_ink(line)) }
+    let t: f64 = (if now > ui.show.since { now - ui.show.since } else { 0 }).to_f64()
+    let s: Stage = new_stage(ui_room(ui), lines.len(), if headed { 1 } else { 0 })
+    if ui.show.name == "veins" { veins(mut s, t, letters) } else if ui.show.name == "plague" { plague(mut s, t) } else { fire(mut s, t, ui.show.fire) }
+    let out: Vec<str> = []
+    for y in 0..lines.len() {
+        let line: str = lines[y].clone()
+        if y == 0 && glows {
+            for x in 0..word.len() { s.seen[x] = true }
+            let at: u64 = find_at(line, word, 0) ?? 0
+            line = "${light_word(SwarmWord { way: ui.show.way, from: 0, to: word.len() }, word, [(0, word.len())], ui.light)[0]}${line[at + word.len()..]}"
+        }
+        out.push(s.over(line, y))
+    }
+    out
+}
+
+/// The color of the agent of a row, or the red.
+priv fn row_ink(line: str) -> u64 {
+    let at: u64 = find_at(line, "\u{1b}[94", 0) ?? return heat(0.5)
+    40 + (std.text.parse_u64(line[at + 4..at + 5].clone()) ?? 0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where they are drawn
+
+struct Stage {
+    cols: u64
+    rows: u64
+    /// Rows before the first agent.
+    top: u64
+    // For each cell: its dots, their ink, how much whoever chose it counts, and whether what is under
+    // it is seen already.
+    dots: Vec<u8>
+    inks: Vec<u64>
+    weights: Vec<f64>
+    seen: Vec<bool>
+}
+
+priv fn new_stage(cols: u64, rows: u64, top: u64) -> Stage {
+    let n: u64 = cols * rows
+    Stage { cols, rows, top, dots: Vec.filled(n, 0), inks: Vec.filled(n, 0), weights: Vec.filled(n, 0.0), seen: Vec.filled(n, false) }
+}
+
+priv const DOT_BITS: [u8; 8] = [1, 8, 2, 16, 4, 32, 64, 128]
+
+/// Puts a dot. The one that weighs most gives its color to the cell.
+priv fn Stage.dot(mut s: Stage, x: f64, y: f64, number: u64, weight: f64) {
+    if x < -0.5 || y < -0.5 { return }
+    let (a, b): (u64, u64) = ((x + 0.5).to_u64(), (y + 0.5).to_u64())
+    if a >= 2 * s.cols || b >= 4 * s.rows { return }
+    let i: u64 = b / 4 * s.cols + a / 2
+    s.dots[i] = s.dots[i] | DOT_BITS[b % 4 * 2 + a % 2]
+    if weight >= s.weights[i] {
+        s.weights[i] = weight
+        s.inks[i] = number
+    }
+}
+
+/// Writes a line with few codes: one for each change, and none for what is blank at its end.
+struct Pen {
+    out: str = ""
+    /// The style that is on.
+    on: str = ""
+    blanks: u64 = 0
+}
+
+priv fn Pen.put(mut p: Pen, look: str, text: str) {
+    if text == " " && look.len() == 0 {
+        p.blanks += 1
+        return
+    }
+    if look != p.on || p.blanks > 0 {
+        if p.on.len() > 0 { p.out.push(PLAIN) }
+        p.out.push(std.text.repeat(" ", p.blanks))
+        p.out.push(look)
+        p.on = look.clone()
+        p.blanks = 0
+    }
+    p.out.push(text)
+}
+
+/// Row `y` of the block, with the dots in the cells that are not seen yet.
+priv fn Stage.over(s: Stage, line: str, y: u64) -> str {
+    let p: Pen = Pen {}
+    let style: str = ""
+    let code: str = ""
+    let x: u64 = 0
+    for ch in line.chars() {
+        let c: u32 = ch
+        if c == 27 || code.len() > 0 {
+            std.text.push_char(mut code, ch)
+            if c == 'm' {
+                style = if code == PLAIN { "" } else { "$style$code" }
+                code = ""
+            }
+            continue
+        }
+        let wide: u64 = char_width(ch)
+        if x >= s.cols || s.seen[y * s.cols + x] {
+            let text: str = ""
+            std.text.push_char(mut text, ch)
+            p.put(style, text)
+        } else {
+            for n in x..x + wide { s.spot(mut p, n, y) }
+        }
+        x += wide
+    }
+    for n in x..s.cols { s.spot(mut p, n, y) }
+    if p.on.len() > 0 { p.out.push(PLAIN) }
+    p.out
+}
+
+/// The dots of a cell, if it has any to show.
+priv fn Stage.spot(s: Stage, mut p: Pen, x: u64, y: u64) {
+    let i: u64 = y * s.cols + x
+    if x >= s.cols || s.seen[i] || s.dots[i] == 0 { p.put("", " ") } else { p.put(ink(s.inks[i]), std.text.from_scalar(0x2800 + s.dots[i].to_u32())) }
+}
+
+/// Says from the time `from` that each row is seen, its branch first and then the rest from the left,
+/// `gap` ms after the row above and at `speed` cells each ms.
+priv fn Stage.unroll(mut s: Stage, t: f64, from: f64, gap: f64, speed: f64) {
+    for y in s.top..s.rows {
+        let late: f64 = t - from - gap * (y - s.top).to_f64()
+        let upto: f64 = 3.0 + (late - 350.0) * speed
+        for x in 0..s.cols {
+            if if x < 3 { late > 0.0 } else { x.to_f64() < upto } { s.seen[y * s.cols + x] = true }
+        }
+    }
+}
+
+/// Says that the lines before the agents are seen.
+priv fn Stage.show_top(mut s: Stage) {
+    for i in 0..s.top * s.cols { s.seen[i] = true }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The effects
+
+/// `swarm it`: blood goes down from each letter of the word to an agent.
+priv fn veins(mut s: Stage, t: f64, letters: Vec<u64>) {
+    let n: u64 = s.rows - s.top
+    let many: f64 = n.to_f64()
+    let spread: f64 = least(if n < 4 { 40.0 } else { 22.0 }, (1.6 * s.cols.to_f64() - 26.0) / many)
+    for a in 0..n {
+        let k: f64 = a.to_f64()
+        let from: f64 = (2 * letters[a % letters.len()] + 1).to_f64()
+        let start: f64 = (4 * s.top).to_f64()
+        let end: f64 = (4 * (s.top + a) + 2).to_f64()
+        let far: f64 = from + 26.0 + k * spread
+        let head: f64 = ease((t - k * least(40.0, 240.0 / many)) / 1100.0)
+        let tail: f64 = ease((t - 1000.0 - k * least(60.0, 360.0 / many)) / 800.0)
+        for i in 0..421u64 {
+            let u: f64 = i.to_f64() / 420.0
+            if u > head { break }
+            if u < tail { continue }
+            let m: f64 = 1.0 - u
+            let x: f64 = m * m * m * from + 3.0 * m * u * far + u * u * u * 5.0
+            let y: f64 = m * m * m * start + 3.0 * m * m * u * (start + 1.0) + 3.0 * m * u * u * end + u * u * u * end
+            let beat: f64 = wave(u * 17.0 - t / 85.0 + k)
+            let flow: f64 = beat * beat * beat
+            let tip: f64 = if head < 1.0 { unit(1.0 - (head - u) * 14.0) } else { 0.0 }
+            s.dot(x, y, if tip > 0.1 { glint(tip) } else { reds(0.27, flow) }, flow + tip)
+            if flow > 0.45 { s.dot(x, y + 1.0, reds(0.27, flow), flow) }
+        }
+    }
+    if t > 300.0 { s.show_top() }
+    let cols: f64 = s.cols.to_f64()
+    let quick: f64 = cols / (EFFECT_MS.to_f64() - 1400.0 - least(360.0, 60.0 * many))
+    s.unroll(t, 1000.0, least(60.0, 360.0 / many), if quick > 0.09 { quick } else { 0.09 })
+}
+
+/// `zerg it`: something that grows from the word until it covers it all, and goes away as it came.
+priv fn plague(mut s: Stage, t: f64) {
+    // It was drawn for 92 columns: with more, it has to go faster to get to the end in time.
+    let reach: f64 = (std.f64.hypot(s.cols.to_f64(), 4.4 * s.rows.to_f64()) + 13.0) / 106.0
+    let quick: f64 = if reach > 1.0 { reach } else { 1.0 }
+    let out: f64 = (t - 1450.0) * 0.09 * quick
+    for y in 0..s.rows {
+        for x in 0..s.cols {
+            let i: u64 = y * s.cols + x
+            let far: f64 = std.f64.hypot(x.to_f64() - 3.0, y.to_f64() * 4.4) + chance(i) * 13.0
+            if out > far * 0.85 {
+                s.seen[i] = true
+                continue
+            }
+            let age: f64 = t * 0.075 * quick - far
+            if age < 0.0 { continue }
+            let grown: u64 = 1 + (age * 0.55).to_u64()
+            // It boils until it is full.
+            let turn: u64 = if grown < 8 { (t / 120.0 + chance(i + 1) * 9.0).to_u64() } else { 0 }
+            let number: u64 = if age < 3.4 { glint(1.0 - age / 4.0) } else { reds(0.11, wave(t / 110.0 + chance(i) * 6.3 + x.to_f64() * 0.12)) }
+            for b in 0..(if grown < 8 { grown } else { 8 }) {
+                let q: u64 = (chance(i * 8 + b + turn * 7919) * 8.0).to_u64()
+                s.dot((2 * x + q % 2).to_f64(), (4 * y + q / 2).to_f64(), number, 1.0)
+            }
+        }
+    }
+}
+
+/// A fire: how hot each dot is, from the row that burns up. Each row takes the heat of the one under
+/// it a moment before, a little to a side and a little colder.
+struct Fire {
+    cols: u64 = 0
+    rows: u64 = 0
+    steps: u64 = 0
+    heat: Vec<f64> = []
+}
+
+/// Goes on until `t`, in a block `rows` dots high when it began. The flames are as high as the block.
+priv fn Fire.burn(mut f: Fire, t: f64, cols: u64, rows: u64) {
+    if f.cols != cols { f = Fire { cols, rows, heat: Vec.filled(cols * rows, 0.0) } }
+    // How much it spreads each ms, to get to the end while it is fed.
+    let wide: f64 = if cols.to_f64() / 1000.0 > 0.19 { cols.to_f64() / 1000.0 } else { 0.19 }
+    let high: f64 = f.rows.to_f64()
+    let rise: f64 = least(30.0, RISE_MS / high)
+    while f.steps.to_f64() * rise < t {
+        let n: u64 = f.steps
+        let now: f64 = n.to_f64() * rise
+        for up in 1..f.rows {
+            let y: u64 = f.rows - up
+            for x in 0..cols {
+                let aside: u64 = x + (chance(x * 3 + y * 1091 + n * 65537) * 3.0).to_u64()
+                let from: u64 = if aside == 0 { 0 } else if aside > cols { cols - 1 } else { aside - 1 }
+                let v: f64 = f.heat[(y - 1) * cols + from]
+                f.heat[y * cols + x] = if v > 0.0 { v - chance(x + y * 1057 + n * 104729) * 2.0 / high } else { 0.0 }
+            }
+        }
+        for x in 0..cols {
+            let off: f64 = std.f64.abs(x.to_f64() - 9.0)
+            f.heat[x] = if off < now * wide && now < FED_MS { 0.7 + 0.34 * chance(x / 4 + n * 7907) } else { 0.0 }
+        }
+        f.steps += 1
+    }
+}
+
+/// `megacook`: a fire that starts under the word, and the agents are there when it goes out.
+priv fn fire(mut s: Stage, t: f64, f: Fire) {
+    if f.cols != 2 * s.cols { return }
+    let high: u64 = 4 * s.rows
+    for up in 0..(if high < f.rows { high } else { f.rows }) {
+        let y: u64 = high - 1 - up
+        for x in 0..f.cols {
+            let v: f64 = f.heat[up * f.cols + x]
+            if v > (if (x + y) % 2 == 0 { 0.08 } else { 0.2 }) { s.dot(x.to_f64(), y.to_f64(), heat(v), v) }
+        }
+    }
+    if t > FED_MS {
+        for i in 0..s.dots.len() { if s.dots[i] == 0 { s.seen[i] = true } }
+    }
+}
+
+test "blood flows only to those that work" {
+    // A lead of two threads, the second with one of its own, and one more.
+    let depths: Vec<u64> = [0, 1, 1, 2, 1]
+    let lead: fn(Vec<u64>, u64, Vec<bool>) -> str = { depths, k, works => std.text.replace(flowing_lead(depths, k, works, 5000), PLAIN, "") }
+    let still: str = ink(12)
+    // Nobody works: gray, as it was.
+    assert lead(depths, 1, [false, false, false, false, false]) == "$still${branch_lead(depths, 1)}"
+    // It goes by the first one on its way to the last one, and not into it.
+    let past: str = lead(depths, 1, [false, false, false, false, true])
+    assert !past.starts_with(still) && past.ends_with("$still$ICON_REACH")
+    // Below whoever is the last one at work there is none.
+    assert lead(depths, 4, [false, true, true, true, false]) == "$still${branch_lead(depths, 4)}"
+    // What a thread started gets it through the thread.
+    assert !lead(depths, 2, [false, false, false, true, false]).contains(still)
+    let nested: str = lead(depths, 3, [false, false, false, true, false])
+    assert nested.starts_with("$still$ICON_TRUNK ") && !nested.ends_with("$still$ICON_BEND$ICON_REACH")
+    assert without_codes(flowing_lead(depths, 3, [false, true, true, true, true], 77), "") == branch_lead(depths, 3)
+}
+
+test "the beat goes down the branch" {
+    assert surge(0.0, 0.0, 3.0) == 1.0 && surge(74.0, 1.0, 3.0) < 0.1
+    assert surge(750.0, 10.0, 3.0) == 1.0 && surge(750.0, 12.0, 3.0) == 0.0
+    // As long as it takes to get to the last row, also after the next one has started.
+    assert surge(1500.0, 20.0, 3.0) == 1.0 && surge(1450.0, 0.0, 3.0) == 1.0
+    for k in 0..200u64 {
+        let n: u64 = blood_ink((k * 37).to_f64(), (k % 17).to_f64())
+        assert n >= heat(1.0 / 6.0) && n <= heat(0.5)
+    }
+}
+
+/// The picture of an effect, or what is seen of `line` in every row.
+priv fn played(name: str, t: f64, cols: u64, rows: u64, line: str) -> Vec<str> {
+    let s: Stage = new_stage(cols, rows, if rows > 1 { 1 } else { 0 })
+    if name == "veins" { veins(mut s, t, [0, 1, 2]) } else if name == "plague" { plague(mut s, t) } else {
+        let f: Fire = Fire {}
+        f.burn(t, 2 * cols, 4 * rows)
+        fire(mut s, t, f)
+    }
+    let out: Vec<str> = []
+    for y in 0..rows { out.push(s.over(line, y)) }
+    out
+}
+
+priv const EFFECTS: [str; 3] = ["veins", "plague", "fire"]
+
+test "an effect begins with nothing seen and ends with every line as it was, at any size" {
+    let line: str = "$FAINT$ICON_FORK$ICON_REACH$PLAIN${BAD}●$PLAIN fix 日本 the thing${std.text.repeat(" ", 20)}${DIM}4s$PLAIN"
+    for name in EFFECTS {
+        for (cols, rows) in [(8u64, 1u64), (59, 2), (79, 4), (111, 13), (149, 17)] {
+            for shown in played(name, 0.0, cols, rows, line) { assert !shown.contains("fix") }
+            let (middle, words): (u64, u64) = (0, 0)
+            for shown in played(name, 700.0, cols, rows, line) {
+                if text_width(without_codes(shown, "")) > cols && cols > 50 { std.test.assert_eq(shown, "", "$name $cols") }
+                for ch in shown.chars() { if ch > 0x2800 && ch < 0x2900 { middle += 1 } }
+            }
+            if middle == 0 { std.test.assert_eq("no dots", "", "$name $cols $rows") }
+            for shown in played(name, EFFECT_MS.to_f64() - 20.0, cols, rows, line) {
+                if without_codes(shown, "") != without_codes(line, "") { std.test.assert_eq(without_codes(shown, ""), without_codes(line, ""), "$name $cols $rows") }
+            }
+        }
+    }
+}
