@@ -589,7 +589,7 @@ priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
     if quiet == "true" { return }
     let name: str = "$BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN"
     let help: str = "$DIM/help lists the commands · Esc stops · Ctrl+C twice quits$PLAIN"
-    if ui.width >= 72 && ui.height >= 16 {
+    if ui.width >= 72 && ui.height >= 16 && !ui.theme.simple {
         // The logo: a P whose hole is a drop.
         ui_line(mut ui, "$ACCENT███▀██▄$PLAIN  $name")
         ui_line(mut ui, "$ACCENT██▄▄▄█▀$PLAIN  The coding agent for delusional engineers")

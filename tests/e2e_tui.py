@@ -476,10 +476,10 @@ def test_tui_change(box):
 
 def test_tui_colors(box):
     """The colors suit the terminal: its background, how many it has, or none at all."""
-    def drawn(answer="", **env):
+    def drawn(answer="", cols=100, **env):
         saved = dict(box.env)
         box.env.update(env)
-        t = box.term("--no-threads")
+        t = box.term("--no-threads", cols=cols)
         if answer:
             while b"]11;?" not in t.raw and t.pump(0.01):
                 pass
@@ -500,13 +500,13 @@ def test_tui_colors(box):
     assert "38;5;" in drawn() and "38;2;" not in drawn()
     assert "38;" not in drawn(NO_COLOR="1")
     plain = drawn(TERM="linux")
-    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain
+    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain and "delusional" not in plain
     settings(box, theme="light")
     assert light in drawn(COLORTERM="truecolor")
-    # The drawings of the font only for whoever has it.
-    assert "\U000f2b0e" not in drawn()
+    # The drawings of the font only for whoever has it. Where the logo fits, it takes the place of the drop.
+    assert "\U000f2b0e" not in drawn(cols=60)
     settings(box, icons=True)
-    assert "\U000f2b0e" in drawn() and "\U000f2b0e" not in drawn(TERM="linux")
+    assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
 def test_tui_shine(box):
