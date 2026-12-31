@@ -70,6 +70,7 @@ struct Ui {
     chosen_models: Option<Vec<str>> = .None
     /// Whether `/settings` changed something that the session has to read again.
     changed: bool = false
+    login: LoginDraft = LoginDraft {}
     /// What is offered while typing.
     menu: Option<Menu> = .None
     files: Vec<str> = []
@@ -328,6 +329,8 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         ui_dequeued(mut ui, mut h, id, inner)
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
+        // Its model may have gone with its account.
+        ui_refresh_state(mut h, id)
     } else if command == "set_session_name" {
         ui_say(mut ui, DIM, "  ", "Session named")
         ui_refresh_state(mut h, id)
@@ -760,6 +763,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
 priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
+    let visit: Option<SignIn> = .None
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
         let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_)
@@ -801,12 +805,14 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         let now: u64 = mono_ms()
         tick_leader(mut all[at], active, elsewhere, now)
         if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
+        follow_login(mut all, at, mut visit)
         follow_leaders(mut all, at, now)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
         }
     }
+    drop_sign_in(move visit)
     at
 }
 

@@ -111,6 +111,13 @@ priv fn SignIn.hold(mut s: SignIn, move fd: std.os.Fd) needs { std.sys.Net } {
     }
 }
 
+fn drop_sign_in(move s: Option<SignIn>) needs { Libcurl, std.sys.Net } {
+    match move s {
+        .Some(owned) => owned.close(),
+        .None => {},
+    }
+}
+
 /// Listens on this machine only. Returns the port, or 0.
 priv fn SignIn.listen(mut s: SignIn, port: u16) -> u16 needs { std.sys.Net } {
     try {

@@ -226,6 +226,8 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     let left: str = if t.model.len() == 0 { "" } else if at > 0 { "$FAINT${t.model[0..at + 1]}$DIM${t.model[at + 1..]}$PLAIN" } else { "$DIM${t.model}$PLAIN" }
     if text_width(t.model) > width { left = "$DIM${cut_text(last_part(t.model), width)}$PLAIN" }
     if t.thinking.len() > 0 && t.thinking != "off" && text_width(t.model) + t.thinking.len() + 2 <= width { left.push("  ${level_ink(t.thinking)}${t.thinking}$PLAIN") }
+    let plan: str = plan_tag(h, t.model)
+    if plan.len() > 0 && text_width(without_codes(left, "")) + plan.len() + 2 <= width { left.push("  $GOOD$plan$PLAIN") }
     let used: u64 = text_width(without_codes(left, ""))
     let parts: Vec<str> = []
     if t.context_tokens > 0 {

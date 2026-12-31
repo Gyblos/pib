@@ -367,14 +367,15 @@ def test_login_serves_threads(box):
     server = connect(box)
     box.pib("auth", "login", "openai")
     change(box, expires=0)
-    task = scn(call("bash", command="env; echo \"[$(cat " + os.path.join(box.agent, "nothing") + " 2>&1 | wc -l)]\""), say("thread done"))
-    prompt = scn(call("thread_spawn", name="one", prompt=task), call("thread_wait"), say("all done"))
+    task = scn(call("bash", command="env"), say("thread done"))
+    prompt = scn(call("thread_spawn", name="one", task=task), call("thread_wait"), say("all done"))
     got = box.pib("--provider", "openai", "--threads", "--max-cost", "1", "-p", prompt)
     assert "all done" in got.stdout, got
     assert len(server.refreshes) == 1 and {a["token"] for a in server.answers} == {account(box)["access"]}
     # Commands don't see the tokens, nor does anything that pib writes.
     shown = json.dumps([a["body"] for a in server.answers])
-    assert "PATH=" in shown and "access-secret" not in shown and "refresh-secret" not in shown
+    assert "PATH=" in shown, shown[-3000:]
+    assert "access-secret" not in shown and "refresh-secret" not in shown
     assert "-secret-" not in everything_written(box)
     assert "does not count what your plan pays" in got.stderr, got.stderr
 
@@ -444,3 +445,88 @@ def test_login_fire_pass(box):
     box.pib("auth", "login", "fireworks", stdin="fw_secret")
     box.pib("-p", "hello")
     assert box.mock.body()["model"] == "accounts/fireworks/models/kimi-k3"
+
+
+class Screen:
+    """pib in a terminal, with nothing of what was typed in secret ever on it."""
+
+    def __init__(self, box, *args, **size):
+        self.t = box.term("--no-threads", *args, **size)
+        self.see(r"mock/mock-model ")
+
+    def see(self, pattern, timeout=10):
+        assert self.t.wait_for(pattern, timeout), f"no {pattern!r} in:\n{self.t.screen.text(35)}"
+
+    def do(self, keys, pattern=None):
+        self.t.send(keys, 0.15)
+        if pattern:
+            self.see(pattern)
+
+    def leave(self):
+        self.do("\x03")
+        self.do("\x04")
+        assert self.t.close() == 0, self.t.status
+
+
+def test_tui_login_with_a_key(box):
+    for name in ("OPENAI_API_KEY", "DEEPSEEK_API_KEY"):
+        box.env.pop(name, None)
+    with open(os.path.join(box.agent, "models.json")) as f:
+        models = json.load(f)
+    models["providers"]["azure"] = {"baseUrl": ""}
+    box.write("models.json", models, box.agent)
+    ui = Screen(box)
+    ui.do("/login\r", r"Connect a provider[\s\S]*OpenAI\s+ChatGPT plan, or a key")
+    ui.do("plan", r"Kimi")
+    ui.do("\x15deepseek", r"❯ DeepSeek")
+    ui.do("\r", r"Key of DeepSeek[\s\S]*not shown")
+    # Pasted, as terminals mark it, with the blanks that come along.
+    ui.do("\x1b[200~ sk-very-secret \x1b[201~", r"❯ •{10,}")
+    ui.do("\r", r"✓ Saved the key of DeepSeek[\s\S]*/model deepseek/")
+    assert account(box, "deepseek") == {"type": "api_key", "key": "sk-very-secret"}
+    ui.do("/model deepseek/\r", r"❯ .*deepseek-")
+    ui.do("\x1b")
+    # What another provider needs besides the key is asked afterwards, and can be read.
+    ui.do("/login azure\r", r"Key of Azure")
+    ui.do("azure-secret\r", r"name of your Azure resource")
+    ui.do("my-resource", r"❯ my-resource")
+    ui.do("\r", r"Saved the key of Azure")
+    assert account(box, "azure")["env"] == {"AZURE_OPENAI_RESOURCE_NAME": "my-resource"}
+    # A key by mistake after the command is not repeated; leaving changes nothing.
+    ui.do("/login sk-other-secret-thing\r", r"knows no provider of that name")
+    ui.do("/login deepseek\r", r"Key of DeepSeek")
+    ui.do("half\x1b")
+    ui.do("hello there\r", r"noted:\s*hello there")
+    ui.do("/logout\r", r"Forget the account of[\s\S]*DeepSeek")
+    ui.do("\x1b")
+    ui.do("/logout deepseek\r", r"Removed the key of DeepSeek")
+    assert account(box, "deepseek") is None and account(box, "azure")
+    shown = ui.t.screen.text().replace("/login sk-other-secret-thing", "")
+    assert "secret" not in shown, shown
+    ui.leave()
+    assert "secret" not in everything_written(box) + json.dumps(box.mock.requests())
+
+
+def test_tui_login_chatgpt(box):
+    server = connect(box)
+    ui = Screen(box)
+    ui.do("/login openai\r", r"❯ Continue with ChatGPT")
+    ui.do("\r", r"✓ You're using your ChatGPT plan[\s\S]*https://chatgpt.com/settings/usage[\s\S]*/model openai/")
+    ui.do("/model gpt-6.2-sol\r", r"openai/gpt-6\.2-sol[^\n]*ChatGPT plan")
+    ui.do("hello there\r", r"noted:\s*hello there")
+    assert server.answers[-1]["token"] == account(box)["access"]
+    # Signed out, the session that was using it goes on with the usual model.
+    ui.do("/logout openai\r", r"✓ Signed out of ChatGPT")
+    ui.see(r"This session was using it[\s\S]*mock/mock-model ")
+    assert len(server.revoked) == 1
+    ui.do("and now?\r", r"noted:\s*and now")
+    # The user gives up in the middle, and then finishes by hand.
+    box.write("browser", "#!/bin/sh\nexit 1\n", box.root)
+    os.chmod(os.path.join(box.root, "browser"), 0o755)
+    ui.do("/login openai\r", r"Use another ChatGPT account")
+    ui.do("\r", r"address that it ends at")
+    ui.do("http://127.0.0.1:1/x\r", r"Paste the whole address")
+    ui.do("\x1b", r"Not signed in: nothing has changed")
+    ui.do("still here\r", r"still here")
+    ui.leave()
+    assert "secret" not in everything_written(box)

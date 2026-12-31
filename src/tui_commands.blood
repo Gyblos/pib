@@ -10,6 +10,8 @@ leader|[name or folder]|start another main session beside this one
 leaders||every leader of this terminal, as cards
 close||close this leader
 model|[search]|choose the model
+login|[provider]|connect a provider: a key, or your plan
+logout|[provider]|forget the account of a provider
 scoped-models||choose the models to switch among
 thinking|[level]|choose how much it thinks
 settings||change the settings
@@ -74,6 +76,8 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
             if "${m.provider}/${m.id}" != h.threads[i].model { continue }
             for l in thinking_levels(m) { out.push((l.clone(), "")) }
         }
+    } else if command == "/login" || command == "/logout" {
+        for p in known_providers() { out.push((p.id.clone(), p.name.clone())) }
     } else if command == "/go" || command == "/stop" {
         if command == "/stop" && h.grinding() { out.push((GRIND_ID, "all its tries")) }
         for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
@@ -324,6 +328,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         }
         if exact is .None && runs_pi(h.options) && rest.contains("/") { exact = .Some(rest.clone()) }
         if exact is .Some(name) { use_model(ui, mut h, name) } else { open_model(mut ui, h, rest) }
+    } else if command == "/login" {
+        open_login(mut ui, h, rest)
+    } else if command == "/logout" {
+        open_logout(mut ui, mut h, rest)
     } else if command == "/scoped-models" {
         if runs_pi(h.options) { ui_say(mut ui, BAD, "", "pi can't be told which models to switch among: start with --models") } else { open_scope(mut ui, h) }
     } else if command == "/thinking" {
