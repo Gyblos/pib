@@ -3,11 +3,11 @@ namespace plugin;
 
 const DANGEROUS: [str; 5] = ["rm -r", "rm -fr", "rm --recursive", "sudo ", " 777"]
 
-pub fn offers() -> Vec<Offer> { [before("bash")] }
+pub fn offers() -> Vec<Offer> { [on("tool_call").of("bash")] }
 
 pub fn answer(ask: Ask) -> Answer {
     // However many spaces there are between the words.
-    let words: Vec<str> = std.text.split(std.text.replace(std.text.lower(ask.text("command")), "\n", " "), " ")
+    let words: Vec<str> = std.text.split(std.text.replace(std.text.lower(ask.arg("command")), "\n", " "), " ")
     let command: str = ""
     for w in words {
         if w.len() > 0 { command.push("$w ") }

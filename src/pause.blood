@@ -236,7 +236,7 @@ fn halt_settled(mut h: Hub, i: u64) needs { Sys } {
 /// Keeps a message for a session that can't hear it now.
 fn hold_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
-    h.threads[i].held.push(prompt_line(h.requests, text, behavior, images))
+    h.threads[i].held.push(user_line(h.requests, text, 0, behavior, images))
     if !h.threads[i].on_hold() { h.threads[i].halt = .Queued }
     record_kept(mut h, i)
     warn(mut h, i, "${if h.plan_is_out() { "Your plan" } else { "The spending limit" }} is used up: your message is kept for when you let it go on")

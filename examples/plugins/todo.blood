@@ -23,8 +23,8 @@ pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, 
         let n: u64 = (ask.number("done") ?? 0.0).to_u64()
         if n > lines.len() { return failure("There are only ${lines.len()}") }
         if n > 0 { lines[n - 1] = std.text.replace(lines[n - 1], "- [ ]", "- [x]") }
-        if ask.text("add").len() > 0 { lines.push("- [ ] ${ask.text("add")}") }
-        if n > 0 || ask.text("add").len() > 0 { write(file, "${std.text.join(lines, "\n")}\n")? }
+        if ask.arg("add").len() > 0 { lines.push("- [ ] ${ask.arg("add")}") }
+        if n > 0 || ask.arg("add").len() > 0 { write(file, "${std.text.join(lines, "\n")}\n")? }
     }
     let shown: str = ""
     for i in 0..lines.len() { shown.push("${i + 1}. ${lines[i][2..]}\n") }

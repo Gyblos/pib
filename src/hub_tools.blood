@@ -411,7 +411,9 @@ fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sy
     h.requests += 1
     let none: Vec<Block> = []
     // Before anything that was said to it while it was being prepared.
-    let lines: Vec<str> = [prompt_line(h.requests, first, "followUp", none)]
+    // The user may have started it without the main session, and then the task is what they wrote.
+    let own: bool = h.threads[k].direct.len() > 0
+    let lines: Vec<str> = [if own { user_line(h.requests, first, first.len() - h.threads[k].task.len() - advice.len(), "followUp", none) } else { prompt_line(h.requests, first, "followUp", none) }]
     for line in h.threads[k].held { lines.push(line.clone()) }
     h.threads[k].held = lines
     h.threads[k].unacked += 1

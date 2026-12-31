@@ -22,6 +22,7 @@ fn ui_plugins(mut ui: Ui, mut h: Hub, rest: str) needs { Sys } {
     } else if verb == "remove" && name.len() > 0 {
         let (said, done) = remove_plugin(h.config, ui.cwd, name)
         ui_say(mut ui, if done { DIM } else { BAD }, if done { "  " } else { "" }, said)
+        if done { plugins_changed(mut h) }
     } else {
         ui_say(mut ui, BAD, "", "Usage: /plugins, /plugins allow <name or file>, /plugins remove <name>")
     }
@@ -41,15 +42,20 @@ priv fn ask_program_allowed(mut ui: Ui, found: PluginFound) {
 }
 
 /// A plugin is ready: it is allowed if the user has said so already, or else the user is asked.
-fn plugin_checked(mut ui: Ui, h: Hub, asked: str, data: std.json.Value) needs { Sys } {
+fn plugin_checked(mut ui: Ui, mut h: Hub, asked: str, data: std.json.Value) needs { Sys } {
     if asked != "u-plugin-yes" {
         ask_plugin_allowed(mut ui, data)
         return
     }
     let text: str = data.encode()
     let check: PluginCheck = decode_check(text) ?? return
+    if check.plugin.powers().len() > 0 {
+        // The user has said that it may run, but did not know of this.
+        ask_plugin_allowed(mut ui, data)
+        return
+    }
     ui_say(mut ui, "", "  ", "${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
-    plugin_answered(mut ui, h, text, true)
+    plugin_answered(mut ui, mut h, text, true)
 }
 
 /// Does what the user chose about a program that has not run, or about a call that waits.
@@ -98,7 +104,7 @@ priv fn ask_plugin_allowed(mut ui: Ui, data: std.json.Value) {
     let text: str = data.encode()
     let check: PluginCheck = decode_check(text) ?? return
     ui_say(mut ui, "", "  ", "${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
-    let p: Picker = new_picker("plugin", if check.replaces { "Let this version of ${check.plugin.name} run instead of the one you allowed?" } else { "Let the plugin ${check.plugin.name} run?" }, [
+    let p: Picker = new_picker("plugin", check.question(), [
         Choice { id: "yes", text: "Allow it", note: "from the next call on, in every session" },
         Choice { id: "no", text: "Not now" },
     ], "no")
@@ -108,7 +114,7 @@ priv fn ask_plugin_allowed(mut ui: Ui, data: std.json.Value) {
 }
 
 /// What the user answered, or `yes` false when the question was closed.
-fn plugin_answered(mut ui: Ui, h: Hub, about: str, yes: bool) needs { Sys } {
+fn plugin_answered(mut ui: Ui, mut h: Hub, about: str, yes: bool) needs { Sys } {
     let check: PluginCheck = decode_check(about) ?? return
     if !yes {
         forget_check(h.config.dir, check.plugin.sha)
@@ -117,7 +123,11 @@ fn plugin_answered(mut ui: Ui, h: Hub, about: str, yes: bool) needs { Sys } {
     }
     let why: str = allow_plugin(h.config, check)
     if why.len() > 0 { ui_say(mut ui, BAD, "", why) } else { ui_say(mut ui, GOOD, "  ", "${check.plugin.name} runs from the next call on") }
+    if why.len() == 0 { plugins_changed(mut h) }
 }
+
+/// Has the main session look at them again: for one that shows or watches something it starts now.
+priv fn plugins_changed(mut h: Hub) needs { Sys } { ui_ask(mut h, "main", "u-plugins", "get_commands", []) }
 
 /// Tells which plugins are there and don't run.
 fn ui_plugin_notice(mut ui: Ui, h: Hub) needs { std.sys.Fs } {

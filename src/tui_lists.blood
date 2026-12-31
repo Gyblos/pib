@@ -811,7 +811,7 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
             ui_ask(mut h, "main", "u-reload", "reload", [])
         }
     } else if p.kind == "plugin" {
-        plugin_answered(mut ui, h, p.about, false)
+        plugin_answered(mut ui, mut h, p.about, false)
     } else if p.kind == "program" || p.kind == "call" {
         plugin_choice(mut ui, mut h, p, false)
     } else if p.kind == "resume" {
@@ -870,7 +870,7 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
     } else if kind == "plugin" {
-        plugin_answered(mut ui, h, p.about, id == "yes")
+        plugin_answered(mut ui, mut h, p.about, id == "yes")
     } else if kind == "program" || kind == "call" {
         plugin_choice(mut ui, mut h, p, id == "yes")
     }

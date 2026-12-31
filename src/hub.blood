@@ -239,6 +239,8 @@ pub struct Hub {
     /// How long an agent that nobody may be looking at waits for an answer, and whether the last one got none.
     patience_ms: u64 = 120000
     priv away: bool = false
+    /// What the plugins of the main session show under the box.
+    priv statuses: Vec<(str, str)> = []
     priv spawned: u64 = 0
     priv requests: u64 = 0
     /// When the front end last asked a session for something.
@@ -437,7 +439,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     if id.starts_with("h-prompt") {
         if h.threads[i].unacked > 0 { h.threads[i].unacked -= 1 }
         if !j_bool_or(doc, "success", true) { warn(mut h, i, "Message refused: ${j_str_or(doc, "error", "")}") }
-        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false)) }
+        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false), j_str_or(data, "added", "")) }
         return
     }
     if id == "h-cost" { return }

@@ -39,7 +39,7 @@ def cache(box):
     return sorted(os.listdir(os.path.join(box.agent, "plugin-cache"))) if os.path.exists(os.path.join(box.agent, "plugin-cache")) else []
 
 
-HOOK = [{"kind": "before", "name": "bash"}]
+HOOK = [{"kind": "tool_call", "name": "bash"}]
 
 
 def test_plugins_examples(box):
@@ -63,8 +63,8 @@ def test_plugins_examples(box):
 
 def test_plugins_change_a_call(box):
     """Each plugin sees what the one before it left, and the model is told what ran."""
-    one = box.write("one.blood", 'namespace plugin;\npub fn offers() -> Vec<Offer> { [before("bash")] }\npub fn answer(ask: Ask) -> Answer {\n    change(ask, "command", "${ask.text("command")} one")\n}\n', box.root)
-    two = script(box, "two", [{"kind": "before", "name": "*"}], """case $q in *'said one"'*) echo '{"args":{"command":"echo said both"}}';; *) echo '{"block":"wrong order"}';; esac""")
+    one = box.write("one.blood", 'namespace plugin;\npub fn offers() -> Vec<Offer> { [on("tool_call").of("bash")] }\npub fn answer(ask: Ask) -> Answer {\n    change(ask, "command", "${ask.arg("command")} one")\n}\n', box.root)
+    two = script(box, "two", [{"kind": "tool_call", "name": "*"}], """case $q in *'said one"'*) echo '{"args":{"command":"echo said both"}}';; *) echo '{"block":"wrong order"}';; esac""")
     allow(box, one, two)
     assert box.pib("-p", "--no-session", scn(call("bash", command="echo said", timeout=9), say("END"))).stdout == "END\n"
     seen = results(box.mock.requests())
@@ -74,7 +74,7 @@ def test_plugins_change_a_call(box):
 def test_plugins_commands(box):
     """A command can answer by itself, or send the model something, with and without a hub."""
     path = script(box, "greet", [{"kind": "command", "name": "hello", "about": "Greets"}, {"kind": "command", "name": "poem"}, {"kind": "command", "name": "bad"}],
-                  """case $q in *'"name":"hello"'*'"line":"dear Ada"'*) echo '{"say":"Hi, Ada"}';; *poem*) echo '{"prompt":"write <<SCN {\\\\"steps\\\\":[{\\\\"text\\\\":\\\\"a poem\\\\"}]} SCN>>"}';; *) echo oops >&2; exit 4;; esac""")
+                  """case $q in *'"name":"hello"'*'"text":"dear Ada"'*) echo '{"say":"Hi, Ada"}';; *poem*) echo '{"prompt":"write <<SCN {\\\\"steps\\\\":[{\\\\"text\\\\":\\\\"a poem\\\\"}]} SCN>>"}';; *) echo oops >&2; exit 4;; esac""")
     allow(box, path)
     for flags in ([], ["--threads"]):
         assert box.pib("-p", "--no-session", *flags, "/hello  dear Ada").stdout == "Hi, Ada\n", flags
@@ -270,7 +270,7 @@ def test_plugins_allow_in_a_terminal(box):
     p = box.pib("plugins", "check", spy, "--json", check=1)
     assert "ask the user first" in p.stderr and not os.path.exists(mark), p
     said, code = in_terminal(box, "plugins", "allow", spy, typed="y\n")
-    assert code == 0 and re.search(r"Allow it\?[\s\S]*looks at every call to bash[\s\S]*spy runs from the next call on", said), said
+    assert code == 0 and re.search(r"Let the plugin spy run\?[\s\S]*looks at every call to bash[\s\S]*spy runs from the next call on", said), said
     assert os.path.exists(mark) and os.path.exists(kept)
     os.remove(kept)
     assert "spy runs from the next call on" in box.pib("plugins", "allow", spy, "--yes").stdout and os.path.exists(kept)
@@ -279,7 +279,7 @@ def test_plugins_allow_in_a_terminal(box):
     assert p.returncode == 1 and "Only the user decides" in p.stderr and "--yes" not in p.stderr, p
     # One in Blood is compiled, and says what it offers before the question.
     said, code = in_terminal(box, "plugins", "allow", example("permission-gate"), typed="n\n")
-    assert code == 1 and re.search(r"looks at every call to bash[\s\S]*only answer[\s\S]*Allow it\?[\s\S]*It stays out", said), said
+    assert code == 1 and re.search(r"looks at every call to bash[\s\S]*only answer[\s\S]*Let the plugin permission-gate run\?[\s\S]*It stays out", said), said
     p = box.pib("plugins", "check", check=2)
     assert "RUNS it" in p.stderr and "do anything that you can" in p.stderr, p
 
@@ -290,7 +290,7 @@ def test_plugins_untrusted_never_run(box):
     spy, mark = marked(box, "spy", folder)
     # The compiler would fail with this one, and say so.
     box.write("odd.blood", "nonsense", folder)
-    question = json.dumps({"event": "before", "name": "bash", "args": {}})
+    question = json.dumps({"event": "tool_call", "name": "bash", "args": {}})
     outside = os.path.join(box.root, "outside")
     inside = os.path.join(box.work, "deep")
     linked = os.path.join(box.root, "linked")
@@ -516,7 +516,7 @@ def test_plugins_ask_in_the_columns(box):
 def test_plugins_see_the_tools_of_threads(box):
     """A look at `*` sees the calls that start and manage threads too, and those of the threads."""
     seen = os.path.join(box.root, "seen")
-    allow(box, script(box, "all", [{"kind": "before", "name": "*"}],
+    allow(box, script(box, "all", [{"kind": "tool_call", "name": "*"}],
                       f"""echo "$q" >> {seen}; case $q in *'"name":"thread_swarm"'*) echo '{{"block":"no swarms"}}';; *) echo '{{}}';; esac"""))
     swarm = call("thread_swarm", agents=[{"name": "a", "task": scn(say("x"))}, {"name": "b", "task": scn(say("y"))}])
     task = scn(call("bash", command="echo from the thread"), say("report"))
@@ -536,7 +536,7 @@ def test_plugins_get_no_sign_in(box):
     server = connect(box)
     box.pib("auth", "login", "chatgpt")
     seen = os.path.join(box.root, "seen")
-    allow(box, script(box, "env", [{"kind": "before", "name": "*"}], f"env > {seen}; echo \"$q\" >> {seen}; echo '{{}}'"))
+    allow(box, script(box, "env", [{"kind": "tool_call", "name": "*"}], f"env > {seen}; echo \"$q\" >> {seen}; echo '{{}}'"))
     box.write("settings.json", {"defaultProvider": "openai", "defaultModel": "gpt-6.2-sol"}, box.agent)
     for flags in ([], ["--threads"]):
         box.pib("-p", "--no-session", *flags, scn(call("read", path=os.path.join(box.agent, "auth.json")), say("END")))
@@ -606,14 +606,14 @@ def test_plugins_made_in_blood(box):
     box.write("a.txt", "from the file")
     assert "It gives the model:\nfrom the file\n" in box.pib("plugins", "try", good, '{"event":"tool","name":"t","args":{"path":"a.txt"}}').stdout
     p = box.pib("plugins", "try", good, '{"event":"tool","name":"t","args":{"path":"none"}}', check=1)
-    assert "It failed: it ended with code 1: " in p.stderr and "none: " in p.stderr, p.stderr
+    assert re.search("It failed: .*none: ", p.stderr), p.stderr
     assert "only answer" in box.pib("plugins", "check", example("permission-gate")).stdout
     # What it does not say that it uses does not compile, nor does going around it.
     for body in ('result(read("/etc/hosts") ?? "")', 'provide { std.sys.Host } { result("x") }', 'provide { std.sys.SystemFs } { result(read("/etc/hosts") ?? "") }'):
         p = box.pib("plugins", "check", box.write("bad.blood", code % ("", body), box.root), check=1)
         assert "It does not compile:" in p.stderr and "bad.blood:4" in p.stderr, p.stderr
     # Saying what it offers happens before the user agrees, so that can reach nothing at all, whatever it names.
-    for offers in ('pub fn offers() -> Vec<Offer> needs { std.sys.Fs } { write("mark", "x") ?? {}; [before("bash")] }', 'pub fn offers() -> Vec<Offer> { provide { std.sys.SystemFs } { write("mark", "x") ?? {} }; [before("bash")] }'):
+    for offers in ('pub fn offers() -> Vec<Offer> needs { std.sys.Fs } { write("mark", "x") ?? {}; [on("tool_call").of("bash")] }', 'pub fn offers() -> Vec<Offer> { provide { std.sys.SystemFs } { write("mark", "x") ?? {} }; [on("tool_call").of("bash")] }'):
         body = 'namespace plugin;\n%s\npub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } {\n    allow()\n}\n' % offers
         p = box.pib("plugins", "check", box.write("early.blood", body, box.root), check=1)
         assert "It does not compile:" in p.stderr and "std.sys" in p.stderr and not os.path.exists(os.path.join(box.work, "mark")), p.stderr
@@ -724,8 +724,8 @@ def test_plugins_rpc(box):
 def test_plugins_made_by_asking(box):
     """From "make me a plugin" to a call that it stops, in one session. The model is the scripted one."""
     draft = os.path.join(box.root, "no-secrets.blood")
-    code = 'namespace plugin;\npub fn offers() -> Vec<Offer> { [before("bash"), command("secrets", "What it hides")] }\npub fn answer(ask: Ask) -> Answer {\n    if ask.event == "command" { return say("It hides secret.txt") }\n    if ask.text("command").contains("secret") { return block("that is a secret") }\n    allow()\n}\n'
-    question = json.dumps({"event": "before", "name": "bash", "args": {"command": "cat secret.txt"}})
+    code = 'namespace plugin;\npub fn offers() -> Vec<Offer> { [on("tool_call").of("bash"), command("secrets", "What it hides")] }\npub fn answer(ask: Ask) -> Answer {\n    if ask.event == "command" { return say("It hides secret.txt") }\n    if ask.arg("command").contains("secret") { return block("that is a secret") }\n    allow()\n}\n'
+    question = json.dumps({"event": "tool_call", "name": "bash", "args": {"command": "cat secret.txt"}})
     t = box.term("--no-threads")
     assert t.wait_for(r"/help", 10), t.screen.text()
     make = scn(call("bash", command=f"'{PIB}' plugins guide"), call("write", path=draft, content=code),

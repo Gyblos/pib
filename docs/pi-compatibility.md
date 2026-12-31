@@ -29,7 +29,7 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 
 ## Not planned
 
-- **TypeScript extensions**: They need a JavaScript engine. pib has [plugins of its own](plugins.md), which add tools and commands and look at each call before it runs, but can't draw on the screen. `pib --engine pi` runs each session with pi itself, extensions included. The same goes for packages, custom providers, virtual models and the SDK.
+- **TypeScript extensions**: They need a JavaScript engine. pib has [plugins of its own](plugins.md), which add tools and commands, hear of what happens, and have a say in it, but can't draw on the screen. `pib --engine pi` runs each session with pi itself, extensions included. The same goes for packages, custom providers, virtual models and the SDK.
 - **Windows**: The `powershell` tool, and pib on Windows without WSL.
 - **pi's own upkeep**: Its changelog, bug reports, update checks and usage statistics.
 

@@ -27,7 +27,21 @@ fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str
 /// Gives session `i` a message: it starts on it, or queues it behind what it is doing.
 fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
-    let line: str = prompt_line(h.requests, text, behavior, images)
+    hand_over(mut h, i, prompt_line(h.requests, text, behavior, images))
+}
+
+/// The same with one that the user wrote, which its plugins may see before the model.
+priv fn user_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
+    h.requests += 1
+    hand_over(mut h, i, user_line(h.requests, text, 0, behavior, images))
+}
+
+/// Like `prompt_line`, for what the user wrote. The first `lead` bytes are pib's.
+fn user_line(number: u64, text: str, lead: u64, behavior: str, images: Vec<Block>) -> str {
+    "{\"source\":\"interactive\",${if lead > 0 { "\"lead\":$lead," } else { "" }}${prompt_line(number, text, behavior, images)[1..]}"
+}
+
+priv fn hand_over(mut h: Hub, i: u64, move line: str) needs { Sys } {
     if h.threads[i].on_hold() {
         // Whoever writes to it lets it go on, with what it had left.
         h.threads[i].halt = .Not
@@ -86,10 +100,10 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
     let text: str = if i == 0 { "${h.take_order(said, word)}${take_asides(mut h)}" } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
         // Queued first, so it goes to the model together with the answer to the wait.
-        hub_prompt(mut h, i, text, "steer", images)
+        user_prompt(mut h, i, text, "steer", images)
         end_wait(mut h, i, "The user sent you a message; answer it first.")
     } else {
-        hub_prompt(mut h, i, text, behavior, images)
+        user_prompt(mut h, i, text, behavior, images)
     }
     true
 }

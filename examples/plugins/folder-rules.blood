@@ -1,0 +1,16 @@
+/// Adds the rules in `.claude/rules` of the folder to the instructions of the model. It takes them from any
+/// folder where you open pib: to have it for only one project, put it in the `.pib/plugins` of that one.
+namespace plugin;
+
+pub fn offers() -> Vec<Offer> { [on("before_agent_start")] }
+
+pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let folder: str = "${ask.cwd}/.claude/rules"
+    let rules: str = ""
+    if std.sys.Fs.exists(folder)? {
+        for file in std.sys.Fs.list(folder)? {
+            if file.name.ends_with(".md") { rules.push("\n\n# ${file.name}\n${read("$folder/${file.name}")?}") }
+        }
+    }
+    if rules.len() == 0 { allow() } else { add("Rules of this project:$rules") }
+}

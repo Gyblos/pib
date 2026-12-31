@@ -1,27 +1,34 @@
-/// Plugins: programs that give pib tools and commands, or look at the calls of the model before they
-/// run. Each is one file. pib runs it for one question at a time and it ends with its answer, so
-/// nothing of it stays between calls, and one that crashes or hangs only spoils its own answer.
+/// Plugins: programs that give pib tools and commands, or hear of what happens and have a say in some
+/// of it. Each is one file. pib runs it for one question at a time and it ends with its answer, so
+/// nothing of it stays between calls, and one that crashes or hangs only spoils its own answer. One
+/// that asks to stay is kept running instead (`plugin_stay.blood`), and all else is the same.
 ///
 /// None runs until the user allows it, and what runs is the copy that was allowed: a file that
 /// changes later counts again once it is allowed again. The answers are kept in `plugins.json`, and
 /// the programs in `plugin-cache`, one for each plugin that is allowed.
 namespace pib;
 
-/// How long `before` and the others may take, unless the plugin says otherwise, and at most.
-priv const BEFORE_MS: u64 = 5000
+/// What a plugin can have a say in, and what it is only told. The names are pi's, but for `tick`.
+const DECIDES: str = "tool_call, tool_result, input, before_agent_start"
+const TELLS: str = "session_start, session_shutdown, agent_start, agent_settled, turn_start, turn_end, message_end, tick"
+
+/// How long it has for one of those and for the others, unless it says otherwise, and at most.
+const EVENT_MS: u64 = 5000
 priv const OTHERS_MS: u64 = 60000
 priv const LONGEST_MS: u64 = 600000
 
 /// Something that a plugin offers.
 pub struct PluginOffer {
-    /// `before`, `tool` or `command`.
+    /// `tool`, `command` or an event.
     pub kind: str
-    /// The tool or the command; for `before`, the tool to look at or `*`.
+    /// The tool or the command; for `tool_call` and `tool_result`, the tool to look at or `*`.
     pub name: str
     pub about: str = ""
     /// JSON Schema of the arguments of a tool.
     pub schema: str = ""
     pub limit_ms: u64
+    /// For `tick`, how often.
+    pub every_ms: u64 = 0
 }
 
 pub struct Plugin {
@@ -34,6 +41,8 @@ pub struct Plugin {
     pub sha: str
     /// What it can do besides answering, in words.
     pub reach: str = ""
+    /// Whether it is kept running.
+    pub stays: bool = false
     pub offers: Vec<PluginOffer> = []
 }
 
@@ -55,6 +64,8 @@ pub struct PluginSet {
     pub places: Vec<str> = []
     /// Variables that hold the keys of the providers.
     pub secrets: Vec<str> = []
+    /// The thread that this is, or "" in the main session.
+    pub thread: str = ""
     /// Which of their tools the model gets.
     pub wants: ToolWish = ToolWish {}
     /// How `plugins.json` was when it was read.
@@ -85,8 +96,11 @@ pub fn read_offers(doc: std.json.Value) -> Result<Vec<PluginOffer>, str> {
         }
         let kind: str = j_str_or(o, "kind", "")
         let name: str = j_str_or(o, "name", "")
-        if kind != "before" && kind != "tool" && kind != "command" { return .Err("It offers \"${plain_text(kind)}\", and pib only knows before, tool and command") }
-        if !(kind == "before" && name == "*") && !good_name(name) { return .Err("\"${plain_text(name)}\" can't be a name: letters, digits, - and _, up to 64") }
+        let event: bool = is_event(kind)
+        if !event && kind != "tool" && kind != "command" { return .Err("It offers \"${plain_text(kind)}\", and pib only knows tool, command, $DECIDES, $TELLS") }
+        // Only the events of a tool have a name: without one, they are those of any.
+        if event && (name.len() == 0 || kind != "tool_call" && kind != "tool_result") { name = "*" }
+        if !(event && name == "*") && !good_name(name) { return .Err("\"${plain_text(name)}\" can't be a name: letters, digits, - and _, up to 64") }
         let schema: str = ""
         if kind == "tool" {
             schema = match o.get_view("schema") {
@@ -95,12 +109,18 @@ pub fn read_offers(doc: std.json.Value) -> Result<Vec<PluginOffer>, str> {
             }
         }
         let limit: u64 = j_u64_or(o, "seconds", 0) * 1000
-        if limit == 0 { limit = if kind == "before" { BEFORE_MS } else { OTHERS_MS } }
-        out.push(PluginOffer { kind, name, about: j_str_or(o, "about", ""), schema, limit_ms: if limit > LONGEST_MS { LONGEST_MS } else { limit } })
+        let every: u64 = if kind == "tick" { if limit == 0 { 1000 } else { limit } } else { 0 }
+        if limit == 0 || kind == "tick" { limit = if event { EVENT_MS } else { OTHERS_MS } }
+        out.push(PluginOffer { kind, name, about: j_str_or(o, "about", ""), schema, limit_ms: if limit > LONGEST_MS { LONGEST_MS } else { limit }, every_ms: every })
     }
-    if out.len() == 0 { return .Err("It offers nothing") }
+    // One that stays may do all that it does by itself.
+    if out.len() == 0 && !j_bool_or(doc, "stay", false) { return .Err("It offers nothing") }
     .Ok(out)
 }
+
+fn has_say(event: str) -> bool { std.text.split(DECIDES, ", ").contains(event) }
+
+fn is_event(kind: str) -> bool { has_say(kind) || std.text.split(TELLS, ", ").contains(kind) }
 
 fn good_name(name: str) -> bool {
     if name.len() == 0 || name.len() > 64 { return false }
@@ -123,7 +143,7 @@ fn write_offers(mut w: std.json.Writer, offers: Vec<PluginOffer>) {
             w.key("schema")
             write_raw_object(mut w, o.schema)
         }
-        w.field_u64("seconds", o.limit_ms / 1000)
+        w.field_u64("seconds", (if o.every_ms > 0 { o.every_ms } else { o.limit_ms }) / 1000)
         w.end_object()
     }
     w.end_array()
@@ -135,11 +155,12 @@ fn write_plugin(mut w: std.json.Writer, p: Plugin) {
     if p.project.len() > 0 { w.field_str("project", p.project) }
     w.field_str("sha256", p.sha)
     w.field_str("reach", p.reach)
+    if p.stays { w.field_bool("stay", true) }
     write_offers(mut w, p.offers)
 }
 
 fn read_plugin(doc: std.json.Value) -> Result<Plugin, str> {
-    let p: Plugin = Plugin { name: j_str_or(doc, "name", ""), file: j_str_or(doc, "file", ""), project: j_str_or(doc, "project", ""), sha: j_str_or(doc, "sha256", ""), reach: j_str_or(doc, "reach", "") }
+    let p: Plugin = Plugin { name: j_str_or(doc, "name", ""), file: j_str_or(doc, "file", ""), project: j_str_or(doc, "project", ""), sha: j_str_or(doc, "sha256", ""), reach: j_str_or(doc, "reach", ""), stays: j_bool_or(doc, "stay", false) }
     if !good_name(p.name) || !good_name(p.sha) || p.sha.len() != 64 { return .Err("an entry has no name or no sha256") }
     match read_offers(doc) {
         .Ok(offers) => p.offers = offers,
@@ -210,6 +231,7 @@ pub fn plugins_for(config: Config, cwd: str) -> PluginSet needs { std.sys.Fs, st
     let set: PluginSet = PluginSet { dir: config.dir.clone(), secrets: config.settings.secret_env.clone() }
     if config.trusted() { set.places.push(real_path(cwd)) }
     if env_get(PLUGIN_HOME) is .Some(home) { set.places.push(home) }
+    set.thread = env_get("PIB_THREAD_ID") ?? ""
     let _ = set.refresh()
     set
 }
@@ -236,11 +258,16 @@ priv fn counts_here(project: str, places: Vec<str>) -> bool {
     false
 }
 
-/// The next plugin, from number `from`, that looks at the calls to `tool`, and how long it has.
-pub fn PluginSet.before(s: PluginSet, tool: str, from: u64) -> Option<(u64, u64)> {
+/// The next plugin, from number `from`, that wants to hear of `event`, and how long it has. `tool` is
+/// the one that it is about, if any.
+///
+/// A thread only asks those that have a say: what it does is not told to those that just look on,
+/// which hear of the main session. So one of those runs once, however many threads there are.
+pub fn PluginSet.hears(s: PluginSet, event: str, tool: str, from: u64) -> Option<(u64, u64)> {
+    if s.thread.len() > 0 && !has_say(event) { return .None }
     for i in from..s.list.len() {
         for o in s.list[i].offers {
-            if o.kind == "before" && (o.name == "*" || o.name == tool) { return .Some((i, o.limit_ms)) }
+            if o.kind == event && (o.name == "*" || o.name == tool) { return .Some((i, o.limit_ms)) }
         }
     }
     .None

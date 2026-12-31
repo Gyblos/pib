@@ -416,7 +416,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
     } else if command == "clear_queue" && asked == "u-queue" {
         ui_dequeued(mut ui, mut h, id, inner)
     } else if command == "plugin_check" {
-        plugin_checked(mut ui, h, asked, inner)
+        plugin_checked(mut ui, mut h, asked, inner)
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
         // Its model may have gone with its account.

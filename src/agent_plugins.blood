@@ -1,6 +1,13 @@
-/// The plugins within the agent loop: they are asked about the calls of a reply before any of them
-/// runs, and do the work of the tools that are theirs.
+/// The plugins within the agent loop. Those with a say are asked about what the user writes, what is
+/// added to the instructions, each call before it runs and what it gives, and the agent waits for
+/// them. The others are told what happens while it goes on. They also do the work of the tools that
+/// are theirs.
 namespace pib;
+
+/// How many messages in a row plugins may send to the model by themselves, before the user writes.
+priv const MOST_PROMPTS: u64 = 10
+/// How much of what happens may wait for a plugin that is slow.
+priv const MOST_TELLS: u64 = 50
 
 /// A call that waits for the user: the plugin that asks, its place in the list, and the call.
 struct UserAsk {
@@ -11,10 +18,40 @@ struct UserAsk {
     text: str
 }
 
-/// Reads the plugins again if the user has allowed or removed one, and changes the tools.
-fn Agent.refresh_plugins(mut a: Agent) needs { std.sys.Fs } {
+/// Something to tell the plugin of number `index`.
+priv struct Tell {
+    index: u64
+    plugin: str
+    q: PluginQuestion
+    limit: u64
+}
+
+/// What the plugins that look on are told, and what they do by themselves.
+struct PluginWatch {
+    priv waiting: Vec<Tell> = []
+    priv running: Vec<PluginJob> = []
+    /// Those that are too slow, and how many of them the user has been told of.
+    priv slow: Vec<str> = []
+    priv slow_told: u64 = 0
+    /// How often each has failed when nothing waited for it.
+    priv failures: Map<str, u64> = Map.new()
+    /// When each `tick` is due.
+    priv ticks: Map<str, u64> = Map.new()
+    priv started_ms: u64 = 0
+    priv failed: bool = false
+    priv prompts: u64 = 0
+    /// Whether the session is about to end, so that nothing new starts.
+    priv leaving: bool = false
+}
+
+/// Reads the plugins again if the user has allowed or removed one, and changes the tools. Not while
+/// one is asked, because each question goes on with the next one of the list.
+fn Agent.refresh_plugins(mut a: Agent) needs { Sys } {
+    if a.asks.len() > 0 || a.questions.len() > 0 || a.sifting is .Some(_) { return }
     let theirs: Vec<str> = []
     for t in a.plugins.tools() { theirs.push(t.name.clone()) }
+    let before: Vec<str> = []
+    for p in a.plugins.list { before.push("${p.name} ${p.sha}") }
     if !a.plugins.refresh() { return }
     a.tools.retain({ t => !theirs.contains(t.name) })
     for t in a.plugins.tools() { a.tools.push(t.clone()) }
@@ -22,6 +59,63 @@ fn Agent.refresh_plugins(mut a: Agent) needs { std.sys.Fs } {
     if a.kept.len() > 0 { a.set_heard() }
     // What the server keeps of the conversation has the old ones.
     a.server = ServerThread {}
+    a.stayers.keep(a.plugins.list)
+    a.watch.waiting = []
+    a.watch.slow = []
+    a.watch.slow_told = 0
+    a.watch.ticks = Map.new()
+    a.watch.failures = Map.new()
+    let now: Vec<str> = []
+    for p in a.plugins.list { now.push("${p.name} ${p.sha}") }
+    for one in before {
+        // What it showed is of nobody now.
+        if !now.contains(one) { a.show_status(one[0..one.len() - 65].clone(), "") }
+    }
+    // For a new one the session starts now.
+    for i in 0..a.plugins.list.len() {
+        let p: view Plugin = a.plugins.list[i]
+        if !before.contains("${p.name} ${p.sha}") { a.watch.tell_from(a.plugins, PluginQuestion { event: "session_start", name: "reload" }, i, i + 1) }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Asking
+
+/// Asks plugin `index`, whichever way it runs. `q` lacks what is the same in all of them.
+fn Agent.ask_plugin_at(mut a: Agent, index: u64, about: str, asked: PluginQuestion, limit: u64) -> PluginJob needs { Sys } {
+    let p: Plugin = a.plugins.list[index].clone()
+    let q: PluginQuestion = PluginQuestion { cwd: a.cwd.clone(), session: a.session.id.clone(), thread: a.plugins.thread.clone(), note: a.session.plugin_note(p.name), ..asked.clone() }
+    let program: str = plugin_program(a.plugins.dir, p.sha)
+    if p.stays { a.stayers.ask(p, program, index, about, q, limit, a.plugins.secrets) } else { ask_plugin(p.name, program, index, about, q, limit, a.plugins.secrets) }
+}
+
+/// Goes on with `jobs`, waiting at most `share` for each.
+priv fn Agent.step_jobs(mut a: Agent, mut jobs: Vec<PluginJob>, share: u64) needs { Sys } {
+    let staying: u64 = 0
+    for q in mut jobs {
+        if q.ticket > 0 { staying += 1 } else { q.step(share) }
+    }
+    if staying == 0 { return }
+    a.stayers.step(share * staying)
+    for q in mut jobs {
+        if q.ticket > 0 { a.stayers.settle(mut q) }
+    }
+}
+
+/// The same for only one.
+fn Agent.step_job(mut a: Agent, mut job: PluginJob, wait: u64) needs { Sys } {
+    if job.ticket == 0 {
+        job.step(wait)
+        return
+    }
+    a.stayers.step(wait)
+    a.stayers.settle(mut job)
+}
+
+/// Ends the work on `job`, whose answer nobody wants any more unless it is there.
+fn Agent.drop_job(mut a: Agent, move job: PluginJob) needs { std.sys.Process } {
+    if job.ticket > 0 && !job.done() { a.stayers.give_up(job) }
+    job.stop()
 }
 
 /// Asks the plugins about the calls. Returns whether there is something to wait for.
@@ -42,40 +136,96 @@ fn ask_first(mut a: Agent) -> bool needs { Sys } {
 /// after another, because each one sees what those before it changed.
 priv fn ask_next(mut a: Agent, i: u64, from: u64) needs { Sys } {
     let call: Block = a.slots[i].call.clone()
-    let (index, limit) = a.plugins.before(call.name, from) ?? return
-    ask_about(mut a, call, "before", index, limit)
-}
-
-priv fn ask_about(mut a: Agent, call: Block, event: str, index: u64, limit: u64) needs { Sys } {
-    let q: PluginQuestion = PluginQuestion { event: event.clone(), name: call.name.clone(), args: call.text.clone(), cwd: a.cwd.clone(), session: a.session.id.clone() }
-    a.asks.push(a.plugins.ask(index, call.id, q, limit))
+    let (index, limit) = a.plugins.hears("tool_call", call.name, from) ?? return
+    a.asks.push(a.ask_plugin_at(index, call.id, PluginQuestion { event: "tool_call", name: call.name.clone(), args: call.text.clone() }, limit))
 }
 
 /// Has the plugin that offers it do call `i`. False when none does.
 fn ask_tool(mut a: Agent, i: u64) -> bool needs { Sys } {
     let call: Block = a.slots[i].call.clone()
     let (index, limit) = a.plugins.owner("tool", call.name) ?? return false
-    ask_about(mut a, call, "tool", index, limit)
+    a.asks.push(a.ask_plugin_at(index, call.id, PluginQuestion { event: "tool", name: call.name.clone(), args: call.text.clone() }, limit))
     true
+}
+
+/// Shows what call `i` gave to the plugins that want to see it. False when none does.
+fn ask_of_result(mut a: Agent, i: u64, output: ToolOutput) -> bool needs { Sys } {
+    if !a.slots[i].ran || a.aborted || a.plugins.hears("tool_result", a.slots[i].call.name, 0) is .None { return false }
+    a.slots[i].held = .Some(output.clone())
+    ask_result_next(mut a, i, 0)
+    true
+}
+
+priv fn output_said(output: ToolOutput) -> str {
+    let texts: Vec<str> = []
+    for b in output.content {
+        if b.kind == "text" { texts.push(b.text.clone()) }
+    }
+    std.text.join(texts, "\n")
+}
+
+/// Shows it to the next one from number `from`, or ends the call.
+priv fn ask_result_next(mut a: Agent, i: u64, from: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let output: ToolOutput = match a.slots[i].held {
+        .Some(o) => o.clone(),
+        .None => return,
+    }
+    match a.plugins.hears("tool_result", call.name, from) {
+        .Some((index, limit)) => a.asks.push(a.ask_plugin_at(index, call.id, PluginQuestion { event: "tool_result", name: call.name.clone(), args: call.text.clone(), text: .Some(output_said(output)), failed: output.is_error }, limit)),
+        .None => settle_call(mut a, i, output),
+    }
 }
 
 fn changed_note(s: CallSlot) -> str {
     "\n[Before this ran, the plugin ${std.text.join(s.changed, " and then ")} changed what it was called with to ${brief(s.call.text, 2000)}]"
 }
 
-/// Goes on with the questions, waiting at most `share` for each, and then with the calls.
+/// Has the plugins add to the instructions before the run starts with `initial`. False when none does.
+fn ask_to_open(mut a: Agent, initial: Vec<Message>) -> bool needs { Sys } {
+    if a.plugins.hears("before_agent_start", "", 0) is .None { return false }
+    a.opening = []
+    for m in initial { a.opening.push(m.clone_message()) }
+    a.phase = .Opening
+    open_next(mut a, 0)
+    true
+}
+
+priv fn open_next(mut a: Agent, from: u64) needs { Sys } {
+    match a.plugins.hears("before_agent_start", "", from) {
+        .Some((index, limit)) => {
+            let text: str = if a.opening.len() > 0 { a.opening[0].text() } else { "" }
+            a.asks.push(a.ask_plugin_at(index, "", PluginQuestion { event: "before_agent_start", text: .Some(text) }, limit))
+        },
+        .None => {
+            let opening: Vec<Message> = std.mem.replace(mut a.opening, [])
+            begin_turn(mut a, opening)
+        },
+    }
+}
+
+/// Goes on with the questions, waiting at most `share` for each, and then with what waits for them.
 fn step_asks(mut a: Agent, share: u64) needs { Sys } {
-    for q in mut a.asks { q.step(share) }
     let asked: Vec<PluginJob> = std.mem.replace(mut a.asks, [])
+    a.step_jobs(mut asked, share)
     for q in move asked {
         if !q.done() {
             a.asks.push(move q)
             continue
         }
         let reply: PluginReply = q.answer()
-        let (plugin, index, about) = (q.plugin.clone(), q.index, q.about.clone())
+        let (plugin, index, about, event, says) = (q.plugin.clone(), q.index, q.about.clone(), q.event.clone(), q.says.clone())
         q.stop()
+        heed(mut a, plugin, says)
+        if event == "before_agent_start" {
+            opened(mut a, plugin, index, reply)
+            continue
+        }
         let i: u64 = slot_of(a, about) ?? continue
+        if event == "tool_result" {
+            looked_at(mut a, i, plugin, index, reply)
+            continue
+        }
         match reply {
             .Allow => ask_next(mut a, i, index + 1),
             .Change { args } => {
@@ -91,6 +241,44 @@ fn step_asks(mut a: Agent, share: u64) needs { Sys } {
         }
     }
     if_all_asked(mut a)
+}
+
+/// What plugin `index` says of what call `i` gave. Without its word the model doesn't get it: it may
+/// be there to take something out.
+priv fn looked_at(mut a: Agent, i: u64, plugin: str, index: u64, reply: PluginReply) needs { Sys } {
+    match reply {
+        .Allow => ask_result_next(mut a, i, index + 1),
+        .Result { text, is_error } => {
+            let seen: ToolOutput = if is_error { error_output(text) } else { text_output(text) }
+            if a.slots[i].held is .Some(o) {
+                seen.details = o.details.clone()
+                for b in o.content {
+                    if b.kind != "text" { seen.content.push(b.clone()) }
+                }
+            }
+            a.slots[i].held = .Some(seen)
+            ask_result_next(mut a, i, index + 1)
+        },
+        .Failed { why } => settle_call(mut a, i, error_output("This ran, but what it gave is not shown: the plugin $plugin has to look at it first, and $why")),
+        _ => settle_call(mut a, i, error_output("The plugin $plugin answered something else")),
+    }
+}
+
+/// What plugin `index` adds to the instructions.
+priv fn opened(mut a: Agent, plugin: str, index: u64, reply: PluginReply) needs { Sys } {
+    match reply {
+        .Text { text } => {
+            if text.trim().len() > 0 { a.added = if a.added.len() > 0 { "${a.added}\n\n${text.trim()}" } else { text.trim() } }
+        },
+        .Failed { why } => {
+            let opening: Vec<Message> = std.mem.replace(mut a.opening, [])
+            take_in(mut a, opening)
+            fail_run(mut a, "Not sent: the plugin $plugin has to say what it adds to the instructions, and $why")
+            return
+        },
+        _ => {},
+    }
+    open_next(mut a, index + 1)
 }
 
 /// Runs the calls once no plugin and no question is left.
@@ -150,10 +338,298 @@ pub fn Agent.answer_user(mut a: Agent, id: str, yes: Option<bool>) -> bool needs
     found
 }
 
-/// Ends the plugins that are at work.
+/// Ends the plugins that something waits for.
 fn stop_asks(mut a: Agent) needs { std.sys.Process } {
     a.checking = false
     a.questions = []
     let asked: Vec<PluginJob> = std.mem.replace(mut a.asks, [])
-    for q in move asked { q.stop() }
+    for q in move asked { a.drop_job(move q) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the user writes
+
+/// Shows `text`, which the user wrote, to the plugins that want to see it before the model. False when
+/// none does; else `Agent.sifted` has what comes of it.
+pub fn Agent.sift(mut a: Agent, text: str) -> bool needs { Sys } {
+    a.watch.prompts = 0
+    a.refresh_plugins()
+    if a.plugins.hears("input", "", 0) is .None { return false }
+    a.sifted = text.clone()
+    a.sift_next(0)
+    true
+}
+
+priv fn Agent.sift_next(mut a: Agent, from: u64) needs { Sys } {
+    let (index, limit) = a.plugins.hears("input", "", from) ?? return
+    let job: PluginJob = a.ask_plugin_at(index, "", PluginQuestion { event: "input", text: .Some(a.sifted.clone()) }, limit)
+    put_sifting(mut a, move job)
+}
+
+priv fn put_sifting(mut a: Agent, move job: PluginJob) needs { std.sys.Process } {
+    match move std.mem.replace(mut a.sifting, .Some(move job)) {
+        .Some(old) => old.stop(),
+        .None => {},
+    }
+}
+
+/// Goes on with that. Returns the message as it is to be sent, or why it isn't, once it is known.
+pub fn Agent.sifted(mut a: Agent, wait: u64) -> Option<Result<str, str>> needs { Sys } {
+    let job: PluginJob = match move std.mem.replace(mut a.sifting, .None) {
+        .Some(q) => q,
+        .None => return .Some(.Ok(a.sifted.clone())),
+    }
+    a.step_job(mut job, wait)
+    if !job.done() {
+        put_sifting(mut a, move job)
+        return .None
+    }
+    let reply: PluginReply = job.answer()
+    let (plugin, index, says) = (job.plugin.clone(), job.index, job.says.clone())
+    job.stop()
+    heed(mut a, plugin, says)
+    match reply {
+        .Text { text } => a.sifted = text,
+        .Block { why } => return .Some(.Err("Not sent: $why (says the plugin $plugin)")),
+        .Failed { why } => return .Some(.Err("Not sent: the plugin $plugin has to see it first, and $why")),
+        _ => {},
+    }
+    a.sift_next(index + 1)
+    if a.sifting is .Some(_) { .None } else { .Some(.Ok(a.sifted.clone())) }
+}
+
+/// Lets go of the message that they are looking at.
+pub fn Agent.stop_sifting(mut a: Agent) needs { std.sys.Process } {
+    match move std.mem.replace(mut a.sifting, .None) {
+        .Some(q) => a.drop_job(move q),
+        .None => {},
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Telling
+
+/// Does what a plugin says besides its answer.
+fn heed(mut a: Agent, plugin: str, says: PluginSays) needs { Sys } {
+    if says.say.trim().len() > 0 { a.events.push(.PluginSaid { plugin: plugin.clone(), text: says.say.clone(), bad: false }) }
+    if says.status is .Some(text) { a.show_status(plugin, text) }
+    if says.note is .Some(text) {
+        if text.len() > MAX_BYTES { a.events.push(.PluginSaid { plugin: plugin.clone(), text: "Its note is too long to keep: ${format_size(text.len())} of ${format_size(MAX_BYTES)}", bad: true }) } else { a.session.append_plugin_note(plugin, text) }
+    }
+    if says.prompt.trim().len() == 0 || a.plugins.thread.len() > 0 || a.watch.leaving { return }
+    a.watch.prompts += 1
+    if a.watch.prompts > MOST_PROMPTS {
+        if a.watch.prompts == MOST_PROMPTS + 1 { a.events.push(.PluginSaid { plugin: plugin.clone(), text: "Plugins have sent $MOST_PROMPTS messages in a row to the model without one from you. They can't send more until you write", bad: true }) }
+        return
+    }
+    let _ = a.send(user_message(says.prompt, now_ms()), "followUp")
+}
+
+/// Shows `text` of `plugin` under the box, where there is nothing of a thread.
+priv fn Agent.show_status(mut a: Agent, plugin: str, text: str) {
+    if a.plugins.thread.len() == 0 { a.events.push(.PluginStatus { plugin: plugin.clone(), text: brief(plain_text(one_line(text)), 200) }) }
+}
+
+/// Tells the user that a plugin which nothing waited for has failed. What it showed may not be so now.
+priv fn Agent.plugin_broke(mut a: Agent, plugin: str, why: str) {
+    a.show_status(plugin, "")
+    let times: u64 = a.watch.failed_times(plugin) + 1
+    a.watch.failures.insert(plugin.clone(), times)
+    let more: str = if times == MOST_DEATHS && !why.contains("so this session") { ". That was $MOST_DEATHS times, so this session tells it nothing more. /reload does" } else { "" }
+    a.events.push(.PluginSaid { plugin: plugin.clone(), text: "It failed: $why$more", bad: true })
+}
+
+priv fn PluginWatch.failed_times(w: PluginWatch, plugin: str) -> u64 {
+    if w.failures.get_view(plugin) is .Some(n) { n } else { 0 }
+}
+
+/// Leaves `q` for those among numbers `from` to `until` that want to hear of it.
+priv fn PluginWatch.tell_from(mut w: PluginWatch, set: PluginSet, q: PluginQuestion, from: u64, until: u64) {
+    loop (at: u64 = from) {
+        let (index, limit) = set.hears(q.event, "", at) ?? return
+        if index >= until { return }
+        let name: str = set.list[index].name.clone()
+        if w.failed_times(name) >= MOST_DEATHS { continue(index + 1) }
+        let behind: u64 = 0
+        for t in w.waiting {
+            if t.index == index { behind += 1 }
+        }
+        if behind < MOST_TELLS {
+            w.waiting.push(Tell { index, plugin: name, q: q.clone(), limit })
+        } else if !w.slow.contains(name) { w.slow.push(name) }
+        continue(index + 1)
+    }
+}
+
+/// Tells those that look on what has happened.
+fn PluginWatch.hear(mut w: PluginWatch, set: PluginSet, events: Vec<Event>) needs { std.sys.Clock } {
+    for e in events {
+        let q: PluginQuestion = match e {
+            .AgentStart => {
+                w.started_ms = mono_ms()
+                PluginQuestion { event: "agent_start" }
+            },
+            .TurnStart => PluginQuestion { event: "turn_start" },
+            .TurnEnd { .. } => PluginQuestion { event: "turn_end" },
+            .MessageEnd { message } => {
+                if message.role == "assistant" { w.failed = message.stop_reason == "error" }
+                PluginQuestion { event: "message_end", name: message.role.clone(), text: .Some(message.text()), failed: message.is_error }
+            },
+            .Settled { aborted } => PluginQuestion { event: "agent_settled", name: if aborted { "aborted" } else if w.failed { "failed" } else { "done" }, seconds: .Some((mono_ms() - w.started_ms) / 1000) },
+            _ => continue,
+        }
+        w.tell_from(set, q, 0, set.list.len())
+    }
+}
+
+fn PluginWatch.add_groups(w: PluginWatch, mut groups: Vec<u64>) {
+    for q in w.running { q.add_group(mut groups) }
+}
+
+/// Tells the plugins that the session has started, and why.
+pub fn Agent.starts(mut a: Agent, reason: str) {
+    a.watch.leaving = false
+    a.watch.tell_from(a.plugins, PluginQuestion { event: "session_start", name: reason.clone() }, 0, a.plugins.list.len())
+}
+
+/// Goes on with what the plugins are told and with what they say by themselves. Without any this does
+/// nothing. `Agent.drain` has what comes of it.
+pub fn Agent.tend_plugins(mut a: Agent, wait: u64) needs { Sys } {
+    if a.plugins.list.len() == 0 && a.stayers.none() { return }
+    if a.plugins.thread.len() == 0 {
+        for i in 0..a.plugins.list.len() {
+            let p: Plugin = a.plugins.list[i].clone()
+            if p.stays && a.stayers.lacks(p) {
+                let why: str = a.stayers.start(p, plugin_program(a.plugins.dir, p.sha), a.cwd, a.plugins.secrets)
+                if why.len() > 0 { a.plugin_broke(p.name, why) }
+            }
+        }
+        a.tick()
+    }
+    a.go_on_telling(wait)
+    a.hear_stayers()
+    for k in a.watch.slow_told..a.watch.slow.len() { a.events.push(.PluginSaid { plugin: a.watch.slow[k].clone(), text: "It is too slow for all that happens: some of it was not told to it", bad: true }) }
+    a.watch.slow_told = a.watch.slow.len()
+}
+
+/// Goes on with what they are told.
+priv fn Agent.go_on_telling(mut a: Agent, wait: u64) needs { Sys } {
+    a.start_telling()
+    let running: Vec<PluginJob> = std.mem.replace(mut a.watch.running, [])
+    let share: u64 = if running.len() > 0 { wait / running.len() } else { 0 }
+    a.step_jobs(mut running, share)
+    for q in move running {
+        if !q.done() {
+            a.watch.running.push(move q)
+            continue
+        }
+        let (plugin, says, reply) = (q.plugin.clone(), q.says.clone(), q.answer())
+        q.stop()
+        if reply is .Failed { why } { a.plugin_broke(plugin, why) } else { heed(mut a, plugin, says) }
+    }
+}
+
+/// Does what those that stay say by themselves.
+priv fn Agent.hear_stayers(mut a: Agent) needs { Sys } {
+    a.stayers.step(0)
+    for one in a.stayers.take_said() {
+        let doc: std.json.Value = j_parse(one.1) ?? .Null
+        if j_str(doc, "error") is .Some(why) {
+            a.events.push(.PluginSaid { plugin: one.0.clone(), text: brief(plain_text(why), 400), bad: true })
+        } else if all_says(doc) is .Some(says) {
+            heed(mut a, one.0, says)
+        } else {
+            a.events.push(.PluginSaid { plugin: one.0.clone(), text: "pib does not understand what it says: ${brief(plain_text(one.1), 100)}", bad: true })
+        }
+    }
+    for one in a.stayers.take_troubles() { a.plugin_broke(one.0, one.1) }
+}
+
+/// Tells each plugin the next thing, unless it is still at the one before.
+priv fn Agent.start_telling(mut a: Agent) needs { Sys } {
+    if a.watch.waiting.len() == 0 { return }
+    let busy: Vec<u64> = []
+    for q in a.watch.running { busy.push(q.index) }
+    let waiting: Vec<Tell> = std.mem.replace(mut a.watch.waiting, [])
+    for t in waiting {
+        if a.watch.failed_times(t.plugin) >= MOST_DEATHS { continue }
+        if busy.contains(t.index) {
+            a.watch.waiting.push(Tell { index: t.index, plugin: t.plugin.clone(), q: t.q.clone(), limit: t.limit })
+            continue
+        }
+        busy.push(t.index)
+        a.watch.running.push(a.ask_plugin_at(t.index, "", t.q, t.limit))
+    }
+}
+
+/// Tells of the time that has passed to those that asked for it, once they are done with the last one.
+priv fn Agent.tick(mut a: Agent) needs { std.sys.Clock } {
+    let now: u64 = mono_ms()
+    for i in 0..a.plugins.list.len() {
+        for o in a.plugins.list[i].offers {
+            if o.every_ms == 0 { continue }
+            let key: str = "$i ${o.every_ms}"
+            let due: u64 = match a.watch.ticks.get_view(key) {
+                .Some(at) => at,
+                .None => 0,
+            }
+            if due > now { continue }
+            a.watch.ticks.insert(key, now + o.every_ms)
+            if due > 0 && !a.watch.at_work(i) && a.watch.failed_times(a.plugins.list[i].name) < MOST_DEATHS { a.watch.waiting.push(Tell { index: i, plugin: a.plugins.list[i].name.clone(), q: PluginQuestion { event: "tick" }, limit: o.limit_ms }) }
+        }
+    }
+}
+
+priv fn PluginWatch.at_work(w: PluginWatch, index: u64) -> bool {
+    for t in w.waiting {
+        if t.index == index { return true }
+    }
+    for q in w.running {
+        if q.index == index { return true }
+    }
+    false
+}
+
+/// Whether some plugin has not heard all of what happened yet.
+pub fn Agent.telling(a: Agent) -> bool { a.watch.waiting.len() > 0 || a.watch.running.len() > 0 }
+
+/// How long the session can be left alone, in nanoseconds, if no plugin that stays writes something and
+/// nothing else happens. Nothing when they are at work.
+fn Agent.plugins_rest(a: Agent) -> Option<u64> needs { std.sys.Clock } {
+    if a.plugins.list.len() == 0 && a.stayers.none() { return .Some(LONG_SLEEP_NS) }
+    if a.telling() || a.asks.len() > 0 || a.sifting is .Some(_) || a.events.len() > 0 || !a.stayers.rest() { return .None }
+    if a.plugins.thread.len() > 0 { return .Some(LONG_SLEEP_NS) }
+    let until: u64 = mono_ms() + LONG_SLEEP_NS / 1000000
+    for i in 0..a.plugins.list.len() {
+        let p: view Plugin = a.plugins.list[i]
+        if p.stays && a.stayers.lacks(p) { return .None }
+        for o in p.offers {
+            if o.every_ms == 0 { continue }
+            match a.watch.ticks.get_view("$i ${o.every_ms}") {
+                .Some(due) => if due < until { until = due },
+                .None => return .None,
+            }
+        }
+    }
+    let now: u64 = mono_ms()
+    if until <= now { .None } else { .Some((until - now) * 1000000) }
+}
+
+/// What wakes the session up when one that stays writes something, and a number that changes with it.
+fn Agent.plugin_outlets(a: Agent) -> (Vec<i32>, u64) { a.stayers.outlets() }
+
+/// Tells the plugins that the session ends, after all that they have not heard yet, and gives them two
+/// seconds in all. `Agent.drain` has what they say to it; `Agent.close` ends them.
+pub fn Agent.part_from_plugins(mut a: Agent) needs { Sys } {
+    a.stop_sifting()
+    if a.watch.leaving { return }
+    a.watch.leaving = true
+    a.watch.tell_from(a.plugins, PluginQuestion { event: "session_shutdown" }, 0, a.plugins.list.len())
+    let until: u64 = mono_ms() + 2000
+    while a.telling() && mono_ms() < until { a.go_on_telling(20000000) }
+}
+
+fn drop_watch(move w: PluginWatch) needs { std.sys.Process } {
+    let PluginWatch { waiting: _, running, slow: _, slow_told: _, failures: _, ticks: _, started_ms: _, failed: _, prompts: _, leaving: _ } = move w
+    for q in move running { q.stop() }
 }
