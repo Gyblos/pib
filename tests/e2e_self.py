@@ -4,6 +4,8 @@ import os, re, shutil, signal, subprocess, time
 from e2e import PIB, ROOT, call, say, scn
 
 HAS_NOTE = "If this is about pib itself"
+BLOOD_NOTE = "Blood, the programming language, is newer than what you know."
+NO_BLOOD = {"PATH": "/usr/bin:/bin"}
 GIT = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid"]
 
 
@@ -58,8 +60,10 @@ def test_self_plain(box):
     docs = run(box, "docs")
     if docs.returncode == 0:
         return  # The one under test was made by `pib self build`.
+    assert "has it: https://blood-lang.org" in run(box, "docs", "blood", **NO_BLOOD).stderr
+    assert run(box, "docs", "blood", "traps").stdout.startswith("Blood ")
     for args in (["docs"], ["docs", "usage"], ["docs", "find", "pib"]):
-        p = run(box, *args)
+        p = run(box, *args, **NO_BLOOD)
         assert p.returncode == 1 and p.stdout == "" and "https://gyblos.github.io/pib/" in p.stderr, p
     p = run(box, "self", "unpack", "new")
     assert p.returncode == 1 and "https://github.com/Gyblos/pib" in p.stderr and not os.listdir(box.work), p
@@ -92,14 +96,23 @@ def test_self_generations(box):
         page = f.read()
     assert run(box, "docs", "usage", program=one).stdout == run(box, "docs", "usage.md", program=one).stdout == page
     found = run(box, "docs", "find", "SPENDING", "threads", program=one).stdout.splitlines()
-    assert found and all(re.match(r"[a-z-]+:\d+: ", x) and "spending" in x.lower() and "threads" in x.lower() for x in found), found
-    assert run(box, "docs", "find", "PRIVATE-", program=one).returncode == 1 and "There is no page" in run(box, "docs", "nope", program=one).stderr
+    assert found and all(re.match(r"[a-z/-]+:\d+: ", x) and "spending" in x.lower() and "threads" in x.lower() for x in found), found
+    assert all(run(box, "docs", "find", f"PRIVATE-{n}", program=one).returncode == 1 for n in range(1, 5)) and "There is no page" in run(box, "docs", "nope", program=one).stderr
+
+    # What it has of Blood is what the compiler says, and serves where there is none.
+    guide = lambda *args, **env: run(box, "docs", "blood", *args, program=one, **env)
+    theirs = subprocess.run(["blood", "guide", "traps"], cwd=first, check=True, capture_output=True, text=True).stdout
+    assert guide("traps", **NO_BLOOD).stdout.endswith(theirs) and "no compiler answers here" in guide("traps", **NO_BLOOD).stdout.splitlines()[0]
+    assert guide("traps").stdout.endswith(theirs) and "from the compiler that is installed" in guide("traps").stdout.splitlines()[0]
+    assert re.search(r"^overview +\S", guide(**NO_BLOOD).stdout, re.M) and "has no topic" in guide("nope", **NO_BLOOD).stderr
+    both = run(box, "docs", "find", "plugin", program=one, **NO_BLOOD).stdout + run(box, "docs", "find", "totality_violation", program=one, **NO_BLOOD).stdout
+    assert re.search(r"^plugins:\d+: ", both, re.M) and re.search(r"^blood/traps:\d+: ", both, re.M), both
 
     second = os.path.join(box.root, "second")
     assert run(box, "self", "unpack", second, program=one).returncode == 0
     got = files(second)
     assert "src/main.blood" in got and "CONTRIBUTING.md" in got and all(before[name] == text for name, text in got.items()), sorted(got)
-    assert not any(b"PRIVATE-1" in t and not n.startswith("tests/") for n, t in got.items()) and "docs/link.md" not in got and not any(re.search(r"drafts|assets|results|\.(png|gif|svg|ttf|woff2)$", n) for n in got), sorted(got)
+    assert not any(b"PRIVATE-1" in t and not n.startswith("tests/") for n, t in got.items()) and "docs/link.md" not in got and not any("blood-guide" in n for n in got) and not any(re.search(r"drafts|assets|results|\.(png|gif|svg|ttf|woff2)$", n) for n in got), sorted(got)
     again = run(box, "self", "unpack", second, program=one)
     assert again.returncode == 1 and "is not empty" in again.stderr and files(second) == got
     p = run(box, "self", "build", second, program=one)
@@ -114,8 +127,15 @@ def test_self_build_that_fails(box):
     folder = source(os.path.join(box.root, "source"))
     put(folder, "bin/pib", "the one before")
     before = files(folder)
-    p = run(box, "self", "build", folder, PATH="/usr/bin:/bin")
+    p = run(box, "self", "build", folder, **NO_BLOOD)
     assert p.returncode == 1 and "https://blood-lang.org" in p.stderr, p
+
+    # A topic that can't be read stops it.
+    real = shutil.which("blood")
+    put(box.root, "fake/blood", f"""#!/bin/sh\ncase "$*" in *"guide traps"*) exit 1;; esac\nexec '{real}' "$@"\n""")
+    os.chmod(os.path.join(box.root, "fake/blood"), 0o755)
+    p = run(box, "self", "build", folder, PATH=f"{box.root}/fake:/usr/bin:/bin")
+    assert p.returncode == 1 and "`blood guide traps` fails" in p.stderr and files(folder) == before and os.listdir(left) == [], p
 
     build = subprocess.Popen([PIB, "self", "build", folder], env=box.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     until = time.time() + 20
@@ -163,3 +183,34 @@ def test_self_note(box):
     since = len(box.mock.requests())
     ask("--threads", scn(call("thread_spawn", task="look at pib " + scn(say("done")), name="t"), call("thread_wait"), say("END")))
     assert 1 in notes(box, since=since), notes(box, since=since)
+
+
+def test_self_note_of_blood(box):
+    """Blood is newer than what a model knows: it is told where to learn it when the project or the message is
+    about it, once in a session, threads included, and never otherwise."""
+    ask = lambda *args, **env: box.pib("-p", *args, **env)
+    ask("fix the build", "a form for blood pressure", "write a function in Blood that adds", "and in src/main.blood")
+    assert notes(box, BLOOD_NOTE) == [0, 0, 1, 1], notes(box, BLOOD_NOTE)
+    assert f"run '{os.path.realpath(PIB)}' docs blood overview" in box.mock.requests()[2]["lastUser"]
+    assert BLOOD_NOTE not in box.mock.system() and "docs blood" not in box.mock.system()
+
+    # In a project in Blood any message brings it, but not to who can't run anything.
+    put(box.work, "package.blood", 'Package { name: "x" }\n')
+    since = len(box.mock.requests())
+    ask("fix the build", "and the tests")
+    ask("-c", "go on")
+    ask("--no-session", "-xt", "bash", "fix the build")
+    assert notes(box, BLOOD_NOTE, since) == [1, 1, 1, 0], notes(box, BLOOD_NOTE, since)
+    # The threads are the ones that write.
+    since = len(box.mock.requests())
+    ask("--threads", scn(call("thread_spawn", task="part one " + scn(say("done")), name="t"), call("thread_wait"), say("END")))
+    asked = [box.mock.body(i)["messages"] for i in range(since, len(box.mock.requests()))]
+    part = [m for m in asked if any(x["role"] == "user" and str(x["content"]).count("part one") and "thread_spawn" not in str(x["content"]) for x in m)]
+    assert part and all(str(m).count(BLOOD_NOTE) == 1 for m in asked), [str(m).count(BLOOD_NOTE) for m in asked]
+    # Below the root of its repository too, and a command of the user keeps its arguments.
+    subprocess.run(["git", "init", "-q", box.work], check=True, env=box.env)
+    put(box.work, "web/x", "")
+    put(box.agent, "prompts/look.md", "Look at $ARGUMENTS and no more")
+    p = subprocess.run([PIB, "-p", "--no-session", "/look a b"], cwd=os.path.join(box.work, "web"), env=box.env, input="", capture_output=True, text=True, timeout=60)
+    said = box.mock.requests()[-1]["lastUser"]
+    assert p.returncode == 0 and said.startswith("Look at a b and no more\n\n<pib-note>\n" + BLOOD_NOTE), said

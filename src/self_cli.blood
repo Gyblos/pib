@@ -11,7 +11,7 @@ usage: pib self unpack <folder>    writes that source in a new folder
        pib self build <folder>     compiles the source in a folder, with what you changed in it, and
                                    leaves the program in its bin/pib. It needs Blood: https://blood-lang.org
        pib self guide              how to change pib, for a model or for you
-       pib docs                    the documentation
+       pib docs                    the documentation of pib, and that of Blood
 
 The pib that you use stays as it is: only you put another one in its place.
 "
@@ -20,7 +20,7 @@ The pib that you use stays as it is: only you put another one in its place.
 pub fn self_arguments(args: Vec<str>) -> bool {
     if args.len() == 0 { return false }
     if args.len() > 1 && args[1].starts_with("-") { return false }
-    if args[0] == "docs" { return args.len() < 3 || args[1] == "find" }
+    if args[0] == "docs" { return args.len() < 3 || args[1] == "find" || args[1] == "blood" && args.len() == 3 }
     if args[0] != "self" { return false }
     args.len() == 1 || args[1] == "guide" && args.len() == 2 || (args[1] == "unpack" || args[1] == "build") && args.len() < 4
 }
@@ -29,6 +29,7 @@ pub fn run_self(args: Vec<str>) -> u8 needs { Sys, std.sys.Signals } {
     if args[0] == "docs" {
         if args.len() == 1 { return list_docs() }
         if args[1] == "find" { return find_in_docs(args.slice(2, args.len())) }
+        if args[1] == "blood" { return show_blood(own_files(), if args.len() > 2 { args[2].clone() } else { "" }) }
         return show_page(args[1])
     }
     if args.len() == 1 || args[1] == "guide" {
@@ -65,9 +66,11 @@ fn doc_pages(files: Vec<SelfFile>) -> Vec<DocPage> {
     out
 }
 
-/// The pages that this pib carries. Without any it says where they are.
-priv fn own_pages() -> Vec<DocPage> needs { std.sys.Stdio } {
-    let pages: Vec<DocPage> = doc_pages(unpack_self(GENOME) ?? [])
+priv fn own_files() -> Vec<SelfFile> { unpack_self(GENOME) ?? [] }
+
+/// The pages among what this pib carries. Without any it says where they are.
+priv fn own_pages(files: Vec<SelfFile>) -> Vec<DocPage> needs { std.sys.Stdio } {
+    let pages: Vec<DocPage> = doc_pages(files)
     if pages.len() == 0 { std.sys.Stdio.eprintln("This pib was built without its documentation. It is at $SITE") }
     pages
 }
@@ -87,15 +90,20 @@ fn DocPage.summary(p: DocPage) -> str {
 }
 
 priv fn list_docs() -> u8 needs { std.sys.Stdio } {
-    let pages: Vec<DocPage> = own_pages()
+    let files: Vec<SelfFile> = own_files()
+    let pages: Vec<DocPage> = own_pages(files)
     if pages.len() == 0 { return 1 }
     for p in pages { let _ = out_line("${column(p.name, 18)}${p.summary()}") }
-    let _ = out_line("\npib docs <page> prints one, and pib docs find <words> finds the lines that have those words.")
+    let _ = out_line("${column("blood", 18)}Blood, the language that pib is written in: ${std.text.join(carried_blood(files).topics.map({ t => t.name.clone() }), ", ")}")
+    let _ = out_line("\npib docs <page> prints one, pib docs blood <topic> one about Blood, and pib docs find <words> the lines that have those words in any of them.")
     0
 }
 
-priv fn show_page(wanted: str) -> u8 needs { std.sys.Stdio } {
-    let pages: Vec<DocPage> = own_pages()
+priv fn show_page(wanted: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let files: Vec<SelfFile> = own_files()
+    // As the lines that were found say it.
+    if wanted.starts_with("blood/") { return show_blood(files, wanted[6..].clone()) }
+    let pages: Vec<DocPage> = own_pages(files)
     if pages.len() == 0 { return 1 }
     // As the pages name each other.
     let name: str = if wanted.ends_with(".md") { wanted[0..wanted.len() - 3].clone() } else { wanted.clone() }
@@ -107,7 +115,7 @@ priv fn show_page(wanted: str) -> u8 needs { std.sys.Stdio } {
         }
         names.push(p.name.clone())
     }
-    std.sys.Stdio.eprintln("There is no page \"${plain_text(wanted)}\". There are ${std.text.join(names, ", ")}; pib docs find <words> searches them all")
+    std.sys.Stdio.eprintln("There is no page \"${plain_text(wanted)}\". There are ${std.text.join(names, ", ")} and blood; pib docs find <words> searches them all")
     1
 }
 
@@ -130,12 +138,14 @@ fn docs_lines(pages: Vec<DocPage>, words: Vec<str>) -> Vec<str> {
     found
 }
 
-priv fn find_in_docs(words: Vec<str>) -> u8 needs { std.sys.Stdio } {
+priv fn find_in_docs(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
     if std.text.join(words, "").trim().len() == 0 {
         std.sys.Stdio.eprintln("What? pib docs find <words>")
         return 2
     }
-    let pages: Vec<DocPage> = own_pages()
+    let files: Vec<SelfFile> = own_files()
+    let pages: Vec<DocPage> = own_pages(files)
+    for p in blood_guide(files).pages() { pages.push(p.clone()) }
     if pages.len() == 0 { return 1 }
     let found: Vec<str> = docs_lines(pages, words)
     if found.len() == 0 {
@@ -177,6 +187,7 @@ fn unpack_into(files: Vec<SelfFile>, folder: str) -> str needs { std.sys.Fs } {
 
 priv fn write_self(folder: str) -> (str, u8) needs { std.sys.Fs } {
     let files: Vec<SelfFile> = unpack_self(GENOME) ?? return ("The source that this pib carries can't be read", 1)
+    files.retain({ f => !is_blood_doc(f.path) })
     if files.len() == 0 { return ("This pib was built without its source. It is at https://github.com/Gyblos/pib", 1) }
     let why: str = unpack_into(files, folder)
     if why.len() > 0 { return (why, 1) }
@@ -260,8 +271,18 @@ priv fn build_self(folder: str) -> (str, u8) needs { Sys, std.sys.Signals } {
     let next: str = std.path.join(bin, ".pib-${random_hex(8)}")
     let why: str = if place.len() == 0 { "Cannot make a temporary folder" } else {
         try {
-            write_carrier(read_self(root, paths)?, std.path.join(place, "tree"))?
-            let wrong: str = compile_self(place, blood, watcher)
+            let files: Vec<SelfFile> = read_self(root, paths)?
+            let wrong: str = match read_blood(blood, root, true) {
+                .Ok(guide) => {
+                    for f in move guide.files() { files.push(f) }
+                    ""
+                },
+                .Err(why) => why,
+            }
+            if wrong.len() == 0 {
+                write_carrier(files, std.path.join(place, "tree"))?
+                wrong = compile_self(place, blood, watcher)
+            }
             if wrong.len() == 0 {
                 std.sys.Fs.make_dir_all(bin)?
                 write_new(next, std.sys.Fs.read(std.path.join(place, "pib"))?, true)?

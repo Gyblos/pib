@@ -71,8 +71,8 @@ test "docs lists each page with its parts and finds lines" {
 }
 
 test "the rest of what is written after pib is for the model" {
-    for yes in ["docs", "docs usage", "docs find", "docs find a b c", "self", "self guide", "self unpack x", "self unpack", "self build x"] { std.test.assert_eq(yes, self_arguments(std.text.split(yes, " ")), true) }
-    for no in ["docs are wrong", "docs --help", "self improve", "self build a pib", "self guide me", "self --help", "document it"] { std.test.assert_eq(no, self_arguments(std.text.split(no, " ")), false) }
+    for yes in ["docs", "docs usage", "docs find", "docs find a b c", "docs blood", "docs blood traps", "self", "self guide", "self unpack x", "self unpack", "self build x"] { std.test.assert_eq(yes, self_arguments(std.text.split(yes, " ")), true) }
+    for no in ["docs are wrong", "docs blood sugar is high", "docs --help", "self improve", "self build a pib", "self guide me", "self --help", "document it"] { std.test.assert_eq(no, self_arguments(std.text.split(no, " ")), false) }
     assert !self_arguments([]) && !self_arguments(["self build x"])
 }
 
@@ -88,4 +88,44 @@ test "only a message that names pib brings where it explains itself" {
     // One note for a message, which is that of plugins when it is about them.
     let both: Message = user_message("make a plugin for pib", 1)
     assert tell_of_plugins(mut both, [bash_spec()], "/x/my pib") && !tell_of_self(mut both, [bash_spec()], "/x/my pib")
+}
+
+test "the documentation of Blood goes along and is not of the source" {
+    let guide: BloodGuide = BloodGuide { version: "1.2.3 (#ab)", topics: [BloodTopic { name: "overview", about: "All of it", text: "# One\nlet x\n" }, BloodTopic { name: "traps", about: "", text: "t" }] }
+    let files: Vec<SelfFile> = [self_file("docs/a.md", "# A")]
+    for f in move guide.files() { files.push(f) }
+    let back: Vec<SelfFile> = unpack_self(pack_self(files)) ?? []
+    let got: BloodGuide = carried_blood(back)
+    assert got.version == "1.2.3 (#ab)" && got.number() == "1.2.3" && got.topics.len() == 2 && got.topics[0].about == "All of it" && got.topics[0].text == "# One\nlet x\n" && got.topics[1].text == "t"
+    assert std.text.join(docs_lines(got.pages(), ["LET"]), "|") == "blood/overview:2: let x"
+    assert doc_pages(back).len() == 1 && is_blood_doc(back[1].path) && !is_blood_doc(back[0].path) && !is_self(back[1].path)
+    assert carried_blood([]).topics.len() == 0
+}
+
+test "only a message about the language brings where to learn it" {
+    let yes: Vec<str> = [
+        "fix src/main.blood", "why does *.blood not match?", "list the .blood files", "open `parser.blood`.", "what is the Blood language?", "the blood compiler fails", "see https://blood-lang.org/docs",
+        "write a function in Blood that adds two numbers", "rewrite this script in Blood", "write it in Blood", "port the parser to Blood", "escribe una función en Blood", "el lenguaje Blood", "a CLI in Blood, with tests",
+    ]
+    for text in yes { std.test.assert_eq(text, names_blood(text), true) }
+    let no: Vec<str> = [
+        "a form for blood pressure", "Blood type is an enum", "add blood test results to the report", "Blood Bowl league table", "the player loses blood", "write a report on iron in Blood", "sugar in Blood Pressure Monitor code", "code for the blood bank",
+        "a program that counts cells in blood", "Blood", "blood, sweat and tears", "ls ~/.blood/bin", "Bloodborne wiki parser", "true.blood.s01.mkv", "a script for the band Blood Orange", "sangre", "bloody code", "the \"blood\" table", "in cold blood", "fix the build", "",
+    ]
+    for text in no { std.test.assert_eq(text, names_blood(text), false) }
+    let m: Message = user_message("fix main.blood in pib", 1)
+    assert !tell_of_blood(mut m, [read_spec()], "/x/pib") && tell_of_self(mut m, [bash_spec()], "/x/pib") && tell_of_blood(mut m, [bash_spec()], "/x/pib")
+    assert m.text().contains("'/x/pib' docs blood overview") && without_note(m.text()) == "fix main.blood in pib" && !tell_of_blood(mut m, [bash_spec()], "/x/pib")
+}
+
+test "a project is in Blood when its folder or its repository says so" {
+    provide { std.sys.Host } {
+        let t: str = private_folder() ?? ""
+        std.sys.Fs.make_dir_all("$t/repo/web/src")?
+        std.sys.write_text("$t/repo/package.blood", "")?
+        assert in_blood("$t/repo") && !in_blood("$t/repo/web/src") && !in_blood(t)
+        std.sys.Fs.make_dir_all("$t/repo/.git")?
+        assert in_blood("$t/repo/web/src")
+        drop_folder(t)
+    }
 }

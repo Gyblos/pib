@@ -1,6 +1,6 @@
 /// What pib carries of itself: which files go in, putting them in the program and taking them out.
 /// `pib self build` and `tools/release.sh` (through `pack_main.blood`) use it to build, and
-/// `pib docs` and `pib self unpack` to read.
+/// `pib docs` and `pib self unpack` to read. The documentation of Blood goes with them: `blood_docs.blood`.
 ///
 /// The files are one text, `<size> <path>` and what is in the file, one after another in the order of
 /// their paths: the same source always makes the same program.
@@ -228,8 +228,17 @@ pub fn run_pack() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sy
         },
         .Ok((paths, left)) => {
             for path in left { std.sys.Stdio.eprintln("Left out, because git does not track it: ${plain_text(path)}") }
+            let guide: BloodGuide = match read_blood(find_blood(env_get("HOME") ?? ""), args[0], true) {
+                .Ok(read) => read,
+                .Err(why) => {
+                    std.sys.Stdio.eprintln(why)
+                    return 1
+                },
+            }
             try {
-                write_carrier(read_self(real_path(args[0]), paths)?, args[1])?
+                let files: Vec<SelfFile> = read_self(real_path(args[0]), paths)?
+                for f in move guide.files() { files.push(f) }
+                write_carrier(files, args[1])?
                 0
             } catch {
                 std.sys.IoError { kind, path } => {

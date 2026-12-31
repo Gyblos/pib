@@ -1,0 +1,234 @@
+/// The documentation of Blood, the language, for a model that has never seen it. A build takes it from
+/// the compiler that makes it, `blood guide`, so it is that of the language it is written in. Where
+/// there is a compiler, its own is the one that counts.
+namespace pib;
+
+/// Where it goes among the files that pib carries. It is not of the source: `pib self unpack` leaves it out.
+priv const BLOOD_PLACE: str = "blood-guide"
+priv const BLOOD_SITE: str = "https://blood-lang.org"
+
+struct BloodTopic {
+    name: str
+    about: str
+    text: str
+}
+
+struct BloodGuide {
+    /// All that `blood --version` says after the name, or "" when there is no guide.
+    version: str = ""
+    /// Whether it is that of the compiler that is here.
+    installed: bool = false
+    topics: Vec<BloodTopic> = []
+}
+
+/// What the compiler answers. It is asked in `cwd`, whose project may want another version of it; only
+/// with `fetch` it may download that one.
+priv fn ask_blood(blood: str, args: Vec<str>, cwd: str, fetch: bool) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd: std.sys.Command = std.sys.command(blood)
+    std.sys.arg(mut cmd, "--no-color")
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = if fetch { 300000000000 } else { 10000000000 }
+    if !fetch {
+        let env: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=0"]
+        for (name, value) in std.sys.Env.vars() {
+            if name != "BLOOD_TOOLCHAIN_AUTO" { env.push("$name=$value") }
+        }
+        cmd.env = .Some(env)
+    }
+    try {
+        let said: str = std.sys.Process.run(cmd)?.stdout
+        if said.trim().len() > 0 { .Some(said) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+}
+
+priv fn blood_version(blood: str, cwd: str, fetch: bool) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let said: str = ask_blood(blood, ["--version"], cwd, fetch) ?? return .None
+    .Some((if said.starts_with("blood ") { said[6..].clone() } else { said }).trim())
+}
+
+/// The whole guide of a compiler. A topic that can't be read is an error, and not left out.
+fn read_blood(blood: str, cwd: str, fetch: bool) -> Result<BloodGuide, str> needs { std.sys.Process, std.sys.Env } {
+    let version: str = blood_version(blood, cwd, fetch) ?? return .Err("$blood does not say its version")
+    let list: std.json.Value = j_parse(ask_blood(blood, ["guide", "list", "--json"], cwd, fetch) ?? "") ?? .Null
+    let guide: BloodGuide = BloodGuide { version, installed: true }
+    if list.get_view("topics") is .Some(all) {
+        for k in 0..all.len() {
+            let .Some(one) = all.at_view(k) else { continue }
+            let name: str = j_str_or(one, "id", "")
+            if name.len() == 0 || name.contains("/") || !stays_inside(name) { return .Err("The guide of Blood has a topic that pib does not understand: ${plain_text(name)}") }
+            let text: str = ask_blood(blood, ["guide", name.clone()], cwd, fetch) ?? return .Err("The guide of Blood can't be read: `blood guide $name` fails")
+            guide.topics.push(BloodTopic { name, about: one_line(j_str_or(one, "summary", "")), text })
+        }
+    }
+    if guide.topics.len() == 0 { return .Err("The guide of Blood can't be read: `blood guide list --json` gives no topics") }
+    .Ok(guide)
+}
+
+/// As pib carries it.
+fn BloodGuide.files(g: BloodGuide) -> Vec<SelfFile> {
+    let out: Vec<SelfFile> = [SelfFile { path: BLOOD_PLACE, bytes: std.bytes.of_str(g.version) }]
+    for t in g.topics { out.push(SelfFile { path: "$BLOOD_PLACE/${t.name}", bytes: std.bytes.of_str("${t.about}\n${t.text}") }) }
+    out
+}
+
+fn is_blood_doc(path: str) -> bool { path == BLOOD_PLACE || path.starts_with("$BLOOD_PLACE/") }
+
+fn carried_blood(files: Vec<SelfFile>) -> BloodGuide {
+    let guide: BloodGuide = BloodGuide {}
+    for f in files {
+        if !is_blood_doc(f.path) { continue }
+        let text: str = std.text.from_utf8_lossy(f.bytes.view_of())
+        if f.path == BLOOD_PLACE {
+            guide.version = text
+            continue
+        }
+        let end: u64 = find_at(text, "\n", 0) ?? continue
+        let about: str = text[0..end].clone()
+        let rest: str = text[end + 1..].clone()
+        guide.topics.push(BloodTopic { name: f.path[BLOOD_PLACE.len() + 1..].clone(), about, text: rest })
+    }
+    guide
+}
+
+/// The guide to show: that of the compiler that is here, and without one what pib carries.
+fn blood_guide(files: Vec<SelfFile>) -> BloodGuide needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let carried: BloodGuide = carried_blood(files)
+    let blood: str = find_blood(env_get("HOME") ?? "")
+    if blood.len() == 0 { return carried }
+    if blood_version(blood, ".", false) is .Some(version) && version == carried.version {
+        // The same words, without asking for them.
+        carried.installed = true
+        return carried
+    }
+    match read_blood(blood, ".", false) {
+        .Ok(guide) => guide,
+        .Err(_) => carried,
+    }
+}
+
+fn BloodGuide.number(g: BloodGuide) -> str { (std.text.split(g.version, " ")[0]).clone() }
+
+priv fn BloodGuide.origin(g: BloodGuide) -> str {
+    if g.installed { "Blood ${g.number()}, from the compiler that is installed" } else { "Blood ${g.number()}, which is what pib was built with: no compiler answers here ($BLOOD_SITE)" }
+}
+
+/// Its topics as pages, for searching.
+fn BloodGuide.pages(g: BloodGuide) -> Vec<DocPage> { g.topics.map({ t => DocPage { name: "blood/${t.name}", text: t.text.clone() } }) }
+
+/// The list of topics, or one of them.
+fn show_blood(files: Vec<SelfFile>, topic: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let guide: BloodGuide = blood_guide(files)
+    if guide.topics.len() == 0 {
+        std.sys.Stdio.eprintln("This pib was built without the documentation of Blood, and there is no compiler here that has it: $BLOOD_SITE")
+        return 1
+    }
+    if topic.len() == 0 {
+        let _ = out_line("${guide.origin()}\n")
+        for t in guide.topics { let _ = out_line("${column(t.name, 14)}${t.about}") }
+        let _ = out_line("\npib docs blood <topic> prints one. To write Blood, read overview, language and traps first.")
+        return 0
+    }
+    let names: Vec<str> = []
+    for t in guide.topics {
+        if t.name == topic {
+            let _ = out_text("${guide.origin()}\n\n${t.text}")
+            return 0
+        }
+        names.push(t.name.clone())
+    }
+    std.sys.Stdio.eprintln("Blood ${guide.number()} has no topic \"${plain_text(topic)}\". There are ${std.text.join(names, ", ")}")
+    1
+}
+
+// ---------------------------------------------------------------------------------------------
+// When the model is told
+
+/// Whether the project of `cwd` is in Blood.
+fn in_blood(cwd: str) -> bool needs { std.sys.Fs } {
+    if path_exists(std.path.join(cwd, "package.blood")) { return true }
+    match repo_root(cwd) {
+        .Some(root) => path_exists(std.path.join(root, "package.blood")),
+        .None => false,
+    }
+}
+
+priv const LANGUAGE_WORDS: str = " language lang compiler toolchain "
+priv const BEFORE_LANGUAGE: str = " language lenguaje compiler compilador "
+priv const INTO_WORDS: str = " in into to using en a "
+priv const GOES_ON: str = " that which and with for from using instead que y con para "
+priv const CODE_WORDS: str = " code function functions program programs plugin plugins module library package parser script cli compile compiles implement port rewrite rewritten translate loop struct código función funciones programa programas módulo biblioteca paquete compila implementa porta reescribe reescríbelo traduce "
+
+/// The word before `at`, or after it when it goes `on`, in small letters: "" if there is more than a space between.
+priv fn next_to(text: str, at: u64, on: bool) -> str {
+    let from: u64 = at
+    let to: u64 = at
+    if on {
+        if at >= text.len() || text.byte(at) != ' ' { return "" }
+        from = at + 1
+        to = from
+        while to < text.len() && part_of_word(text.byte(to)) { to += 1 }
+    } else {
+        if at == 0 || text.byte(at - 1) != ' ' { return "" }
+        to = at - 1
+        from = to
+        while from > 0 && part_of_word(text.byte(from - 1)) { from -= 1 }
+    }
+    std.text.lower(text[from..to])
+}
+
+priv fn among(words: str, word: str) -> bool { word.len() > 0 && words.contains(" $word ") }
+
+priv fn talks_of_code(text: str) -> bool {
+    let from: u64 = 0
+    for k in 0..text.len() + 1 {
+        if k < text.len() && part_of_word(text.byte(k)) { continue }
+        if k > from && among(CODE_WORDS, std.text.lower(text[from..k])) { return true }
+        from = k + 1
+    }
+    false
+}
+
+/// Whether `text` has a file of Blood: `main.blood`, `*.blood` or "the .blood files", but not the
+/// folder `~/.blood`.
+priv fn has_blood_file(text: str) -> bool {
+    let from: u64 = 0
+    while find_at(text, ".blood", from) is .Some(at) {
+        let to: u64 = at + 6
+        from = to
+        if at > 0 && (text.byte(at - 1) == '/' || text.byte(at - 1) == '.') { continue }
+        if to < text.len() {
+            let next: u8 = text.byte(to)
+            if part_of_word(next) || next == '/' || next == '-' || next == '.' && to + 1 < text.len() && part_of_word(text.byte(to + 1)) { continue }
+        }
+        return true
+    }
+    false
+}
+
+/// Whether `text` is about Blood, the language. The word alone is of health and of games: it takes a
+/// file of the language, "the Blood language" or its compiler, or code that is written "in Blood".
+fn names_blood(text: str) -> bool {
+    if has_blood_file(text) { return true }
+    let small: str = std.text.lower(text)
+    if small.contains("blood-lang.org") || small.contains("anomalyco/blood") { return true }
+    for name in ["Blood", "blood"] {
+        let from: u64 = 0
+        while find_at(text, name, from) is .Some(at) {
+            let to: u64 = at + 5
+            from = to
+            if !stands_alone(text, at, to) { continue }
+            let before: str = next_to(text, at, false)
+            let after: str = next_to(text, to, true)
+            if among(LANGUAGE_WORDS, after) || among(BEFORE_LANGUAGE, before) { return true }
+            let ends: bool = to == text.len() || text.byte(to) != ' ' || among(GOES_ON, after)
+            if name == "Blood" && among(INTO_WORDS, before) && ends && talks_of_code(text) { return true }
+            // "Write it in Blood".
+            if name == "Blood" && among(INTO_WORDS, before) && ends && among(" it this that ", next_to(text, at - before.len() - 1, false)) && (small.contains("write") || small.contains("make") || small.contains("build")) { return true }
+        }
+    }
+    false
+}

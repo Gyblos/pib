@@ -526,11 +526,14 @@ pib carries this documentation and the source that it was built from. Reading th
 | Command | What it does |
 |---|---|
 | `pib docs` | Lists the pages, `pib docs usage` prints one, and `pib docs find spending limit` prints each line that has those words, as `page:line: text` |
+| `pib docs blood` | Lists the topics of the documentation of [Blood](https://blood-lang.org), the language that pib is written in, and `pib docs blood traps` prints one. If its compiler is installed, that is the compiler's own, right for your version. If not, it is the one that this pib was built with, and it says which |
 | `pib self unpack <folder>` | Writes the source, with its tests, in a new or empty folder |
 | `pib self build <folder>` | Compiles the source in a folder, with what you changed, and leaves the program in its `bin/pib`. That one carries the changed source, and can build the next. It needs [Blood](https://blood-lang.org) and takes about as long as [a build from source](../README.md#build-it-from-source) |
 | `pib self guide` | How to change pib, step by step, for the model or for you |
 
 So you can ask pib about itself, or to change itself: "how do I make pib use less color?", "unpack pib's source and add a command that...". A message that names pib brings the model a line that says where all this is, once in each session. Other messages bring nothing, and "PIB" in capitals does not count.
+
+In a project in Blood (one with a `package.blood`), or when your message names a `.blood` file or something written "in Blood", the model gets another line, also once in each session: that Blood is newer than what it knows, and to read `pib docs blood` first. Each thread gets it too.
 
 - **The pib that you use never changes by itself.** Nothing is written where it is: try the new one by its path, and copy it over yours if you want it.
 - If the build fails or you stop it, the folder stays as it was.

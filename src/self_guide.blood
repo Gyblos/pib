@@ -1,5 +1,5 @@
-/// What a model reads to change pib, and the line that says where that and the documentation are. It
-/// is not in the instructions of a session: only a message that names pib brings the line.
+/// What a model reads to change pib, and the lines that say where that is, and the documentation of pib
+/// and of Blood. They are not in the instructions of a session: a message brings them when it matters.
 namespace pib;
 
 const SELF_GUIDE: str = r#"HOW TO CHANGE PIB
@@ -22,9 +22,9 @@ which carries its own. PIB is the program that printed this.
 2. FIND YOUR WAY. CONTRIBUTING.md has a table of what each file in src/ does, how the tests work and
 the rules. docs/architecture.md says how the parts work together, and why. Use grep before you read a whole file.
 
-3. LEARN BLOOD: it is newer than what you know. Before you write any, run `blood guide language`,
-`blood guide std` and `blood guide traps`. `blood map --sig 'std.text.*'` finds the functions there are.
-If there is no `blood` here or in ~/.blood/bin, tell the user that building needs it: https://blood-lang.org
+3. LEARN BLOOD: it is newer than what you know. Before you write any, read `PIB docs blood overview`,
+then language, std and traps. `blood map --sig 'std.text.*'` finds the functions there are. If there is
+no `blood` here or in ~/.blood/bin, tell the user that building needs it: https://blood-lang.org
 
 4. CHANGE IT in small steps, with a test that fails without the change:
 
@@ -87,11 +87,40 @@ fn tell_of_self(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
     true
 }
 
-/// The same, once in each session: `told` is the session that has it, for when it waits to be sent.
-fn Agent.tell_of_self(a: Agent, mut m: Message, mut told: str) needs { std.os.Libc } {
-    if told == a.session.id || m.content.len() == 0 || !names_pib(m.content[0].text) { return }
+const TELLING_BLOOD: str = "Blood, the programming language, is newer than what you know."
+
+/// Adds to a message how to learn Blood. Returns whether it did.
+fn tell_of_blood(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
+    if !tools.any({ t => t.name == "bash" }) || m.content.len() == 0 || m.content[0].kind != "text" { return false }
+    let said: str = without_note(m.content[0].text)
+    let rest: str = m.content[0].text[said.len()..].clone()
+    // What makes a plugin is told by its own guide, which says where the rest is.
+    if rest.contains(TELLING_BLOOD) || rest.contains(TELLING) { return false }
+    let own: str = shell_word(pib)
+    m.content[0].text = "$said$TELL_START$TELLING_BLOOD Before you write any, run $own docs blood overview, then the same with language and with traps, and believe the compiler over your memory.$TELL_END$rest"
+    true
+}
+
+/// The sessions that have been told of pib and of Blood: a message may wait before it is in one.
+struct Explained {
+    own: str = ""
+    blood: str = ""
+}
+
+priv fn Agent.has_heard(a: Agent, words: str) -> bool {
     for i in a.session.path() {
-        if a.session.entries[i].kind == "message" && a.session.entries[i].line.contains(TELLING_SELF) { return }
+        if a.session.entries[i].kind == "message" && a.session.entries[i].line.contains(words) { return true }
     }
-    if tell_of_self(mut m, a.tools, own_program()) { told = a.session.id.clone() }
+    false
+}
+
+/// Adds to a message for the model what it needs to know of pib, when the message names it, and of
+/// Blood, when the message or the project is about it. Each one once in a session.
+fn Agent.explain(a: Agent, mut m: Message, mut told: Explained) needs { std.os.Libc, std.sys.Fs } {
+    if m.content.len() == 0 { return }
+    let said: str = without_note(m.content[0].text)
+    if told.own != a.session.id && names_pib(said) && !a.has_heard(TELLING_SELF) && tell_of_self(mut m, a.tools, own_program()) { told.own = a.session.id.clone() }
+    if told.blood != a.session.id && (in_blood(a.cwd) || names_blood(said)) {
+        if a.has_heard(TELLING_BLOOD) || tell_of_blood(mut m, a.tools, own_program()) { told.blood = a.session.id.clone() }
+    }
 }
