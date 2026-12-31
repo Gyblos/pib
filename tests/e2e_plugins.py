@@ -329,8 +329,12 @@ def test_plugins_ask_the_user(box):
     assert 'asked the user "Really do it?", and the answer was no' in results(box.mock.requests())
     # A yes is only to that plugin: the next one still looks. Two calls are two questions.
     t.send(scn({"parallel": [call("bash", command="echo risky late > a"), call("bash", command="echo risky > b"), call("bash", command="echo risky forbidden > c")]}, say("OVER4")) + ENTER)
-    for command in ("risky late", "risky > b"):
-        assert t.wait_for(rf"bash: echo {command}[\s\S]*Let it run\?", 10), t.screen.text()
+    # The one whose plugin answers first comes first.
+    left = {"risky late > a", "risky > b"}
+    while left:
+        asked = "|".join(map(re.escape, left))
+        assert t.wait_for(rf"bash: echo ({asked})\s(?![\s\S]*You said)[\s\S]*Let it run\?", 10), t.screen.text()
+        left -= {re.findall(rf"bash: echo ({asked})\s", t.screen.text())[-1]}
         t.send("\x1b[A" + ENTER, 0.5)
     assert t.wait_for(r"OVER4\s", 10), t.screen.text()
     assert [os.path.exists(os.path.join(box.work, n)) for n in "abc"] == [False, True, False]
