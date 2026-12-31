@@ -100,6 +100,7 @@ Get the key on the plan's page and paste it in `/login`. The plan is paid alread
 | Qwen Token Plan | `qwen-token-plan`, `qwen-token-plan-individual`, and both with `-cn` | One for each kind of plan and region |
 | Xiaomi MiMo Token Plan | `xiaomi-token-plan-cn`, `-ams`, `-sgp` | One for each region |
 | MiniMax | `minimax`, `minimax-cn` | The keys that start with `sk-cp-` |
+| [Mistral](https://docs.mistral.ai/admin/billing-usage/subscriptions) Pro, Max and Team | `mistral` | An ordinary key, which uses the plan's monthly API allowance first. Its keys all look the same, so pib shows the API's prices |
 | [Fireworks Fire Pass](https://docs.fireworks.ai/firepass) | `fireworks` | The keys that start with `fpk_`. Closed to new subscriptions |
 | [GLM Coding Plan](https://docs.z.ai/devpack/overview) of Z.AI | `zai`, `zai-coding-cn` | Its keys look like the others, so pib shows the API's prices. Z.AI allows the plan [only in the tools that it lists](https://docs.z.ai/devpack/tool/others), and pib is not one of them |
 

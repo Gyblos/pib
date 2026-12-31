@@ -1,0 +1,17 @@
+# pib
+
+> A coding agent for the terminal that starts and follows many agents at once. It is pi (https://github.com/earendil-works/pi) rewritten in Blood, a young language: read its guide with `blood guide` before you write any.
+
+## Documentation
+
+- [Using pib](https://raw.githubusercontent.com/Gyblos/pib/main/docs/usage.md): installing, commands, keys, projects, sessions, settings, spending limit
+- [Threads](https://raw.githubusercontent.com/Gyblos/pib/main/docs/threads.md): swarms, grinding, delusional, and the tools for threads
+- [Model providers](https://raw.githubusercontent.com/Gyblos/pib/main/docs/providers.md): keys, plans, sign-ins, your own servers and models.json
+- [Plugins](https://raw.githubusercontent.com/Gyblos/pib/main/docs/plugins.md): what a plugin can do and how it is allowed; `pib plugins guide` says how to write one
+- [Compatibility with pi](https://raw.githubusercontent.com/Gyblos/pib/main/docs/pi-compatibility.md): what is the same and what is missing
+
+## Changing pib
+
+- [Contributing](https://raw.githubusercontent.com/Gyblos/pib/main/CONTRIBUTING.md): building, tests, and what each file does
+- [Architecture](https://raw.githubusercontent.com/Gyblos/pib/main/docs/architecture.md): processes, the hub, and why
+- [Blood](https://github.com/anomalyco/blood): the language and its compiler
