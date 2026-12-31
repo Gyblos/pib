@@ -34,9 +34,26 @@ priv fn make_private(path: str, fd: std.os.Fd) needs { std.sys.Fs } {
 }
 
 /// Opens the private file `path` to append to it, and makes it if it is not there. One that others
-/// can read stays so: this is for files that pib has just made, and asks nothing about them.
-fn open_private(path: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
+/// can read stays so.
+priv fn open_private(path: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, PRIVATE_FILE)?
+}
+
+/// Opens a file for pib alone in a folder where others may write too, such as the one for temporary
+/// files. A `new` one must not be there yet, and one that has become a link is not followed.
+fn open_own(path: str, new: bool) -> std.os.Fd from {} needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !new && path_there(path) { return std.sys.Fs.open(path, std.sys.OpenHow.WriteOnlyNoFollow)? }
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, PRIVATE_FILE)?
+}
+
+/// Whether something has the name `path`, also a link that leads nowhere.
+priv fn path_there(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
 }
 
 /// Appends `text` to the private file `path`.
