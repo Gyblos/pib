@@ -270,7 +270,8 @@ def test_columns_projects_quiet(box):
     assert len(t.raw) == before and runs() == asked, (runs() - asked, t.raw[before:])
     t.send(LEFT + DOWN)
     shows(t, r"\+2 −1 1 new")
-    until(t, lambda: runs() > asked, 7)
+    # Every five seconds, and less often where git is slow, as it is on a busy machine.
+    until(t, lambda: runs() > asked, 30)
     t.pump(1)
     t.send("\x1b[O")
     t.pump(0.5)

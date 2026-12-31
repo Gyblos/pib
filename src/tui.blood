@@ -963,6 +963,8 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
     here
 }
 
+/// How long to wait at most while git counts.
+priv const COUNT_WAIT_NS: u64 = 20000000
 /// After how many rounds without anything new, of 100 ms, pib sleeps until something comes.
 priv const CALM_ROUNDS: u64 = 3
 
@@ -1009,6 +1011,9 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         }
         if all[at].ui.outside.len() > 0 { ui_step_out(mut all, at, term, saved) }
         let wait: u64 = if all[at].ui.wish.len() > 0 { 0 } else { ui_patience(all[at].ui, active, typed, reading, watched) }
+        // Counting what has changed in the projects wakes nobody up when it ends, and how long it took says
+        // when to do it again.
+        if watch.busy() && wait > COUNT_WAIT_NS { wait = COUNT_WAIT_NS }
         let heard: bool = step_leader(mut all, at, wait)
         for k in 0..all.len() {
             if k == at { continue }
