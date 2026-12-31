@@ -278,7 +278,7 @@ def test_plugins_cost_nothing_when_quiet(box):
     left = sorted(set(os.listdir(box.agent)) - {"models.json", "settings.json"})
     assert left == ["plugin-cache", "plugins", "plugins.json"] and len(cache(box)) == 1, left
     program = glob.glob(os.path.join(box.agent, "plugin-cache", "*", "*"))
-    assert sorted(map(os.path.basename, program)) == ["program", "source"] and sum(map(os.path.getsize, program)) < 1_000_000, program
+    assert sorted(map(os.path.basename, program)) == ["program", "source"] and sum(map(os.path.getsize, program)) < 2_000_000, program
     assert stat.S_IMODE(os.stat(os.path.join(box.agent, "plugin-cache")).st_mode) == 0o700
 
 
@@ -349,7 +349,7 @@ def test_plugins_made_by_asking(box):
     until("the last reply", lambda: len(box.mock.requests()) == 4, 40)
     assert t.wait_for(r"\n\s*Now write /plugins allow", 10), t.screen.text()
     first = box.mock.requests()[0]["lastUser"]
-    assert f"first run '{PIB}' plugins guide" in first and "pib-note" not in t.screen.text(), first
+    assert f"first run '{os.path.realpath(PIB)}' plugins guide" in first and "pib-note" not in t.screen.text(), first
     seen = results(box.mock.requests())
     assert "HOW TO MAKE A PLUGIN FOR PIB" in seen and "It blocks the call: that is a secret" in seen, seen
     assert not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box)

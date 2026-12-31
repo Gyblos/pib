@@ -67,8 +67,9 @@ priv fn compile_plugin(folder: str, source: str, file: str, config: Config) -> R
         std.sys.write_text(std.path.join(code, "src/plugin.blood"), source)?
         std.sys.write_text(std.path.join(code, "src/sdk.blood"), plugin_sdk())?
         std.sys.write_text(std.path.join(code, "src/host.blood"), host)?
+        // `--dev` compiles in less than half the time, and what it makes takes the same to start.
         let cmd: std.sys.Command = std.sys.command(blood)
-        for a in ["--no-color", "--db", "../db", "build", "pib_host.main", "-o", "../program"] { std.sys.arg(mut cmd, a) }
+        for a in ["--no-color", "--db", "../db", "build", "pib_host.main", "--dev", "-o", "../program"] { std.sys.arg(mut cmd, a) }
         cmd.cwd = code
         cmd.timeout_ns = 120000000000
         let env: Vec<str> = plugin_env(config.settings.secret_env)
