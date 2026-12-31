@@ -1095,6 +1095,20 @@ def test_trust_unusable_decisions_fail_closed(box):
     shown, err = run()
     assert not shown and "cannot be read" in err, err
     assert run("--approve") == (True, "")
+    # A link to a file that is not there, as to a volume that is not mounted.
+    os.rmdir(path)
+    target = os.path.join(box.root, "gone", "trust.json")
+    os.symlink(target, path)
+    shown, err = run()
+    assert not shown and "cannot be read" in err, err
+    assert run("--approve") == (True, "")
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("/trust yes\r")
+    assert t.wait_for(r"fix or remove it first", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    assert os.readlink(path) == target, "the link was replaced"
 
 
 def test_trust_unusable_decisions_in_the_terminal(box):

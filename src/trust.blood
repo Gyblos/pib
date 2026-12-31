@@ -63,6 +63,14 @@ priv fn trust_path(config: Config) -> str {
     std.path.join(config.dir, "trust.json")
 }
 
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lstat(path)?.kind is std.sys.FileKind.Symlink
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 /// The saved decisions, and why they cannot be used, or "". A missing or empty file holds none.
 /// Anything else that cannot be read whole is a problem: what it says is unknown, and a part of
 /// it must not pass for all of it.
@@ -72,7 +80,9 @@ priv fn read_trust(path: str) -> (Vec<(str, bool)>, str) needs { std.sys.Fs } {
         std.sys.Fs.read_text(path)?
     } catch {
         std.sys.IoError { kind, .. } => {
-            let problem: str = if kind is .NotFound { "" } else { "$path cannot be read: ${kind.message()}" }
+            if !(kind is .NotFound) { return (out, "$path cannot be read: ${kind.message()}") }
+            // A link that leads nowhere is there all the same, and saving would replace it.
+            let problem: str = if is_link(path) { "$path cannot be read: it is a link to a file that is not there" } else { "" }
             return (out, problem)
         },
         std.Malformed { .. } => return (out, "$path is not valid: it is not UTF-8 text"),
@@ -250,6 +260,9 @@ test "saved decisions that cannot be used trust nothing, and are not written ove
             assert find_trust(o, config, work) == "no" && trust_error(o, config, work) == ""
             std.sys.write_text(path, "{\"/elsewhere\": null}")?
             assert find_trust(o, config, work) == "yes"
+            // A folder written twice: the last one counts, as for pi, so a later "no" is not lost.
+            std.sys.write_text(path, "{\"$work\": true, \"$work\": false}")?
+            assert find_trust(o, config, work) == "no"
 
             for bad in ["{\"broken", "[]", "true", "{} {}", "{\"/w\": false, \"/x\": \"false\"}"] {
                 std.sys.write_text(path, bad)?
