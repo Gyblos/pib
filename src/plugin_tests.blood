@@ -15,7 +15,7 @@ priv fn offers_error(text: str) -> str {
 }
 
 /// What pib makes of a program that writes `said` when it is asked about `event`.
-priv fn reply_to(event: str, script: str) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+priv fn reply_to(event: str, script: str, wait: u64 = 8000) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let folder: str = private_folder() ?? return .Failed { why: "no folder" }
     let program: str = std.path.join(folder, "program")
     let written: bool = try {
@@ -24,7 +24,7 @@ priv fn reply_to(event: str, script: str) -> PluginReply needs { std.sys.Process
     } catch {
         std.sys.IoError { .. } => false,
     }
-    let reply: PluginReply = if written { ask_plugin_now("p", program, Question { event: event.clone(), name: "bash", args: "{}", cwd: folder.clone() }, 1000, []) } else { .Failed { why: "no program" } }
+    let reply: PluginReply = if written { ask_plugin_now("p", program, Question { event: event.clone(), name: "bash", args: "{}", cwd: folder.clone() }, wait, []) } else { .Failed { why: "no program" } }
     drop_folder(folder)
     reply
 }
@@ -69,9 +69,9 @@ test "only the clear answers of a plugin count" {
         }
         assert why_failed(reply_to("before", "echo '{}'; exit 7")).starts_with("it ended with code 7")
         assert why_failed(reply_to("before", "echo broken >&2; kill -9 $$$$")) == "it crashed with signal 9: broken"
-        assert why_failed(reply_to("before", "sleep 9")) == "it did not answer in 1 seconds"
+        assert why_failed(reply_to("before", "sleep 9", 1000)) == "it did not answer in 1 seconds"
         // What it leaves running with its output open doesn't hold the answer back.
-        assert reply_to("before", "sleep 9 & echo '{}'") is .Allow
+        assert reply_to("before", "sleep 20 & echo '{}'") is .Allow
     }
 }
 

@@ -587,8 +587,17 @@ fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
 priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
     let quiet: str = if verbose { "" } else { config.settings.quiet.clone() }
     if quiet == "true" { return }
-    ui_line(mut ui, "$ACCENT$ICON_DROP$PLAIN $BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN")
-    ui_line(mut ui, "$DIM  /help lists the commands · Esc stops · Ctrl+C twice quits$PLAIN")
+    let name: str = "$BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN"
+    let help: str = "$DIM/help lists the commands · Esc stops · Ctrl+C twice quits$PLAIN"
+    if ui.width >= 72 && ui.height >= 16 && !ui.theme.simple {
+        // The logo: a P whose hole is a drop.
+        ui_line(mut ui, "$ACCENT███▀██▄$PLAIN  $name")
+        ui_line(mut ui, "$ACCENT██▄▄▄█▀$PLAIN  The coding agent for delusional engineers")
+        ui_line(mut ui, "$ACCENT██$PLAIN       $help")
+    } else {
+        ui_line(mut ui, "$ACCENT$ICON_DROP$PLAIN $name")
+        ui_line(mut ui, "  $help")
+    }
     if quiet.len() == 0 && config.scope.len() > 0 {
         let names: Vec<str> = []
         for s in config.scope { names.push(if s.level.len() > 0 { "${s.model.id}:${s.level}" } else { s.model.id.clone() }) }

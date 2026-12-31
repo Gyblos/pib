@@ -476,10 +476,10 @@ def test_tui_change(box):
 
 def test_tui_colors(box):
     """The colors suit the terminal: its background, how many it has, or none at all."""
-    def drawn(answer="", **env):
+    def drawn(answer="", cols=100, **env):
         saved = dict(box.env)
         box.env.update(env)
-        t = box.term("--no-threads")
+        t = box.term("--no-threads", cols=cols)
         if answer:
             while b"]11;?" not in t.raw and t.pump(0.01):
                 pass
@@ -500,13 +500,13 @@ def test_tui_colors(box):
     assert "38;5;" in drawn() and "38;2;" not in drawn()
     assert "38;" not in drawn(NO_COLOR="1")
     plain = drawn(TERM="linux")
-    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain
+    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain and "delusional" not in plain
     settings(box, theme="light")
     assert light in drawn(COLORTERM="truecolor")
-    # The drawings of the font only for whoever has it.
-    assert "\U000f2b0e" not in drawn()
+    # The drawings of the font only for whoever has it. Where the logo fits, it takes the place of the drop.
+    assert "\U000f2b0e" not in drawn(cols=60)
     settings(box, icons=True)
-    assert "\U000f2b0e" in drawn() and "\U000f2b0e" not in drawn(TERM="linux")
+    assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
 def test_tui_shine(box):
@@ -615,14 +615,26 @@ def test_tui_board_models(box):
         assert t.close() == 0, t.status
 
 
+def test_tui_logo(box):
+    """The logo at the start, and one line instead in a window without room for it."""
+    for cols, rows, logo in ((100, 30, True), (60, 30, False), (100, 12, False)):
+        t = box.term(cols=cols, rows=rows)
+        assert t.wait_for(r"/help lists", 10), t.screen.text()
+        text = t.screen.text()
+        assert ("███▀██▄  pib " in text and "██▄▄▄█▀  The coding agent for delusional engineers" in text) == logo, text
+        assert ("◆ pib " in text) != logo, text
+        t.send("\x04")
+        assert t.close() == 0, t.status
+
+
 def test_tui_many_threads(box):
-    """Twenty threads that start together never take more than eight lines, and two when they end."""
+    """Twenty threads that start together take seventeen lines of a tall window at most, and two when they end."""
     task = scn(call("bash", command="sleep 1"), say("fine"))
     main = scn({"parallel": [call("thread_spawn", task=task, name=f"job-{k}") for k in range(20)]}, call("thread_wait"), say("All of them."))
     t = box.term("--max-threads", "12", rows=60)
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send(main + ENTER)
-    assert t.wait_for(r"20 threads  ░+  0 of 20 .*\n├─● job-0 [\s\S]*╰─… 14 more: 6 at work, 8 in the queue · Tab for the board", 10), t.screen.text()
+    assert t.wait_for(r"20 threads  ░+  0 of 20 .*\n├─● job-0 [\s\S]*╰─… 5 more: 5 in the queue · Tab for the board", 10), t.screen.text()
     assert t.wait_for(r"\nAll of them\.", 20), t.screen.text()
     assert re.search(r"✓ 20 threads  20 of 20 .*\n╰─job-0  job-1  job-2  .*  \+\d+   Tab opens their reports *\n", t.screen.text()), t.screen.text()
     t.send("\x04")
