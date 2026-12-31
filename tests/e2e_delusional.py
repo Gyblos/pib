@@ -2,7 +2,7 @@
 these too."""
 import glob, json, os, re, signal, stat, subprocess
 
-from e2e import PI, alive, call, descendants, pids, results, say, scn
+from e2e import PI, alive, call, descendants, pids, results, say, scn, settings
 from e2e_grind import git, project, run, snapshot, tidy
 from e2e_swarm import said, start, until
 
@@ -124,6 +124,18 @@ def test_delusional_doubts(box):
     for d, why in zip(doubts, ("does not pass without the change either", "passes with the change too", "I feel it (it brought no proof)", "it gave no verdict")):
         assert why in d["doubt"], (why, d)
     assert "it has no number, so how much it gains was not measured" in seen and "4 of 4 prototypes survived" in seen, seen
+
+
+def test_delusional_hidden_variables(box):
+    """What the user hides from commands is hidden from the proof that a doubter brings, which the hub runs."""
+    project(box)
+    out = os.path.join(box.root, "env")
+    box.env.update(EXA_API_KEY="secret-1", HARMLESS="kept")
+    settings(box, bashHiddenEnv=["EXA_API_KEY"])
+    proof = box.write("proof.sh", f'echo "[$EXA_API_KEY][$HARMLESS]" >> {out}\n', box.root)
+    run(box, delusional(box, builders=["echo 20 > value.txt"], doubters=[doubt(f"sh {proof}")]))
+    with open(out) as f:
+        assert set(f.read().splitlines()) == {"[][kept]"}
 
 
 def test_delusional_grinds_survivors(box):

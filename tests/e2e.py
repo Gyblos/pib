@@ -1400,6 +1400,52 @@ def test_bash_hides_keys(box):
     assert box.mock.requests()[-1]["toolResults"][0]["text"] == "[mock-secret][other-secret][kept]\n"
 
 
+def test_bash_hides_more(box):
+    """The variables that the user names stay out of every command: of the model, of the user, of a thread, and of the hooks of git."""
+    box.env.update(EXA_API_KEY="secret-1", MY_TOKEN="secret-2", ANTHROPIC_API_KEY="secret-3", HARMLESS="kept", GIT_CONFIG_GLOBAL="/dev/null")
+    names = {"bashHiddenEnv": ["EXA_API_KEY", "MY_TOKEN"]}
+    show = 'echo "[$EXA_API_KEY][$MY_TOKEN][$ANTHROPIC_API_KEY][$HARMLESS]"'
+    look = scn(call("bash", command=show), say("ok"))
+
+    def seen(*flags, message=look, says=""):
+        before = len(box.mock.requests())
+        p = box.pib("-p", "--no-session", *flags, message)
+        assert says in p.stderr and ("bashHiddenEnv" in p.stderr) == bool(says), p.stderr
+        return results(box.mock.requests()[before:])
+
+    assert seen() == "[secret-1][secret-2][][kept]\n"
+    settings(box, **names)
+    assert seen() == "[][][][kept]\n"
+    settings(box, **names, bashApiKeys=True)
+    assert seen() == "[][][secret-3][kept]\n", "the keys of the providers are another matter"
+
+    # A project can neither take names away nor add them.
+    box.write(".pib/settings.json", {"bashHiddenEnv": ["HARMLESS"], "bashApiKeys": True})
+    settings(box, **names, bashApiKeys=None)
+    told = seen("--approve")
+    assert told == "[][][][kept]\n", told
+    os.remove(os.path.join(box.work, ".pib", "settings.json"))
+
+    # A thread, in a worktree whose hook runs too, and a command of the user.
+    git = ["git", "-C", box.work, "-c", "user.name=e", "-c", "user.email=e@example.invalid"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"]):
+        subprocess.run([*git, *args], check=True, env=box.env)
+    hook = box.write(".git/hooks/post-checkout", f"#!/bin/sh\n{show} > {box.root}/hook\n")
+    os.chmod(hook, 0o755)
+    told = seen("--threads", message=scn(call("thread_spawn", task=look, name="t", worktree=True), call("thread_wait"), say("END")))
+    assert "[][][][kept]\n" in told and "secret" not in told, told
+    with open(os.path.join(box.root, "hook")) as f:
+        assert f.read() == "[][][][kept]\n"
+    p = box.pib("--mode", "rpc", "--no-session", stdin=json.dumps({"id": "1", "type": "bash", "command": show}) + "\n")
+    assert "[][][][kept]" in p.stdout and "secret" not in p.stdout, p.stdout
+
+    # What hides nothing is said, and the rest counts.
+    settings(box, bashHiddenEnv="EXA_API_KEY")
+    assert seen(says="bashHiddenEnv in settings.json needs a list of names") == "[secret-1][secret-2][][kept]\n"
+    settings(box, bashHiddenEnv=["$EXA_API_KEY", "MY_TOKEN", 3])
+    assert seen(says="bashHiddenEnv in settings.json needs a list of names") == "[secret-1][][][kept]\n"
+
+
 # --------------------------------------------------------------------------------------------
 # Spending limit
 
