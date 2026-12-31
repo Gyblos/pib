@@ -83,7 +83,7 @@ fn tell_of_self(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
     // The one about plugins is enough for a message, and says it better.
     if rest.contains(TELLING_SELF) || rest.contains(TELLING) { return false }
     let own: str = shell_word(pib)
-    m.content[0].text = "$said$TELL_START$TELLING_SELF $own docs lists its documentation ($own docs find <words> searches it), and $own self guide says how to change it. If not, this changes nothing.$TELL_END$rest"
+    m.content[0].text = "$said$TELL_START$TELLING_SELF ask $own: `docs` lists its documentation, `docs find <words>` searches it and `self guide` says how to change it. If not, this changes nothing.$TELL_END$rest"
     true
 }
 

@@ -171,7 +171,7 @@ def test_self_note(box):
     ask("fix the build", "el PIB de Chile", "open src/pib.ts", "how do I change the colors of pib?", "and pib's font?")
     assert notes(box) == [0, 0, 0, 1, 1], notes(box)
     said = box.mock.requests()[3]["lastUser"]
-    assert f"'{os.path.realpath(PIB)}' docs lists its documentation" in said and f"'{os.path.realpath(PIB)}' self guide says how to change it" in said, said
+    assert f"ask '{os.path.realpath(PIB)}': `docs` lists its documentation" in said and "`self guide` says how to change it" in said, said
     # Nor when the session goes on.
     ask("-c", "pib again")
     assert notes(box)[-1] == 1

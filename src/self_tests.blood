@@ -81,7 +81,7 @@ test "only a message that names pib brings where it explains itself" {
     for no in ["el PIB de Chile", "open src/pib.ts", "/usr/bin/pib fails", "cd ~/.pib", "the \"pib\" key", "pib_total = 3", "pibe", "pib-probe", "fix the build", "github.com/Gyblos/pib", ""] { std.test.assert_eq(no, names_pib(no), false) }
     let m: Message = user_message("change pib", 1)
     assert !tell_of_self(mut m, [read_spec()], "/x/my pib") && m.text() == "change pib"
-    assert tell_of_self(mut m, [bash_spec()], "/x/my pib") && m.text().contains("'/x/my pib' docs lists") && m.text().contains("'/x/my pib' self guide says")
+    assert tell_of_self(mut m, [bash_spec()], "/x/my pib") && m.text().contains("ask '/x/my pib': `docs` lists")
     assert without_note(m.text()) == "change pib" && !tell_of_self(mut m, [bash_spec()], "/x/my pib")
     let routed: Message = user_message("change pib${route_note("ab12", true)}", 1)
     assert tell_of_self(mut routed, [bash_spec()], "/x/my pib") && route_of(routed.text()) == "ab12" && without_note(routed.text()) == "change pib"
