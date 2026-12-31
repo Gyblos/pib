@@ -12,6 +12,7 @@
 //        | {"wait": 500, ...}                             (say nothing for that long, the first time)
 //        | {"cut": true}                                    (drop the connection mid-reply)
 //        | {"hangup": true}                                 (drop it unanswered, once)
+//        | {"echo": true}                                   (say what the last tool printed)
 //        | {"decline": true}                                (stop_reason "refusal" within a message thread)
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
 // A later user message without a script (a thread's report, a steer) is answered "noted".
@@ -107,7 +108,9 @@ function plan(messages) {
 	}
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };
 	const k = messages.slice(at + 1).filter((m) => m.role === "assistant").length;
-	return { step: script.steps[k] ?? { text: "done" }, delay: script.delay ?? 0, k, key: messages[at].text };
+	const step = script.steps[k] ?? { text: "done" };
+	if (step.echo) step.text = last.text;
+	return { step, delay: script.delay ?? 0, k, key: messages[at].text };
 }
 
 function words(step) {
