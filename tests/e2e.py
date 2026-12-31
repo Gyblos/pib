@@ -1966,8 +1966,8 @@ def test_rpc_own_commands(box):
 
 def main():
     wanted = sys.argv[1:]
-    import e2e_leaders, e2e_swarm, e2e_tui
-    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders)}
+    import e2e_grind, e2e_leaders, e2e_swarm, e2e_tui
+    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders), **vars(e2e_grind)}
     tests = [(n[5:], f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if wanted:
         tests = [(n, f) for n, f in tests if n in wanted]
