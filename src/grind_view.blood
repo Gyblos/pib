@@ -34,8 +34,8 @@ fn Grind.report(g: Grind) -> str {
         }
         out.push("\n\nIt is on the branch ${g.branch}, a commit for each. Nothing was merged and the user's files are as they were. To see it: git diff ${short_commit(g.from)} ${g.branch}")
     }
-    if g.ending.ends_with(NO_ROOM) || g.ending == "the spending limit is used up" {
-        out.push("\nIt stopped for money. To go on from here, the user can ${if g.kept() > 0 { "switch to that branch or merge it, " } else { "" }}raise the limit with /max-cost and write \"grind it\" again. Tell them.")
+    if g.ending.contains(NO_ROOM) || g.ending == "the spending limit is used up" {
+        out.push("\nIt stopped for money. To go on from here, the user can ${if g.kept() > 0 { "switch to that branch or merge it, " } else { "" }}raise the limit with ${if g.ending.contains("$NO_ROOM of ") { "/project edit" } else { "/max-cost" }} and write \"grind it\" again. Tell them.")
     }
     if g.ledger.len() > 0 { out.push("\nEvery try is written down in ${g.ledger}") }
     out.push("\n\nTell the user how it went, with these numbers and no others. Do not merge it.")

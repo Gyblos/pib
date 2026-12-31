@@ -99,7 +99,7 @@ fn cap(mut h: Hub, why: str) needs { Sys } {
         " This is the limit you gave pib, not your balance with the provider: raise it with --max-cost.${if h.folder.len() > 0 { " What was left to do is kept: pib -c shows it and goes on when you say so." } else { "" }}"
     } else {
         let kept: str = kept_text(threads, reports)
-        " Nothing is lost${if kept.len() > 0 { ": $kept" } else { "" }}. This is the limit you gave pib, not your balance with the provider."
+        " Nothing is lost${if kept.len() > 0 { ": $kept" } else { "" }}. This is the limit you gave ${if why.starts_with(QUOTA_OVER) { "the project" } else { "pib" }}, not your balance with the provider."
     }
     warn(mut h, 0, "$why. Every session was stopped.$hint")
     for i in 0..h.threads.len() { halt(mut h, i) }
@@ -203,16 +203,24 @@ fn hold_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>)
     warn(mut h, i, "The spending limit is used up: your message is kept for when you let it go on")
 }
 
-/// Says once that the limit is near.
+/// Says once of each limit that it is near.
 fn note_nearly(mut h: Hub) {
+    if h.capped.len() > 0 { return }
+    if h.quota is .Some(q) && !h.quota_warned && past_quota_warning(h) {
+        h.quota_warned = true
+        warn(mut h, 0, "$$${money(h.spent + q.elsewhere)} of the $$${money_limit(q.most)} for ${q.project} is spent. At the limit its leaders pause, and you can let them go on")
+    }
     let limit: f64 = h.limit ?? return
-    if h.warned || h.capped.len() > 0 || !past_warning(h) { return }
+    if h.warned || !past_warning(h) { return }
     h.warned = true
     warn(mut h, 0, "${nearly_text(h.spent_in_all(), limit)} ${if h.headless { "At the limit everything stops" } else { "At the limit everything pauses, and you can let it go on" }}")
 }
 
 /// Whether what is spent already makes a warning about this limit pointless.
 fn past_warning(h: Hub) -> bool { if h.limit is .Some(limit) { is_near(h.spent_in_all(), limit) } else { false } }
+
+/// The same for the one of the project.
+fn past_quota_warning(h: Hub) -> bool { if h.quota is .Some(q) { is_near(h.spent + q.elsewhere, q.most) } else { false } }
 
 /// Whether so much of `limit` is spent that it is worth a warning.
 fn is_near(spent: f64, limit: f64) -> bool { limit > 0.0 && reaches(spent, limit * NEARLY) }
@@ -222,12 +230,16 @@ fn nearly_text(spent: f64, limit: f64) -> str { "$$${money(spent)} of $$${money_
 // ---------------------------------------------------------------------------------------------
 // Going on
 
-/// What Enter adds to the limit: as much as the user gave last, and enough to go on with. Nothing
+/// What Enter adds to the limit that is used up, the one of the run or the one of the project: as much as the user gave last, and enough to go on with. Nothing
 /// when more money is not what is missing.
 fn Hub.offer(h: Hub) -> Option<f64> {
-    if !h.capped.starts_with("Spending limit") || !(h.step > 0.0) { return .None }
-    let over: f64 = h.spent_in_all() - (h.limit ?? return .None)
-    .Some(h.step * ((if over > 0.0 { over / h.step } else { 0.0 }).to_u64() + 1).to_f64())
+    let step: f64 = if h.held_by_quota() && h.quota is .Some(q) { q.step } else { h.step }
+    if !h.capped.starts_with("Spending limit") || !(step > 0.0) { return .None }
+    let (spent, most) = h.purse() ?? return .None
+    let over: f64 = spent - most
+    let times: f64 = ((if over > 0.0 { over / step } else { 0.0 }).to_u64() + 1).to_f64()
+    // Not one that would be used up already.
+    .Some(step * (if reaches(spent, most + step * times) { times + 1.0 } else { times }))
 }
 
 /// Whether there is something from an earlier run that the user has not decided on.
@@ -242,14 +254,24 @@ fn Hub.left_over(h: Hub) -> bool {
 /// Whether Enter in an empty box makes it go on.
 fn Hub.can_go_on(h: Hub) -> bool { h.offer() is .Some(_) || h.left_over() }
 
-/// Goes on because the user said so, with a higher limit if that was what stopped it. Returns whether
-/// it did.
+/// Goes on because the user said so, with a higher limit if that was what stopped it. If the other
+/// limit is used up too it stays paused, and says so. Returns whether it did anything.
 fn Hub.go_on(mut h: Hub) -> bool needs { Sys } {
     if !h.can_go_on() || h.capped.len() > 0 && mono_ms() < h.capped_at + TOO_SOON_MS { return false }
     if h.offer() is .Some(more) {
-        h.limit = .Some((h.limit ?? 0.0) + more)
+        if h.held_by_quota() && h.quota is .Some(q) {
+            h.quota = .Some(Quota { project: q.project.clone(), most: q.most + more, step: q.step, elsewhere: q.elsewhere })
+            h.quota_warned = past_quota_warning(h)
+        } else {
+            h.limit = .Some((h.limit ?? 0.0) + more)
+            h.warned = past_warning(h)
+        }
+        let why: str = used_up(h)
+        if why.len() > 0 {
+            cap(mut h, why)
+            return true
+        }
         h.capped = ""
-        h.warned = past_warning(h)
         share_limit(mut h, .None)
     }
     release(mut h)
@@ -464,10 +486,11 @@ fn take_over(mut h: Hub) needs { Sys } {
 fn pause_lines(h: Hub, width: u64) -> Vec<str> {
     let parts: Vec<str> = []
     if h.capped.len() > 0 {
-        if h.offer() is .Some(more) {
-            parts = ["$$${money(h.spent_in_all())} of $$${money_limit(h.limit ?? 0.0)} used", "Enter adds $$${money_limit(more)} and continues", "/max-cost for another amount"]
+        if h.offer() is .Some(more) && h.purse() is .Some(p) {
+            let whose: str = if h.held_by_quota() && h.quota is .Some(q) { " for ${q.project}" } else { "" }
+            parts = ["$$${money(p.0)} of $$${money_limit(p.1)}$whose used", "Enter adds $$${money_limit(more)} and continues", "${if whose.len() > 0 { "/project edit" } else { "/max-cost" }} for another amount"]
         } else {
-            parts = [h.capped.clone(), "/max-cost changes the limit"]
+            parts = [h.capped.clone(), "${if h.capped_by_quota() { "/project edit" } else { "/max-cost" }} changes the limit"]
         }
     } else if h.left_over() {
         let (threads, reports) = h.kept_back()
@@ -496,9 +519,21 @@ fn pause_lines(h: Hub, width: u64) -> Vec<str> {
 fn ui_go_on(mut ui: Ui, mut h: Hub) needs { Sys } {
     let (threads, reports) = h.kept_back()
     let raised: bool = h.capped.len() > 0
+    let of_project: bool = h.held_by_quota()
     if !h.go_on() { return }
     let parts: Vec<str> = []
-    if raised && h.limit is .Some(limit) { parts.push("The limit is $$${money_limit(limit)} now") } else { parts.push("Going on") }
+    if raised && of_project && h.quota is .Some(q) {
+        parts.push("The limit of ${q.project} is $$${money_limit(q.most)} for this run")
+    } else if raised && h.limit is .Some(limit) {
+        parts.push("The limit is $$${money_limit(limit)} now")
+    } else {
+        parts.push("Going on")
+    }
+    // The other limit still holds them.
+    if h.capped.len() > 0 {
+        threads = 0
+        reports = 0
+    }
     if threads > 0 { parts.push(count_of(threads, "paused thread")) }
     if reports > 0 { parts.push(count_of(reports, "report")) }
     ui_say(mut ui, DIM, "  ", std.text.join(parts, " · "))

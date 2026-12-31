@@ -163,7 +163,7 @@ The form asks for four things:
 - **Name.** It follows the folder until you write one.
 - **Folder.** Tab completes it, and says the branch and the repository of each folder. With nothing written it offers folders that already have chats, but nothing becomes a project until you make it one. For an address of GitHub, pib asks where to put it and then runs your `git clone`, with your own access; Esc stops it and leaves nothing behind.
 - **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
-- **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit).
+- **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit). When it is used up they pause, and Enter adds the same amount again.
 
 Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project.
 
@@ -338,7 +338,7 @@ Enter in an empty box adds the same amount again and lets everyone go on, in all
 Also:
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
-- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those stop and the rest go on. It counts in the interface only, not with `-p`, and pib warns when it can't be kept because the price of the model is not known.
+- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those pause and the rest go on. The line over the box then says `$2.00 of $2 for Shop used`, and Enter raises that limit, for this run of pib and for all of them; `/project edit` changes the one in the list. If both limits are used up, each Enter raises one. pib warns once for each limit at 80%. The one of a project counts in the interface only, not with `-p`, and pib warns when it can't be kept because the price of the model is not known.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.

@@ -303,6 +303,8 @@ test "Enter adds what the user gave last, as often as it takes to go on" {
         for part in pause_lines(h, 40) { assert text_width(without_codes(part, "")) <= 40 }
         h.spent = 3.5
         assert dollars(h.offer()) == 3.0
+        h.spent = 1.9999999
+        assert dollars(h.offer()) == 2.0
         // Nobody can have given nothing.
         h.step = 0.0
         assert h.offer() is .None && !press_enter(mut h)
@@ -476,6 +478,102 @@ test "without anybody to ask, the limit ends the run and says how to go on" {
         stops(mut h, 0, "")
         assert h.idle()
         assert h.threads[0].status == .Failed
+        close_test_hub(move h)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The limit of a project
+
+priv fn shop(most: f64, elsewhere: f64) -> Option<Quota> { .Some(Quota { project: "Shop", most, step: 1.0, elsewhere }) }
+
+test "the limit of a project pauses its leaders, and Enter raises that one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.Some(10.0)) == "" && h.note_quota(shop(1.0, 0.0)) == ""
+        reply(mut h, 0, "a", 0.85)
+        assert told_user(h, "$$0.85 of the $$1 for Shop is spent. At the limit its leaders pause") == 1
+        reply(mut h, 0, "b", 0.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.10 of $$1"
+        assert told_user(h, "is spent") == 1
+        assert told_user(h, "Nothing is lost. This is the limit you gave the project, not your balance with the provider") == 1
+        stops(mut h, 0, "")
+        assert heard(mut h, 0).len() == 0 && halts(h) == "running"
+        let line: str = without_codes(std.text.join(pause_lines(h, 120), "|"), "")
+        assert line.ends_with("$$1.10 of $$1 for Shop used · Enter adds $$1 and continues · /project edit for another amount")
+
+        assert press_enter(mut h)
+        let q: Quota = h.quota ?? Quota { project: "", most: 0.0 }
+        assert q.most == 2.0 && q.step == 1.0 && dollars(h.limit) == 10.0
+        assert h.capped == "" && heard(mut h, 0).len() == 1
+        // It gets a warning of its own.
+        reply(mut h, 0, "c", 0.6)
+        assert told_user(h, "$$1.70 of the $$2 for Shop is spent") == 1
+        close_test_hub(move h)
+    }
+}
+
+test "what another leader or the list of projects changes lets a project go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.None) == "" && h.note_quota(shop(2.0, 1.5)) == ""
+        reply(mut h, 0, "part", 0.25)
+        // The other one spends the rest.
+        let _ = h.note_quota(shop(2.0, 1.75))
+        assert h.capped == "Spending limit of Shop reached: $$2.00 of $$2"
+        stops(mut h, 0, "")
+        // More, but not enough.
+        let _ = h.note_quota(shop(2.0, 2.5))
+        let _ = h.note_quota(shop(2.5, 2.5))
+        assert h.capped == "Spending limit of Shop reached: $$2.75 of $$2.50" && heard(mut h, 0).len() == 0
+        assert told_user(h, "Every session was stopped") == 1
+        let _ = h.note_quota(shop(3.0, 2.5))
+        assert h.capped == "" && heard(mut h, 0).len() == 1 && h.threads[0].status == .Running
+
+        // The same when the project has no limit any more.
+        reply(mut h, 0, "part", 0.5)
+        stops(mut h, 0, "")
+        assert h.capped.contains("of Shop") && halts(h) == "running"
+        let _ = h.note_quota(.None)
+        assert h.capped == "" && heard(mut h, 0).len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "with both limits used up, each Enter raises one and says which is left" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let _ = h.note_quota(shop(1.0, 0.5))
+        reply(mut h, 0, "part", 1.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.75 of $$1"
+        stops(mut h, 0, "")
+        assert press_enter(mut h)
+        assert h.capped == "Spending limit reached: $$1.25 of $$1"
+        stops(mut h, 0, "")
+        assert halts(h) == "running" && heard(mut h, 0).len() == 0 && !h.go_on()
+        assert dollars(h.limit) == 1.0
+        assert press_enter(mut h)
+        assert h.capped == "" && dollars(h.limit) == 2.0 && heard(mut h, 0).len() == 1
+        // A project never waits for the limit of the run when that one has room, nor the other way around.
+        let _ = h.note_quota(shop(2.0, 0.75))
+        assert h.capped == "Spending limit of Shop reached: $$2.00 of $$2"
+        assert h.set_limit(.Some(100.0)) == "" && h.capped.contains("of Shop")
+        close_test_hub(move h)
+    }
+}
+
+test "a cost that is not known is the matter of the limit that there is" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.None) == ""
+        let _ = h.note_quota(shop(1.0, 0.0))
+        h.capped = "pi reports no cost for p/m, so the spending limit cannot be kept"
+        assert h.offer() is .None && h.capped_advice().starts_with("/project edit")
+        assert std.text.join(pause_lines(h, 200), "").contains("/project edit changes the limit")
+        let _ = h.note_quota(shop(5.0, 0.0))
+        assert h.capped.len() > 0
+        let _ = h.note_quota(.None)
+        assert h.capped == ""
         close_test_hub(move h)
     }
 }

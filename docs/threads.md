@@ -35,7 +35,7 @@ grind it: make startup 100x faster, accept nothing under 2x, every test must pas
 
 It stops at the target, after 5 tries in a row without a win (or as many as you say), when another try does not fit in the money, or when you say so: Esc, or `/stop grind`. That an agent sees nothing left to improve does not stop it.
 
-If the [spending limit](usage.md#spending-limit) comes in the middle of a try, the grind pauses with everything else and goes on with that same try when you say so. If it ended because another try did not fit, the report says how to go on: raise the limit and ask again, from its branch.
+If the [spending limit](usage.md#spending-limit) comes in the middle of a try, the grind pauses with everything else and goes on with that same try when you say so. If it ended because another try did not fit, the report says how to go on: raise the limit, that of the run or that of the [project](usage.md#projects), and ask again, from its branch.
 
 At the end you have the number before and after, what was kept, the cost and the branch. Nothing is merged, and your files, your index and your branch stay as they were.
 

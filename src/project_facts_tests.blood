@@ -61,6 +61,25 @@ test "a project has what its leaders do" {
     }
 }
 
+test "what is added to the limit of a project counts for all its leaders, until the list has another" {
+    provide { std.sys.Host } {
+        let w = watched_shop()
+        let shop: fn(f64, f64) -> (str, Quota) = { step, most => ("/shop", Quota { project: "Shop", most, step }) }
+        let most: fn(ProjectWatch) -> f64 = { w => w.most_for(w.list.all[0]) ?? 0.0 }
+        note_raises(mut w, [shop(5.0, 5.0), shop(5.0, 10.0), ("/web", Quota { project: "Web", most: 50.0, step: 5.0 })])
+        assert most(w) == 10.0 && w.most_for(w.list.all[1]) is .None
+        // The leader that raised it is closed, and a new one has only what the list says.
+        note_raises(mut w, [shop(5.0, 5.0)])
+        assert most(w) == 10.0
+        w.list.all[0].limit = .Some(7.0)
+        note_raises(mut w, [shop(5.0, 10.0)])
+        assert most(w) == 7.0
+        note_raises(mut w, [shop(7.0, 14.0)])
+        assert most(w) == 14.0
+        w.close()
+    }
+}
+
 test "how a project is, in words" {
     let day: u64 = 86400000
     let of: fn(ProjectState) -> str = { s => without_codes(project_mood(s, 100 * 86400000, 40), "") }

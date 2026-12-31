@@ -188,6 +188,8 @@ pub struct Hub {
     priv step: f64 = 0.0
     /// The user knows that the limit is near.
     priv warned: bool = false
+    /// And that the one of the project is.
+    priv quota_warned: bool = false
     /// Nobody is there to let it go on.
     priv headless: bool = false
     /// The session came with something left from an earlier run, that waits for the user.

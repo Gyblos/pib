@@ -731,7 +731,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
         // Those at work have not been paid for yet.
         let each: f64 = try_cost(h, n, at_work)
         if !try_fits(grind_left(h, n), each * (at_work + 1).to_f64()) {
-            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, $NO_ROOM" }
+            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, $NO_ROOM${if h.held_by_quota() && h.quota is .Some(q) { " of ${q.project}" } else { "" }}" }
             return
         }
         let why: str = start_try(mut h, n)

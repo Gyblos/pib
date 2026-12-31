@@ -80,6 +80,14 @@ priv struct FolderJob {
     job: BashJob
 }
 
+/// What the user has added to the limit of a project since pib began.
+priv struct ProjectRaise {
+    id: str
+    /// The limit in the list then: another one starts anew.
+    from: f64
+    more: f64
+}
+
 /// Keeps up with the projects.
 struct ProjectWatch {
     dir: str
@@ -92,6 +100,7 @@ struct ProjectWatch {
     priv stamp_at: u64 = 0
     /// The projects that have a leader, so that each opening is noted once.
     priv open: Vec<str> = []
+    priv raises: Vec<ProjectRaise> = []
     priv facts: Vec<FolderFacts> = []
     priv jobs: Vec<FolderJob> = []
     /// The title of each chat, with its time.
@@ -110,7 +119,7 @@ fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is
 fn ProjectWatch.close(move w: ProjectWatch) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     drop_counts(mut w)
     stop_clone(mut w)
-    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _ } = move w
+    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, raises: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _ } = move w
     for j in move jobs { end_count(move j) }
     match move cloning {
         .Some(job) => { let _ = job.into_result() },
@@ -417,8 +426,37 @@ priv fn refresh_list(mut w: ProjectWatch, now: u64) needs { std.sys.Fs } {
 /// The next look at the list reads it, without waiting.
 fn ProjectWatch.renew(mut w: ProjectWatch) { w.stamp_at = 0 }
 
+/// The limit of a project in this run: what the list says and what was added from any of its leaders,
+/// also from one that is closed now.
+fn ProjectWatch.most_for(w: ProjectWatch, p: Project) -> Option<f64> {
+    let most: f64 = p.limit ?? return .None
+    for r in w.raises {
+        if r.id == p.id && r.from == most { return .Some(most + r.more) }
+    }
+    .Some(most)
+}
+
+/// Takes note of what the leaders have let their projects spend: the folder and the limit of each one.
+priv fn note_raises(mut w: ProjectWatch, quotas: Vec<(str, Quota)>) {
+    let raises: Vec<ProjectRaise> = []
+    for p in w.list.all {
+        let from: f64 = p.limit ?? continue
+        let most: f64 = w.most_for(p) ?? from
+        for (folder, q) in quotas {
+            if folder == p.folder && q.project == p.name && q.step == from && q.most > most { most = q.most }
+        }
+        if most > from { raises.push(ProjectRaise { id: p.id.clone(), from, more: most - from }) }
+    }
+    w.raises = raises
+}
+
 /// Tells every leader the name and the limit of its project.
 priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
+    let quotas: Vec<(str, Quota)> = []
+    for l in all {
+        if l.hub.quota is .Some(q) { quotas.push((l.ui.cwd.clone(), q.clone())) }
+    }
+    note_raises(mut w, quotas)
     let open: Vec<str> = []
     for k in 0..all.len() {
         let at: Option<u64> = w.list.of_folder(all[k].ui.cwd)
@@ -431,7 +469,7 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
                 name = p.name.clone()
                 open.push(p.id.clone())
             }
-            if p.limit is .Some(most) { quota = .Some(Quota { project: p.name.clone(), most, elsewhere: spent_in(all, p.folder) - all[k].hub.spent }) }
+            if w.most_for(p) is .Some(most) { quota = .Some(Quota { project: p.name.clone(), most, step: p.limit ?? most, elsewhere: spent_in(all, p.folder) - all[k].hub.spent }) }
         }
         if all[k].ui.project != name {
             all[k].ui.project = name
@@ -492,6 +530,9 @@ fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { S
     read_chats(mut w, all[at].hub.options, own, order, mono_ms())
     w.own = .Some(own)
     let states: Vec<ProjectState> = project_states(w, all[at].ui.cards, at)
-    for k in 0..states.len() { states[k].spent = spent_in(all, states[k].folder) }
+    for k in 0..states.len() {
+        states[k].spent = spent_in(all, states[k].folder)
+        states[k].limit = w.most_for(w.list.all[k])
+    }
     shelf_news(mut all[at].ui, states, w.list.problem)
 }

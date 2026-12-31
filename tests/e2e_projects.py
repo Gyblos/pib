@@ -244,6 +244,77 @@ def test_projects_own_limit(box):
 test_projects_own_limit.sandbox = {"price": 1.0}
 
 
+def test_projects_limit_goes_on(box):
+    """The limit of a project is a pause too: Enter raises that one, for all its leaders, and no other."""
+    keep(box, {"name": "Here", "folder": box.work, "maxCost": 1}, {"name": "Api", "folder": folder(box, "api")})
+    t = start(box, "--max-cost", "50", cols=120)
+    step = lambda name: call("bash", command=f"echo {name} >>steps.txt")
+    # This one waits for its own command while the other spends the money.
+    do(t, scn(call("bash", command="sleep 2.5"), step("first"), say("the first is over")) + "\r", r"sleep 2\.5")
+    do(t, "/leader more\r", r"2 more")
+    do(t, scn(*[step(f"s{n}") for n in range(9)], say("the second is over")) + "\r", r"\$0\.\d+ of the \$1 for Here is spent\. At the limit its\s+leaders pause")
+    assert t.wait_for(r"Spending limit of Here reached: \$1\.\d0 of \$1\.\s[\s\S]*Nothing is\s+lost[\s\S]*you\s+gave\s+the\s+project", 10), t.screen.text()
+    assert t.wait_for(r"\$1\.\d0 of \$1 for Here used · Enter adds \$1 and continues · /project edit for another amount", 5), t.screen.text()
+    # The limit of the run has room, and more of it changes nothing.
+    before = len(box.mock.requests())
+    do(t, "/max-cost 60\r", r"of a limit of \$60\. Here: \$1\.\d0 of its own limit of \$1")
+    do(t, "and now?\r", r"Spending limit of Here reached[\s\S]*Enter in an empty\s+box\s+adds\s+\$1\s+and\s+continues,\s+/project\s+edit")
+    t.send("\x03")
+    do(t, "\x1b1", r"for Here used · Enter adds \$1")
+    t.pump(0.5)
+    assert len(box.mock.requests()) == before, "something went on by itself"
+    # From the other leader, which did not spend it.
+    do(t, "\r", r"The limit of Here is \$2 for this run")
+    assert t.wait_for(r"the first is over\s*\n", 10), t.screen.text()
+    do(t, "\x1b2", r"the second is over\s*\n|for Here used")
+    do(t, "/projects\r", r"\$\d\.\d\d of \$2")
+    do(t, ESC, r"Ask for anything")
+    end(t)
+    steps = box.read("steps.txt").split()
+    assert len(steps) == len(set(steps)) and "first" in steps, steps
+    # The list keeps what the user wrote in it.
+    assert listed(box)[0]["maxCost"] == 1, listed(box)
+
+
+test_projects_limit_goes_on.sandbox = {"price": 0.1}
+
+
+def test_projects_edit_goes_on(box):
+    """Another limit in the form does the same as Enter, when it leaves room."""
+    keep(box, {"name": "Here", "folder": box.work, "maxCost": 1})
+    t = start(box, cols=120)
+    do(t, scn(*[call("bash", command=f"echo s{n} >>steps.txt") for n in range(14)], say("all of it is over")) + "\r", r"for Here used · Enter adds \$1")
+    do(t, "/project edit\r\t\t\t", r"▌Limit +1")
+    do(t, "\x150.5\r", r"Saved Here")
+    assert t.wait_for(r"\$1\.\d0 of \$0\.50 for Here used · Enter adds \$1", 5), t.screen.text()
+    do(t, "/project edit\r\t\t\t", r"▌Limit +0\.5")
+    do(t, "\x15\r", r"Saved Here")
+    assert t.wait_for(r"all of it is over\s*\n", 15), t.screen.text()
+    end(t)
+    steps = box.read("steps.txt").split()
+    assert len(steps) == len(set(steps)), steps
+
+
+test_projects_edit_goes_on.sandbox = {"price": 0.1}
+
+
+def test_projects_limit_of_a_grind(box):
+    """A try that does not fit in the limit of the project ends the grind, and it says which limit to raise."""
+    from e2e_grind import grind, ledger, project, tidy
+    before = project(box)
+    keep(box, {"name": "Here", "folder": box.work, "maxCost": 5})
+    t = start(box, "--max-cost", "900", cols=120)
+    do(t, grind(box, "echo $(($(cat value.txt) - 1)) > value.txt", steps=[{"n": 20000, "size": 2}]) + "\r", r"END\s*\n", 30)
+    end(t)
+    tidy(box, before, 1)
+    last = ledger(box)[-1]
+    assert last["reason"].endswith("does not fit in the spending limit of Here"), last
+    assert "raise the limit with /project edit and" in results(box.mock.requests()), results(box.mock.requests())
+
+
+test_projects_limit_of_a_grind.sandbox = {"price": 0.0001}
+
+
 def test_projects_limit_without_a_price(box):
     """A limit that can't be kept is said, and doesn't stop the work."""
     keep(box, {"name": "Here", "folder": box.work, "maxCost": 5})

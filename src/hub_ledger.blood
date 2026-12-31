@@ -19,7 +19,10 @@ pub fn Hub.spent_in_all(h: Hub) -> f64 { h.spent + h.elsewhere }
 /// What the project of a hub may spend in one run of pib.
 struct Quota {
     project: str
+    /// With what the user has added since pib began.
     most: f64
+    /// The limit as it is in the list of projects: Enter adds as much again.
+    step: f64 = 0.0
     /// What its other leaders have spent, those that were closed too.
     elsewhere: f64 = 0.0
 }
@@ -58,9 +61,14 @@ priv fn used_up(h: Hub) -> str {
 
 const QUOTA_OVER: str = "Spending limit of"
 
+/// Whether it is the limit of the project that has stopped the sessions.
+fn Hub.capped_by_quota(h: Hub) -> bool {
+    h.capped.starts_with(QUOTA_OVER) || h.capped.len() > 0 && !h.capped.starts_with("Spending limit") && h.limit is .None && h.quota is .Some(_)
+}
+
 /// What to do about the limit that has stopped the sessions.
 fn Hub.capped_advice(h: Hub) -> str {
-    if h.capped.starts_with(QUOTA_OVER) { "/project edit changes the limit of the project." } else { "/max-cost <dollars> sets a new limit for this run, /max-cost none removes it." }
+    if h.capped_by_quota() { "/project edit changes the limit of the project." } else { "/max-cost <dollars> sets a new limit for this run, /max-cost none removes it." }
 }
 
 /// The model of a session that is open whose price is not known, so that no limit can be kept.
@@ -75,8 +83,8 @@ priv fn Hub.unpriced(h: Hub) -> Option<Model> {
     .None
 }
 
-/// Takes note of the limit of the project and of what its other leaders have spent. Returns why it
-/// can't be kept, once for each model.
+/// Takes note of the limit of the project and of what its other leaders have spent, and lets go on
+/// what it had paused if there is room now. Returns why it can't be kept, once for each model.
 fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) -> str needs { Sys } {
     if h.quota is .None && quota is .Some(q) {
         if h.unkept.len() > 0 && h.unkept == h.threads[0].model { return "" }
@@ -87,14 +95,26 @@ fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) -> str needs { Sys } {
     }
     h.unkept = ""
     match h.quota {
-        .Some(old) => if quota is .Some(q) && q.most == old.most && q.elsewhere == old.elsewhere && q.project == old.project { return "" },
+        .Some(old) => if quota is .Some(q) && q.most == old.most && q.step == old.step && q.elsewhere == old.elsewhere && q.project == old.project { return "" },
         .None => if quota is .None { return "" },
     }
+    let same: bool = if h.quota is .Some(old) && quota is .Some(q) { q.most == old.most } else { false }
     h.quota = quota.clone()
-    if h.capped.starts_with(QUOTA_OVER) { h.capped = "" }
-    if h.capped.len() > 0 { return "" }
+    if !same { h.quota_warned = past_quota_warning(h) }
     let why: str = used_up(h)
-    if why.len() > 0 { cap(mut h, why) } else { share_limit(mut h, .None) }
+    if h.capped.len() > 0 {
+        // Such as a price that is not known: only without any limit does it not matter.
+        if !h.capped.starts_with("Spending limit") && h.tight_limit() is .Some(_) { return "" }
+        h.capped = why.clone()
+        if why.len() > 0 { return "" }
+        share_limit(mut h, .None)
+        release(mut h)
+    } else if why.len() > 0 {
+        cap(mut h, why)
+    } else {
+        share_limit(mut h, .None)
+        note_nearly(mut h)
+    }
     ""
 }
 
@@ -152,13 +172,21 @@ fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
 pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
     if limit is .Some(_) && h.unpriced() is .Some(m) { return no_price(m) }
     let paused: bool = h.capped.len() > 0
+    let by_quota: bool = h.capped.starts_with(QUOTA_OVER)
     h.limit = limit
     h.step = limit ?? 0.0
     h.capped = ""
     h.warned = past_warning(h)
     share_limit(mut h, .None)
     let why: str = used_up(h)
-    if why.len() > 0 { cap(mut h, why) } else if paused { release(mut h) }
+    if by_quota && why.starts_with(QUOTA_OVER) {
+        // It has nothing to do with this one, and was said already.
+        h.capped = why
+    } else if why.len() > 0 {
+        cap(mut h, why)
+    } else if paused {
+        release(mut h)
+    }
     ""
 }
 

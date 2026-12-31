@@ -569,9 +569,10 @@ test "a project has a limit of its own, which the one of the run can come before
 
         reply(mut h, 0, "the rest", 0.25)
         assert h.capped == "Spending limit of Shop reached: $$1.00 of $$1" && h.capped_advice().contains("/project edit")
-        // The limit of the run has nothing to do with it.
+        // The limit of the run has nothing to do with it, and it isn't said twice.
+        let said: u64 = h.events.len()
         assert h.set_limit(.Some(50.0)) == ""
-        assert h.capped.contains("of Shop")
+        assert h.capped.contains("of Shop") && h.events.len() == said
         let _ = h.note_quota(.Some(Quota { project: "Shop", most: 2.0, elsewhere: 0.5 }))
         assert h.capped == ""
         let _ = h.note_quota(.None)
