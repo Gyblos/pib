@@ -31,7 +31,8 @@ reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
 abort||stop what the session is doing
 help||this list
-quit||exit"
+exit||leave pib
+quit||leave pib"
 
 priv const HELP_END: str = "!command runs in the shell; !!command keeps it out of the conversation. @ names a file.
 Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.

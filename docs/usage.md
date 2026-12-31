@@ -20,7 +20,8 @@
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
-| `/hotkeys`, `/help`, `/quit` | |
+| `/hotkeys`, `/help` | |
+| `/exit`, `/quit` | Leave pib |
 | `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
 
 Commands, their arguments and files after `@` are offered while you type: the arrows choose and Tab completes. In every list, typing searches.
