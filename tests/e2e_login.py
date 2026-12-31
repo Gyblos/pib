@@ -568,3 +568,18 @@ def test_tui_login_chatgpt(box):
     ui.do("still here\r", r"still here")
     ui.leave()
     assert "secret" not in everything_written(box)
+
+
+def test_tui_login_serves_leaders(box):
+    """Signing in from one leader reaches one that was open already, and the ones that come later."""
+    server = connect(box)
+    ui = Screen(box)
+    ui.do("/leader early\r", r"2 early")
+    ui.do("/login openai\r", r"❯ Continue with ChatGPT")
+    ui.do("\r", r"using your ChatGPT plan")
+    ui.do("/leader late\r", r"3 late")
+    for keys, name in (("", "late"), ("\x1b1", "first")):
+        ui.do(keys + "/model gpt-6.2-sol\r", r"openai/gpt-6\.2-sol[^\n]*ChatGPT plan")
+        ui.do(f"hello from {name}\r", rf"noted:\s*hello from {name}")
+    assert [a["token"] for a in server.answers] == [account(box)["access"]] * 2, server.answers
+    ui.leave()
