@@ -229,8 +229,10 @@ pub struct FileSearch {
     pub enough: bool = false
 }
 
-/// Runs a program from pib's own `bin` folder or the system. When it is in neither, downloads its
-/// latest release from GitHub, as pi does.
+/// Runs a program from pib's own `bin` folder or the system. When it is in neither, downloads a
+/// fixed release from GitHub, and installs it only if the archive has the SHA-256 written here.
+/// To move to another release, change the version and its four hashes together: take them from the
+/// archives, and compare them with what the release publishes.
 priv const LAUNCH: str = r#"
 name=$1 title=$2 repo=$3 tag=$4 asset=$5 bin=$6
 shift 6
@@ -238,7 +240,8 @@ shift 6
 for found in "$name" $([ "$name" = fd ] && echo fdfind); do
   command -v "$found" >/dev/null && exec "$found" "$@"
 done
-fail() { [ -n "$work" ] && rm -rf "$work"; echo "$title is not available and could not be downloaded" >&2; exit 127; }
+work=
+fail() { [ -n "$work" ] && rm -rf "$work"; echo "$title is not available and ${1:-could not be downloaded}" >&2; exit 127; }
 case $PI_OFFLINE in 1 | [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss]) fail ;; esac
 case $(uname -sm) in
   "Darwin arm64") target=aarch64-apple-darwin ;;
@@ -247,16 +250,30 @@ case $(uname -sm) in
   "Linux x86_64") target=x86_64-unknown-linux-musl ;;
   *) fail ;;
 esac
-if [ "$name $target" = "fd x86_64-apple-darwin" ]; then
-  version=10.3.0
-else
-  latest=$(curl -qfsSLI --max-time 10 -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest" 2>/dev/null) || fail
-  version=${latest##*/}
-  version=${version#v}
-fi
+case $name in
+  rg) version=16.0.0 ;;
+  fd) version=10.5.2 ;;
+esac
+case "$name $target" in
+  "rg aarch64-apple-darwin") sha256=5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1 ;;
+  "rg x86_64-apple-darwin") sha256=aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa ;;
+  "rg aarch64-unknown-linux-musl") sha256=374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110 ;;
+  "rg x86_64-unknown-linux-musl") sha256=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0 ;;
+  "fd aarch64-apple-darwin") sha256=81bf98a16d3d7230e4a9123fcede243d71ea31a577113476ed43f1cdf4773162 ;;
+  "fd x86_64-apple-darwin") sha256=0f02e6000a8c896cd254cf4dccc7da1e604e77a32c6783609eed5e4cb07785e3 ;;
+  "fd aarch64-unknown-linux-musl") sha256=63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a ;;
+  "fd x86_64-unknown-linux-musl") sha256=7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694 ;;
+  *) fail ;;
+esac
 mkdir -p "$bin" && work=$(mktemp -d "$bin/download.XXXXXX") || fail
 folder=$asset$version-$target
-curl -qfsSL --max-time 120 -o "$work/archive" "https://github.com/$repo/releases/download/$tag$version/$folder.tar.gz" 2>/dev/null || fail
+url=https://github.com/$repo/releases/download/$tag$version/$folder.tar.gz
+curl -qfsSL --max-time 120 -o "$work/archive" "$url" 2>/dev/null || fail
+# Linux has sha256sum and macOS shasum; reading from stdin keeps the path out of the answer.
+got=$({ sha256sum <"$work/archive" || shasum -a 256 <"$work/archive"; } 2>/dev/null)
+got=${got%% *}
+[ -n "$got" ] || fail "was not installed: neither sha256sum nor shasum could check the download, which was deleted"
+[ "$got" = "$sha256" ] || fail "was not installed: $url does not have the expected SHA-256 (expected $sha256, got $got), so the download was deleted"
 tar xzf "$work/archive" -C "$work" 2>/dev/null && chmod 755 "$work/$folder/$name" && mv "$work/$folder/$name" "$bin/$name" || fail
 rm -rf "$work"
 exec "$bin/$name" "$@"

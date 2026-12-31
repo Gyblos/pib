@@ -11,7 +11,7 @@ Needs node (for bench/mock-llm.mjs) and git. Each test gets its own throwaway HO
 directory and working directory; a failing test leaves them behind for inspection.
 """
 from concurrent.futures import ThreadPoolExecutor
-import base64, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import base64, hashlib, io, json, os, re, shutil, signal, socket, subprocess, sys, tarfile, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -473,6 +473,78 @@ def test_search_tools(box):
     box.pib("-p", "--no-session", "--offline", "--tools", "find", scn(call("find", pattern="*"), say("ok")))
     if not any(os.path.exists(f"{d}/{n}") for d in ("/usr/bin", "/bin") for n in ("fd", "fdfind")):
         assert box.mock.requests()[-1]["toolResults"][0]["text"] == "fd is not available and could not be downloaded"
+
+
+def test_search_download(box):
+    """Without ripgrep or fd, only an archive with the expected SHA-256 is installed. Nothing here
+    reaches the network: curl and uname are stand-ins, and there is no other program in the PATH."""
+    tools, asked, archive = (os.path.join(box.root, n) for n in ("tools", "urls", "archive.tar.gz"))
+    bin = os.path.join(box.agent, "bin")
+
+    def stand_in(name, script):
+        os.chmod(box.write(name, "#!/bin/sh\n" + script, tools), 0o755)
+
+    for name in ("mkdir", "mktemp", "rm", "cp", "tar", "gzip", "chmod", "mv"):
+        stand_in(name, f'exec {shutil.which(name)} "$@"\n')
+    stand_in("curl", f'eval "url=\\${{$#}}"; echo "$url" >>"{asked}"\nwhile [ "$1" != -o ]; do shift; done\ncp "{archive}" "$2"\n')
+
+    def search(tool):
+        box.pib("-p", "--no-session", "--tools", tool, scn(call(tool, pattern="one"), say("ok")))
+        return box.mock.requests()[-1]["toolResults"][0]["text"]
+
+    def release(folder, name, script):
+        data = ("#!/bin/sh\n" + script).encode()
+        member = tarfile.TarInfo(f"{folder}/{name}")
+        member.size = len(data)
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.addfile(member, io.BytesIO(data))
+        with open(archive, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    box.env.pop("PI_OFFLINE")
+    box.env["PATH"] = tools
+    event = {"type": "match", "data": {"path": {"text": "./b.txt"}, "lines": {"text": "one\n"}, "line_number": 3}}
+    programs = [
+        ("find", "fd", "fd", "sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2", 'echo "$PWD/b.txt"', "b.txt"),
+        ("grep", "rg", "ripgrep (rg)", "BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0",
+         f"printf '%s\\n' '{json.dumps(event)}'", "b.txt:3: one"),
+    ]
+    platforms = {
+        "Darwin arm64": "aarch64-apple-darwin", "Darwin x86_64": "x86_64-apple-darwin",
+        "Linux aarch64": "aarch64-unknown-linux-musl", "Linux x86_64": "x86_64-unknown-linux-musl",
+    }
+    hashers = [(n, shutil.which(n)) for n in ("sha256sum", "shasum") if shutil.which(n)]
+    pinned = set()
+    for system, target in platforms.items():
+        stand_in("uname", f"echo '{system}'\n")
+        for tool, name, title, url, script, found in programs:
+            folder = f"{url.rsplit('/', 1)[1]}-{target}"
+            actual = release(folder, name, script)
+            # Each of the system's ways to hash sees that this is not the release.
+            for hasher, path in hashers:
+                stand_in(hasher, f'exec {path} "$@"\n')
+                why = search(tool)
+                expected = re.search(r"expected ([0-9a-f]{64}), got " + actual + r"\)", why)
+                assert expected and why.startswith(f"{title} is not available and was not installed: "), why
+                assert os.listdir(bin) == [], os.listdir(bin)
+                os.remove(os.path.join(tools, hasher))
+            with open(asked) as f:
+                assert f.read().split()[-1] == f"https://github.com/{url}-{target}.tar.gz"
+            pinned.add(expected[1])
+            # With the expected hash the program is unpacked, kept and run.
+            stand_in("sha256sum", f"echo '{expected[1]}  -'\n")
+            assert search(tool) == found
+            assert os.listdir(bin) == [name] and os.access(os.path.join(bin, name), os.X_OK)
+            os.remove(os.path.join(bin, name))
+            os.remove(os.path.join(tools, "sha256sum"))
+    assert len(pinned) == len(platforms) * len(programs), pinned
+    # Nothing to hash with: nothing is installed.
+    assert "neither sha256sum nor shasum" in search("find") and os.listdir(bin) == []
+    # A variable of the user's with the name of one in the script is left alone.
+    kept = box.write("mine/notes.txt", "keep")
+    box.env.update(work=os.path.dirname(kept), PI_OFFLINE="1")
+    assert search("find") == "fd is not available and could not be downloaded"
+    assert os.path.exists(kept)
 
 
 def test_search_interrupted(box):
