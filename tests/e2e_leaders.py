@@ -55,7 +55,7 @@ def test_leaders_ask_and_fail(box):
     do(t, "/leader fails\r", r"3 fails")
     t.send(scn(call("bash", command="sleep 0.6"), {"error": 400, "message": "nope"}) + "\r")
     t.send("\x1b1")
-    assert t.wait_for(r"2 asks asks you", 10), t.screen.text(4)
+    assert t.wait_for(r"2 asks \? 1", 10), t.screen.text(4)
     do(t, "/leaders\r", r"Leaders[\s\S]*1 asking you[\s\S]*Dollars or euros\?")
     do(t, "2", r"Dollars or euros\?[\s\S]*▌")
     end(t)

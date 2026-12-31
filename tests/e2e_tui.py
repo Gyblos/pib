@@ -544,7 +544,7 @@ def test_tui_board(box):
     t.send("/threads\r")
     see(r"No threads yet")
     t.send(main + ENTER)
-    see(r"◆ slow[\s\S]*◆ stuck[\s\S]*Waiting for 2 threads")
+    see(r"2 threads  ░+  0 of 2 .*\n├─● slow .*\n╰─● stuck ")
     t.send(TAB)
     see(r"Threads +2 working[\s\S]*⣀ thinking +⠶ writing +⣤ reading +⣶ editing +⣿ running[\s\S]*main[\s\S]*❯ ├─◆ slow .*[⣀⣿].*Run echo first; sleep 1\.5[\s\S]*── slow ─")
     assert "Both are back" not in t.screen.text() and "/help" not in t.screen.text(), t.screen.text()
@@ -563,7 +563,7 @@ def test_tui_board(box):
     see(r"1 done · 1 stopped[\s\S]*── slow ─[\s\S]*slow is over|── slow ─[\s\S]*noted: also this")
     assert [q for q in box.mock.requests() if "also this" in (q.get("lastUser") or "")], "the message never reached the thread"
     t.send(ENTER)
-    see(r"── thread t1 · slow · done ─[\s\S]*/main to go back")
+    see(r"── thread t1 · slow · done ─[\s\S]*/main goes back.*\n▌ to main › slow ")
     t.send("/main\r")
     see(r"── main session ─[\s\S]*Both are back\.")
     t.send("\x03\x04")
@@ -581,8 +581,7 @@ def test_tui_nested_threads(box):
     see = lambda pattern: t.wait_for(pattern, 10) or (_ for _ in ()).throw(AssertionError(f"no {pattern!r} in:\n{t.screen.text()}"))
     see(r"/help")
     t.send(main + ENTER)
-    see(r"◆ lead .*\n├─◆ deep .*\n╰─◆ other ")
-    see(r"Waiting for 2 threads.*\n├─◆ lead .*waiting for 2 threads.*\n│ ├─◆ deep .*Run sleep 4.*\n│ ╰─◆ other .*Run sleep 4.*\n╰─◆ last .*Run sleep 4")
+    see(r"4 threads  ░+  0 of 4 .*\n├─◌ lead .*waiting for 2 threads.*\n│ ├─● deep .*Run sleep 4.*\n│ ╰─● other .*Run sleep 4.*\n╰─● last .*Run sleep 4")
     t.send(TAB)
     see(r"context  tools    time    cost\n +◆ main .*\n ❯ ├─◆ lead .*\n   │ ├─◆ deep .*\d+% +3 .*\n   │ ╰─◆ other .*\n   ╰─◆ last ")
     see(r"── lead ─[\s\S]*2 threads under it  2 not done")
@@ -606,7 +605,7 @@ def test_tui_board_models(box):
         t = box.term("--model", "think-one:low", cols=cols)
         assert t.wait_for(r"/help", 10), t.screen.text()
         t.send(main + ENTER)
-        assert t.wait_for(r"Waiting for 2 threads", 10), t.screen.text()
+        assert t.wait_for(r"2 threads .* 0 of 2", 10), t.screen.text()
         t.send(TAB)
         seen = r"main +think-one +low [\s\S]*deep +think-two +high [\s\S]*same +think-one +low " if cols > 60 else r"── deep ─[\s\S]*think-two +high"
         assert t.wait_for(seen, 5), t.screen.text()
@@ -617,15 +616,15 @@ def test_tui_board_models(box):
 
 
 def test_tui_many_threads(box):
-    """Twenty threads that start together take a line or two, and never more than six live ones."""
+    """Twenty threads that start together never take more than eight lines, and two when they end."""
     task = scn(call("bash", command="sleep 1"), say("fine"))
     main = scn({"parallel": [call("thread_spawn", task=task, name=f"job-{k}") for k in range(20)]}, call("thread_wait"), say("All of them."))
     t = box.term("--max-threads", "12", rows=60)
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send(main + ENTER)
-    assert t.wait_for(r"◆ 1?\d threads  job-0, job-1[\s\S]*… 6 more at work, 8 in the queue · Tab for the board", 10), t.screen.text()
+    assert t.wait_for(r"20 threads  ░+  0 of 20 .*\n├─● job-0 [\s\S]*╰─… 14 more: 6 at work, 8 in the queue · Tab for the board", 10), t.screen.text()
     assert t.wait_for(r"\nAll of them\.", 20), t.screen.text()
-    assert len(re.findall(r"✓ job-\d+ .*fine", t.screen.text())) == 20, t.screen.text()
+    assert re.search(r"✓ 20 threads  20 of 20 .*\n╰─job-0  job-1  job-2  .*  \+\d+   Tab opens their reports *\n", t.screen.text()), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
 
@@ -680,11 +679,11 @@ def test_tui_more_keys(box):
     assert read(folder, "copied") == "counted"
     # What waits comes back to the box, by a key or by stopping.
     ui.do(scn(call("bash", command="sleep 20"), say("never")) + ENTER, r"Run sleep 20")
-    ui.do("more of this" + ENTER, r"queued: more of this")
+    ui.do("more of this" + ENTER, r"❯ more of this *\n╰─main reads it at its next step · Alt\+Up takes it back")
     ui.do(KEY["app.message.dequeue"], r"Restored 1 queued message to editor[\s\S]*▌ more of this")
-    ui.do(ENTER, r"queued: more of this")
+    ui.do("\x1b\r", r"❯ more of this *\n╰─main reads it when it ends")
     ui.do("typing")
-    ui.do(ESC, r"▌ more of this\n▌\n▌ typing")
+    ui.do(ESC, r"▌ more of this\n▌\n▌ typing\n▌ mock/")
     ui.see(r"sleep 20  stopped")
     ui.do(CTRL_C)
     ui.do(KEY["app.message.dequeue"], r"No queued messages to restore")
@@ -771,7 +770,7 @@ def test_tui_swarm_word(box):
     assert t.wait_for(r"swarm it · 2 agents · \S+ starts it", 5), t.screen.text()
     jobs = [{"name": n, "task": scn(call("bash", command="sleep 1"), say(f"{n} is tidy"))} for n in ("north", "south")]
     t.send(" " + scn(call("thread_swarm", agents=jobs), say("all is tidy")) + "\r")
-    assert t.wait_for(r"north[\s\S]*started", 10) and t.wait_for(r"all is tidy\s*\n", 15), t.screen.text()
+    assert t.wait_for(r"swarm it  ░+  0 of 2 [\s\S]*● north ", 10) and t.wait_for(r"all is tidy\s*\n", 15), t.screen.text()
     assert "pib-swarm" not in t.screen.text() and "asks pib for" not in t.screen.text(), t.screen.text()
     t.send("/tree\r")
     assert t.wait_for(r"user: tidy up", 5) and "pib-swarm" not in t.screen.text(), t.screen.text()
