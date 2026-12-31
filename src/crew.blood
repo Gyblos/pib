@@ -590,13 +590,22 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
         let w: u64 = text_width(row_name(h.threads[i], stage)) + 2 * deep
         if deep > 0 && w > names { names = if w > widest { widest } else { w } }
     }
-    if hidden.len() > 0 { depths.push(1) }
+    let works: Vec<bool> = []
+    for (i, _) in rows { works.push(is_busy(h.threads[i])) }
+    if hidden.len() > 0 {
+        depths.push(1)
+        let some_work: bool = false
+        for i in hidden { some_work = some_work || is_busy(h.threads[i]) }
+        works.push(some_work)
+    }
+    let flows: bool = blood_flows(ui)
+    let lead: fn(bool, Vec<u64>, u64, Vec<bool>, u64) -> str = { flows, depths, n, works, now => if flows { flowing_lead(depths, n, works, now) } else { "$FAINT${branch_lead(depths, n)}$PLAIN" } }
     let cells: u64 = if width >= 72 { 16 } else { 0 }
     for n in 1..rows.len() {
         let t: view Thread = h.threads[rows[n].0]
         let deep: u64 = 2 * depths[n]
         let (mark, about, took) = crew_row(ui, c, h, rows[n].0, now)
-        let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN$mark $PLAIN${thread_ink(t.id)}${padded(row_name(t, stage), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
+        let line: str = "${lead(flows, depths, n, works, now)}${if flows && mark.ends_with("●") { beating(mark, n, depths[n], now) } else { mark }} $PLAIN${thread_ink(t.id)}${padded(row_name(t, stage), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
         if cells > 0 { line.push("${crew_strip(ui, t, since, now, cells)}  ") }
         let right: str = if took.len() > 0 { "$DIM$took$PLAIN" } else { "" }
         // Only a context that is running out is worth a word here; the board has them all.
@@ -615,7 +624,7 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
             if n > 0 { parts.push("$n $what") }
         }
         let text: str = "… ${hidden.len()} more: ${std.text.join(parts, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board"
-        out.push("$FAINT${branch_lead(depths, depths.len() - 1)}$PLAIN$DIM${cut_text(text, width - 2)}$PLAIN")
+        out.push("${lead(flows, depths, depths.len() - 1, works, now)}$DIM${cut_text(text, width - 2)}$PLAIN")
     }
     for line in clash_lines(ui, c, h, width) { out.push(line.clone()) }
     out
