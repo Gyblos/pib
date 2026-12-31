@@ -18,3 +18,6 @@ pib runs commands and edits files with your permissions, without a sandbox, beca
 - An API key ends up in a session file, a log, a message to the model or a server it does not belong to.
 - An `https` connection accepts a certificate it should not.
 - Text from a model, a file or a tool takes control of the interactive screen or of another session.
+- The `write` or `edit` tool changes one of the [protected configuration files](docs/usage.md#pibs-own-configuration).
+
+That protection is only about those two tools. `bash` can write the same files, so a model that is misled by what it reads can still change them: that is the missing sandbox, not a way around it. The link above lists what else it leaves open.

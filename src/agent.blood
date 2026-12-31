@@ -669,7 +669,7 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
     }
 }
 
-priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Clock } {
+priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? return missing_argument(name, "path")
     if name == "read" {
         read_tool(path, j_u64(args, "offset"), j_u64(args, "limit"), cwd, home)

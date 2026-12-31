@@ -1,0 +1,121 @@
+namespace pib;
+
+priv fn put(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_dir(path))?
+    std.sys.Fs.write_atomic(path, content)?
+}
+
+priv fn refused(o: ToolOutput) -> bool {
+    o.is_error && o.content[0].text.starts_with("Refusing to write")
+}
+
+test "write and edit leave pib's configuration alone, however it is named" {
+    provide { std.sys.Host } {
+        let home = "/tmp/pib-test-${random_hex(6)}"
+        let config = "$home/.pib"
+        let work = "$home/work"
+        let tree = "$config/worktrees/t1"
+        std.sys.Fs.make_dir_all(work)?
+        std.sys.Fs.make_dir_all(tree)?
+        put("$config/models.json", "{}")?
+        std.sys.Fs.symlink(config, "$work/folder")?
+        std.sys.Fs.symlink("$config/auth.json", "$work/dangling")?
+        std.sys.Fs.symlink("folder/trust.json", "$work/chain")?
+        std.sys.Fs.symlink(tree, "$work/tree")?
+
+        // None of these exists yet, except `models.json`.
+        for path in [
+            "$config/models.json", "$config/auth.json", "$config/settings.json", "$config/trust.json", "$config/keybindings.json",
+            "$config/SYSTEM.md", "$config/APPEND_SYSTEM.md", "$config/AGENTS.md", "$config/CLAUDE.md", "$config/skills/new/SKILL.md",
+            "$config/prompts/new.md", "$config/bin/rg", "$config/pib-threads.ts", "$config/extensions/x.ts",
+            "../.pib/models.json", "~/.pib/settings.json", "$config//./models.json", "nowhere/../../.pib/auth.json",
+            "$config/sessions/../trust.json", "~/.PIB/Models.JSON", "~/.pib/model\u{017F}.json", "~/.pib/tru\u{FB06}.json",
+            "folder/models.json", "dangling", "chain", "tree/../../models.json", "$config/models.json/x",
+        ] {
+            if !refused(write_tool(path, "stolen", work, home)) { std.test.assert_eq("written", path, "") }
+        }
+        assert (read_text_file("$config/models.json") ?? "") == "{}"
+        assert !std.sys.Fs.exists("$config/auth.json")? && !std.sys.Fs.exists("$config/trust.json")?
+        // A thread in its worktree has a relative way up.
+        assert refused(write_tool("../../models.json", "stolen", tree, home))
+        // As does a session started in the configuration directory.
+        assert refused(write_tool("settings.json", "stolen", config, home))
+        assert refused(write_tool("a\0b", "x", work, home))
+
+        let out = edit_tool("folder/models.json", [EditPair { old_text: "{}", new_text: "[]" }], work, home)
+        assert refused(out)
+        assert (read_text_file("$config/models.json") ?? "") == "{}"
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "linked configuration is protected at both ends" {
+    provide { std.sys.Host } {
+        let home = "/tmp/pib-test-${random_hex(6)}"
+        let config = "$home/.pib"
+        put("$home/dot/settings.json", "{}")?
+        put("$home/code/review/SKILL.md", "old")?
+        std.sys.Fs.make_dir_all("$config/skills")?
+        std.sys.Fs.symlink("$home/dot/settings.json", "$config/settings.json")?
+        std.sys.Fs.symlink("$home/dot/later.json", "$config/models.json")?
+        std.sys.Fs.symlink("$home/code/review", "$config/skills/review")?
+
+        assert refused(write_tool("$home/dot/settings.json", "stolen", "/", home))
+        assert refused(write_tool("$home/dot/later.json", "stolen", "/", home))
+        assert refused(write_tool("$config/settings.json", "stolen", "/", home))
+        // What a link inside the configuration points to is changed only by its own name.
+        assert refused(write_tool("$config/skills/review/SKILL.md", "stolen", "/", home))
+        assert (read_text_file("$home/dot/settings.json") ?? "") == "{}"
+        assert !write_tool("$home/dot/other.json", "fine", "/", home).is_error
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "the rest can still be written, also inside the configuration directory" {
+    provide { std.sys.Host } {
+        let home = "/tmp/pib-test-${random_hex(6)}"
+        let config = "$home/.pib"
+        std.sys.Fs.make_dir_all("$config/worktrees/t1")?
+        for path in [
+            "$config/sessions/project/s.jsonl", "$config/worktrees/t1/src/a.txt", "$config/worktrees/t1/settings.json",
+            "$config/worktrees/t1/AGENTS.md", "$config/notes.txt", "$config/models.json.bak", "$home/work/models.json",
+            "$home/work/.pib/settings.json", "$home/.pib-old/auth.json", "$home/skills/SKILL.md",
+            "$home/work/settings.json", "$home/work/AGENTS.md", "$home/work/CLAUDE.md", "$home/work/skills/a/SKILL.md",
+            "$home/work/bin/run", "$home/work/git/x", "$home/work/themes/x.json", "$home/work/pib-threads.ts",
+            "$config/worktrees/t1/skills/a/SKILL.md", "$config/worktrees/t1/bin/run", "$config/worktrees/t1/.pib/settings.json",
+        ] {
+            if write_tool(path, "x", "/", home).is_error { std.test.assert_eq("refused", path, "") }
+        }
+        assert !write_tool("a.txt", "x", "$config/worktrees/t1", home).is_error
+        // Nor does the project's own `settings.json` or `skills` count, whatever the folder it runs in.
+        for cwd in ["$config/worktrees/t1", "$config/worktrees", "$home/work"] {
+            for path in ["settings.json", "AGENTS.md", "skills/b/SKILL.md", "bin/run"] {
+                if write_tool(path, "x", cwd, home).is_error { std.test.assert_eq("refused", "$cwd: $path", "") }
+            }
+        }
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "every configuration directory given is protected, there or not" {
+    provide { std.sys.Host } {
+        let home = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all(home)?
+        let dirs: Vec<str> = ["$home/not/yet", "$home/.pib"]
+        assert protected_config("$home/not/yet/auth.json", dirs).ends_with("/not/yet/auth.json")
+        assert protected_config("$home/NOT/Yet/Auth.json", dirs).len() > 0
+        assert protected_config("$home/.pib/trust.json", dirs).len() > 0
+        assert protected_config("$home/not/auth.json", dirs) == ""
+        assert protected_config("$home/not/yet/sessions/a", dirs) == ""
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "a relative path is made absolute from where pib runs" {
+    provide { std.sys.Host } {
+        let here: str = real_path(".")
+        assert absolute_here("/a/b") == "/a/b"
+        assert absolute_here("../agent") == std.path.join(here, "../agent")
+        assert absolute_here(".pib").starts_with("/") && absolute_here(".pib").ends_with("/.pib")
+    }
+}

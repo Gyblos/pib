@@ -92,6 +92,7 @@ interface or -p --threads
 | `src/anthropic.blood`, `src/openai_chat.blood`, `src/responses.blood`, `src/google.blood`, `src/mistral.blood`, `src/bedrock.blood`, `src/pi_messages.blood` | One module for each API: its requests and its replies |
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
+| `src/guard.blood` | The files that `write` and `edit` leave alone |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, and their tools |

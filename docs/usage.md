@@ -203,6 +203,24 @@ pib --exclude-tools bash                               # all but this one
 
 `grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That and `/share` are the only times that pib contacts anything but the model provider.
 
+### pib's own configuration
+
+Unlike pi, `write` and `edit` refuse to change what configures pib, so that a model misled by a file or a web page can't quietly send your key to another server or change what later sessions do. In the configuration directory, and always in `~/.pib`, these are:
+
+- `models.json`, `auth.json`, `settings.json`, `trust.json` and `keybindings.json`
+- `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
+- `bin/` and `pib-threads.ts`, which are run
+- `mcp.json`, `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
+
+The check follows symbolic links, `..` and `~`, ignores capitals, and also covers the place a linked file really is, as in a folder of dotfiles. Sessions, worktrees and anything else there can still be written. To change a protected file, do it yourself.
+
+**This is a guard rail, not a sandbox.** `bash` can change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
+
+- What pib reads from elsewhere: `~/.agents/skills`, `AGENTS.md` and `CLAUDE.md` in your home and in folders above the project, the `.pib/` and `.pi/` of a project you trust, and folders that your settings name.
+- The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path, and files in them that are hard linked from elsewhere.
+- Sessions, which pib reads back when you resume them.
+- `--engine pi`, where the tools are pi's.
+
 ## Project trust
 
 The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, and settings, skills, prompts and system prompts in `.pib/` or `.pi/`. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.

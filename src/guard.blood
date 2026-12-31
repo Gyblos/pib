@@ -1,0 +1,165 @@
+/// Keeps `write` and `edit` away from the files that configure pib. A model misled by what it
+/// reads could otherwise send the API key to another server (`models.json`), trust any folder
+/// (`trust.json`) or leave instructions and programs for every later session.
+///
+/// This is no sandbox: `bash` can still change these files.
+namespace pib;
+
+/// The entries of a configuration directory that are protected, folders with everything in them.
+/// Sessions and worktrees are kept there too and are not among them.
+priv const PROTECTED: [str; 21] = [
+    // Where requests and keys go, what runs, what is trusted and what the keys do.
+    "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json",
+    // What every later session is told.
+    "SYSTEM.md", "APPEND_SYSTEM.md", "AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD", "skills", "prompts",
+    // Programs that are run: `rg` and `fd`, and the thread tools given to pi.
+    "bin", "pib-threads.ts",
+    // What pi loads from here, when the directory is its own.
+    "mcp.json", "extensions", "themes", "git", "npm",
+]
+
+/// A protected path, as what is left of it below the closest part that exists. That part is
+/// compared by identity, so that another spelling of it, or a hard link, is still the same.
+priv struct Guarded {
+    path: str
+    dev: u64
+    inode: u64
+    inode_hi: u64
+    /// The missing part, folded; "" when the path exists.
+    rest: str
+}
+
+priv fn identity(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// A name as macOS compares it by default: without case, and with the few other characters that
+/// fold to ASCII letters. Elsewhere this only refuses a little more than it has to.
+priv fn fold(name: str) -> str {
+    let out: str = name.clone()
+    for pair in [("\u{017F}", "s"), ("\u{212A}", "k"), ("\u{00DF}", "ss"), ("\u{1E9E}", "ss"), ("\u{FB00}", "ff"), ("\u{FB01}", "fi"), ("\u{FB02}", "fl"), ("\u{FB03}", "ffi"), ("\u{FB04}", "ffl"), ("\u{FB05}", "st"), ("\u{FB06}", "st")] {
+        out = std.text.replace(out, pair.0, pair.1)
+    }
+    std.text.lower(out)
+}
+
+priv fn child(folder: str, name: str) -> str {
+    if folder == "/" { "/$name" } else { "$folder/$name" }
+}
+
+/// `name` in front of the path `rest`.
+priv fn before(name: str, rest: str) -> str {
+    if rest.len() == 0 { fold(name) } else { "${fold(name)}/$rest" }
+}
+
+priv fn last_name(path: str) -> str {
+    path[(std.text.rfind(path, "/") ?? 0) + 1..].clone()
+}
+
+priv fn link_target(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        Option.Some(std.sys.Fs.read_link(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn push_names(mut pending: Vec<str>, path: str) {
+    let names: Vec<str> = std.text.split(path, "/")
+    let i: u64 = names.len()
+    while i > 0 {
+        i -= 1
+        if names[i].len() > 0 && names[i] != "." { pending.push(names[i].clone()) }
+    }
+}
+
+/// Where the absolute `path` leads, as the system would follow it, even when its end does not
+/// exist yet: links first, and then `..`. Also returns the links gone through.
+priv fn trace_links(path: str) -> (str, Vec<str>) needs { std.sys.Fs } {
+    let pending: Vec<str> = []
+    push_names(mut pending, path)
+    let at: str = "/"
+    let links: Vec<str> = []
+    while pending.len() > 0 {
+        let name: str = pending.pop() ?? break
+        if name == ".." {
+            at = parent_dir(at)
+            continue
+        }
+        let next: str = child(at, name)
+        // More links than the system would follow: it could not open it either.
+        if links.len() <= 40 && link_target(next) is .Some(target) {
+            links.push(next)
+            if target.starts_with("/") { at = "/" }
+            push_names(mut pending, target)
+            continue
+        }
+        at = next
+    }
+    (at, links)
+}
+
+priv fn guarded(path: str) -> Option<Guarded> needs { std.sys.Fs } {
+    let (at, _) = trace_links(path)
+    let found: str = at.clone()
+    let rest: str = ""
+    loop {
+        if identity(found) is .Some(s) {
+            return .Some(Guarded { path: path.clone(), dev: s.dev, inode: s.inode, inode_hi: s.inode_hi, rest })
+        }
+        if found == "/" { return .None }
+        rest = before(last_name(found), rest)
+        found = parent_dir(found)
+    }
+}
+
+/// The protected path that `path` is, or lies under, or "".
+priv fn covering(path: str, list: Vec<Guarded>) -> str needs { std.sys.Fs } {
+    let at: str = path.clone()
+    let rest: str = ""
+    loop {
+        if identity(at) is .Some(s) {
+            for g in list {
+                if s.inode == g.inode && s.dev == g.dev && s.inode_hi == g.inode_hi && (g.rest.len() == 0 || within(rest, g.rest)) { return g.path.clone() }
+            }
+        }
+        if at == "/" { return "" }
+        rest = before(last_name(at), rest)
+        at = parent_dir(at)
+    }
+}
+
+/// The part of the configuration in the directories `dirs` that writing to `path` would change, or
+/// "". Both may be relative to the folder that pib runs in.
+pub fn protected_config(path: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    let here: str = real_path(".")
+    let list: Vec<Guarded> = []
+    for dir in dirs {
+        let folder: str = if dir.starts_with("/") { dir.clone() } else { std.path.join(here, dir) }
+        for name in PROTECTED {
+            if guarded(child(folder, name)) is .Some(g) { list.push(g) }
+        }
+    }
+    let (target, links) = trace_links(if path.starts_with("/") { path.clone() } else { std.path.join(here, path) })
+    // A link kept in the configuration counts too, wherever it points.
+    links.push(target)
+    for way in links {
+        let found: str = covering(way, list)
+        if found.len() > 0 { return found }
+    }
+    ""
+}
+
+/// Why `write` and `edit` leave `absolute` alone, or "". `path` is what the model asked for. The
+/// usual directory is protected even when another one is in use: the next run may read it.
+pub fn refused_write(path: str, absolute: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    // The system would cut the name at a zero byte, and write somewhere else.
+    if absolute.contains("\0") { return "Refusing to write: the path has a zero byte" }
+    let found: str = protected_config(absolute, [agent_dir(home), std.path.join(home, ".pib")])
+    if found.len() == 0 { return "" }
+    "Refusing to write $path: it would change pib's configuration ($found), which the write and edit tools leave alone. If this change is wanted, ask the user to make it."
+}

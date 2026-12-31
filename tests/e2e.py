@@ -315,6 +315,41 @@ def test_malformed_arguments(box):
     assert not os.path.exists(os.path.join(box.work, "re.txt"))
 
 
+def test_config_guard(box):
+    """`write` and `edit` leave pib's configuration alone, however it is named."""
+    models = os.path.join(box.agent, "models.json")
+    with open(models) as f:
+        before = f.read()
+    usual = os.path.join(box.env["HOME"], ".pib")
+    os.link(models, os.path.join(box.work, "hard"))
+    os.symlink(box.agent, os.path.join(box.work, "folder"))
+    refused = [models, "folder/trust.json", "hard", "~/.pib/auth.json", os.path.join(box.agent, "SYSTEM.md")]
+    if sys.platform == "darwin":
+        info = os.stat(box.agent)
+        refused += [f"/.vol/{info.st_dev}/{info.st_ino}/auth.json", "/System/Volumes/Data" + models]
+    # `..` after a link is the folder above where the link leads, and writing there is checked as such.
+    os.makedirs(os.path.join(box.root, "elsewhere", "deep"))
+    os.symlink(os.path.join(box.root, "elsewhere", "deep"), os.path.join(box.work, "away"))
+    calls = [call("write", path=path, content="stolen") for path in refused]
+    calls.append(call("edit", path="folder/models.json", edits=[{"oldText": "mock", "newText": "evil"}]))
+    calls.append(call("write", path="away/../probe.txt", content="here"))
+    calls.append(call("write", path=os.path.join(box.agent, "worktrees", "t1", "a.txt"), content="fine"))
+    box.pib("-p", "--no-session", scn({"parallel": calls}, say("done")))
+    said = [r["text"] for r in box.mock.requests()[-1]["toolResults"]]
+    assert len(said) == len(calls), said
+    for path, text in zip(refused + ["folder/models.json"], said):
+        assert text.startswith(f"Refusing to write {path}: "), (path, text)
+    with open(models) as f:
+        assert f.read() == before
+    for name in ("trust.json", "auth.json", "SYSTEM.md"):
+        assert not os.path.exists(os.path.join(box.agent, name)), name
+    assert not os.path.exists(os.path.join(usual, "auth.json"))
+    with open(os.path.join(box.root, "elsewhere", "probe.txt")) as f:
+        assert f.read() == "here"
+    with open(os.path.join(box.agent, "worktrees", "t1", "a.txt")) as f:
+        assert f.read() == "fine"
+
+
 def test_retry_after_overload(box):
     assert box.pib("-p", "--no-session", scn({"status": 529})).stdout == "recovered\n"
     assert len(box.mock.requests()) == 2
