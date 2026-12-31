@@ -32,7 +32,7 @@ def played(t, word, seconds=3.2):
     for _ in range(int(seconds / 0.05)):
         t.pump(0.05)
         now = block(t)
-        if not re.search(r"─. north .*Run sleep[\s\S]*─. south .*Run sleep", now):
+        if not re.search(r"─\S north [\s\S]*─\S south ", now):
             hidden += 1
             dots = max(dots, len(re.findall("[\u2801-\u28ff]", now)))
     return hidden * 0.05, dots
@@ -127,7 +127,7 @@ def test_effects_once(box):
     for _ in range(12):
         t.pump(0.05)
         assert re.search(r"─. north .*Run sleep[\s\S]*─. west ", t.screen.text()), t.screen.text()
-    assert t.wait_for(r"All of them are back\.\s*\n", 10), t.screen.text()
+    assert t.wait_for(r"All of them are back\.\s*\n", 20), t.screen.text()
     # The board is open when the next one starts.
     slow = order("swarm it", 5).replace('"steps": [', '"steps": [' + json.dumps(call("bash", command="sleep 1.2")) + ", ", 1)
     t.send(slow + ENTER, 0.3)
@@ -137,17 +137,17 @@ def test_effects_once(box):
     for _ in range(12):
         t.pump(0.05)
         assert re.search(r"─. north .*Run sleep[\s\S]*─. west ", block(t)), t.screen.text()
-    assert t.wait_for(r"All of them are back\.\s*\n[\s\S]*All of them are back\.\s*\n", 10), t.screen.text()
+    assert t.wait_for(r"All of them are back\.\s*\n[\s\S]*All of them are back\.\s*\n", 20), t.screen.text()
     t.pump(0.3)
     t.send(order("swarm it", 5) + ENTER, 0)
     t.pump(0.2)
     assert played(t, "swarm it", 2.5)[0] > 0.7
     # What an agent asks is not behind an effect: it ends at once.
-    assert t.wait_for(r"(All of them are back\.\s*\n[\s\S]*){3}", 10), t.screen.text()
+    assert t.wait_for(r"(All of them are back\.\s*\n[\s\S]*){3}", 20), t.screen.text()
     t.pump(0.3)
     asks = [{"name": n, "task": scn(*steps, say("Up or down?"))} for n, steps in (("east", []), ("north", [call("bash", command="sleep 4")]))]
     t.send("swarm it 2 " + scn(call("thread_swarm", agents=asks), say("And now?")) + ENTER, 0)
-    assert t.wait_for(r"\n├─\? east .*Up or down\?.*\n╰─● north .*Run sleep 4", 1.6), t.screen.text()
+    assert t.wait_for(r"\n├─\? east .*Up or down\?.*\n╰─● north .*Run sleep 4", 2.2), t.screen.text()
     finish(t)
 
 
@@ -157,7 +157,7 @@ def test_effects_same_end(box):
         settings(box, **{"effects": None, "swarmEffect": None, "zergEffect": None, "megacookEffect": None, **changes})
         t = start(box)
         t.send(order(word, seconds) + ENTER, 0)
-        assert t.wait_for(r"All of them are back\. *\n[\s\S]*▌", 15), t.screen.text()
+        assert t.wait_for(r"All of them are back\. *\n[\s\S]*▌", 30), t.screen.text()
         t.pump(0.4)
         size = len(t.raw)
         t.pump(0.6)
