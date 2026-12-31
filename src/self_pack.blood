@@ -1,0 +1,251 @@
+/// What pib carries of itself: which files go in, putting them in the program and taking them out.
+/// `pib self build` and `tools/release.sh` (through `pack_main.blood`) use it to build, and
+/// `pib docs` and `pib self unpack` to read. The documentation of Blood goes with them: `blood_docs.blood`.
+///
+/// The files are one text, `<size> <path>` and what is in the file, one after another in the order of
+/// their paths: the same source always makes the same program.
+namespace pib;
+
+priv const GENOME_FILE: str = "src/genome.blood"
+priv const GENOME_START: str = "/// The source of pib that a build carries, compressed: `self_pack.blood` writes it, in a copy of this\n/// file. In the repository it is empty, and so it is in what `blood build` makes by itself.\nnamespace pib;\n\n"
+/// More than this is not pib's.
+priv const LARGEST_GENOME: u64 = 64000000
+/// How long git may take.
+priv const GIT_NS: u64 = 30000000000
+
+/// What goes in: the source, what tests, builds and measures it, and the documentation, all in text.
+priv const SELF_FILES: [str; 8] = [".gitignore", "CONTRIBUTING.md", "LICENSE", "README.md", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "install.sh", "package.blood"]
+priv const SELF_FOLDERS: [str; 6] = ["bench", "docs", "examples", "src", "tests", "tools"]
+priv const SELF_ENDS: [str; 11] = [".blood", ".c", ".html", ".json", ".md", ".mjs", ".py", ".sh", ".toml", ".txt", ".yml"]
+priv const NOT_SELF: [str; 7] = ["assets", "bin", "drafts", "node_modules", "results", "target", "__pycache__"]
+
+/// A file that pib carries.
+struct SelfFile {
+    path: str
+    bytes: Vec<u8>
+}
+
+/// Whether `path` stays inside the folder that it is written in, whatever it is.
+fn stays_inside(path: str) -> bool {
+    for k in 0..path.len() {
+        if path.byte(k) < 32 || path.byte(k) == 127 || path.byte(k) == '\\' { return false }
+    }
+    for part in std.text.split(path, "/") {
+        // An empty one is of a path that starts at the root, or that ends in "/".
+        if part.len() == 0 || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn is_not_self(name: str) -> bool {
+    for no in NOT_SELF {
+        if no == name { return true }
+    }
+    name.starts_with(".")
+}
+
+/// Whether the file at `path`, from the folder of the source, is of those that go in.
+fn is_self(path: str) -> bool {
+    if !stays_inside(path) { return false }
+    let parts: Vec<str> = std.text.split(path, "/")
+    if parts.len() == 1 { return SELF_FILES.any({ name => name == path }) }
+    if !SELF_FOLDERS.any({ name => name == parts[0] }) { return false }
+    for part in parts {
+        if is_not_self(part) { return false }
+    }
+    if parts[parts.len() - 1] == "Dockerfile" { return true }
+    for end in SELF_ENDS {
+        if path.ends_with(end) { return true }
+    }
+    false
+}
+
+/// Whether there is a file at `path` in `root`, and no link on the way to it.
+priv fn is_real_file(root: str, path: str) -> bool needs { std.sys.Fs } {
+    let at: str = root.clone()
+    let parts: Vec<str> = std.text.split(path, "/")
+    try {
+        for k in 0..parts.len() {
+            at = std.path.join(at, parts[k])
+            let kind: std.sys.FileKind = std.sys.Fs.lstat(at)?.kind
+            if kind != (if k + 1 == parts.len() { std.sys.FileKind.File } else { std.sys.FileKind.Dir }) { return false }
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Adds the paths below `folder`, which is in `root`. It goes into no link.
+priv fn paths_below(root: str, folder: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(std.path.join(root, folder))? {
+        let path: str = "$folder/${e.name}"
+        if is_not_self(e.name) { continue }
+        if std.sys.Fs.lstat(std.path.join(root, path))?.kind is .Dir { paths_below(root, path, mut out)? } else { out.push(path) }
+    }
+}
+
+/// What git tracks in `root`: `.None` when it can't be asked.
+priv fn tracked_paths(root: str) -> Option<Vec<str>> needs { std.sys.Process, std.sys.Env } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    for a in ["--no-pager", "-c", "core.fsmonitor=false", "ls-files", "-z"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = root.clone()
+    cmd.env = .Some(git_env([]))
+    cmd.timeout_ns = GIT_NS
+    try {
+        let out: std.sys.BytesOutput = std.sys.run_bytes(cmd, LARGEST_GENOME)?
+        let good: bool = match out.status {
+            .Code { code } => code == 0,
+            _ => false,
+        }
+        if good && !out.truncated { .Some(zero_parts(out.stdout)) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn in_repository(root: str) -> bool needs { std.sys.Fs } {
+    let folder: str = root.clone()
+    loop {
+        if path_exists(std.path.join(folder, ".git")) { return true }
+        if folder == "/" || folder == "." { return false }
+        folder = parent_dir(folder)
+    }
+}
+
+/// The paths that go in, in order, and those that would if git tracked them. In a repository what git
+/// does not track stays out: it may be private.
+fn self_paths(root: str) -> Result<(Vec<str>, Vec<str>), str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let here: Vec<str> = []
+    try {
+        for name in SELF_FILES { here.push(name.clone()) }
+        for folder in SELF_FOLDERS {
+            if path_exists(std.path.join(root, folder)) && std.sys.Fs.lstat(std.path.join(root, folder))?.kind is .Dir { paths_below(root, folder, mut here)? }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("Cannot look at the source: ${kind.message()} ($path)"),
+    }
+    here.retain({ path => is_self(path) && is_real_file(root, path) })
+    here.sort_by({ (a: str, b: str) -> Ordering => a.cmp(b) })
+    let left: Vec<str> = []
+    if in_repository(root) {
+        let tracked: Vec<str> = tracked_paths(root) ?? return .Err("$root is in a git repository, and git does not say which files are its own. They have to be known, so that nothing private goes in")
+        // Of a folder that is only inside the repository of something else git knows nothing.
+        if tracked.len() > 0 || path_exists(std.path.join(root, ".git")) {
+            let known: Set<str> = Set.new<str>()
+            for path in tracked { let _ = known.insert(path.clone()) }
+            for path in here {
+                if !known.contains(path) { left.push(path.clone()) }
+            }
+            here.retain({ path => known.contains(path) })
+        }
+    }
+    for needed in ["package.blood", GENOME_FILE] {
+        if left.contains(needed) { return .Err("git does not track $needed in $root: `git add` the source first") }
+        if !here.contains(needed) { return .Err("$root does not have the source of pib: there is no $needed") }
+    }
+    .Ok((here, left))
+}
+
+/// The files of `paths`, with nothing in the place of what a build carries.
+fn read_self(root: str, paths: Vec<str>) -> Vec<SelfFile> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<SelfFile> = []
+    for path in paths {
+        let bytes: Vec<u8> = if path == GENOME_FILE { std.bytes.of_str(genome_source([])) } else { std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, path), LARGEST_GENOME)?) }
+        out.push(SelfFile { path: path.clone(), bytes })
+    }
+    out
+}
+
+/// `src/genome.blood` with `genome` in it.
+priv fn genome_source(genome: [u8]) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(genome.len() * 4 + 400)
+    out.push_str(GENOME_START)
+    out.push_str("pub const GENOME: [u8; ${genome.len()}] = b\"")
+    for b in genome {
+        out.push_str("\\x")
+        out.push_byte(digits[(b >> 4u8).to_u64()])
+        out.push_byte(digits[(b & 15u8).to_u64()])
+    }
+    out.push_str("\"\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+fn pack_self(files: Vec<SelfFile>) -> Vec<u8> {
+    let all: std.bytes.Bytes = std.bytes.Bytes.with_capacity(5000000)
+    for f in files {
+        all.push_str("${f.bytes.len()} ${f.path}\n")
+        all.push_bytes(f.bytes)
+    }
+    std.compress.zstd.compress(all.view_of())
+}
+
+/// The files in `genome`: none when it is empty, and `.None` when it is not what `pack_self` makes or
+/// has a path that leaves the folder it is written in.
+fn unpack_self(genome: [u8]) -> Option<Vec<SelfFile>> {
+    let out: Vec<SelfFile> = []
+    if genome.len() == 0 { return .Some(out) }
+    let all: Vec<u8> = std.compress.zstd.decompress(genome, LARGEST_GENOME) ?? return .None
+    let at: u64 = 0
+    while at < all.len() {
+        let end: u64 = at
+        while end < all.len() && all[end] != '\n' { end += 1 }
+        let head: str = std.text.from_utf8_lossy(all.view_of()[at..end])
+        let space: u64 = find_at(head, " ", 0) ?? return .None
+        let size: u64 = std.text.parse_u64(head[0..space]) ?? return .None
+        let path: str = head[space + 1..].clone()
+        if end == all.len() || size > all.len() - end - 1 || !stays_inside(path) { return .None }
+        out.push(SelfFile { path, bytes: all.slice(end + 1, end + 1 + size) })
+        at = end + 1 + size
+    }
+    .Some(out)
+}
+
+/// Writes in `to` what has to be compiled for a pib that carries `files`: those are what is compiled,
+/// even if the ones in the folder change meanwhile.
+fn write_carrier(files: Vec<SelfFile>, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in files {
+        if f.path != "package.blood" && !f.path.starts_with("src/") { continue }
+        let file: str = std.path.join(to, f.path)
+        std.sys.Fs.make_dir_all(parent_dir(file))?
+        if f.path == GENOME_FILE { std.sys.write_text(file, genome_source(pack_self(files)))? } else { std.sys.Fs.write(file, f.bytes)? }
+    }
+}
+
+/// `pib-pack <folder with the source> <new folder>`, for `tools/release.sh`: it leaves in the new
+/// folder what `blood build pib.main` has to compile there for any system.
+pub fn run_pack() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: pib-pack <folder with the source> <new folder>")
+        return 2
+    }
+    match self_paths(real_path(args[0])) {
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        },
+        .Ok((paths, left)) => {
+            for path in left { std.sys.Stdio.eprintln("Left out, because git does not track it: ${plain_text(path)}") }
+            let guide: BloodGuide = match read_blood(find_blood(env_get("HOME") ?? ""), args[0], true) {
+                .Ok(read) => read,
+                .Err(why) => {
+                    std.sys.Stdio.eprintln(why)
+                    return 1
+                },
+            }
+            try {
+                let files: Vec<SelfFile> = read_self(real_path(args[0]), paths)?
+                for f in move guide.files() { files.push(f) }
+                write_carrier(files, args[1])?
+                0
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("${kind.message()} ($path)")
+                    1
+                },
+            }
+        },
+    }
+}

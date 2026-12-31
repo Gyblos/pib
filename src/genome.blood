@@ -1,0 +1,5 @@
+/// The source of pib that a build carries, compressed: `self_pack.blood` writes it, in a copy of this
+/// file. In the repository it is empty, and so it is in what `blood build` makes by itself.
+namespace pib;
+
+pub const GENOME: [u8; 0] = b""

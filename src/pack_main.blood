@@ -1,0 +1,9 @@
+/// The entry of the program that `tools/release.sh` runs before it compiles, on the machine that does
+/// it, whatever the system it compiles for: `blood build pib.pack.main`.
+namespace pib.pack;
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { std.sys.Host } {
+        pib.run_pack()
+    }
+}

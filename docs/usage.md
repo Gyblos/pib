@@ -1,6 +1,6 @@
 # Using pib
 
-[Installing](#installing) · [Commands](#commands-in-the-interface) · [The view with columns](#the-view-with-columns) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Installing](#installing) · [Commands](#commands-in-the-interface) · [The view with columns](#the-view-with-columns) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Its own documentation and source](#its-own-documentation-and-source) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -518,6 +518,27 @@ It says nothing about how much of your plan is left: only its owner knows that. 
 - `/max-cost` does not end this pause: more money is not what is missing.
 - With `-p` pib ends and says why. A session without threads just shows the error, and your next message tries again.
 - ChatGPT, OpenCode and Z.AI say clearly that a plan ran out. With the others, pib takes it from a "too many requests" that is still there after the last retry.
+
+## Its own documentation and source
+
+pib carries this documentation and the source that it was built from. Reading them needs no network, no account and no compiler.
+
+| Command | What it does |
+|---|---|
+| `pib docs` | Lists the pages, `pib docs usage` prints one, and `pib docs find spending limit` prints each line that has those words, as `page:line: text` |
+| `pib docs blood` | Lists the topics of the documentation of [Blood](https://blood-lang.org), the language that pib is written in, and `pib docs blood traps` prints one. If its compiler is installed, that is the compiler's own, right for your version. If not, it is the one that this pib was built with, and it says which |
+| `pib self unpack <folder>` | Writes the source, with its tests, in a new or empty folder |
+| `pib self build <folder>` | Compiles the source in a folder, with what you changed, and leaves the program in its `bin/pib`. That one carries the changed source, and can build the next. It needs [Blood](https://blood-lang.org) and takes about as long as [a build from source](../README.md#build-it-from-source) |
+| `pib self guide` | How to change pib, step by step, for the model or for you |
+
+So you can ask pib about itself, or to change itself: "how do I make pib use less color?", "unpack pib's source and add a command that...". A message that names pib brings the model a line that says where all this is, once in each session. Other messages bring nothing, and "PIB" in capitals does not count.
+
+In a project in Blood (one with a `package.blood`), or when your message names a `.blood` file or something written "in Blood", the model gets another line, also once in each session: that Blood is newer than what it knows, and to read `pib docs blood` first. Each thread gets it too.
+
+- **The pib that you use never changes by itself.** Nothing is written where it is: try the new one by its path, and copy it over yours if you want it.
+- If the build fails or you stop it, the folder stays as it was.
+- In a git repository only the files that git tracks go in, and pib names those it leaves out: `git add` a new one first. No pictures, fonts or results of benchmarks go in.
+- A pib made with `blood build` alone carries nothing and says so. Those of the releases do, and so does what `pib self build` makes.
 
 ## Good to know
 

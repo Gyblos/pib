@@ -34,6 +34,8 @@ SOFTWARE.
 
 The programs in the [releases](https://github.com/Gyblos/pib/releases) contain the runtime and parts of the standard library of [Blood](https://github.com/anomalyco/blood), Copyright (c) 2026 Anomaly, under the MIT License, which in turn has parts from others. Each archive has Blood's license and its own list of notices in the folder `blood`.
 
+Those programs, and the ones that `pib self build` makes, also carry the documentation of Blood: the text of `blood guide`, unchanged, which `pib docs blood` shows. It has the same copyright, Copyright (c) 2026 Anomaly, and the same MIT License, whose text is the one above.
+
 ## Roboto Mono and Hugeicons
 
 `fonts/` has Pib Mono, made from [Roboto Mono](https://github.com/googlefonts/robotomono), under the [SIL Open Font License](fonts/OFL.txt), and from icons of [Hugeicons](https://hugeicons.com), under the [MIT License](fonts/icons/LICENSE).

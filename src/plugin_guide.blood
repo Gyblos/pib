@@ -8,6 +8,8 @@ A plugin is one file. It can give the model a tool, give the user a /command, ha
 model does and is told, or hear of what happens. It can't draw on the screen. It runs once for each question:
 what it has to remember goes in a file, or in a note of the session.
 
+PIB is the program that printed this.
+
 1. WRITE it with the write tool, in a folder for temporary files: not in the folder of plugins, nor
 among the code of the project, whose build may take it for its own. The name of the file is that of the plugin: letters, digits, - and _.
 
@@ -41,6 +43,7 @@ pub fn answer(ask: Ask) -> Answer {
   `s.starts_with(x)`, `s.trim()`, `s[a..b].clone()`, `std.text.split(s, x)`, `std.text.lower(s)`,
   `std.text.replace(s, a, b)`, `std.text.join(list, x)`. An Option is .Some(x) or .None; `x ?? y` is y when
   there is none. A value of a borrowed list needs `.clone()` to be kept.
+  For more than that, `PIB docs blood` has the documentation of the language.
   Of the question: ask.event, ask.name, ask.arg("name"), ask.number("name") (an Option<f64>), ask.flag("name"),
   ask.path("name") (the whole path), ask.text, ask.cwd, ask.session, ask.note.
   What to offer, and what to answer:
@@ -98,7 +101,7 @@ print(json.dumps(a))
 
   If a plugin that has a say crashes, takes too long or answers anything else, the call, the message or the reply is stopped.
 
-2. TRY it, as many times as it takes. PIB is the program that printed this:
+2. TRY it, as many times as it takes:
 
   PIB plugins check name.blood
   PIB plugins try name.blood '{"event": "tool_call", "name": "bash", "args": {"command": "sudo ls"}}'

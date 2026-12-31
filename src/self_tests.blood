@@ -1,0 +1,131 @@
+/// What pib carries of itself: what goes in, that it comes out the same and stays in its folder, and
+/// when the model is told of it.
+namespace pib;
+
+priv fn self_file(path: str, text: str) -> SelfFile { SelfFile { path: path.clone(), bytes: std.bytes.of_str(text) } }
+
+priv fn paths_of(files: Vec<SelfFile>) -> str { std.text.join(files.map({ f => f.path.clone() }), " ") }
+
+test "only text of the source, the tests, the tools and the documentation goes in" {
+    for yes in ["package.blood", "README.md", "install.sh", "src/main.blood", "docs/usage.md", "docs/_layouts/default.html", "docs/llms.txt", "tests/e2e.py", "tests/edits.mjs", "tools/release.sh", "bench/Dockerfile", "bench/plugins/src/main.blood", "examples/plugins/todo.blood"] {
+        std.test.assert_eq(yes, is_self(yes), true)
+    }
+    for no in [".env", "notes.md", "drafts/post.md", "docs/drafts/post.md", "docs/assets/site.css", "docs/assets/logo.svg", "fonts/build.py", "fonts/PibMono-Regular.ttf", "bench/results/pi.json", "src/.env", "tests/.cache/a.json", "tests/__pycache__/e2e.py", "bin/pib", "src/main", "tests/key.pem", "../src/main.blood", "/src/main.blood", "src/../notes.md", "src//main.blood", "src/a\nb.md", "src"] {
+        std.test.assert_eq(no, is_self(no), false)
+    }
+}
+
+test "what is packed comes out the same, and nothing that would leave the folder does" {
+    let odd: Vec<u8> = [0, 255, 10, 36, 34, 92]
+    let files: Vec<SelfFile> = [self_file("README.md", "one\ntwo"), self_file("docs/empty.md", ""), SelfFile { path: "src/a b.blood", bytes: odd.clone() }]
+    let back: Vec<SelfFile> = unpack_self(pack_self(files)) ?? []
+    assert paths_of(back) == "README.md docs/empty.md src/a b.blood" && back[0].bytes == files[0].bytes && back[1].bytes.len() == 0 && back[2].bytes == odd
+    assert pack_self(files) == pack_self(back)
+    assert unpack_self([]) is .Some(none) && none.len() == 0
+    for bad in ["../x", "/etc/x", "docs/../../x", "docs//x", "./x", "docs/", ""] {
+        assert unpack_self(pack_self([self_file("README.md", "fine"), self_file(bad, "bad")])) is .None
+    }
+    for text in ["12 a\nshort", "x a\n", "nothing", "3 a", "99999999999999999999 a\nb"] { assert unpack_self(std.compress.zstd.compress(std.bytes.of_str(text))) is .None }
+    assert unpack_self([1, 2, 3]) is .None
+}
+
+test "what is compiled has every byte written so that nothing changes it" {
+    assert genome_source([0, 171, 34]).ends_with("\npub const GENOME: [u8; 3] = b\"\\x00\\xab\\x22\"\n")
+    provide { std.sys.Host } {
+        let t: str = private_folder() ?? ""
+        let to: str = std.path.join(t, "tree")
+        write_carrier([self_file("README.md", "r"), self_file("package.blood", "p"), self_file(GENOME_FILE, genome_source([])), self_file("src/main.blood", "m")], to)?
+        assert std.sys.Fs.read_text(std.path.join(to, "package.blood"))? == "p" && std.sys.Fs.read_text(std.path.join(to, "src/main.blood"))? == "m"
+        assert !path_exists(std.path.join(to, "README.md")) && std.sys.Fs.read_text(std.path.join(to, GENOME_FILE))?.contains("b\"\\x28\\xb5\\x2f\\xfd")
+        // The repository has the empty one, as it is written here.
+        assert std.sys.Fs.read_text(GENOME_FILE)? == genome_source([])
+        drop_folder(t)
+    }
+}
+
+test "the source is written only in a new folder" {
+    provide { std.sys.Host } {
+        let t: str = private_folder() ?? ""
+        let to: str = std.path.join(t, "new/one")
+        let files: Vec<SelfFile> = [self_file("tools/run.sh", "#!/bin/sh\n"), self_file("docs/a.md", "a")]
+        assert unpack_into(files, to) == ""
+        assert std.sys.Fs.read_text(std.path.join(to, "docs/a.md"))? == "a"
+        assert std.sys.Fs.lstat(std.path.join(to, "tools/run.sh"))?.mode & 64u16 != 0u16 && std.sys.Fs.lstat(std.path.join(to, "docs/a.md"))?.mode & 64u16 == 0u16
+        assert unpack_into(files, to).contains("is not empty")
+        assert unpack_into([self_file("fine", ""), self_file("../out", "")], std.path.join(t, "other")).contains("outside") && !path_exists(std.path.join(t, "other"))
+        drop_folder(t)
+    }
+}
+
+test "docs lists each page with its parts and finds lines" {
+    let pages: Vec<DocPage> = doc_pages([
+        self_file("docs/index.md", "---\ntitle: pib\n---\n# Hello thread"),
+        self_file("docs/usage.md", "# Using pib\n\nA Thread runs in a tree.\n## One\n```sh\n## no\n```\n## Two\nTREES and threads stop."),
+        self_file("docs/bare.md", "# Bare"),
+        self_file("README.md", "thread"),
+    ])
+    assert pages.len() == 2 && pages[0].name == "usage" && pages[0].summary() == "Using pib: One, Two" && pages[1].summary() == "Bare"
+    assert std.text.join(docs_lines(pages, ["thread"]), "|") == "usage:3: A Thread runs in a tree.|usage:9: TREES and threads stop."
+    assert std.text.join(docs_lines(pages, ["Tree", "stop"]), "|") == "usage:9: TREES and threads stop." && docs_lines(pages, ["tree stop"]).len() == 1
+    assert docs_lines(pages, ["absent"]).len() == 0 && docs_lines(pages, [" "]).len() == 0
+}
+
+test "the rest of what is written after pib is for the model" {
+    for yes in ["docs", "docs usage", "docs find", "docs find a b c", "docs blood", "docs blood traps", "self", "self guide", "self unpack x", "self unpack", "self build x"] { std.test.assert_eq(yes, self_arguments(std.text.split(yes, " ")), true) }
+    for no in ["docs are wrong", "docs blood sugar is high", "docs --help", "self improve", "self build a pib", "self guide me", "self --help", "document it"] { std.test.assert_eq(no, self_arguments(std.text.split(no, " ")), false) }
+    assert !self_arguments([]) && !self_arguments(["self build x"])
+}
+
+test "only a message that names pib brings where it explains itself" {
+    for yes in ["how do I change the colors of pib?", "Pib is slow", "change pib's prompt", "change pib’s prompt", "¿qué hace pib?", "pib: a new theme", "run pib -c"] { std.test.assert_eq(yes, names_pib(yes), true) }
+    for no in ["el PIB de Chile", "open src/pib.ts", "/usr/bin/pib fails", "cd ~/.pib", "the \"pib\" key", "pib_total = 3", "pibe", "pib-probe", "fix the build", "github.com/Gyblos/pib", ""] { std.test.assert_eq(no, names_pib(no), false) }
+    let m: Message = user_message("change pib", 1)
+    assert !tell_of_self(mut m, [read_spec()], "/x/my pib") && m.text() == "change pib"
+    assert tell_of_self(mut m, [bash_spec()], "/x/my pib") && m.text().contains("ask '/x/my pib': `docs` lists")
+    assert without_note(m.text()) == "change pib" && !tell_of_self(mut m, [bash_spec()], "/x/my pib")
+    let routed: Message = user_message("change pib${route_note("ab12", true)}", 1)
+    assert tell_of_self(mut routed, [bash_spec()], "/x/my pib") && route_of(routed.text()) == "ab12" && without_note(routed.text()) == "change pib"
+    // One note for a message, which is that of plugins when it is about them.
+    let both: Message = user_message("make a plugin for pib", 1)
+    assert tell_of_plugins(mut both, [bash_spec()], "/x/my pib") && !tell_of_self(mut both, [bash_spec()], "/x/my pib")
+}
+
+test "the documentation of Blood goes along and is not of the source" {
+    let guide: BloodGuide = BloodGuide { version: "1.2.3 (#ab)", topics: [BloodTopic { name: "overview", about: "All of it", text: "# One\nlet x\n" }, BloodTopic { name: "traps", about: "", text: "t" }] }
+    let files: Vec<SelfFile> = [self_file("docs/a.md", "# A")]
+    for f in move guide.files() { files.push(f) }
+    let back: Vec<SelfFile> = unpack_self(pack_self(files)) ?? []
+    let got: BloodGuide = carried_blood(back)
+    assert got.version == "1.2.3 (#ab)" && got.number() == "1.2.3" && got.topics.len() == 2 && got.topics[0].about == "All of it" && got.topics[0].text == "# One\nlet x\n" && got.topics[1].text == "t"
+    assert std.text.join(docs_lines(got.pages(), ["LET"]), "|") == "blood/overview:2: let x"
+    assert doc_pages(back).len() == 1 && is_blood_doc(back[1].path) && !is_blood_doc(back[0].path) && !is_self(back[1].path)
+    assert carried_blood([]).topics.len() == 0
+}
+
+test "only a message about the language brings where to learn it" {
+    let yes: Vec<str> = [
+        "fix src/main.blood", "why does *.blood not match?", "list the .blood files", "open `parser.blood`.", "what is the Blood language?", "the blood compiler fails", "see https://blood-lang.org/docs",
+        "write a function in Blood that adds two numbers", "rewrite this script in Blood", "write it in Blood", "port the parser to Blood", "escribe una función en Blood", "el lenguaje Blood", "a CLI in Blood, with tests",
+    ]
+    for text in yes { std.test.assert_eq(text, names_blood(text), true) }
+    let no: Vec<str> = [
+        "a form for blood pressure", "Blood type is an enum", "add blood test results to the report", "Blood Bowl league table", "the player loses blood", "write a report on iron in Blood", "sugar in Blood Pressure Monitor code", "code for the blood bank",
+        "a program that counts cells in blood", "Blood", "blood, sweat and tears", "ls ~/.blood/bin", "Bloodborne wiki parser", "true.blood.s01.mkv", "a script for the band Blood Orange", "sangre", "bloody code", "the \"blood\" table", "in cold blood", "fix the build", "",
+    ]
+    for text in no { std.test.assert_eq(text, names_blood(text), false) }
+    let m: Message = user_message("fix main.blood in pib", 1)
+    assert !tell_of_blood(mut m, [read_spec()], "/x/pib") && tell_of_self(mut m, [bash_spec()], "/x/pib") && tell_of_blood(mut m, [bash_spec()], "/x/pib")
+    assert m.text().contains("'/x/pib' docs blood overview") && without_note(m.text()) == "fix main.blood in pib" && !tell_of_blood(mut m, [bash_spec()], "/x/pib")
+}
+
+test "a project is in Blood when its folder or its repository says so" {
+    provide { std.sys.Host } {
+        let t: str = private_folder() ?? ""
+        std.sys.Fs.make_dir_all("$t/repo/web/src")?
+        std.sys.write_text("$t/repo/package.blood", "")?
+        assert in_blood("$t/repo") && !in_blood("$t/repo/web/src") && !in_blood(t)
+        std.sys.Fs.make_dir_all("$t/repo/.git")?
+        assert in_blood("$t/repo/web/src")
+        drop_folder(t)
+    }
+}

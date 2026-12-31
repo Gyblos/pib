@@ -151,10 +151,12 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
     // What the last command of a plugin said, when no reply comes after it.
     let said: Option<str> = .None
     let told: bool = false
+    let explained: Explained = Explained {}
     agent.starts(if o.continue_last || o.resume { "resume" } else { "startup" })
     for prompt in prompts {
         let message: Message = prompt.clone_message()
         said = .None
+        let asked: bool = false
         match plugin_answer(mut agent, message.text(), watcher) {
             .None => {
                 if agent.sift(message.text()) {
@@ -167,7 +169,7 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
                         },
                     }
                 }
-                if !told { told = tell_of_plugins(mut message, agent.tools, own_program()) }
+                asked = true
             },
             .Some(.Prompt { text }) => message = user_message(text, now_ms()),
             .Some(.Say { text }) => {
@@ -185,6 +187,11 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
         }
         if message.content.len() > 0 && message.content[0].kind == "text" {
             message.content[0].text = expand_template(expand_skill_command(message.content[0].text, skills), templates)
+        }
+        // After that, or a template would take what is added for its arguments.
+        if asked {
+            if !told { told = tell_of_plugins(mut message, agent.tools, own_program()) }
+            agent.explain(mut message, mut explained)
         }
         let _ = agent.send(message, "follow_up")
         loop {

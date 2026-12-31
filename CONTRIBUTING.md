@@ -2,6 +2,8 @@
 
 Thanks for taking a look. pib is a young alpha, so small things count: a bug report, a test on a machine we don't have, a clearer sentence in the docs.
 
+pib itself can help you: ask it to change pib, and it reads `pib self guide` for the steps and `pib docs blood` for the language.
+
 ## Setup
 
 [Build pib from source](README.md#build-it-from-source). The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
@@ -68,7 +70,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py` and `tests/e2e_plugin_events.py`, [plugins](docs/plugins.md), `tests/e2e_effects.py`, [effects](docs/usage.md#effects), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py` and `tests/e2e_plugin_events.py`, [plugins](docs/plugins.md), `tests/e2e_effects.py`, [effects](docs/usage.md#effects), `tests/e2e_self.py`, [what pib carries of itself](docs/usage.md#its-own-documentation-and-source), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
@@ -81,7 +83,7 @@ The [release workflow](.github/workflows/release.yml) fails if the tag and `VERS
 
 A version such as `0.1.0-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
-`tools/release.sh` does the building and also works on your machine. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
+`tools/release.sh` does the building and also works on your machine. What it builds carries its own source: the files that git tracks, as they are on disk. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
 
 ```sh
 python3 tests/install.py --dist dist --images ubuntu:22.04 debian:12 fedora:latest
@@ -112,6 +114,7 @@ interface or -p --threads
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/guard.blood` | The files that `write` and `edit` leave alone, and the one that `read` and `grep` don't show |
 | `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood`, `src/hub_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, those that stay, `pib plugins`, what they ask and tell the user, and their place in the agent loop |
+| `src/self_pack.blood`, `src/genome.blood`, `src/self_cli.blood`, `src/self_guide.blood`, `src/blood_docs.blood`, `src/pack_main.blood` | [What pib carries of itself](docs/usage.md#its-own-documentation-and-source): which files go in, the constant that has them in a build (empty here, and it stays so), `pib docs` and `pib self`, what the model is told, the documentation of Blood, and the program that packs for `tools/release.sh` |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood`, `src/aside.blood` | Sessions, compaction and side questions |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood`, `src/hub_route.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, their tools, and who takes each question |

@@ -1,6 +1,6 @@
 # pib
 
-> A coding agent for the terminal that starts and follows many agents at once. It is pi (https://github.com/earendil-works/pi) rewritten in Blood, a young language: read its guide with `blood guide` before you write any.
+> A coding agent for the terminal that starts and follows many agents at once. It is pi (https://github.com/earendil-works/pi) rewritten in Blood, a young language: read its guide with `blood guide`, or `pib docs blood`, before you write any.
 
 ## Documentation
 
@@ -12,6 +12,7 @@
 
 ## Changing pib
 
+- With pib installed, `pib docs` has these pages and `pib self guide` says how to change it and build it again, without a network
 - [Contributing](https://raw.githubusercontent.com/Gyblos/pib/main/CONTRIBUTING.md): building, tests, and what each file does
 - [Architecture](https://raw.githubusercontent.com/Gyblos/pib/main/docs/architecture.md): processes, the hub, and why
 - [Blood](https://github.com/anomalyco/blood): the language and its compiler

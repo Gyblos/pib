@@ -57,6 +57,7 @@ priv struct Rpc {
     showing: Vec<str> = []
     /// Whether the session has been told how plugins are made.
     told_plugins: bool = false
+    explained: Explained = Explained {}
     asides: Vec<Aside> = []
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
@@ -741,6 +742,7 @@ priv fn send_message(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind
     let disposition: str = if agent.busy() { "queued" } else { "started" }
     ok(mut r, id, kind, field_object({ mut w => w.field_str("disposition", disposition) }))
     if !r.told_plugins { r.told_plugins = tell_of_plugins(mut message, agent.tools, own_program()) }
+    agent.explain(mut message, mut r.explained)
     let _ = agent.send(message, behavior)
 }
 
@@ -1297,7 +1299,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
 }
 
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
-    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asks, incoming: _, showing: _, told_plugins: _, asides, notes: _, under_hub: _, told: _, open: _ } = move r
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asks, incoming: _, showing: _, told_plugins: _, explained: _, asides, notes: _, under_hub: _, told: _, open: _ } = move r
     for s in move shells {
         let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()
