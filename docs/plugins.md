@@ -66,7 +66,7 @@ Plugins in Blood need its compiler. In other languages they need whatever runs t
 
 ## What it costs
 
-With no plugins, nothing that we could measure: against pib without this feature, one question took 0.2 ms more (95% interval: −0.1 to 0.4) and the interface left alone uses no CPU in both. The program grew 5%, 180 KB.
+With no plugins, next to nothing: against pib without this feature, one question took 0.2 ms more (95% interval: −0.1 to 0.4), and the interface left alone took 14.0 MB instead of 13.8 and no CPU in both. The program grew 5%, 180 KB.
 
 Each look at a call adds about 3 ms on macOS, and plugins that look at the same call go one after another: 30 commands took 128 ms without any, 219 ms with one and 606 ms with five. These are provisional numbers of a busy M1 Max; `python3 bench/plugins/cost.py` repeats them.
 
