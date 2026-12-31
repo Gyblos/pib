@@ -83,6 +83,17 @@ The model gets these tools:
 - Threads are saved next to the session and are still available when it is resumed.
 - Threads are available in the UI (on by default; `--no-threads` turns them off) and in `-p` / `--mode json` with `--threads`. `--mode rpc` on its own does not offer them.
 
+## Who takes a question
+
+In [the view with columns](usage.md#the-view-with-columns), each message to the main session carries a line that asks it to stay free: to answer what is quick and give the rest to a thread. The model decides. pib only watches what it does with `thread_spawn` and `thread_send`, and shows it under the question:
+
+- A thread is about the first question of that turn that nobody has yet, or else about the last one.
+- When you give a question to someone else, a thread that was started only for it stops. Others are told to leave it.
+- A thread that you start yourself is a copy of the main conversation, and has the same limits as those of the model: threads at once, depth, number and cost.
+- When you talk to a thread, its answer doesn't go to the main session as a report. With its next message, it gets a note with what you said and how the thread ended. If the thread was working for it, it also gets the report that it waits for.
+
+On the usual screen nothing changes: messages have no such line, and Enter and Alt+Enter say when they are read.
+
 To watch, talk to or stop a thread yourself, see the [commands in the interface](usage.md#commands-in-the-interface).
 
 ## Running pi in the threads
