@@ -776,6 +776,7 @@ def test_tui_suspend(box):
 
 def test_tui_swarm_word(box):
     """The box says what the word will do before it is sent, and what pib adds to the message is never shown."""
+    settings(box, effects=False)
     t = box.term()
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send("tidy up, swarm it 2")

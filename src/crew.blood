@@ -161,7 +161,7 @@ fn question_of(text: str) -> str {
 }
 
 /// What a thread that has ended asks, or "".
-priv fn thread_asks(t: Thread) -> str { if t.status == .Done && !t.of_grind && t.error.len() == 0 { question_of(t.report) } else { "" } }
+fn thread_asks(t: Thread) -> str { if t.status == .Done && !t.of_grind && t.error.len() == 0 { question_of(t.report) } else { "" } }
 
 priv fn is_busy(t: Thread) -> bool { t.status == .Running || t.status == .Waiting }
 
