@@ -5,8 +5,8 @@ from e2e import call, say, scn, settings
 
 ENTER, TAB, ESC, DOWN = "\r", "\t", "\x1b", "\x1b[B"
 WORDS = {"swarm it": ("veins", "swarm", "swarmEffect"), "zerg it": ("plague", "stampede", "zergEffect"), "megacook": ("fire", "charge", "megacookEffect")}
-# What the branches have when nothing flows in them, and the darkest and the brightest blood.
-GRAY, BLOOD = b"38;2;110;90;100m", b"38;2;255;66;88m"
+# What the branches have when nothing flows in them.
+GRAY = "38;2;110;90;100m"
 
 
 def start(box, *args, **size):
@@ -71,8 +71,8 @@ def test_effects_off(box):
         t.send(order("swarm it", 4) + ENTER, 0)
         hidden, _ = played(t, "swarm it", 1.5)
         assert hidden < 0.6, (changes, hidden)
-        branch = [m.encode() for m in re.findall("\x1b\\[([\\d;]+m)[├╰]", t.raw.decode(errors="replace"))]
-        assert (BLOOD in branch) == blood and (blood or set(branch) <= {GRAY, b"0m"}), (changes, set(branch))
+        branch = re.findall("\x1b\\[([\\d;]+m)[├╰]", t.raw.decode(errors="replace"))
+        assert len(set(branch) - {GRAY, "0m"}) > 2 if blood else set(branch) <= {GRAY, "0m"}, (changes, set(branch))
         finish(t)
 
 
@@ -137,12 +137,17 @@ def test_effects_once(box):
     for _ in range(12):
         t.pump(0.05)
         assert re.search(r"─. north .*Run sleep[\s\S]*─. west ", block(t)), t.screen.text()
-    t.send(ESC)
-    assert t.wait_for(r"Operation aborted", 5), t.screen.text()
+    assert t.wait_for(r"All of them are back\.\s*\n[\s\S]*All of them are back\.\s*\n", 10), t.screen.text()
     t.pump(0.3)
     t.send(order("swarm it", 5) + ENTER, 0)
     t.pump(0.2)
     assert played(t, "swarm it", 2.5)[0] > 0.7
+    # What an agent asks is not behind an effect: it ends at once.
+    assert t.wait_for(r"(All of them are back\.\s*\n[\s\S]*){3}", 10), t.screen.text()
+    t.pump(0.3)
+    asks = [{"name": n, "task": scn(*steps, say("Up or down?"))} for n, steps in (("east", []), ("north", [call("bash", command="sleep 4")]))]
+    t.send("swarm it 2 " + scn(call("thread_swarm", agents=asks), say("And now?")) + ENTER, 0)
+    assert t.wait_for(r"\n├─\? east .*Up or down\?.*\n╰─● north .*Run sleep 4", 1.6), t.screen.text()
     finish(t)
 
 
