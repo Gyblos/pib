@@ -250,7 +250,7 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     }
     let room: u64 = SWARM_LIMIT
     // One try after another: the first one tells what they cost, and it can't take more than there is.
-    if h.limit is .Some(limit) && each > 0.0 && w.way != .Grind {
+    if h.tight_limit() is .Some(limit) && each > 0.0 && w.way != .Grind {
         let fit: u64 = whole((limit - h.spent_in_all()) * SWARM_SHARE / each)
         if fit < room { room = fit }
     } else if w.way == .Zerg && each > 0.0 {
@@ -272,11 +272,11 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     }
     let wanted: u64 = if most > least { most } else { least }
     if least > room {
-        let limit: f64 = h.limit ?? 0.0
+        let limit: f64 = h.tight_limit() ?? 0.0
         let left: f64 = if limit > h.spent_in_all() { limit - h.spent_in_all() } else { 0.0 }
         let enough: u64 = whole(h.spent_in_all() + each * wanted.to_f64() / SWARM_SHARE) + 1
         let fewer: str = if room >= 2 { ", or ask for $room" } else { "" }
-        return .Err("$wanted agents would cost about $$${money(each * wanted.to_f64())} and $$${money(left)} are left of your limit. Raise it with /max-cost $enough$fewer.")
+        return .Err("$wanted agents would cost about $$${money(each * wanted.to_f64())} and $$${money(left)} are left of your limit. Raise it with ${if h.held_by_quota() { "/project edit" } else { "/max-cost $enough" }}$fewer.")
     }
     .Ok(SwarmOrder { way: w.way, least, most, each, level, since: h.spent })
 }

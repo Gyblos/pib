@@ -4,7 +4,7 @@ namespace pib;
 /// What the process of session `i` may spend in all: its own cost so far and what is left.
 fn allowance(h: Hub, i: u64) -> Option<f64> {
     if try_allowance(h, i) is .Some(left) { return .Some(h.threads[i].process_cost + left) }
-    match h.limit {
+    match h.tight_limit() {
         .Some(limit) => {
             let left: f64 = limit - h.spent_in_all()
             .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
@@ -16,18 +16,73 @@ fn allowance(h: Hub, i: u64) -> Option<f64> {
 /// What this run has spent, with the other hubs of the terminal.
 pub fn Hub.spent_in_all(h: Hub) -> f64 { h.spent + h.elsewhere }
 
+/// What the project of a hub may spend in one run of pib.
+struct Quota {
+    project: str
+    most: f64
+    /// What its other leaders have spent, those that were closed too.
+    elsewhere: f64 = 0.0
+}
+
+/// The limit that is reached first, the one of the run or the one of the project, as a total of
+/// what the run has spent.
+fn Hub.tight_limit(h: Hub) -> Option<f64> {
+    let q: Quota = match h.quota {
+        .Some(own) => own.clone(),
+        .None => return h.limit,
+    }
+    let own: f64 = h.spent_in_all() + q.most - h.spent - q.elsewhere
+    if h.limit is .Some(limit) && limit <= own { .Some(limit) } else { .Some(own) }
+}
+
+/// Whether the limit of the project is reached before the one of the run.
+fn Hub.held_by_quota(h: Hub) -> bool {
+    if h.quota is .None { return false }
+    let tight: f64 = h.tight_limit() ?? return false
+    !(h.limit is .Some(limit) && limit <= tight)
+}
+
+/// What has been spent, and of how much, for the limit that is reached first.
+fn Hub.purse(h: Hub) -> Option<(f64, f64)> {
+    if h.held_by_quota() && h.quota is .Some(q) { return .Some((h.spent + q.elsewhere, q.most)) }
+    if h.limit is .Some(limit) { .Some((h.spent_in_all(), limit)) } else { .None }
+}
+
+/// Which limit is used up, or "".
+priv fn used_up(h: Hub) -> str {
+    let (spent, most) = h.purse() ?? return ""
+    if spent < most { return "" }
+    let why: str = spending_text(spent, most)
+    if h.held_by_quota() && h.quota is .Some(q) { std.text.replace(why, "Spending limit reached", "$QUOTA_OVER ${q.project} reached") } else { why }
+}
+
+priv const QUOTA_OVER: str = "Spending limit of"
+
+/// What to do about the limit that has stopped the sessions.
+fn Hub.capped_advice(h: Hub) -> str {
+    if h.capped.starts_with(QUOTA_OVER) { "/project edit changes the limit of the project." } else { "/max-cost <dollars> sets a new limit for this run, /max-cost none removes it." }
+}
+
+/// Takes note of the limit of the project and of what its other leaders have spent.
+fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) needs { Sys } {
+    match h.quota {
+        .Some(old) => if quota is .Some(q) && q.most == old.most && q.elsewhere == old.elsewhere && q.project == old.project { return },
+        .None => if quota is .None { return },
+    }
+    h.quota = quota.clone()
+    if h.capped.starts_with(QUOTA_OVER) { h.capped = "" }
+    if h.capped.len() > 0 { return }
+    let why: str = used_up(h)
+    if why.len() > 0 { cap(mut h, why) } else { share_limit(mut h, .None) }
+}
+
 /// Takes note of what the other hubs of the terminal have spent.
 pub fn Hub.note_elsewhere(mut h: Hub, spent: f64) needs { Sys } {
     if spent == h.elsewhere { return }
     h.elsewhere = spent
-    let limit: f64 = h.limit ?? return
-    if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
-        let why: str = spending_text(h.spent_in_all(), limit)
-        cap(mut h, why)
-    } else {
-        share_limit(mut h, .None)
-    }
+    if h.limit is .None || h.capped.len() > 0 { return }
+    let why: str = used_up(h)
+    if why.len() > 0 { cap(mut h, why) } else { share_limit(mut h, .None) }
 }
 
 /// Tells the running sessions what they may still spend, so each stops by itself in time.
@@ -55,21 +110,16 @@ fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
     h.threads[i].cost += cost
     h.threads[i].process_cost += cost
     h.spent += cost
-    let limit: f64 = h.limit ?? return
-    if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
-        let why: str = spending_text(h.spent_in_all(), limit)
-        cap(mut h, why)
-    } else {
-        share_limit(mut h, .Some(i))
-    }
+    if h.tight_limit() is .None || h.capped.len() > 0 { return }
+    let why: str = used_up(h)
+    if why.len() > 0 { cap(mut h, why) } else { share_limit(mut h, .Some(i)) }
 }
 
 /// Stops every session because of the spending limit.
 fn cap(mut h: Hub, why: str) needs { Sys } {
     h.capped = why.clone()
     // Whoever reads this may take it for the end of their credit.
-    let hint: str = if why.starts_with("Spending limit") { " This is the limit you gave pib, not your balance with the provider: raise it with /max-cost or --max-cost." } else { "" }
+    let hint: str = if why.starts_with(QUOTA_OVER) { " This is the limit you gave the project, not your balance with the provider: /project edit changes it." } else if why.starts_with("Spending limit") { " This is the limit you gave pib, not your balance with the provider: raise it with /max-cost or --max-cost." } else { "" }
     warn(mut h, 0, "$why. Every session was stopped.$hint")
     h.threads[0].inbox = []
     // Waiting without a request of its own: it would never hear about its threads.
@@ -95,10 +145,8 @@ pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
     h.limit = limit
     h.capped = ""
     share_limit(mut h, .None)
-    if limit is .Some(v) && h.spent_in_all() >= v {
-        let why: str = spending_text(h.spent_in_all(), v)
-        cap(mut h, why)
-    }
+    let why: str = used_up(h)
+    if why.len() > 0 { cap(mut h, why) }
     ""
 }
 
