@@ -81,7 +81,7 @@ Everything goes to [`auth.json`](#keys-in-a-file), which only you can read. What
 2. The page returns to pib, at an address of this computer. If pib is on another machine, over SSH for instance, the browser ends on a page that does not load: copy its whole address and paste it into pib.
 3. Choose one of the plan's models: `/model openai/`.
 
-The plan's limits are shared with your other apps that use it. When you reach them, pib says so and does not insist: wait, look at [your usage](https://chatgpt.com/settings/usage), or use a key with `/login openai`. pib never moves on to a key by itself, because that costs money.
+The plan's limits are shared with your other apps that use it. When you reach them, pib says so and does not insist: wait, look at [your usage](https://chatgpt.com/settings/usage), or use a key with `/login openai`. pib never moves on to a key by itself, because that costs money. If there are threads at work, [everything pauses](usage.md#with-a-plan) and Enter tries again.
 
 pib renews the sign-in by itself. If you use the same `auth.json` with pi (`PI_CODING_AGENT_DIR`), pi does not know this kind of sign-in: let only pib use it.
 
@@ -91,7 +91,7 @@ pib renews the sign-in by itself. If you use the same `auth.json` with pi (`PI_C
 
 ### Plans that work with a key
 
-Get the key on the plan's page and paste it in `/login`. As the plan is paid already, pib counts no money for these, and a [spending limit](usage.md#spending-limit) does not stop them.
+Get the key on the plan's page and paste it in `/login`. The plan is paid already, so pib shows costs as `about $0.21 of your plan, not charged`: what the same would cost with a key. A [spending limit](usage.md#with-a-plan) works on that number.
 
 | Plan | Name in pib | Good to know |
 |---|---|---|
@@ -131,7 +131,7 @@ pib differs from pi on purpose in a few things:
 - With Anthropic's own API it uses the current API version and `fallbacks: "default"`.
 - pib uses Anthropic's [message threads](usage.md#good-to-know) as pi does, with three additions: if the model declines a request, pib repeats it without a thread, so that the API can try the fallback model; if the API can't keep the conversation, pib stops asking for it; and it also goes on from replies signed with the dated name of the model.
 - It says that it is pib, not pi, and does not send the headers with which pi credits its site at OpenRouter and other routers.
-- With [a plan](#plans-that-work-with-a-key), it counts no money, where pi shows what the API would charge.
+- With [a plan](#plans-that-work-with-a-key), it says that the cost is not charged. It is the same number as in pi, except for the plans of Qwen and Xiaomi, which have no prices: pi shows $0, and pib what others ask for the same model.
 - With Radius, the list of models is the one in the catalog, not the one that the gateway publishes.
 
 ## Amazon Bedrock and Google Vertex AI

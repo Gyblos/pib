@@ -362,7 +362,32 @@ Also:
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
-- **With a plan there is no price per reply, so pib counts $0 and the limit does not stop it**: your plan's own limit does. pib says so when you set one. That is so for ChatGPT and [the plans with a key](providers.md#plans-that-work-with-a-key), except Z.AI's. What counts on a price is refused with a plan: say how many agents in `zerg it with 10`, and give `grind it` no amount of money.
+- With `--engine pi`, a plan is not told from a key: pib shows pi's prices as money.
+
+### With a plan
+
+A plan is not charged by the reply, but it has an end. So pib counts what the same reply would cost with a key, at list prices, and every limit works on that number: yours, the one of a project, and those of `zerg it`, `grind it` and `delusional`. pib never calls it money spent:
+
+```
+▲ About $5.12 of $5 used, of your plan and not charged · Enter adds $5 and continues · /max-cost for another amount
+```
+
+It says nothing about how much of your plan is left: only its owner knows that. Look at what one task takes and choose from there. That is so for ChatGPT and [the plans with a key](providers.md#plans-that-work-with-a-key), except Z.AI's, which look like money.
+
+- Some plans have no prices. pib then takes those of who sells the same model by use, the highest if there are several. If nobody sells it, no limit can be kept, and pib says so before it starts: use another model, or say how many agents, as in `zerg it with 10`.
+- If you use a plan and a key in the same run, both count for the limit, and pib says `partly of your plan`.
+
+**When the plan itself runs out** and there are threads at work, everything pauses as with a spending limit, and nothing is asked again by itself:
+
+```
+▲ The usage limit of your ChatGPT plan is reached · Enter tries again · /model for another model
+```
+
+- Enter goes on from the same place, once the plan has renewed. If it has not, it pauses again. You can quit and come back with `--continue`.
+- If you choose another model first, the threads that used that plan go on with it too, unless you quit in between. pib never does that by itself, because a key costs money.
+- `/max-cost` does not end this pause: more money is not what is missing.
+- With `-p` pib ends and says why. A session without threads just shows the error, and your next message tries again.
+- ChatGPT, OpenCode and Z.AI say clearly that a plan ran out. With the others, pib takes it from a "too many requests" that is still there after the last retry.
 
 ## Good to know
 
