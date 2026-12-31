@@ -1,0 +1,418 @@
+/// A ChatGPT plan as the account of `openai`: OpenAI's flow for open-source apps that run on the
+/// user's machine (https://developers.openai.com/siwc/token-sharing-open-source). pib registers as
+/// itself, sends the user's token only to OpenAI's public API, and renews it before it expires.
+///
+/// In `auth.json`: `{"type":"oauth","access","refresh","expires","scopes","models","registration"}`.
+/// `registration` is what OpenAI issued to pib on this machine. It outlives a sign-out, so that
+/// the next sign-in is the same app and not one more in the user's list.
+namespace pib;
+
+const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+const PLAN_SCOPES: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const PLAN_RESOURCE: str = "https://api.openai.com/v1"
+const OPENAI_API: str = "https://api.openai.com"
+const PLAN_USAGE_PAGE: str = "https://chatgpt.com/settings/usage"
+
+/// A token this close to its end is renewed first.
+priv const RENEW_BEFORE_MS: u64 = 300000
+
+/// How requests differ from those with a key: what OpenAI's page of limitations says to leave out,
+/// and the tools inside the conversation.
+priv const PLAN_TRAITS: str = r#"{"supportsMidConvoSystemMessages":true,"supportsAdditionalTools":true,"supportsDeveloperRole":true,"supportsMaxOutputTokens":false,"supportsExplicitPromptCacheMode":false,"supportsLongCacheRetention":false,"supportsMidConvoEffort":false}"#
+
+/// The server that `usual` stands for. Tests put one of their own in the place of all of them, and
+/// only one on this machine counts.
+fn signin_server(usual: str) -> str needs { std.sys.Env } {
+    let own: str = env_get("PIB_SIGNIN_SERVER") ?? return usual.clone()
+    if on_this_machine(own) { own } else { usual.clone() }
+}
+
+priv fn on_this_machine(url: str) -> bool {
+    let u: Url = parse_url(url) ?? return false
+    !u.secure && is_loopback(u.host)
+}
+
+fn openai_accounts() -> str needs { std.sys.Env } {
+    signin_server("https://auth.openai.com")
+}
+
+fn plan_token_url() -> str needs { std.sys.Env } {
+    "${openai_accounts()}/api/accounts/oauth/token"
+}
+
+/// What OpenAI issued to pib for this account.
+struct Registration {
+    client: str = ""
+    host: str = ""
+    /// The person that the account is of, as the identity token names them.
+    subject: str = ""
+}
+
+fn registration_of(entry: std.json.Value) -> Registration {
+    // pi keeps the client at the top.
+    let r: Registration = Registration { client: j_str_or(entry, "clientId", "") }
+    if entry.get_view("registration") is .Some(v) {
+        r.client = j_str_or(v, "clientId", r.client)
+        r.host = j_str_or(v, "hostId", "")
+        r.subject = j_str_or(v, "subject", "")
+    }
+    r
+}
+
+priv fn Registration.write(r: Registration, mut w: std.json.Writer) {
+    if r.client.len() == 0 && r.host.len() == 0 { return }
+    w.key("registration")
+    w.begin_object()
+    if r.client.len() > 0 { w.field_str("clientId", r.client) }
+    if r.host.len() > 0 { w.field_str("hostId", r.host) }
+    if r.subject.len() > 0 { w.field_str("subject", r.subject) }
+    w.end_object()
+}
+
+/// What a token response gave.
+struct PlanTokens {
+    access: str = ""
+    refresh: str = ""
+    expires: u64 = 0
+    scopes: str = ""
+    identity: str = ""
+}
+
+/// Reads a token response. `old` has what it may leave out.
+fn plan_tokens(doc: std.json.Value, old: PlanTokens, now: u64) -> PlanTokens {
+    let life: u64 = j_u64_or(doc, "expires_in", 3600)
+    PlanTokens {
+        access: j_str_or(doc, "access_token", ""),
+        refresh: j_str_or(doc, "refresh_token", old.refresh),
+        expires: now + life * 1000,
+        scopes: j_str_or(doc, "scope", old.scopes),
+        identity: j_str_or(doc, "id_token", ""),
+    }
+}
+
+fn PlanTokens.covers_plan(t: PlanTokens) -> bool {
+    std.text.split_whitespace(t.scopes).contains(PLAN_SCOPE)
+}
+
+/// The entry of a signed-in account. `models` are the ids that the plan offers.
+fn plan_entry(t: PlanTokens, r: Registration, models: Vec<str>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "oauth")
+    w.field_str("access", t.access)
+    w.field_str("refresh", t.refresh)
+    w.field_u64("expires", t.expires)
+    w.key("scopes")
+    w.begin_array()
+    for s in std.text.split_whitespace(t.scopes) { w.str(s) }
+    w.end_array()
+    if models.len() > 0 {
+        w.key("models")
+        w.begin_array()
+        for m in models { w.str(m) }
+        w.end_array()
+    }
+    r.write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+/// What stays of an account whose credential goes: the registration, or "" for nothing.
+fn signed_out_entry(r: Registration) -> str {
+    if r.client.len() == 0 && r.host.len() == 0 { "" } else { with_registration(r#"{"type":"signed_out"}"#, r) }
+}
+
+/// The object `entry` with `r` as its registration.
+fn with_registration(entry: str, r: Registration) -> str {
+    let doc: std.json.Value = j_parse(entry) ?? .Null
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if doc is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == "registration" { continue }
+            w.key(keys.get(i))
+            write_raw_value(mut w, values.get(i).encode())
+        }
+    }
+    r.write(mut w)
+    w.end_object()
+    w.finish()
+}
+
+fn stored_tokens(entry: std.json.Value) -> PlanTokens {
+    let scopes: Vec<str> = text_list(entry, "scopes") ?? []
+    PlanTokens { access: j_str_or(entry, "access", ""), refresh: j_str_or(entry, "refresh", ""), expires: j_u64_or(entry, "expires", 0), scopes: std.text.join(scopes, " ") }
+}
+
+// --- Identity --------------------------------------------------------------------------------
+
+priv fn url_bytes(text: str) -> Vec<u8> {
+    try {
+        std.enc.base64_decode_vec_with(text, .Url, .Lenient)?
+    } catch {
+        std.Malformed { .. } => [],
+    }
+}
+
+priv fn token_part(text: str) -> std.json.Value {
+    j_parse(std.text.from_utf8_lossy(url_bytes(text))) ?? .Null
+}
+
+priv fn names_audience(claims: std.json.Value, client: str) -> bool {
+    if j_str(claims, "aud") is .Some(one) { return one == client }
+    // Several are only right if the token was made for this one.
+    (text_list(claims, "aud") ?? []).contains(client) && j_str_or(claims, "azp", client) == client
+}
+
+/// Who the identity token `token` is of, or why it can't be believed. `keys` is OpenAI's published
+/// key set and `now` the time in seconds.
+fn check_identity(token: str, keys: std.json.Value, issuer: str, client: str, nonce: str, now: u64) -> Result<str, str> {
+    let parts: Vec<str> = std.text.split(token, ".")
+    if parts.len() != 3 { return .Err("OpenAI sent no identity") }
+    let head: std.json.Value = token_part(parts[0])
+    if j_str_or(head, "alg", "") != "RS256" { return .Err("OpenAI's identity is signed in an unknown way") }
+    let kid: str = j_str_or(head, "kid", "")
+    let signature: Vec<u8> = url_bytes(parts[2])
+    let holds: bool = false
+    if keys.get_view("keys") is .Some(list) {
+        for i in 0..j_len(list) {
+            let key: view std.json.Value = list.at_view(i) ?? continue
+            if j_str_or(key, "kid", "") != kid || j_str_or(key, "kty", "") != "RSA" || j_str_or(key, "alg", "RS256") != "RS256" { continue }
+            if rs256_holds("${parts[0]}.${parts[1]}", signature, url_bytes(j_str_or(key, "n", "")), url_bytes(j_str_or(key, "e", ""))) { holds = true }
+        }
+    }
+    if !holds { return .Err("The signature of OpenAI's identity does not hold") }
+    let claims: std.json.Value = token_part(parts[1])
+    // Clocks differ a little.
+    let slack: u64 = 5
+    if j_str_or(claims, "iss", "") != issuer { return .Err("The identity is not from OpenAI") }
+    if !names_audience(claims, client) { return .Err("The identity is for another app") }
+    if j_u64_or(claims, "exp", 0) + slack <= now { return .Err("The identity has expired: check the clock of this machine") }
+    if j_u64_or(claims, "iat", now + 60) > now + slack { return .Err("The identity is from the future: check the clock of this machine") }
+    if j_str_or(claims, "nonce", "") != nonce { return .Err("The identity is of another sign-in") }
+    let subject: str = j_str_or(claims, "sub", "")
+    if subject.len() == 0 { .Err("The identity names nobody") } else { .Ok(subject) }
+}
+
+// --- Using it --------------------------------------------------------------------------------
+
+/// Turns a model of `openai` into one that the plan pays, with the sign-in at `path`.
+fn use_plan(mut m: Model, path: str) needs { std.sys.Env } {
+    m.api_key = ""
+    m.signed = path.clone()
+    m.plan = true
+    m.priced = true
+    m.compat = overlay(m.compat, j_parse(PLAN_TRAITS) ?? .Null)
+    m.base_url = std.text.replace(m.base_url, OPENAI_API, signin_server(OPENAI_API))
+}
+
+priv fn send_to_sign_in() -> str {
+    "Sign in again with /login openai, or `pib auth login openai`"
+}
+
+/// Asks a server and waits for its answer: the status and the JSON in it.
+fn wait_for_answer(move stream: HttpStream, limit_ms: u64) -> (u64, std.json.Value, str) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    let deadline: u64 = mono_ms() + limit_ms
+    while !stream.done && mono_ms() < deadline { let _ = stream.poll(100_000_000) }
+    let status: u64 = if stream.done { stream.status } else { 0 }
+    let doc: std.json.Value = j_parse(std.text.from_utf8_lossy(stream.body.view_of())) ?? .Null
+    let error: str = if !stream.done { "no answer" } else { stream.error.clone() }
+    stream.close()
+    (status, doc, error)
+}
+
+/// The code of an OAuth error, wherever it is.
+fn oauth_error(doc: std.json.Value) -> str {
+    if doc.get_view("error") is .Some(e) {
+        if e.as_str() is .Some(code) { return code.clone() }
+        return j_str_or(e, "code", j_str_or(e, "type", ""))
+    }
+    j_str_or(doc, "code", "")
+}
+
+fn json_headers() -> Vec<(str, str)> {
+    [("accept", "application/json"), ("user-agent", "pib/$VERSION")]
+}
+
+fn form_headers() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = json_headers()
+    out.push(("content-type", "application/x-www-form-urlencoded"))
+    out
+}
+
+/// Whether a refresh token is of no more use, so that asking again makes no sense.
+priv fn ends_sign_in(code: str) -> bool {
+    let codes: Vec<str> = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
+    codes.contains(code)
+}
+
+/// Renews the tokens at `path`, whose lock the caller holds. A refresh token works once, so the
+/// new one is on disk before anybody else can ask.
+priv fn renew(path: str, entry: std.json.Value, proxy: str) -> Result<str, str> needs { Sys } {
+    let old: PlanTokens = stored_tokens(entry)
+    let r: Registration = registration_of(entry)
+    if old.refresh.len() == 0 || r.client.len() == 0 { return .Err("The ChatGPT sign-in has ended. ${send_to_sign_in()}") }
+    let fields: Vec<(str, str)> = [("grant_type", "refresh_token"), ("client_id", r.client.clone()), ("refresh_token", old.refresh.clone()), ("resource", PLAN_RESOURCE)]
+    let (status, doc, error) = wait_for_answer(http_post(plan_token_url(), form_headers(), form(fields), .None, proxy), 30000)
+    let models: Vec<str> = text_list(entry, "models") ?? []
+    let fresh: PlanTokens = plan_tokens(doc, old, now_ms())
+    if status == 200 && fresh.access.len() > 0 {
+        let problem: str = put_account(path, "openai", plan_entry(fresh, r, models))
+        // The old refresh token is spent, but this session can still go on.
+        if problem.len() > 0 { std.sys.Stdio.eprintln("Warning: the renewed ChatGPT sign-in was not saved. $problem") }
+        if !fresh.covers_plan() { return .Err("OpenAI no longer lets pib use this ChatGPT plan. ${send_to_sign_in()}") }
+        return .Ok(fresh.access)
+    }
+    let code: str = oauth_error(doc)
+    if ends_sign_in(code) {
+        let _ = put_account(path, "openai", plan_entry(PlanTokens { scopes: old.scopes }, r, models))
+        return .Err("The ChatGPT sign-in has ended ($code). ${send_to_sign_in()}")
+    }
+    // The network or the server: what is stored may still be good. The code is not from the user.
+    .Err("Connection error: could not renew the ChatGPT sign-in (${if code.len() > 0 { code } else if status > 0 { "status $status" } else { error }})")
+}
+
+/// The access token to use now. Every request reads the file, so that each session, thread and
+/// process has the newest one; the lock lets only one of them renew it.
+fn plan_access(path: str, proxy: str) -> Result<str, str> needs { Sys } {
+    let entry: std.json.Value = stored_entry(path, "openai")
+    let held: PlanTokens = stored_tokens(entry)
+    if j_str_or(entry, "type", "") != "oauth" { return .Err("ChatGPT is signed out. ${send_to_sign_in()}") }
+    if held.access.len() > 0 && held.expires > now_ms() + RENEW_BEFORE_MS { return .Ok(held.access) }
+    let lock: std.os.Fd = match move lock_accounts(path) {
+        .Ok(fd) => move fd,
+        .Err(why) => return .Err(why),
+    }
+    // Another session may have renewed it while this one waited.
+    let now: std.json.Value = stored_entry(path, "openai")
+    let newest: PlanTokens = stored_tokens(now)
+    let answer: Result<str, str> = if j_str_or(now, "type", "") != "oauth" {
+        .Err("ChatGPT is signed out. ${send_to_sign_in()}")
+    } else if newest.access.len() > 0 && newest.expires > now_ms() + RENEW_BEFORE_MS {
+        .Ok(newest.access.clone())
+    } else {
+        renew(path, now, proxy)
+    }
+    std.sys.Fs.close_quiet(move lock)
+    if answer is .Err(why) && why.starts_with("Connection error") && newest.expires > now_ms() + 10000 { return .Ok(newest.access) }
+    answer
+}
+
+/// Puts the user's token in a request. Returns why it can't, or "".
+fn sign_with_plan(m: Model, proxy: str, mut r: LlmRequest) -> str needs { Sys } {
+    // `models.json` may send the provider somewhere else, where this token has no business.
+    if !m.base_url.starts_with("${signin_server(OPENAI_API)}/") {
+        return "The ChatGPT sign-in is only for OpenAI's own server, and models.json sends openai to ${m.base_url}"
+    }
+    match plan_access(m.signed, proxy) {
+        .Ok(token) => {
+            set_header(mut r.headers, "authorization", "Bearer $token")
+            ""
+        },
+        .Err(why) => why,
+    }
+}
+
+// --- Limits ----------------------------------------------------------------------------------
+
+/// The value of `field` in the error that `body` has.
+priv fn error_field(body: str, field: str) -> str {
+    let doc: std.json.Value = j_parse(body) ?? return ""
+    match doc.get_view("error") {
+        .Some(e) => j_str_or(e, field, ""),
+        .None => "",
+    }
+}
+
+/// What to say in the place of `message` when a plan is what refused the request, or "". `body` is
+/// the answer, when it was not a reply.
+fn plan_refusal(m: Model, message: str, body: str) -> str {
+    let all: str = "$message $body"
+    // Said without the marks of a failure that passes: these take hours, not seconds.
+    let next: str = "Go on with another model (/model), or wait for it to renew"
+    if all.contains("subscription_sharing_workplace_individual_usage_limit_exceeded") {
+        return "Your workspace's ChatGPT limit for you is used up: only its administrator can raise it. $next."
+    }
+    if all.contains("subscription_sharing_usage_limit_exceeded") {
+        return "The usage limit of your ChatGPT plan is reached: see $PLAN_USAGE_PAGE. $next."
+    }
+    if all.contains("subscription_sharing_user_not_eligible") {
+        return "This ChatGPT account or its workspace can't use its plan in other apps. Use another model (/model), or an API key (/login openai)."
+    }
+    if all.contains("subscription_sharing_unsupported_capability") {
+        let what: str = error_field(body, "param")
+        return "OpenAI does not take part of this request with a ChatGPT plan${if what.len() > 0 { " ($what)" } else { "" }}: $message"
+    }
+    if m.signed.len() > 0 && message.starts_with("401 ") {
+        return "OpenAI did not accept the ChatGPT sign-in ($message). ${send_to_sign_in()}"
+    }
+    let zai: bool = m.provider.starts_with("zai") && (error_field(body, "code") == "1308" || body.contains("\"code\":1308"))
+    let marks: Vec<str> = ["GoUsageLimitError", "FreeUsageLimitError", "Monthly usage limit reached"]
+    let limit: bool = zai || marks.any({ mark => all.contains(mark) })
+    if limit {
+        let said: str = error_field(body, "message")
+        return "The usage limit of your plan with ${m.provider} is reached${if said.len() > 0 { " ($said)" } else { "" }}. $next."
+    }
+    ""
+}
+
+test "a limit of the plan is said as such, and is not tried again" {
+    let m: Model = Model { provider: "openai", id: "gpt", name: "gpt", api: "openai-responses", base_url: "https://api.openai.com/v1", signed: "/a" }
+    let reached: str = plan_refusal(m, "429 rate_limit_error: slow", r#"{"error":{"type":"rate_limit_error","code":"subscription_sharing_usage_limit_exceeded","message":"slow"}}"#)
+    assert reached.contains("https://chatgpt.com/settings/usage") && !is_retryable(reached)
+    assert !is_retryable(plan_refusal(m, "subscription_sharing_workplace_individual_usage_limit_exceeded: x", ""))
+    assert plan_refusal(m, "503 x: y", r#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#) == "" && is_retryable("503 x: y")
+    assert plan_refusal(m, "400 x: y", r#"{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools"}}"#).contains("(tools)")
+    assert plan_refusal(m, "401 no", "").contains("/login openai")
+    m.signed = ""
+    assert plan_refusal(m, "401 no", "") == ""
+    let z: Model = Model { provider: "zai", id: "glm", name: "glm", api: "openai-completions", base_url: "" }
+    assert !is_retryable(plan_refusal(z, "429 1308: used", r#"{"error":{"code":"1308","message":"used"}}"#))
+    let go: str = plan_refusal(Model { provider: "opencode-go", id: "k", name: "k", api: "openai-completions", base_url: "" }, "429 GoUsageLimitError: used up", r#"{"error":{"type":"GoUsageLimitError","message":"used up"}}"#)
+    assert go.contains("used up") && !is_retryable(go)
+}
+
+test "an entry keeps the registration when the account goes" {
+    let r: Registration = Registration { client: "oaiapp_1", host: "urn:uuid:1", subject: "user-1" }
+    let entry: std.json.Value = j_parse(plan_entry(PlanTokens { access: "a", refresh: "r", expires: 5, scopes: PLAN_SCOPES }, r, ["m1"])) ?? .Null
+    let t: PlanTokens = stored_tokens(entry)
+    assert t.access == "a" && t.refresh == "r" && t.expires == 5 && t.covers_plan()
+    let out: str = signed_out_entry(registration_of(entry))
+    assert !out.contains("\"a\"") && registration_of(j_parse(out) ?? .Null).client == "oaiapp_1"
+    assert signed_out_entry(Registration {}) == ""
+    let key: std.json.Value = j_parse(with_registration(key_entry("k", []), r)) ?? .Null
+    assert j_str_or(key, "key", "") == "k" && registration_of(key).subject == "user-1"
+}
+
+/// An identity token signed with the private key `key`.
+priv fn made_token(key: str, claims: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let text: str = "${std.enc.base64_str(r#"{"alg":"RS256","kid":"k1"}"#, .UrlNoPad)}.${std.enc.base64_str(claims, .UrlNoPad)}"
+    let signed: str = openssl_hex("printf '%s\\n' \"$$KEY\" | { exec 3<&0; printf '%s' '$text' | openssl dgst -sha256 -sign /dev/fd/3 | od -An -v -tx1 | tr -d ' \\n'; }", key)?
+    let bytes: Vec<u8> = std.enc.hex_decode_vec(signed)?
+    "$text.${std.enc.base64_str(bytes, .UrlNoPad)}"
+}
+
+test "an identity is believed only when everything in it fits" {
+    provide { std.sys.Host } {
+        let key: str = openssl_hex("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null", "")?
+        let shown: str = openssl_hex("printf '%s\\n' \"$$KEY\" | openssl rsa -noout -modulus 2>/dev/null | sed 's/.*=//'", key)?
+        let modulus: Vec<u8> = std.enc.hex_decode_vec(std.text.lower(shown))?
+        let keys: std.json.Value = j_parse("{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k0\",\"n\":\"AQAB\",\"e\":\"AQAB\"},{\"kty\":\"RSA\",\"alg\":\"RS256\",\"kid\":\"k1\",\"e\":\"AQAB\",\"n\":\"${std.enc.base64_str(modulus, .UrlNoPad)}\"}]}") ?? .Null
+        let good: str = r#"{"iss":"https://auth.openai.com","aud":["app"],"exp":2000,"iat":1000,"nonce":"n","sub":"user-1"}"#
+        let token: str = made_token(key, good)?
+        assert check_identity(token, keys, "https://auth.openai.com", "app", "n", 1000) is .Ok(who) && who == "user-1"
+        assert check_identity(token, keys, "https://auth.openai.com", "app", "n", 2006) is .Err(_)
+        assert check_identity(token, keys, "https://auth.openai.com", "app", "n", 900) is .Err(_)
+        assert check_identity(token, keys, "https://auth.openai.com", "app", "m", 1000) is .Err(_)
+        assert check_identity(token, keys, "https://auth.openai.com", "dynamic_agent_client", "n", 1000) is .Err(_)
+        assert check_identity(token, keys, "https://example.com", "app", "n", 1000) is .Err(_)
+        assert check_identity(token, .Null, "https://auth.openai.com", "app", "n", 1000) is .Err(_)
+        assert check_identity(made_token(key, std.text.replace(good, "user-1", ""))?, keys, "https://auth.openai.com", "app", "n", 1000) is .Err(_)
+        // The claims of one with the signature of another, and no signature at all.
+        let parts: Vec<str> = std.text.split(token, ".")
+        let forged: str = std.enc.base64_str(std.text.replace(good, "user-1", "user-2"), .UrlNoPad)
+        assert check_identity("${parts[0]}.$forged.${parts[2]}", keys, "https://auth.openai.com", "app", "n", 1000) is .Err(_)
+        let open: str = std.enc.base64_str(r#"{"alg":"none","kid":"k1"}"#, .UrlNoPad)
+        assert check_identity("$open.${parts[1]}.", keys, "https://auth.openai.com", "app", "n", 1000) is .Err(_)
+    }
+}

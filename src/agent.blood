@@ -676,6 +676,8 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
 priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? return missing_argument(name, "path")
     if name == "read" {
+        let refused: str = refused_read(path, existing_variant(resolve_tool_path(path, cwd, home)), home)
+        if refused.len() > 0 { return error_output(refused) }
         read_tool(path, j_u64(args, "offset"), j_u64(args, "limit"), cwd, home)
     } else if name == "write" {
         let content: str = j_str(args, "content") ?? return missing_argument(name, "content")
@@ -709,10 +711,20 @@ priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
         finish_call(mut a, i, missing_argument(tool, "pattern"))
         return
     }
+    if tool == "grep" {
+        let asked: str = j_str_or(args, "path", ".")
+        let refused: str = refused_read(asked, searched_path(args, a.cwd, a.home), a.home)
+        if refused.len() > 0 {
+            finish_call(mut a, i, error_output(refused))
+            return
+        }
+    }
     let planned: Result<FileSearch, str> = if tool == "grep" { plan_grep(args, a.cwd, a.home, a.programs) } else { .Ok(plan_find(args, a.cwd, a.home, a.programs)) }
     match move planned {
         .Err(why) => finish_call(mut a, i, error_output(why)),
-        .Ok(search) => {
+        .Ok(ready) => {
+            let search: FileSearch = move ready
+            if tool == "grep" { search.secrets = secrets_below(search.cwd, a.home) }
             let job: BashJob = start_search(a.slots[i].call.id, move search, a.offline, a.settings.hidden_env)
             a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
         },

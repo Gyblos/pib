@@ -61,6 +61,7 @@ priv fn http_error_message(status: u64, body: [u8]) -> str {
             return "$status $kind: ${j_str_or(e, "message", "")}"
         }
         if j_str(doc, "message") is .Some(m) { return "$status $m" }
+        if j_str(doc, "detail") is .Some(m) { return "$status $m" }
     }
     let shown: str = text.trim()
     if shown.len() == 0 { return "$status status code (no body)" }
@@ -78,6 +79,8 @@ priv fn error_detail(body: [u8]) -> str {
 
 /// Prices a reply by the model that wrote it, when the catalog has that one.
 fn price_reply(asked: Model, mut m: Message) {
+    // The money shown is only what is charged.
+    if asked.plan { return }
     if m.response_model.len() > 0 && asked.known {
         for other in catalog_models(asked.provider) {
             if other.id == m.response_model {
@@ -102,6 +105,8 @@ priv fn settle(mut s: LlmStream) {
         set_stop(mut s.asm, "error", s.http.error)
     }
     s.asm.complete(s.model)
+    let refusal: str = if s.asm.message.stop_reason == "error" { plan_refusal(s.model, s.asm.message.error_message, std.text.from_utf8_lossy(s.error_body.view_of())) } else { "" }
+    if refusal.len() > 0 { s.asm.message.error_message = refusal }
     if !s.asm.priced { price_reply(s.model, mut s.asm.message) }
 }
 

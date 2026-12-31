@@ -9,6 +9,7 @@
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/login`, `/logout` | [Connect a provider](providers.md#connecting-an-account): ChatGPT, OpenRouter, a plan or a key; or disconnect it |
 | `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
 | `/scoped-models` | Choose the models that Ctrl+P goes through |
 | `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
@@ -245,9 +246,9 @@ Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.
 
 ## Keys and configuration
 
-The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_key` entries only), `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and so on. [Model providers](providers.md) lists the 40 there are and what each one needs. pib does not read `.env` files.
+`/login` connects a provider and `/logout` disconnects it; outside the interface, `pib auth` does the same ([how](providers.md#connecting-an-account)). The key of a provider comes from, in this order, `--api-key`, `auth.json`, where `/login` saves, `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and so on. [Model providers](providers.md) lists the 40 there are and what each one needs. pib does not read `.env` files.
 
-pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
+pib can use a ChatGPT plan, and others that give a key; not GitHub Copilot's or Claude's ([which and why](providers.md#sign-ins-that-pib-does-not-have)). If you use one of those with pi, `--engine pi` makes every session a real `pi`, with its own login: `pi auth login` instead of `/login`.
 
 The configuration directory is `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. Its `models.json` and `settings.json` use pi's formats; [Compatibility](pi-compatibility.md) says which settings count.
 
@@ -303,7 +304,7 @@ pib --exclude-tools bash                               # all but this one
 
 `"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
 
-`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That, `/share` and a [repository that you ask for](#projects) are the only times that pib contacts anything but the model provider.
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That, `/share`, a [repository that you ask for](#projects), and signing in, renewing or signing out are the only times that pib contacts anything but the model provider.
 
 ### pib's own configuration
 
@@ -314,9 +315,11 @@ Unlike pi, `write` and `edit` refuse to change what configures pib, so that a mo
 - `bin/` and `pib-threads.ts`, which are run
 - `mcp.json`, `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
 
+`read` and `grep` don't show `auth.json` either, which has your keys and sign-ins.
+
 The check follows symbolic links, `..` and `~`, ignores capitals, and also covers the place a linked file really is, as in a folder of dotfiles. Sessions, worktrees and anything else there can still be written. To change a protected file, do it yourself.
 
-**This is a guard rail, not a sandbox.** `bash` can change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
+**This is a guard rail, not a sandbox.** `bash` can read and change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
 
 - What pib reads from elsewhere: `~/.agents/skills`, `AGENTS.md` and `CLAUDE.md` in your home and in folders above the project, the `.pib/` and `.pi/` of a project you trust, and folders that your settings name.
 - The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path, and files in them that are hard linked from elsewhere.
@@ -359,6 +362,7 @@ Also:
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
+- **With a plan there is no price per reply, so pib counts $0 and the limit does not stop it**: your plan's own limit does. pib says so when you set one. That is so for ChatGPT and [the plans with a key](providers.md#plans-that-work-with-a-key), except Z.AI's. What counts on a price is refused with a plan: say how many agents in `zerg it with 10`, and give `grind it` no amount of money.
 
 ## Good to know
 

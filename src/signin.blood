@@ -1,0 +1,541 @@
+/// Signing in through the browser: pib listens on this machine, the browser comes back there with a
+/// code, and the code is traded for a credential. Each `step` moves it a little, so the interface
+/// goes on meanwhile. Signing out of ChatGPT goes the same way, as it has to ask a server too.
+namespace pib;
+
+/// The port that OpenAI's pages name. Another one does as well when it is taken.
+priv const USUAL_PORT: u16 = 1455
+/// How long the user may take in the browser.
+priv const SIGN_IN_PATIENCE_MS: u64 = 900000
+priv const ANSWER_LIMIT_MS: u64 = 30000
+
+enum SignStage { Browser, Exchange, Identity, Offer, Find, Revoke, Over }
+
+pub struct SignIn {
+    pub provider: str
+    /// The file of accounts.
+    priv path: str
+    priv proxy: str
+    stage: SignStage = .Browser
+    priv listener: Option<std.os.Fd>
+    priv asking: Option<HttpStream>
+    priv deadline: u64 = 0
+    /// Where the browser comes back, and the path there.
+    priv back: str = ""
+    priv back_path: str = ""
+    priv state: str = ""
+    priv nonce: str = ""
+    priv verifier: str = ""
+    priv account: Registration = Registration {}
+    /// The app is registered with this sign-in.
+    priv registers: bool = false
+    priv tokens: PlanTokens = PlanTokens {}
+    priv tries: u64 = 0
+    /// The page to open.
+    pub url: str = ""
+    pub over: bool = false
+    /// Why it failed, once it is over, or "".
+    pub problem: str = ""
+    /// What to tell the user, once it is over.
+    pub said: str = ""
+}
+
+/// The providers whose accounts pib can sign in to.
+pub fn signs_in(provider: str) -> bool {
+    provider == "openai" || provider == "openrouter"
+}
+
+/// What the action that signs in is called.
+pub fn sign_in_label(provider: str) -> str {
+    if provider == "openai" { "Continue with ChatGPT" } else { "Sign in with OpenRouter" }
+}
+
+/// `n` random bytes as text for an address, or "" when the system gives none.
+priv fn secret_text(n: u64) -> str needs { std.sys.Random } {
+    try {
+        std.enc.base64_str(std.sys.Random.bytes(n)?, .UrlNoPad)
+    } catch {
+        std.os.Errno { .. } => "",
+    }
+}
+
+/// A random UUID (version 4).
+priv fn uuid_v4() -> str needs { std.sys.Random, std.sys.Clock } {
+    let bytes: Vec<u8> = random_bytes(16)
+    bytes[6] = (bytes[6] & 0x0F) | 0x40
+    bytes[8] = (bytes[8] & 0x3F) | 0x80
+    let out: str = ""
+    for i in 0..16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
+        hex_byte(mut out, bytes[i])
+    }
+    out
+}
+
+priv fn idle_sign_in(provider: str, path: str, proxy: str) -> SignIn {
+    SignIn { provider: provider.clone(), path: path.clone(), proxy: proxy.clone(), listener: .None, asking: .None }
+}
+
+fn SignIn.end(mut s: SignIn, problem: str, said: str) needs { std.sys.Net } {
+    s.over = true
+    s.stage = .Over
+    s.problem = problem.clone()
+    s.said = said.clone()
+    s.stop_listening()
+}
+
+priv fn SignIn.stop_listening(mut s: SignIn) needs { std.sys.Net } {
+    match move std.mem.replace(mut s.listener, .None) {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => {},
+    }
+}
+
+/// Lets go of everything, finished or not.
+pub fn SignIn.close(move s: SignIn) needs { Libcurl, std.sys.Net } {
+    let SignIn { listener, asking, provider: _, path: _, proxy: _, stage: _, deadline: _, back: _, back_path: _, state: _, nonce: _, verifier: _, account: _, registers: _, tokens: _, tries: _, url: _, over: _, problem: _, said: _ } = move s
+    match move listener {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => {},
+    }
+    match move asking {
+        .Some(stream) => stream.close(),
+        .None => {},
+    }
+}
+
+priv fn SignIn.hold(mut s: SignIn, move fd: std.os.Fd) needs { std.sys.Net } {
+    match move std.mem.replace(mut s.listener, .Some(move fd)) {
+        .Some(old) => std.sys.Net.close_quiet(move old),
+        .None => {},
+    }
+}
+
+fn drop_sign_in(move s: Option<SignIn>) needs { Libcurl, std.sys.Net } {
+    match move s {
+        .Some(owned) => owned.close(),
+        .None => {},
+    }
+}
+
+/// Listens on this machine only. Returns the port, or 0.
+priv fn SignIn.listen(mut s: SignIn, port: u16) -> u16 needs { std.sys.Net } {
+    try {
+        let fd: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+        let got: u16 = try {
+            std.sys.Net.set_nonblocking(fd, true)?
+            std.sys.Net.local_port(fd)?
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        s.hold(move fd)
+        got
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+/// `url` with the pairs after it.
+priv fn with_query(url: str, pairs: Vec<(str, str)>) -> str {
+    "$url?${form(pairs)}"
+}
+
+/// Starts to sign in to `provider`; the browser has to open `url`. `another` leaves the ChatGPT
+/// account that pib knows for one that it doesn't.
+pub fn start_sign_in(provider: str, path: str, another: bool, proxy: str) -> SignIn needs { std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let s: SignIn = idle_sign_in(provider, path, proxy)
+    if !signs_in(provider) {
+        s.end("pib can't sign in to $provider: use a key", "")
+        return s
+    }
+    // It has to be possible to save what comes back.
+    if read_accounts(path) is .Err(why) {
+        s.end(why, "")
+        return s
+    }
+    s.verifier = secret_text(48)
+    s.state = secret_text(32)
+    s.nonce = secret_text(32)
+    let port: u16 = s.listen(if provider == "openai" { USUAL_PORT } else { 0 })
+    if port == 0 { port = s.listen(0) }
+    if port == 0 || s.verifier.len() == 0 || s.state.len() == 0 || s.nonce.len() == 0 {
+        s.end("Cannot listen on 127.0.0.1 for the browser to come back", "")
+        return s
+    }
+    s.deadline = mono_ms() + SIGN_IN_PATIENCE_MS
+    let challenge: str = std.enc.base64_str(std.crypto.sha256(s.verifier), .UrlNoPad)
+    if provider == "openrouter" {
+        // It takes no state: a path that nobody can guess does the same.
+        s.back_path = "/oauth/callback/${s.state}"
+        s.back = "http://127.0.0.1:$port${s.back_path}"
+        s.url = with_query("${signin_server("https://openrouter.ai")}/auth", [("callback_url", s.back.clone()), ("code_challenge", challenge), ("code_challenge_method", "S256")])
+        return s
+    }
+    s.back_path = "/auth/callback"
+    s.back = "http://127.0.0.1:$port${s.back_path}"
+    s.account = registration_of(stored_entry(path, provider))
+    if s.account.host.len() == 0 { s.account.host = "urn:uuid:${uuid_v4()}" }
+    if another {
+        s.account.client = ""
+        s.account.subject = ""
+    }
+    s.registers = s.account.client.len() == 0
+    // The host has the same name in every try.
+    remember_host(path, s.account.host)
+    let pairs: Vec<(str, str)> = [("client_id", if s.registers { "dynamic_agent_client" } else { s.account.client.clone() })]
+    if s.registers { pairs.push(("agent_name_hint", "pib")) }
+    for p in [("ext_agent_host_id", s.account.host.clone()), ("response_type", "code"), ("redirect_uri", s.back.clone()), ("scope", PLAN_SCOPES), ("resource", PLAN_RESOURCE), ("state", s.state.clone()), ("nonce", s.nonce.clone()), ("code_challenge_method", "S256"), ("code_challenge", challenge)] { pairs.push(p.clone()) }
+    s.url = with_query("${openai_accounts()}/api/accounts/authorize", pairs)
+    s
+}
+
+/// Notes the name of this host next to whatever `openai` has.
+priv fn remember_host(path: str, host: str) needs { std.sys.Fs, std.sys.Clock } {
+    if registration_of(stored_entry(path, "openai")).host == host { return }
+    match move lock_accounts(path) {
+        .Ok(fd) => {
+            let entry: std.json.Value = stored_entry(path, "openai")
+            let r: Registration = registration_of(entry)
+            r.host = host.clone()
+            let _ = put_account(path, "openai", if entry.is_null() { signed_out_entry(r) } else { with_registration(entry.encode(), r) })
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .Err(_) => {},
+    }
+}
+
+// --- The browser comes back ------------------------------------------------------------------
+
+/// The value of `name` in the query of an address.
+priv fn query_value(query: str, name: str) -> str {
+    for part in std.text.split(query, "&") {
+        let equals: u64 = find_at(part, "=", 0) ?? continue
+        if part[0..equals] != name { continue }
+        return try {
+            std.text.from_utf8_lossy(std.enc.percent_decode_form_bytes(part[equals + 1..])?)
+        } catch {
+            std.Malformed { .. } => "",
+        }
+    }
+    ""
+}
+
+/// Takes the address, from its path on, that the browser was sent to. Returns the status for the
+/// browser and what is wrong with the address, or "".
+priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    let mark: u64 = find_at(target, "?", 0) ?? target.len()
+    if target[0..mark] != s.back_path { return (404, "This is not the address that ends this sign-in") }
+    let query: str = if mark < target.len() { target[mark + 1..].clone() } else { "" }
+    let chatgpt: bool = s.provider == "openai"
+    // Anything on this machine can ask for this address: what doesn't know the state changes nothing.
+    if chatgpt && !std.crypto.ct_eq(query_value(query, "state"), s.state) { return (400, "This address is from another sign-in") }
+    let error: str = query_value(query, "error")
+    if error.len() > 0 {
+        s.end(if error == "access_denied" { "The access was not allowed in the browser, so nothing has changed" } else { "The sign-in failed (${one_line(error)})" }, "")
+        return (200, "")
+    }
+    let code: str = query_value(query, "code")
+    if code.len() == 0 { return (400, "The address has no code") }
+    if chatgpt {
+        let issued: str = query_value(query, "client_id")
+        if s.registers {
+            if issued.len() == 0 || issued == "dynamic_agent_client" {
+                s.end("OpenAI did not finish registering pib: try again", "")
+                return (200, "")
+            }
+            s.account.client = issued
+        } else if issued.len() > 0 && issued != s.account.client {
+            s.end("OpenAI answered for another app than the one it registered, so nothing has changed", "")
+            return (200, "")
+        }
+        let fields: Vec<(str, str)> = [("grant_type", "authorization_code"), ("client_id", s.account.client.clone()), ("code", code), ("code_verifier", s.verifier.clone()), ("redirect_uri", s.back.clone()), ("resource", PLAN_RESOURCE)]
+        s.ask(http_post(plan_token_url(), form_headers(), form(fields), .None, s.proxy))
+    } else {
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("code", code)
+        w.field_str("code_verifier", s.verifier)
+        w.field_str("code_challenge_method", "S256")
+        w.end_object()
+        let headers: Vec<(str, str)> = json_headers()
+        headers.push(("content-type", "application/json"))
+        s.ask(http_post("${signin_server("https://openrouter.ai")}/api/v1/auth/keys", headers, w.finish(), .None, s.proxy))
+    }
+    s.stage = .Exchange
+    s.stop_listening()
+    (200, "")
+}
+
+/// Takes the address that the user copied from the browser, from a machine where it can't come
+/// back by itself. Returns what is wrong with it, or "".
+pub fn SignIn.paste(mut s: SignIn, text: str) -> str needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    if !(s.stage is .Browser) { return "" }
+    let url: str = text.trim()
+    let origin: str = s.back[0..s.back.len() - s.back_path.len()].clone()
+    if !url.starts_with("$origin/") { return "Paste the whole address that the browser ended at: it starts with $origin/" }
+    s.take_address(url[origin.len()..].clone()).1
+}
+
+priv fn browser_page(title: str, text: str) -> str {
+    "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>pib</title><style>body{background:#140607;color:#f2e6e6;font:16px ui-monospace,Menlo,monospace;display:grid;place-content:center;min-height:90vh;margin:0 2rem}h1{color:#ff5a5f;font-size:1.3rem}</style><main><h1>$title</h1><p>$text</p></main></html>"
+}
+
+/// Answers one visit of the browser. It may open connections that it doesn't use: those are let
+/// go, and it opens another one when it has something to ask.
+priv fn SignIn.receive(mut s: SignIn, visit: std.os.Fd) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    let request: std.bytes.Bytes = std.bytes.Bytes.new()
+    let deadline: u64 = mono_ms() + 400
+    let whole: bool = false
+    while !whole && request.len() < 16384 && mono_ms() < deadline {
+        let more: bool = try {
+            std.sys.read_fd_within(std.os.Fd.borrow(visit).raw_fd(), "browser", mut request, 100_000_000, false)? > 0
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .TimedOut,
+        }
+        whole = std.text.from_utf8_lossy(request.view_of()).contains("\r\n\r\n")
+        if !more { break }
+    }
+    if !whole { return }
+    let first: Vec<str> = std.text.split(std.text.split(std.text.from_utf8_lossy(request.view_of()), "\r\n")[0], " ")
+    let status: u64 = 405
+    let problem: str = "Only the browser's own visit counts"
+    if first.len() == 3 && first[0] == "GET" {
+        let taken: (u64, str) = s.take_address(first[1])
+        status = taken.0
+        problem = taken.1
+    }
+    let page: str = if problem.len() > 0 {
+        browser_page("Nothing has changed", problem)
+    } else if s.problem.len() > 0 {
+        browser_page("Not signed in", "Go back to pib to see why. You can close this page.")
+    } else {
+        browser_page("Go back to pib", "It has what it needs, and finishes there. You can close this page.")
+    }
+    let name: str = if status == 200 { "OK" } else { "Refused" }
+    let answer: str = "HTTP/1.1 $status $name\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$page"
+    try {
+        std.sys.Net.send(visit, answer)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+// --- The servers answer ----------------------------------------------------------------------
+
+priv fn SignIn.ask(mut s: SignIn, move stream: HttpStream) needs { Libcurl, std.sys.Net, std.sys.Clock } {
+    s.deadline = mono_ms() + ANSWER_LIMIT_MS
+    s.wait_on(move stream)
+}
+
+priv fn SignIn.wait_on(mut s: SignIn, move stream: HttpStream) needs { Libcurl, std.sys.Net } {
+    match move std.mem.replace(mut s.asking, .Some(move stream)) {
+        .Some(old) => old.close(),
+        .None => {},
+    }
+}
+
+/// Moves on, waiting at most about `wait_ns`.
+pub fn SignIn.step(mut s: SignIn, wait_ns: u64) needs { Sys } {
+    if s.over { return }
+    if s.stage is .Browser {
+        if mono_ms() > s.deadline {
+            s.end("Nobody came back from the browser in time: start again", "")
+            return
+        }
+        let visit: Option<std.os.Fd> = match move std.mem.replace(mut s.listener, .None) {
+            .Some(fd) => {
+                let got: Option<std.os.Fd> = try {
+                    Option.Some(std.sys.Net.accept_nonblocking(fd)?)
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                s.hold(move fd)
+                move got
+            },
+            .None => .None,
+        }
+        match move visit {
+            .Some(fd) => {
+                s.receive(fd)
+                std.sys.Net.close_quiet(move fd)
+            },
+            .None => if wait_ns > 0 { sleep_ns(wait_ns) },
+        }
+        return
+    }
+    match move std.mem.replace(mut s.asking, .None) {
+        .Some(stream) => {
+            let owned: HttpStream = move stream
+            let _ = owned.poll(wait_ns)
+            if !owned.done && mono_ms() < s.deadline {
+                s.wait_on(move owned)
+                return
+            }
+            let (status, doc, error) = wait_for_answer(move owned, 0)
+            s.take_answer(status, doc, error)
+        },
+        .None => s.end("The sign-in stopped: start again", ""),
+    }
+}
+
+/// What a server said when it did not give what was asked, without anything secret.
+priv fn failure(status: u64, doc: std.json.Value, error: str) -> str {
+    let code: str = oauth_error(doc)
+    if code.len() > 0 { return one_line(code) }
+    if status > 0 { "status $status" } else { error.clone() }
+}
+
+priv fn SignIn.take_answer(mut s: SignIn, status: u64, doc: std.json.Value, error: str) needs { Sys } {
+    match s.stage {
+        .Exchange => if s.provider == "openrouter" {
+            let key: str = j_str_or(doc, "key", "")
+            if status != 200 || key.len() == 0 {
+                s.end("OpenRouter gave no key (${failure(status, doc, error)})", "")
+                return
+            }
+            let problem: str = save_account(s.path, "openrouter", key_entry(literal_value(key), []))
+            s.end(problem, "Signed in to OpenRouter. It made a key for pib, which you can see and end at https://openrouter.ai/settings/keys. Its use is charged to your credits there.")
+        } else {
+            s.tokens = plan_tokens(doc, PlanTokens {}, now_ms())
+            if status != 200 || s.tokens.access.len() == 0 {
+                s.end("OpenAI gave no access (${failure(status, doc, error)}): try again", "")
+                return
+            }
+            s.stage = .Identity
+            s.ask(http_get("${openai_accounts()}/.well-known/jwks.json", json_headers(), s.proxy))
+        },
+        .Identity => {
+            if status != 200 {
+                s.end("Could not check who signed in (${failure(status, doc, error)}): try again", "")
+                return
+            }
+            match check_identity(s.tokens.identity, doc, openai_accounts(), s.account.client, s.nonce, now_ms() / 1000) {
+                .Err(why) => {
+                    s.end("$why. Nothing has changed", "")
+                    return
+                },
+                .Ok(subject) => {
+                    if s.account.subject.len() > 0 && s.account.subject != subject {
+                        s.end("That is another ChatGPT account than the one pib had. To change to it, choose \"Use another ChatGPT account\", or `pib auth login openai --another`", "")
+                        return
+                    }
+                    s.account.subject = subject
+                },
+            }
+            if !s.tokens.covers_plan() || s.tokens.refresh.len() == 0 {
+                // It is the same app the next time.
+                let entry: std.json.Value = stored_entry(s.path, "openai")
+                if j_str_or(entry, "type", "") != "oauth" {
+                    let _ = save_account(s.path, "openai", if entry.is_null() { signed_out_entry(s.account) } else { with_registration(entry.encode(), s.account) })
+                }
+                s.end("You signed in without allowing the use of your ChatGPT plan, so pib can't use it. Sign in again and allow it, or use an API key", "")
+                return
+            }
+            s.stage = .Offer
+            let headers: Vec<(str, str)> = json_headers()
+            headers.push(("authorization", "Bearer ${s.tokens.access}"))
+            s.ask(http_get("${signin_server(OPENAI_API)}/v1/models", headers, s.proxy))
+        },
+        .Offer => {
+            // Without the list, every model of the catalog is offered.
+            let models: Vec<str> = if status == 200 { offered_models(doc) } else { [] }
+            let problem: str = save_account(s.path, "openai", plan_entry(s.tokens, s.account, models))
+            s.end(problem, "You're using your ChatGPT plan. Requests to OpenAI's models count against it, and cost nothing more. See and limit its use at $PLAN_USAGE_PAGE")
+        },
+        .Find => {
+            let url: str = j_str_or(doc, "revocation_endpoint", "")
+            if !url.starts_with("${openai_accounts()}/") {
+                s.end("", "Signed out of ChatGPT on this machine. OpenAI did not confirm it (${failure(status, doc, error)}): to be sure, disconnect pib in ChatGPT's settings")
+                return
+            }
+            s.stage = .Revoke
+            s.ask(http_post(url, form_headers(), form([("token", s.tokens.refresh.clone()), ("token_type_hint", "refresh_token"), ("client_id", s.account.client.clone())]), .None, s.proxy))
+        },
+        .Revoke => {
+            if status != 200 && (status == 0 || status >= 500) && s.tries < 2 {
+                s.tries += 1
+                s.stage = .Find
+                s.ask_where()
+                return
+            }
+            s.end("", if status == 200 { "Signed out of ChatGPT." } else { "Signed out of ChatGPT on this machine. OpenAI did not confirm it (${failure(status, doc, error)}): to be sure, disconnect pib in ChatGPT's settings" })
+        },
+        .Browser | .Over => {},
+    }
+}
+
+/// The ids of the models that the plan shows.
+priv fn offered_models(doc: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if doc.get_view("models") is .Some(list) {
+        for i in 0..j_len(list) {
+            let m: view std.json.Value = list.at_view(i) ?? continue
+            let id: str = j_str_or(m, "slug", "")
+            if id.len() > 0 && j_str_or(m, "visibility", "") == "list" { out.push(id) }
+        }
+    }
+    // A list without anything that pib knows would leave no model at all.
+    let known: Vec<Model> = catalog_models("openai")
+    if known.any({ m => out.contains(m.id) }) { out } else { [] }
+}
+
+priv fn SignIn.ask_where(mut s: SignIn) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    s.ask(http_get("${openai_accounts()}/.well-known/openid-configuration", json_headers(), s.proxy))
+}
+
+/// Ends the sign-in whose tokens were just taken out of the file: OpenAI has to know too.
+fn start_sign_out(path: str, tokens: PlanTokens, account: Registration, proxy: str) -> SignIn needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    let s: SignIn = idle_sign_in("openai", path, proxy)
+    s.tokens = tokens.clone()
+    s.account = account.clone()
+    s.stage = .Find
+    s.ask_where()
+    s
+}
+
+test "only the address with this sign-in's state counts" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let s = start_sign_in("openai", "$dir/auth.json", false, "")
+        assert s.problem == "" && s.back.starts_with("http://127.0.0.1:") && s.back.ends_with("/auth/callback")
+        assert s.url.starts_with("https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=pib&ext_agent_host_id=urn%3Auuid%3A")
+        assert !s.url.contains(s.verifier) && s.url.contains("nonce=${s.nonce}") && s.url.contains("resource=https%3A%2F%2Fapi.openai.com%2Fv1")
+        assert s.paste("https://example.com/auth/callback?code=1").contains("starts with http://127.0.0.1:")
+        assert s.take_address("/callback?code=1&state=${s.state}").0 == 404
+        assert s.take_address("/auth/callback?code=1&state=x").0 == 400
+        assert s.take_address("/auth/callback?code=1").0 == 400
+        assert s.take_address("/auth/callback?state=${s.state}").0 == 400
+        assert !s.over && s.stage is .Browser
+        // The host keeps its name from one try to the next.
+        let host: str = s.account.host.clone()
+        assert s.take_address("/auth/callback?error=access_denied&state=${s.state}").0 == 200
+        assert s.over && s.problem.contains("not allowed")
+        s.close()
+        let again = start_sign_in("openai", "$dir/auth.json", false, "")
+        assert again.account.host == host && again.registers
+        again.close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "an app that is registered stays the same one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let r = Registration { client: "oaiapp_1", host: "urn:uuid:7", subject: "user-1" }
+        assert save_account("$dir/auth.json", "openai", signed_out_entry(r)) == ""
+        let s = start_sign_in("openai", "$dir/auth.json", false, "")
+        assert s.url.contains("client_id=oaiapp_1&ext_agent_host_id=urn%3Auuid%3A7") && !s.url.contains("agent_name_hint")
+        assert s.take_address("/auth/callback?code=1&client_id=oaiapp_2&state=${s.state}").0 == 200
+        assert s.problem.contains("another app")
+        s.close()
+        let other = start_sign_in("openai", "$dir/auth.json", true, "")
+        assert other.registers && other.url.contains("dynamic_agent_client") && other.url.contains("urn%3Auuid%3A7")
+        other.close()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "addresses are read as the browser writes them" {
+    assert query_value("a=1&code=x%2By+z&state=", "code") == "x+y z"
+    assert query_value("a=1", "code") == "" && query_value("code", "code") == ""
+}

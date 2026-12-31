@@ -1,0 +1,340 @@
+/// `/login` and `/logout`: choosing a provider, pasting a key that is never shown, and following a
+/// sign-in while the sessions go on.
+namespace pib;
+
+/// What `/login` and `/logout` have under way in one leader.
+struct LoginDraft {
+    /// What it asks of the loop, which holds the sign-in: `in openai`, `another openai`, `out`,
+    /// `paste`, or `stop`.
+    wish: str = ""
+    pasted: str = ""
+    /// The page of the sign-in, to copy its address.
+    url: str = ""
+    /// A key that waits for what goes with it.
+    key: str = ""
+    questions: Vec<LoginQuestion> = []
+    extra: Vec<(str, str)> = []
+    /// The ChatGPT session to end.
+    ending: Option<LoggedOut> = .None
+}
+
+priv const KEY_HELP: str = "What you paste is not shown."
+
+/// The providers, those that a plan or a sign-in is for first.
+priv fn provider_choices(config: Config) -> Vec<Choice> needs { std.sys.Fs, std.sys.Env } {
+    let accounts: std.json.Value = match read_accounts(accounts_file(config.dir)) {
+        .Ok(v) => v,
+        .Err(_) => .Null,
+    }
+    let plans: Vec<KeyPlan> = key_plans()
+    let out: Vec<Choice> = []
+    for place in 0..3u64 {
+        for p in known_providers() {
+            let plan: str = ""
+            for k in plans {
+                if k.provider == p.id { plan = k.name.clone() }
+            }
+            // Not among the plans that count no money, since its keys look like the others.
+            if p.id == "zai" || p.id == "zai-coding-cn" { plan = "GLM Coding Plan" }
+            let own: u64 = if signs_in(p.id) { 0 } else if plan.len() > 0 { 1 } else { 2 }
+            if own != place { continue }
+            let what: str = if p.id == "openai" { "ChatGPT plan, or a key" } else if p.id == "openrouter" { "sign-in, or a key" } else if p.id == "fireworks" || p.id == "minimax" || p.id == "minimax-cn" || plan == "GLM Coding Plan" { "key, or $plan" } else if plan.len() > 0 { "plan: $plan" } else { "key" }
+            let how: str = connection(accounts, p)
+            out.push(Choice {
+                id: p.id.clone(), text: p.name.clone(), note: if how.len() > 0 { "connected: $how" } else { what.clone() },
+                mark: if how.len() > 0 { "\u{2713} " } else { "" }, extra: "${p.id} $what${if own < 2 { " plan subscription" } else { "" }}",
+            })
+        }
+    }
+    out
+}
+
+fn open_login(mut ui: Ui, h: Hub, wanted: str) needs { Sys } {
+    if runs_pi(h.options) {
+        ui_say(mut ui, WARN, "", "pi has accounts of its own: connect them with `pi auth login`")
+        return
+    }
+    if wanted.len() == 0 {
+        let p: Picker = new_picker("login", "Connect a provider", provider_choices(h.config), "")
+        p.help = "Enter to connect it · Esc to finish"
+        ui.picker = .Some(p)
+        return
+    }
+    match provider_named(wanted) {
+        .Some(p) => open_provider(mut ui, h, p),
+        // It may be a key by mistake, so it is not repeated.
+        .None => ui_say(mut ui, BAD, "", "pib knows no provider of that name. /login alone lists them, and asks for the key afterwards"),
+    }
+}
+
+/// Asks how to connect `p`, when there is more than one way.
+priv fn open_provider(mut ui: Ui, h: Hub, p: Provider) needs { Sys } {
+    if !signs_in(p.id) {
+        ask_key(mut ui, p)
+        return
+    }
+    let ways: Vec<Choice> = [Choice { id: "in ${p.id}", text: sign_in_label(p.id), note: if p.id == "openai" { "use your ChatGPT plan in pib" } else { "makes a key for pib, charged to your credits" } }]
+    if p.id == "openai" && registration_of(stored_entry(accounts_file(h.config.dir), p.id)).client.len() > 0 {
+        ways.push(Choice { id: "another ${p.id}", text: "Use another ChatGPT account" })
+    }
+    ways.push(Choice { id: "key ${p.id}", text: "Paste an API key", note: "charged by what you use" })
+    let list: Picker = new_picker("login-way", "Connect ${p.name}", ways, "")
+    list.help = "Enter to choose"
+    ui.picker = .Some(list)
+}
+
+priv fn ask_key(mut ui: Ui, p: Provider) {
+    let list: Picker = new_picker("login-key", "Key of ${p.name}", [], "")
+    let advice: str = key_advice(p)
+    list.ask("key", if advice.len() > 0 { "$advice\n$KEY_HELP" } else { KEY_HELP.clone() }, p.id, "")
+    list.secret = true
+    ui.login = LoginDraft {}
+    ui.picker = .Some(list)
+}
+
+/// A choice in one of these lists.
+fn login_chosen(mut ui: Ui, h: Hub, id: str) needs { Sys } {
+    let words: Vec<str> = std.text.split(id, " ")
+    let p: Provider = provider_named(words[words.len() - 1]) ?? return
+    if words.len() == 1 {
+        open_provider(mut ui, h, p)
+    } else if words[0] == "key" {
+        ask_key(mut ui, p)
+    } else {
+        ui.login.wish = id.clone()
+    }
+}
+
+/// An answer in one of these lists. Returns whether it stays open.
+fn login_answered(mut ui: Ui, mut h: Hub, mut list: Picker, asked: str, text: str) -> bool needs { Sys } {
+    if list.kind == "signin" {
+        ui.login.pasted = text.clone()
+        if text.len() > 0 { ui.login.wish = "paste" }
+        show_waiting(mut list, "")
+        return true
+    }
+    let p: Provider = provider_named(list.about) ?? return false
+    if asked == "key" {
+        ui.login.key = text.clone()
+        ui.login.questions = if text.len() > 0 { login_questions(p.id) } else { [] }
+    } else {
+        ui.login.extra.push((asked.clone(), text.clone()))
+    }
+    let next: u64 = ui.login.extra.len()
+    if next < ui.login.questions.len() {
+        let q: LoginQuestion = ui.login.questions[next].clone()
+        list.ask(q.name, q.ask, p.id, "")
+        list.secret = false
+        return true
+    }
+    let draft: LoginDraft = std.mem.replace(mut ui.login, LoginDraft {})
+    match save_key(accounts_file(h.config.dir), p, draft.key, draft.extra) {
+        .Ok(said) => {
+            ui_say(mut ui, GOOD, "\u{2713} ", said)
+            ui.login.wish = "changed ${p.id}"
+        },
+        .Err(why) => ui_say(mut ui, BAD, "", why),
+    }
+    false
+}
+
+/// What is asked while the user is in the browser.
+priv fn show_waiting(mut list: Picker, problem: str) {
+    let text: str = list.before.clone()
+    if problem.len() > 0 { text.push("\n$problem") }
+    list.ask("address", text, "", "")
+    list.secret = true
+}
+
+/// Copies the address of the page. False when the key is for something else.
+fn login_key(mut ui: Ui, list: Picker, key: str) -> bool needs { Sys } {
+    if list.kind != "signin" || !ui.bindings.has("app.message.copy", key) { return false }
+    let url: str = ui.login.url.clone()
+    ui_copy(mut ui, url, "Copied the address of the page")
+    true
+}
+
+fn open_logout(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
+    if runs_pi(h.options) {
+        ui_say(mut ui, WARN, "", "pi has accounts of its own: take them out with `pi auth logout`")
+        return
+    }
+    let path: str = accounts_file(h.config.dir)
+    if wanted.len() == 0 {
+        let accounts: std.json.Value = match read_accounts(path) {
+            .Ok(v) => v,
+            .Err(why) => {
+                ui_say(mut ui, BAD, "", why)
+                return
+            },
+        }
+        let list: Vec<Choice> = []
+        for p in known_providers() {
+            if accounts.get_view(p.id) is .Some(entry) && stored_kind(entry, p.id).len() > 0 { list.push(Choice { id: p.id.clone(), text: p.name.clone(), note: connection(accounts, p), extra: p.id.clone() }) }
+        }
+        if list.len() == 0 {
+            ui_say(mut ui, DIM, "  ", "pib has no accounts stored. Those in the environment are taken out there.")
+            return
+        }
+        let p: Picker = new_picker("logout", "Forget the account of", list, "")
+        p.help = "Enter to forget it"
+        ui.picker = .Some(p)
+        return
+    }
+    let p: Provider = match provider_named(wanted) {
+        .Some(found) => found,
+        .None => {
+            ui_say(mut ui, BAD, "", "pib knows no provider of that name. /logout alone lists those with an account")
+            return
+        },
+    }
+    match take_account(path, p) {
+        .Err(why) => ui_say(mut ui, WARN, "", why),
+        .Ok(done) => {
+            if done.tokens.refresh.len() > 0 {
+                ui.login.ending = .Some(done)
+                ui.login.wish = "out ${p.id}"
+                return
+            }
+            ui_say(mut ui, DIM, "  ", if done.account.client.len() > 0 { "Signed out of ChatGPT.${done.said}" } else { done.said.clone() })
+            ui.login.wish = "changed ${p.id}"
+        },
+    }
+}
+
+/// The accounts are other ones now: every leader reads them again.
+priv fn accounts_changed(mut l: Leader, provider: str, first: bool) needs { Sys } {
+    l.ui.changed = true
+    ui_reload(mut l.ui, mut l.hub)
+    let model: str = l.hub.threads[0].model.clone()
+    let here: bool = model.starts_with("$provider/")
+    if !ui_busy(l.ui, l.hub) {
+        l.ui.changed = true
+        ui_ask(mut l.hub, "main", "u-reload", "reload", [])
+    } else if first {
+        ui_say(mut l.ui, DIM, "  ", "This session takes the change with /reload, once it has finished")
+    }
+    if !first { return }
+    let any: bool = l.hub.config.models.any({ m => m.provider == provider })
+    if any && !here { ui_say(mut l.ui, DIM, "  ", "Its models are in /model now: /model $provider/") }
+    if !any && here { ui_say(mut l.ui, WARN, "", "This session was using it. It goes on with your usual model, if that is another one; /model chooses") }
+    if l.hub.options.api_key.len() > 0 && here { ui_say(mut l.ui, WARN, "", "This run goes on with the key of --api-key") }
+}
+
+/// Takes the list of the sign-in off the screen.
+priv fn close_waiting(mut ui: Ui) {
+    if ui.picker is .Some(p) && p.kind == "signin" { ui.picker = .None }
+    ui.login.url = ""
+    ui.dirty = true
+}
+
+/// Starts what leader `l` asked for, with `now` as what was under way.
+priv fn start_wish(mut l: Leader, what: str, provider: str, move now: Option<SignIn>) -> Option<SignIn> needs { Sys } {
+    let path: str = accounts_file(l.hub.config.dir)
+    let proxy: str = l.hub.config.settings.network.proxy.clone()
+    if what == "paste" {
+        match move now {
+            .Some(s) => {
+                let owned: SignIn = move s
+                let why: str = owned.paste(std.mem.replace(mut l.ui.login.pasted, ""))
+                if l.ui.picker is .Some(open) && open.kind == "signin" {
+                    let list: Picker = open.clone()
+                    show_waiting(mut list, if why.len() > 0 { why } else { "Finishing\u{2026}" })
+                    l.ui.picker = .Some(list)
+                }
+                return .Some(move owned)
+            },
+            .None => return .None,
+        }
+    }
+    drop_sign_in(move now)
+    if what == "stop" {
+        ui_say(mut l.ui, DIM, "  ", "Not signed in: nothing has changed")
+        return .None
+    }
+    if what == "out" {
+        let done: LoggedOut = std.mem.replace(mut l.ui.login.ending, .None) ?? return .None
+        ui_say(mut l.ui, DIM, "  ", "Signing out of ChatGPT\u{2026}")
+        return .Some(move start_sign_out(path, done.tokens, done.account, proxy))
+    }
+    let s: SignIn = start_sign_in(provider, path, what == "another", proxy)
+    if s.over { return .Some(move s) }
+    let opened: bool = open_page(s.url)
+    l.ui.login.url = s.url.clone()
+    let list: Picker = new_picker("signin", sign_in_label(provider), [], "")
+    let copy: str = l.ui.bindings.shown("app.message.copy")
+    list.before = "${if opened { "The page is opening in your browser. Sign in there, and pib goes on by itself." } else { "Open this page in your browser and sign in there:\n${s.url}" }}\n$copy copies the address of the page. If your browser is on another machine it can't come back by itself: paste here the address that it ends at."
+    show_waiting(mut list, "")
+    l.ui.picker = .Some(list)
+    .Some(move s)
+}
+
+priv fn put_sign_in(mut place: Option<SignIn>, move s: Option<SignIn>) needs { Libcurl, std.sys.Net } {
+    drop_sign_in(move std.mem.replace(mut place, move s))
+}
+
+/// Follows the sign-in under way, which belongs to the terminal and not to one leader.
+fn follow_login(mut all: Vec<Leader>, at: u64, mut visit: Option<SignIn>) needs { Sys } {
+    let wish: str = std.mem.replace(mut all[at].ui.login.wish, "")
+    if wish.len() > 0 {
+        let words: Vec<str> = std.text.split(wish, " ")
+        let provider: str = words[words.len() - 1].clone()
+        if words[0] == "changed" {
+            for k in 0..all.len() { accounts_changed(mut all[k], provider, k == at) }
+        } else {
+            let now: Option<SignIn> = move std.mem.replace(mut visit, .None)
+            put_sign_in(mut visit, move start_wish(mut all[at], words[0], provider, move now))
+        }
+    }
+    match move std.mem.replace(mut visit, .None) {
+        .Some(s) => {
+            let owned: SignIn = move s
+            owned.step(0)
+            if !owned.over {
+                put_sign_in(mut visit, .Some(move owned))
+                return
+            }
+            for k in 0..all.len() { close_waiting(mut all[k].ui) }
+            let bad: bool = owned.problem.len() > 0
+            ui_say(mut all[at].ui, if bad { BAD } else { GOOD }, if bad { "" } else { "\u{2713} " }, if bad { owned.problem } else { owned.said })
+            let provider: str = owned.provider.clone()
+            owned.close()
+            if !bad {
+                for k in 0..all.len() { accounts_changed(mut all[k], provider, k == at) }
+            }
+        },
+        .None => {},
+    }
+}
+
+/// What pays for `model`, when it is a plan: goes next to its name.
+fn plan_tag(h: Hub, model: str) -> str {
+    for m in h.config.models {
+        if "${m.provider}/${m.id}" == model { return if m.signed.len() > 0 { "ChatGPT plan" } else if m.plan { "plan" } else { "" } }
+    }
+    ""
+}
+
+test "providers with a plan are found by looking for one" {
+    provide { std.sys.Host } {
+        let config: Config = Config { dir: "/nowhere", home: "/", settings: Settings {}, models: [] }
+        let p: Picker = new_picker("login", "", provider_choices(config), "")
+        assert p.choices.len() == known_providers().len() && p.selected_id() == "openai"
+        p.look_for("subscription")
+        let found: Vec<str> = []
+        for k in p.shown { found.push(p.choices[k].id.clone()) }
+        for id in ["openai", "kimi-coding", "opencode-go", "qwen-token-plan", "xiaomi-token-plan-ams", "fireworks", "minimax"] { assert found.contains(id) }
+        assert !found.contains("anthropic") && !found.contains("deepseek")
+    }
+}
+
+test "what is secret in a question is not drawn" {
+    let p: Picker = new_picker("login-key", "Key", [], "")
+    p.ask("key", "Paste it", "openai", "")
+    p.secret = true
+    let _ = p.press(usual_bindings(), Press { text: "sk-secret", pasted: true, key: "" })
+    let (rows, _, _) = p.lines(60, 20)
+    let shown: str = std.text.join(rows, "\n")
+    assert !shown.contains("secret") && shown.contains("\u{2022}\u{2022}\u{2022}")
+    assert p.press(usual_bindings(), Press { key: "enter" }) is .Answered { text } && text == "sk-secret"
+}

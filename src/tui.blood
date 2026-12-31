@@ -74,6 +74,7 @@ struct Ui {
     chosen_models: Option<Vec<str>> = .None
     /// Whether `/settings` changed something that the session has to read again.
     changed: bool = false
+    login: LoginDraft = LoginDraft {}
     /// What is offered while typing.
     menu: Option<Menu> = .None
     files: Vec<str> = []
@@ -362,6 +363,8 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         ui_dequeued(mut ui, mut h, id, inner)
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
+        // Its model may have gone with its account.
+        ui_refresh_state(mut h, id)
     } else if command == "set_session_name" {
         ui_say(mut ui, DIM, "  ", "Session named")
         ui_refresh_state(mut h, id)
@@ -545,6 +548,10 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     }
     let own: str = if h.quota is .Some(q) { ". ${q.project}: $$${money(h.spent + q.elsewhere)} of its own limit of $$${money_limit(q.most)}" } else { "" }
     ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit$own")
+    let i: u64 = h.find(ui.focus) ?? 0
+    for m in h.config.models {
+        if m.plan && "${m.provider}/${m.id}" == h.threads[i].model { ui_say(mut ui, DIM, "  ", plan_notice(m)) }
+    }
 }
 
 fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
@@ -814,6 +821,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let idle_wait: u64 = 100000000
     let at: u64 = 0
     let watch: ProjectWatch = ProjectWatch { dir: all[0].hub.config.dir.clone() }
+    let visit: Option<SignIn> = .None
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
         let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_) || watch.busy()
@@ -855,6 +863,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         let now: u64 = mono_ms()
         tick_leader(mut all[at], active, elsewhere, now)
         if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
+        follow_login(mut all, at, mut visit)
         follow_leaders(mut all, at, now)
         follow_projects(mut watch, mut all, at)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
@@ -863,6 +872,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         }
     }
     watch.close()
+    drop_sign_in(move visit)
     at
 }
 

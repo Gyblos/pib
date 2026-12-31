@@ -43,7 +43,7 @@ priv fn new_line(mut out: std.bytes.Bytes, depth: u64) {
 
 /// An object as `JSON.stringify(value, null, 2)` writes it. `path` names the field to set to
 /// `value`, through the objects that hold it; it is empty when nothing changes.
-priv fn pretty_object(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64, path: Vec<str>, value: str) {
+fn pretty_object(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64, path: Vec<str>, value: str) {
     let nothing: std.json.Value = .Null
     let name: str = if path.len() > 0 { path[0].clone() } else { "" }
     let found: bool = path.len() == 0

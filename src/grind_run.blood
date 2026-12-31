@@ -473,7 +473,10 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     if plan.max_cost is .None && money_unsaid(mut h, call_id) { return }
     let problem: str = spawn_problem(h, 0, try_args(plan, 1, "x"))
     if problem.len() == 0 && plan.max_cost is .Some(_) && !runs_pi(h.options) {
-        if try_model(h, plan) is .Some(m) && !m.priced { problem = no_price(m) }
+        if try_model(h, plan) is .Some(m) {
+            if !m.priced { problem = no_price(m) }
+            if m.plan { problem = "max_cost can't stop it: ${plan_notice(m)}. Leave it out if the user agrees." }
+        }
     }
     if problem.len() == 0 && plan.max_cost is .Some(most) {
         if h.spent - order.since >= most { problem = "This session has already spent $$${money(h.spent - order.since)} on it, and max_cost is $$${money(most)}. Tell the user." }

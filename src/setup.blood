@@ -123,10 +123,10 @@ pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
         if m.provider == wanted { connected = true }
     }
     if !connected && known_provider(wanted) is .Some(p) {
-        return "No API key for $wanted: set ${account_hint(p)}, or add it to ${config.dir}/auth.json"
+        return "No API key for $wanted: set ${account_hint(p)}, or connect it with `pib auth login $wanted` (/login)"
     }
     if pattern.len() == 0 && wanted.len() == 0 {
-        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or add it to ${config.dir}/auth.json"
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or connect one with `pib auth login <provider>`: chatgpt to use a ChatGPT plan"
     }
     if wanted.len() == 0 {
         let owners: Vec<str> = []
@@ -165,13 +165,15 @@ pub fn Config.use_key(mut c: Config, o: Options, used: str) needs { std.sys.Env,
     let present: bool = false
     for m in mut c.models {
         if m.provider != owner { continue }
-        m.api_key = key.clone()
+        m.give_key(key)
         present = true
     }
+    let given: Account = Account { key: key.clone() }
+    if present && key_plan(owner, key).len() > 0 { c.models.retain({ m => m.provider != owner || given.covers(m) }) }
     if present { return }
     for m in catalog_models(owner) {
         let model: Model = m.clone_model()
-        if connect_model(mut model, Account { key: key.clone() }, c.home) { c.models.push(model) }
+        if given.covers(m) && connect_model(mut model, given, c.home) { c.models.push(model) }
     }
 }
 
@@ -248,7 +250,7 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
         .Ambiguous { .. } | .Missing => fail SetupError { message: missing_model(config, provider, pattern) },
     }
     let key: str = given_key(o)
-    if key.len() > 0 { model.api_key = key }
+    if key.len() > 0 { model.give_key(key) }
     if !speaks(model.api) { fail SetupError { message: "${model.provider}/${model.id} uses an API that pib does not speak: ${model.api}" } }
     model
 }
@@ -468,6 +470,12 @@ pub fn spending_limit(o: Options, config: Config) -> Option<f64> {
         .Some(limit) => limit,
         .None => config.settings.max_cost,
     }
+}
+
+/// What a spending limit does with a plan, or "" when `m` is paid by its use.
+pub fn plan_notice(m: Model) -> str {
+    if !m.plan { return "" }
+    "The spending limit does not count what your plan pays: ${m.provider}/${m.id} costs nothing more, and only the plan's own limits stop it"
 }
 
 pub fn no_price(m: Model) -> str {

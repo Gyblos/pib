@@ -170,7 +170,7 @@ priv fn responses_body(model: Model, ask: Ask, effort: str, azure: bool) -> str 
     }
     if ask.system.len() > 0 {
         w.begin_object()
-        w.field_str("role", if model.reasoning && c.flag("supportsDeveloperRole", true) { "developer" } else { "system" })
+        w.field_str("role", if (model.reasoning || model.signed.len() > 0) && c.flag("supportsDeveloperRole", true) { "developer" } else { "system" })
         w.field_str("content", ask.system)
         w.end_object()
     }

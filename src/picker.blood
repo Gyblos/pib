@@ -32,6 +32,8 @@ struct Picker {
     asked: str = ""
     about: str = ""
     answer: Editor
+    /// The answer is a key or the like: it is drawn as dots.
+    secret: bool = false
     /// What was chosen before this list.
     before: str = ""
     /// Something to say under the list.
@@ -192,7 +194,9 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         for line in std.text.split(p.asked, "\n") {
             for part in wrap_text(line, width - 2) { out.push("  $part") }
         }
-        let (rows, row, column) = p.answer.drawn(width - 3)
+        let dots: Editor = Editor {}
+        if p.secret { dots.set(std.text.repeat("\u{2022}", text_width(p.answer.text))) }
+        let (rows, row, column) = if p.secret { dots.drawn(width - 3) } else { p.answer.drawn(width - 3) }
         let at: u64 = out.len() + row
         for k in 0..rows.len() { out.push("${if k == 0 { "$ACCENT❯$PLAIN " } else { "  " }}${rows[k]}") }
         out.push("$DIM  Enter to accept · Esc to go back$PLAIN")
