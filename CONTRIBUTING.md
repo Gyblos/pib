@@ -123,7 +123,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - **Linux.** The tests pass on Ubuntu, but nobody has used the interface there for real work. Try it in your terminal and tell us what looks wrong.
 - **Providers.** Only Anthropic has been tried for real. If you have an account with [another one](docs/providers.md), try it and tell us how it went.
 - **The editor.** Completing file names and pasting images.
-- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported-yet). `/export` and `/reload` are among the small ones.
+- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported-yet). Start with one of the small ones.
 
 ## Pull requests
 

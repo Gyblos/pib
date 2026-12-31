@@ -7,7 +7,17 @@ pub fn save_setting(dir: str, group: str, name: str, value: str) -> str needs { 
     // A link, as in a folder of dotfiles, stays a link.
     let path: str = real_path(std.path.join(dir, "settings.json"))
     let current: std.json.Value = .Null
-    if read_text_file(path) is .Some(text) && text.trim().len() > 0 {
+    // A file that exists but cannot be read must not be replaced by one holding only the new setting.
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => match kind {
+            .NotFound => "",
+            _ => return "Cannot read $path ($kind), so it was not changed",
+        },
+        _ => return "Cannot read $path, so it was not changed",
+    }
+    if text.trim().len() > 0 {
         match j_parse(text) {
             .Some(doc) => current = doc,
             // Comments would be lost, and a mistake would be hidden.
@@ -99,6 +109,16 @@ test "a changed setting leaves the rest as it was" {
     let doc: std.json.Value = j_parse(r#"{"packages":["a",{"b":[]}],"retry":{"enabled":true,"maxRetries":2},"big":12345678901,"half":0.5}"#) ?? .Null
     pretty_object(mut out, doc, 0, ["retry", "enabled"], "false")
     assert (out.to_str() ?? "") == "{\n  \"packages\": [\n    \"a\",\n    {\n      \"b\": []\n    }\n  ],\n  \"retry\": {\n    \"enabled\": false,\n    \"maxRetries\": 2\n  },\n  \"big\": 12345678901,\n  \"half\": 0.5\n}"
+}
+
+test "a settings file that cannot be read is left alone" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        // A folder where the file should be: it exists, but it cannot be read as text.
+        std.sys.Fs.make_dir_all("$dir/settings.json")?
+        assert save_setting(dir, "", "steeringMode", "\"all\"").starts_with("Cannot read")
+        std.sys.Fs.remove_tree(dir)?
+    }
 }
 
 test "a new setting goes at the end" {
