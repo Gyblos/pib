@@ -351,3 +351,50 @@ test "every thread tool the model is offered is carried out" {
         close_test_hub(move h)
     }
 }
+
+test "a thread whose worktree is still being made does not start" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        h.threads[t1].preparing = true
+        start_queued(mut h)
+        assert h.threads[t1].status == .Queued
+        assert h.workers[t1] is .None
+
+        h.threads[t1].preparing = false
+        start_queued(mut h)
+        assert h.threads[t1].status == .Running
+        assert h.threads[t1].started_ms > 0
+        close_test_hub(move h)
+    }
+}
+
+test "queued threads wait while the hub has no room for more processes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        h.full_until = mono_ms() + 600_000
+        start_queued(mut h)
+        assert h.threads[t1].status == .Queued
+        assert h.workers[t1] is .None
+
+        h.full_until = 0
+        start_queued(mut h)
+        assert h.threads[t1].status == .Running
+        assert h.workers[t1] is .Some(_)
+        close_test_hub(move h)
+    }
+}
+
+test "the main session does not count among the unfinished threads" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for n in 0..OPEN_LIMIT - 1 { let _ = add_thread(mut h, "t${n + 1}", "main", .Waiting) }
+        h.threads[0].status = .Running
+        h.spawned = OPEN_LIMIT - 1
+        let (_, refused) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the last one"}"#)
+        assert !refused
+        close_test_hub(move h)
+    }
+}

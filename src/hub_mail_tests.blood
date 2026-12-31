@@ -38,6 +38,9 @@ test "reports wake an idle session at most WAKE_LIMIT times without the user" {
         assert h.threads[0].status == .Done
         assert notices(h) == 1
         assert h.idle()
+        for e in h.events {
+            if e.kind == "notice" { assert e.text.contains("were not delivered") }
+        }
 
         // A message from the user starts the count again.
         let none: Vec<Block> = []
@@ -80,6 +83,7 @@ test "reports arrive together once the last thread has finished" {
 
         reply(mut h, t1, "first report", 0.0)
         finish_turn(mut h, t1)
+        assert h.threads[t1].ended_ms > 0
         flush_inboxes(mut h)
         assert sent(mut h, 0).len() == 0
         assert !h.idle()
@@ -113,6 +117,7 @@ test "after an abort, reports wait for the user's next message" {
         assert said(aborted[1], "type") == "abort"
         session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
 
+        assert h.threads[0].status == .Done
         report_from(mut h, "t1", "main", "kept for later")
         flush_inboxes(mut h)
         assert sent(mut h, 0).len() == 0
@@ -357,4 +362,332 @@ test "a prompt line carries the text, how to queue it and the images" {
 
     let picture: str = prompt_line(1, "look", "steer", [Block { kind: "image", text: "QUJD", mime: "image/png" }])
     assert picture.contains(r#""images":[{"type":"image","data":"QUJD","mimeType":"image/png"}]"#)
+}
+
+/// When the wait that session 0 has just started ends, in ms, and what the clock said around it.
+priv fn wait_ends(args: str) -> (u64, u64, u64) needs { Sys } {
+    let h: Hub = test_hub()
+    attach(mut h, 0)
+    let _ = add_thread(mut h, "t1", "main", .Running)
+    let before: u64 = mono_ms()
+    tool_request(mut h, 0, "w", "thread_wait", args)
+    let after: u64 = mono_ms()
+    let deadline: u64 = match h.threads[0].wait {
+        .Some(w) => w.deadline_ms,
+        .None => 0,
+    }
+    close_test_hub(move h)
+    (before, deadline, after)
+}
+
+test "thread_wait lasts what it was asked, between a second and two hours" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for (args, seconds) in [
+            (r#"{"timeout_seconds":5}"#, 5u64),
+            ("{}", 600u64),
+            (r#"{"timeout_seconds":0}"#, 1u64),
+            (r#"{"timeout_seconds":100000}"#, 7200u64),
+        ] {
+            let (before, deadline, after) = wait_ends(args)
+            assert deadline >= before + seconds * 1000
+            assert deadline <= after + seconds * 1000
+        }
+    }
+}
+
+test "thread_wait answers at once when every thread has finished" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        report_from(mut h, "t1", "main", "already done")
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        let (text, is_error) = answer_to(sent(mut h, 0), "w")
+        assert !is_error
+        assert text.contains("already done")
+        assert h.threads[0].wait is .None
+        assert h.threads[0].status == .Running
+        assert h.threads[0].inbox.len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a waiting thread with nothing to deliver finishes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Waiting)
+        flush_inboxes(mut h)
+        assert h.threads[t1].status == .Done
+        // It reports to the thread above it, like any other that ends.
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].inbox[0].from == "t1"
+        close_test_hub(move h)
+    }
+}
+
+test "reports are not delivered to a session that is in thread_wait" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        let t2: u64 = add_thread(mut h, "t2", "t1", .Running)
+        // The thread it waits for is not one of its own, so nothing else keeps the report back.
+        tool_request(mut h, 0, "w", "thread_wait", r#"{"ids":["t2"]}"#)
+        h.threads[0].inbox.push(Note { from: "t1", text: "a report" })
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].wait is .Some(_)
+        close_test_hub(move h)
+    }
+}
+
+test "a prompt that is still being answered does not let the session settle" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "one more", none, "steer")
+        assert h.threads[t1].unacked == 1
+        session_line(mut h, t1, r#"{"type":"agent_settled"}"#)
+        assert h.threads[t1].status == .Running
+
+        finish_turn(mut h, t1)
+        assert h.threads[t1].status == .Done
+        close_test_hub(move h)
+    }
+}
+
+test "a new message to a thread that failed or stopped starts it again, clean" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Failed)
+        h.threads[t1].error = "it went wrong"
+        h.threads[t1].ended_ms = 7
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "try again", none, "steer")
+        assert h.threads[t1].status == .Running
+        assert h.threads[t1].error == ""
+        assert h.threads[t1].ended_ms == 0
+        assert h.threads[t1].started_ms > 0
+        let lines: Vec<str> = prompts(sent(mut h, t1))
+        assert lines.len() == 1
+        assert said(lines[0], "message") == "try again"
+        close_test_hub(move h)
+    }
+}
+
+test "a message or a command for a process that is closing waits for the next one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t1)
+        h.threads[t1].closing = true
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "one more thing", none, "followUp")
+        assert h.command("t1", r#"{"type":"get_state"}"#)
+        assert h.threads[t1].held.len() == 2
+        // Nothing went to the process that is on its way out.
+        assert sent(mut h, t1).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a command makes the hub listen for its answer for a moment" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        assert !h.listening()
+        assert h.command("main", r#"{"type":"get_state"}"#)
+        assert h.listening()
+        close_test_hub(move h)
+    }
+}
+
+test "stopping a thread tells the session that waits for it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        h.threads[0].session_id = "s1"
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        assert sent(mut h, 0).len() == 0
+
+        assert h.stop("t1") == 1
+        assert h.threads[t1].status == .Stopped
+        let (text, _) = answer_to(sent(mut h, 0), "w")
+        assert text.contains("stopped")
+        assert h.threads[0].wait is .None
+        // The record says so, and the status line does too.
+        assert (read_text_file("${h.folder}/threads/s1.jsonl") ?? "").contains(r#""status":"stopped""#)
+        let said_so: bool = false
+        for e in h.events {
+            if e.thread == "t1" && e.kind == "status" && e.text == "stopped" { said_so = true }
+        }
+        assert said_so
+        // The main session is not a thread: it can't be stopped.
+        assert h.stop("main") == 0
+        assert h.threads[0].status != .Stopped
+        close_test_hub(move h)
+    }
+}
+
+test "after an abort in thread_wait, the reports of what is still at work wait for the user" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        report_from(mut h, "t1", "main", "before the wait")
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", r#"{"ids":["t2"]}"#)
+        h.abort("main")
+        assert h.threads[0].wait is .None
+        let _ = sent(mut h, 0)
+        session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+
+        reply(mut h, t2, "after the abort", 0.0)
+        finish_turn(mut h, t2)
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        let held: str = ""
+        for n in h.threads[0].inbox { held.push(n.text) }
+        assert held.contains("before the wait")
+        assert held.contains("after the abort")
+        close_test_hub(move h)
+    }
+}
+
+test "thread_send to main, and to a session in thread_wait, goes in at once" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        let (ok, is_error) = call_tool(mut h, t1, "thread_send", r#"{"to":"main","message":"a question","mode":"follow_up"}"#)
+        assert !is_error
+        assert ok == "Sent to \"main\" (main)."
+        let lines: Vec<str> = sent(mut h, 0)
+        // It is not queued behind the answer, even if the sender asked for that.
+        assert said(lines[0], "streamingBehavior") == "steer"
+        assert said(lines[0], "message").starts_with("[Message from your thread \"name-t1\" (t1)]")
+        close_test_hub(move h)
+    }
+}
+
+test "messages that came while a thread was being prepared go after its task" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        h.threads[t1].preparing = true
+        h.threads[t1].worktree = "/work/one"
+        h.threads[t1].branch = "pib/t1"
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "meanwhile", none, "steer")
+        assert h.threads[t1].held.len() == 1
+        h.threads[t1].preparing = false
+
+        begin_thread(mut h, t1, 0, "call", false)
+        assert h.threads[t1].status == .Running
+        let (told, _) = answer_to(sent(mut h, 0), "call")
+        assert told.contains("It works in a new worktree at /work/one (branch pib/t1)")
+        let lines: Vec<str> = prompts(sent(mut h, t1))
+        assert lines.len() == 2
+        assert said(lines[0], "message") == "task of t1"
+        assert said(lines[1], "message") == "meanwhile"
+        assert h.threads[t1].unacked == 2
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose process ends with no word of why fails with a reason" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        session_lost(mut h, t1, "")
+        assert h.threads[t1].status == .Failed
+        assert h.threads[t1].error == "The thread's process exited unexpectedly"
+        assert h.threads[0].inbox[0].text.ends_with("Error: The thread's process exited unexpectedly")
+        close_test_hub(move h)
+    }
+}
+
+test "a process that was asked to end and has nothing waiting is not started again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t1)
+        h.threads[t1].closing = true
+        // Were it started, it would fail to.
+        h.program = "${h.config.dir}/no-such-program"
+        session_lost(mut h, t1, "")
+        assert !h.threads[t1].closing
+        assert h.threads[t1].error == ""
+        assert h.threads[t1].status == .Done
+        assert h.threads[0].inbox.len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a session with a message to give is not idle until the user can hear it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        assert h.idle()
+        h.threads[0].inbox.push(Note { from: "t1", text: "a report" })
+        assert !h.idle()
+        h.threads[0].paused = true
+        assert h.idle()
+        close_test_hub(move h)
+    }
+}
+
+test "a session that settles while it is in thread_wait is no longer waiting" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let _ = add_thread(mut h, "t1", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        assert h.threads[0].wait is .Some(_)
+        session_line(mut h, 0, r#"{"type":"agent_settled"}"#)
+        assert h.threads[0].wait is .None
+        close_test_hub(move h)
+    }
+}
+
+test "every message has an id of its own" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "first", none, "steer")
+        assert h.prompt("t1", "second", none, "steer")
+        let lines: Vec<str> = prompts(sent(mut h, t1))
+        assert lines.len() == 2
+        assert said(lines[0], "id") != said(lines[1], "id")
+        close_test_hub(move h)
+    }
+}
+
+test "a command starts the process of a session that has none, and its answer is awaited" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        h.threads[t1].session_file = "${h.config.dir}/t1.jsonl"
+        append_text(h.threads[t1].session_file, "{}\n")
+        assert h.workers[t1] is .None
+        assert h.command("t1", r#"{"id":"c1","type":"get_state"}"#)
+        assert h.workers[t1] is .Some(_)
+        assert h.threads[t1].unanswered == 1
+
+        // Not while the answer is still to come.
+        close_finished(mut h, mono_ms() + 1_000_000_000)
+        assert !h.threads[t1].closing
+        session_line(mut h, t1, r#"{"type":"response","id":"c1","success":true}"#)
+        assert h.threads[t1].unanswered == 0
+        close_finished(mut h, mono_ms() + 1_000_000_000)
+        assert h.threads[t1].closing
+        close_test_hub(move h)
+    }
 }
