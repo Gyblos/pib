@@ -5,7 +5,7 @@ namespace pib;
 priv const LARGEST_PLUGIN: u64 = 20000000
 priv const PROGRAM_MODE: u32 = 448
 /// The Blood that this pib is made with: a plugin uses the same if it is installed.
-priv const PLUGIN_BLOOD: str = "0.0.26"
+priv const PLUGIN_BLOOD: str = "0.0.28"
 
 /// A plugin that is ready to be allowed.
 pub struct PluginCheck {
