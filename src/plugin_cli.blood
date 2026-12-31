@@ -1,9 +1,17 @@
 /// `pib plugins`: the plugins from a terminal. The model uses `guide`, `check` and `try`, which
-/// change nothing; `allow` and `remove` are for the user.
+/// allow nothing; `allow` and `remove` are for the user.
 namespace pib;
 
 priv const PLUGIN_VERBS: [str; 5] = ["guide", "check", "try", "allow", "remove"]
-priv const PLUGIN_USAGE: str = "usage: pib plugins [guide | check <file> | try <file> <question as JSON> | allow <name or file> | remove <name>]"
+priv const PLUGIN_USAGE: str = "usage: pib plugins                         the ones you have
+       pib plugins guide                   how to write one
+       pib plugins check <file>            RUNS it, to see what it offers
+       pib plugins try <file> <question>   RUNS it, to see its answer to a question in JSON
+       pib plugins allow <name or file>    asks you, and has it run from then on
+       pib plugins remove <name>           stops that
+
+check and try run the file because you ask for it, before you allow it: one that is not in Blood can
+do anything that you can. Without a terminal, allow and remove need --yes, which answers for you."
 
 /// Whether the arguments are for this rather than a message to the model.
 pub fn plugin_arguments(args: Vec<str>) -> bool {
@@ -19,9 +27,11 @@ pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
     let words: Vec<str> = []
     let o: Options = Options {}
     let json: bool = false
+    let yes: bool = false
+    let agreed: str = ""
     for i in 1..args.len() {
         // A question for `try` is taken as it is.
-        if args[i] == "--approve" || args[i] == "-a" { o.approve = .Some(true) } else if args[i] == "--no-approve" || args[i] == "-na" { o.approve = .Some(false) } else if args[i] == "--json" { json = true } else { words.push(args[i].clone()) }
+        if args[i] == "--approve" || args[i] == "-a" { o.approve = .Some(true) } else if args[i] == "--no-approve" || args[i] == "-na" { o.approve = .Some(false) } else if args[i] == "--json" { json = true } else if args[i] == "--yes" { yes = true } else if args[i].starts_with("--agreed=") { agreed = args[i][9..].clone() } else { words.push(args[i].clone()) }
     }
     if words.len() > 0 && words[0] == "guide" {
         let _ = out_text(PLUGIN_GUIDE)
@@ -40,8 +50,10 @@ pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
         return 2
     }
     if words[0] == "allow" || words[0] == "remove" {
-        if env_get("AI_AGENT") is .Some(_) || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
-            std.sys.Stdio.eprintln("Only the user decides which plugins run: write /plugins ${words[0]} ${words[1]} in pib, or run this in a terminal")
+        // What a model runs has AI_AGENT, and --yes doesn't make it the user.
+        let agent: bool = env_get("AI_AGENT") is .Some(_)
+        if agent || !yes && (!std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1)) {
+            std.sys.Stdio.eprintln("Only the user decides which plugins run: write /plugins ${words[0]} ${words[1]} in pib, or run this in a terminal${if agent { "" } else { " or with --yes" }}")
             return 1
         }
     }
@@ -50,7 +62,9 @@ pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
         if !done { std.sys.Stdio.eprintln(said) } else { let _ = out_line(said) }
         return if done { 0 } else { 1 }
     }
-    let check: PluginCheck = match check_plugin(config, cwd, words[1], json || words[0] != "check") {
+    if words[0] == "allow" { return allow_here(config, cwd, words[1], yes) }
+    // Whoever writes `check` or `try` asks for it to run. The interface, which uses JSON, asks the user.
+    let check: PluginCheck = match check_plugin(config, cwd, words[1], json || words[0] != "check", if json { .Some(agreed) } else { .None }) {
         .Ok(c) => c,
         .Err(why) => {
             std.sys.Stdio.eprintln(why)
@@ -67,8 +81,7 @@ pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
         return code
     }
     let _ = out_line("${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
-    if words[0] == "check" { return 0 }
-    allow_here(config, check)
+    0
 }
 
 /// Asks the plugin what `asked` says, and shows its answer.
@@ -103,6 +116,7 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
         .Allow => "It lets the call run",
         .Block { why } => "It blocks the call: $why",
         .Change { args: new } => "It lets the call run with $new",
+        .Ask { text } => "It asks the user: $text",
         .Result { text, is_error } => if is_error { "It fails with:\n$text" } else { "It gives the model:\n$text" },
         .Say { text } => "It says:\n$text",
         .Prompt { text } => "It sends the model:\n$text",
@@ -115,13 +129,40 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
     0
 }
 
-priv fn allow_here(config: Config, check: PluginCheck) -> u8 needs { Sys } {
+priv fn says_yes() -> bool needs { Sys } {
     let _ = out_text("\nAllow it? (y/n) ")
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let line: Option<str> = .None
     while line is .None && read_stdin(mut input, 1000000000) { line = take_line(mut input) }
     let said: str = std.text.lower((line ?? "").trim())
-    if said != "y" && said != "yes" {
+    said == "y" || said == "yes"
+}
+
+/// Allows a plugin once the user agrees. One that is not in Blood runs only after that.
+priv fn allow_here(config: Config, cwd: str, wanted: str, yes: bool) -> u8 needs { Sys } {
+    let found: PluginFound = match look_at_plugin(config, cwd, wanted) {
+        .Ok(f) => f,
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        },
+    }
+    if !found.compiled {
+        let _ = out_line(found.warning(config.home))
+        if !yes && !says_yes() {
+            let _ = out_line("It stays out, and has not run")
+            return 1
+        }
+    }
+    let check: PluginCheck = match check_plugin(config, cwd, found.file, true, .Some(found.sha.clone())) {
+        .Ok(c) => c,
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        },
+    }
+    let _ = out_line("${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
+    if found.compiled && !yes && !says_yes() {
         forget_check(config.dir, check.plugin.sha)
         let _ = out_line("It stays out")
         return 1

@@ -54,6 +54,9 @@ test "only the clear answers of a plugin count" {
     provide { std.sys.Host } {
         assert reply_to("before", "echo '{}'") is .Allow
         assert reply_to("before", r#"echo '{"block":""}'"#) is .Block { .. }
+        assert reply_to("before", r#"echo '{"ask":"Sure?"}'"#) is .Ask { .. }
+        // Whatever else it says, a no is a no.
+        assert reply_to("before", r#"echo '{"ask":"Sure?","block":"no"}'"#) is .Block { .. }
         match reply_to("before", r#"echo '{"args":{"command":"ls"}}'"#) {
             .Change { args } => assert args == r#"{"command":"ls"}"#,
             _ => assert false,
@@ -61,7 +64,7 @@ test "only the clear answers of a plugin count" {
         assert reply_to("tool", r#"echo '{"text":"a","isError":true}'"#) is .Result { is_error: true, .. }
         assert reply_to("command", "echo '{}'") is .Say { .. }
         assert reply_to("command", r#"echo '{"prompt":"go"}'"#) is .Prompt { .. }
-        for (event, said) in [("before", r#"{"allow":true}"#), ("before", r#"{"args":"ls"}"#), ("before", r#"{"text":"fine"}"#), ("tool", "{}"), ("command", r#"{"text":"x"}"#)] {
+        for (event, said) in [("before", r#"{"allow":true}"#), ("before", r#"{"args":"ls"}"#), ("before", r#"{"text":"fine"}"#), ("before", r#"{"ask":" "}"#), ("tool", r#"{"ask":"Sure?"}"#), ("tool", "{}"), ("command", r#"{"text":"x"}"#)] {
             assert why_failed(reply_to(event, "echo '$said'")).contains("does not understand its answer")
         }
         assert why_failed(reply_to("before", "echo '{}'; exit 7")).starts_with("it ended with code 7")
@@ -163,4 +166,43 @@ test "what the command of a plugin says is the report of its session, and pi's o
         assert h.threads[0].report == "2 left"
         close_test_hub(move h)
     }
+}
+
+test "a question of a plugin waits for the user, and goes with its session" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let asks: str = r#"{"type":"extension_ui_request","id":"q1","method":"confirm","title":"The plugin gate asks","message":"Sure?"}"#
+        // Nobody is there.
+        session_line(mut h, t1, asks)
+        let back: Vec<str> = sent(mut h, t1)
+        assert h.question() is .None && back.len() == 1 && back[0].contains(r#""id":"q1","cancelled":true"#)
+        h.has_user = true
+        session_line(mut h, t1, asks)
+        session_line(mut h, 0, asks.replace("q1", "q2"))
+        assert h.needs_user("t1") && h.needs_user("main") && sent(mut h, t1).len() == 0
+        match h.question() {
+            .Some(q) => assert q.id == "q1" && q.thread == "t1" && q.text == "Sure?",
+            .None => assert false,
+        }
+        h.answer_question("q1", true)
+        let said: Vec<str> = sent(mut h, t1)
+        assert said.len() == 1 && said[0].contains(r#""id":"q1","confirmed":true"#) && !h.needs_user("t1") && h.needs_user("main")
+        // An answer that comes twice goes nowhere, and a session that stops takes its question with it.
+        h.answer_question("q1", false)
+        assert sent(mut h, t1).len() == 0
+        session_settled(mut h, 0, true)
+        assert h.question() is .None
+        close_test_hub(move h)
+    }
+}
+
+test "who has to say yes to a command sees all of it, or how much is missing" {
+    let long: str = std.text.repeat("a", 5000)
+    assert about_to_run(Block { kind: "toolCall", name: "bash", text: "{\"command\":\"ls\\nrm -r x\"}" }) == "ls\nrm -r x"
+    assert about_to_run(Block { kind: "toolCall", name: "write", text: "{\"path\":\"a.txt\",\"content\":\"b\"}" }) == "a.txt"
+    assert about_to_run(Block { kind: "toolCall", name: "todo", text: "{\"add\":\"b\"}" }) == "{\"add\":\"b\"}"
+    assert about_to_run(Block { kind: "toolCall", name: "bash", text: "{\"command\":\"$long\"}" }).ends_with("a\n[and 1000 bytes more, which are not shown]")
 }

@@ -882,7 +882,7 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
         }
     } else if kind == "plugin_check" {
         // pib's own: it makes a plugin ready, for the user to be asked about it.
-        r.asks.push(PluginAsk { job: ask_check(j_str_or(command, "plugin", ""), "", r.cwd, r.config.trusted(), r.config.settings.secret_env), id: id.clone() })
+        r.asks.push(PluginAsk { job: ask_check(j_str_or(command, "plugin", ""), j_str_or(command, "agreed", ""), r.cwd, r.config.trusted(), r.config.settings.secret_env), id: id.clone() })
     } else if kind == "get_commands" {
         agent.refresh_plugins()
         let skills: Vec<Skill> = []
@@ -937,6 +937,8 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
     let kind: str = j_str_or(command, "type", "")
     let id: str = j_str_or(command, "id", "")
     if kind == "extension_ui_response" {
+        let confirmed: Option<bool> = if j_bool_or(command, "cancelled", false) { .None } else { .Some(j_bool_or(command, "confirmed", false)) }
+        if agent.answer_user(id, confirmed) { return }
         let reply: str = j_str_or(command, "value", "")
         let doc: std.json.Value = j_parse(reply) ?? .Null
         let output: ToolOutput = if j_bool_or(command, "cancelled", false) || !doc.is_object() {
@@ -969,6 +971,16 @@ priv fn publish(mut r: Rpc, events: Vec<Event>) needs { std.sys.Stdio } {
                 w.field_str("id", id)
                 w.field_str("method", "input")
                 w.field_str("title", "$HUB_PREFIX$request")
+            } }))
+            continue
+        }
+        if e is .AskUser { id, plugin, text } {
+            say(mut r, field_object({ mut w => {
+                w.field_str("type", "extension_ui_request")
+                w.field_str("id", id)
+                w.field_str("method", "confirm")
+                w.field_str("title", "The plugin $plugin asks")
+                w.field_str("message", text)
             } }))
             continue
         }
@@ -1028,6 +1040,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             return 1
         },
     }
+    agent.has_user = true
     let r: Rpc = Rpc {
         skills: session_skills(o, config, cwd),
         templates: session_templates(o, config, cwd),

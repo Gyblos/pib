@@ -1,0 +1,82 @@
+/// What the plugins of the sessions tell the user, or ask them, on its way through the hub.
+namespace pib;
+
+/// A call of a session that runs if the user says so.
+struct UserQuestion {
+    id: str
+    /// The id of the session.
+    thread: str
+    /// Which plugin asks.
+    title: str
+    text: str
+    /// Whether the user has been told that it is there.
+    told: bool = false
+}
+
+/// Takes what a plugin of session `i` says or asks. False when `doc` is something else, or a question
+/// with no user to answer it.
+fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool {
+    let method: str = j_str_or(doc, "method", "")
+    let text: str = j_str_or(doc, "message", "")
+    let thread: str = h.threads[i].id.clone()
+    if method == "notify" {
+        // What the command of a plugin says. It waits for no answer.
+        if j_str_or(doc, "notifyType", "") != "error" { h.threads[i].report = text.clone() } else { h.threads[i].error = text.clone() }
+        h.events.push(HubEvent { thread, kind: "said", data: doc.clone(), text })
+        return true
+    }
+    if method != "confirm" || !h.has_user { return false }
+    h.questions.push(UserQuestion { id: j_str_or(doc, "id", ""), thread, title: j_str_or(doc, "title", ""), text })
+    true
+}
+
+/// The question that has waited the longest.
+fn Hub.question(h: Hub) -> Option<UserQuestion> {
+    if h.questions.len() == 0 { .None } else { .Some(h.questions[0].clone()) }
+}
+
+/// Whether session `id` waits for the user to answer.
+fn Hub.needs_user(h: Hub, id: str) -> bool {
+    for q in h.questions {
+        if q.thread == id { return true }
+    }
+    false
+}
+
+/// Takes the user's answer to question `id` to the session that waits for it.
+fn Hub.answer_question(mut h: Hub, id: str, yes: bool) needs { Sys } {
+    let thread: str = ""
+    for q in h.questions {
+        if q.id == id { thread = q.thread.clone() }
+    }
+    h.questions.retain({ q => q.id != id })
+    let i: u64 = h.find(thread) ?? return
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "extension_ui_response")
+    w.field_str("id", id)
+    w.field_bool("confirmed", yes)
+    w.end_object()
+    let _ = tell(mut h, i, w.finish())
+}
+
+/// Forgets what session `i` asked, once it has stopped.
+fn drop_questions(mut h: Hub, i: u64) {
+    if h.questions.len() == 0 { return }
+    let thread: str = h.threads[i].id.clone()
+    h.questions.retain({ q => q.thread != thread })
+}
+
+/// A plugin took care of a message, so nothing else comes of it.
+fn plugin_settled(mut h: Hub, i: u64, busy: bool) needs { Sys } {
+    let thread: str = h.threads[i].id.clone()
+    h.events.push(HubEvent { thread, kind: "handled" })
+    if busy || h.threads[i].unacked > 0 { return }
+    if i == 0 || h.threads[i].turns == 0 {
+        session_settled(mut h, i, false)
+    } else if h.threads[i].status == .Running {
+        // It has given its report before, and this is not another.
+        h.threads[i].status = .Done
+        h.threads[i].ended_ms = mono_ms()
+    }
+}

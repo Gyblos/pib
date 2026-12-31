@@ -12,6 +12,8 @@ pub enum PluginReply {
     Block { why: str },
     /// It may run, with these arguments.
     Change { args: str },
+    /// The user has to say if it may.
+    Ask { text: str },
     /// What a tool gives.
     Result { text: str, is_error: bool },
     Say { text: str },
@@ -98,13 +100,13 @@ fn own_program() -> str needs { std.os.Libc } {
 }
 
 /// Has another pib check the plugin `wanted`, as `check_plugin` does: compiling takes a moment.
-pub fn ask_check(wanted: str, about: str, cwd: str, trusted: bool, secrets: Vec<str>) -> PluginJob needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn ask_check(wanted: str, agreed: str, cwd: str, trusted: bool, secrets: Vec<str>) -> PluginJob needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let job: PluginJob = PluginJob {
-        plugin: wanted.clone(), index: 0, about: about.clone(), event: "check", limit_ms: 180000, deadline_ms: mono_ms() + 180000,
+        plugin: wanted.clone(), index: 0, about: "", event: "check", limit_ms: 180000, deadline_ms: mono_ms() + 180000,
         input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(),
     }
     let cmd: std.sys.Command = std.sys.command(own_program())
-    for a in ["plugins", "check", wanted.clone(), "--json", if trusted { "--approve" } else { "--no-approve" }] { std.sys.arg(mut cmd, a) }
+    for a in ["plugins", "check", wanted.clone(), "--json", "--agreed=$agreed", if trusted { "--approve" } else { "--no-approve" }] { std.sys.arg(mut cmd, a) }
     start_plugin(mut job, cmd, Question { event: "check", cwd: cwd.clone() }, secrets)
     job
 }
@@ -261,6 +263,7 @@ priv fn PluginJob.understood(job: PluginJob, exit: std.sys.Exit) -> PluginReply 
     if !doc.is_object() { return .Failed { why: if text.trim().len() == 0 { "it gave no answer" } else { "its answer is not a JSON object: ${brief(plain_text(text), 100)}" } } }
     if job.event == "before" {
         if j_str(doc, "block") is .Some(why) { return .Block { why } }
+        if j_str(doc, "ask") is .Some(text) && text.trim().len() > 0 { return .Ask { text } }
         if doc.get_view("args") is .Some(args) {
             if args.is_object() { return .Change { args: args.encode() } }
         } else if says_nothing(doc) { return .Allow }

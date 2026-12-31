@@ -34,6 +34,8 @@ pub enum Event {
     /// The session went on from another point of its tree, or could not. `text` is the message
     /// that was there, to write it again; `summary` the entry with what the branch left behind.
     Moved { text: Option<str>, summary: str, aborted: bool, error: str },
+    /// A plugin wants the user to say if a call may run; `Agent.answer_user` takes the answer.
+    AskUser { id: str, plugin: str, text: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
     ExternalCall { id: str, name: str, args: str },
 }
@@ -104,6 +106,9 @@ pub struct Agent {
     /// The questions they are at, and whether those are about if the calls may run.
     priv asks: Vec<PluginJob> = []
     priv checking: bool = false
+    /// Whether there is a user to ask, and what waits for an answer.
+    pub has_user: bool = false
+    priv questions: Vec<UserAsk> = []
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
     /// Dollars this process may spend; no request starts once it has.
@@ -1171,7 +1176,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
-        plugins: _, asks, checking: _, max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        plugins: _, asks, checking: _, has_user: _, questions: _, max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {

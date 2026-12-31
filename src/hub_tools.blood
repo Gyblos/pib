@@ -4,13 +4,7 @@ namespace pib;
 fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
     let call_id: str = j_str_or(doc, "id", "")
     let title: str = j_str_or(doc, "title", "")
-    if j_str_or(doc, "method", "") == "notify" && !runs_pi(h.options) {
-        // What the command of a plugin says. It waits for no answer.
-        let text: str = j_str_or(doc, "message", "")
-        if j_str_or(doc, "notifyType", "") != "error" { h.threads[i].report = text.clone() } else { h.threads[i].error = text.clone() }
-        h.events.push(HubEvent { thread: h.threads[i].id.clone(), kind: "said", data: doc, text })
-        return
-    }
+    if !runs_pi(h.options) && plugin_request(mut h, i, doc) { return }
     if !title.starts_with(HUB_PREFIX) {
         // Some other extension dialog: nobody can answer it here.
         let w: std.json.Writer = std.json.Writer.new()

@@ -33,7 +33,64 @@ priv fn locate_plugin(config: Config, cwd: str, wanted: str) -> Result<(str, str
         if real_path(f.file) == path { return .Ok((f.file.clone(), f.project.clone())) }
     }
     if !path_exists(path) { return .Err("There is no plugin or file \"${plain_text(wanted)}\"") }
+    // One of a project that is elsewhere needs its trust, which is not known here.
+    for one in [path.clone(), std.path.normalize(resolve_tool_path(wanted, cwd, config.home))] {
+        let folder: str = parent_dir(one)
+        let base: str = parent_dir(folder)
+        if last_part(folder) == "plugins" && last_part(base) == ".pib" && parent_dir(base) != real_path(config.home) { return .Err("It is a plugin of the project ${plain_text(parent_dir(base))}: start pib there") }
+    }
     .Ok((path, ""))
+}
+
+/// The file of a plugin as it is, before anything of it runs.
+pub struct PluginFound {
+    pub name: str
+    pub file: str
+    pub project: str
+    pub sha: str
+    /// Whether pib compiles it, and so knows what it can reach without running it.
+    pub compiled: bool
+    /// Whether another one with that name was allowed before.
+    pub replaces: bool = false
+}
+
+/// Finds a plugin and reads it. Of one in a folder that is not trusted, nothing is looked at.
+priv fn find_plugin(config: Config, cwd: str, wanted: str) -> Result<(PluginFound, std.bytes.Bytes), str> needs { std.sys.Fs } {
+    let (file, project) = match locate_plugin(config, cwd, wanted) {
+        .Ok(found) => found,
+        .Err(why) => return .Err(why),
+    }
+    if project.len() > 0 && !config.trusted() { return .Err("The folder of this plugin is not trusted: ${plain_text(project)}. /trust yes, or `pib --approve`, trusts it") }
+    let name: str = plugin_name(file)
+    if !good_name(name) { return .Err("\"${plain_text(name)}\" can't be the name of a plugin: letters, digits, - and _, up to 64") }
+    try {
+        let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(file, LARGEST_PLUGIN)?
+        let view: [u8] = bytes.view_of()
+        let compiled: bool = file.ends_with(".blood")
+        let runs: bool = std.sys.Fs.stat(file)?.mode & 73u16 != 0u16
+        if !(compiled || runs || view.len() > 2 && view[0] == '#' && view[1] == '!') { return .Err("${last_part(file)} is not a plugin: it has to end in .blood, or be a program or a script that starts with #!") }
+        let found: PluginFound = PluginFound { name: name.clone(), file: file.clone(), project: project.clone(), sha: sha_of(view), compiled }
+        let (allowed, _) = allowed_plugins(config.dir)
+        for old in allowed {
+            if old.name == name && old.project == project { found.replaces = true }
+        }
+        .Ok((found, move bytes))
+    } catch {
+        std.sys.IoError { kind, path } => .Err("Cannot read the plugin: ${kind.message()} ($path)"),
+    }
+}
+
+/// What there is to know of a plugin without running it.
+pub fn look_at_plugin(config: Config, cwd: str, wanted: str) -> Result<PluginFound, str> needs { std.sys.Fs } {
+    match find_plugin(config, cwd, wanted) {
+        .Ok(found) => .Ok(found.0.clone()),
+        .Err(why) => .Err(why),
+    }
+}
+
+/// What to tell the user of one that has to run to say what it offers.
+pub fn PluginFound.warning(f: PluginFound, home: str) -> str {
+    "${f.name}\n  ${plain_text(short_path(f.file, home))}\n  can do anything that you can: it is a program in another language\n  has to run to say what it offers, and has not run yet"
 }
 
 priv fn find_blood(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
@@ -112,39 +169,38 @@ priv fn offers_problem(p: Plugin, config: Config, cwd: str) -> str needs { std.s
 
 /// Compiles and questions a plugin without allowing it. With `keep` its program stays, for the user
 /// to be asked about it; `forget_check` deletes it if the answer is no.
-pub fn check_plugin(config: Config, cwd: str, wanted: str, keep: bool) -> Result<PluginCheck, str> needs { Sys } {
-    let (file, project) = match locate_plugin(config, cwd, wanted) {
-        .Ok(found) => found,
+///
+/// The question runs the plugin. For one in Blood that is safe: `offers` is given nothing, or it does
+/// not compile. One in another language could do anything, so `agreed` has to be the SHA-256 of the
+/// file that the user said yes to. It is nothing when the user asked for this very thing.
+pub fn check_plugin(config: Config, cwd: str, wanted: str, keep: bool, agreed: Option<str>) -> Result<PluginCheck, str> needs { Sys } {
+    let (found, bytes) = match move find_plugin(config, cwd, wanted) {
+        .Ok(both) => both,
         .Err(why) => return .Err(why),
+    }
+    if !found.compiled && agreed is .Some(sha) && sha != found.sha {
+        return .Err(if sha.len() == 0 { "${found.name} is a program in another language, which has to run to say what it offers: ask the user first" } else { "${found.name} changed after you were asked: try again" })
     }
     let folder: str = std.path.join(plugin_cache(config.dir), "build-${random_hex(8)}")
     prune_plugins(config.dir)
-    let made: Result<PluginCheck, str> = check_in(folder, file, project, config, cwd, keep)
+    let made: Result<PluginCheck, str> = check_in(folder, found, bytes.view_of(), config, cwd, keep)
     drop_folder(folder)
     if !keep { prune_plugins(config.dir) }
     made
 }
 
-priv fn check_in(folder: str, file: str, project: str, config: Config, cwd: str, keep: bool) -> Result<PluginCheck, str> needs { Sys } {
-    if project.len() > 0 && !config.trusted() { return .Err("The folder of this plugin is not trusted: ${plain_text(project)}. /trust yes, or `pib --approve`, trusts it") }
-    let name: str = plugin_name(file)
-    if !good_name(name) { return .Err("\"${plain_text(name)}\" can't be the name of a plugin: letters, digits, - and _, up to 64") }
+priv fn check_in(folder: str, found: PluginFound, view: [u8], config: Config, cwd: str, keep: bool) -> Result<PluginCheck, str> needs { Sys } {
+    let (name, file, project, sha) = (found.name.clone(), found.file.clone(), found.project.clone(), found.sha.clone())
     let program: str = std.path.join(folder, "program")
-    let sha: str = ""
     let reach: str = "do anything that you can"
     try {
-        let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(file, LARGEST_PLUGIN)?
-        sha = sha_of(bytes.view_of())
-        let view: [u8] = bytes.view_of()
         make_private_dirs(folder)?
-        if file.ends_with(".blood") {
-            match compile_plugin(folder, std.text.from_utf8_lossy(bytes.view_of()), last_part(file), config) {
+        if found.compiled {
+            match compile_plugin(folder, std.text.from_utf8_lossy(view), last_part(file), config) {
                 .Ok(what) => reach = what,
                 .Err(why) => return .Err(why),
             }
         } else {
-            let runs: bool = std.sys.Fs.stat(file)?.mode & 73u16 != 0u16
-            if !(view.len() > 2 && view[0] == '#' && view[1] == '!' || runs) { return .Err("${last_part(file)} is not a plugin: it has to end in .blood, or be a program or a script that starts with #!") }
             write_program(program, view)?
         }
         // The one that is allowed is this, even if the file changes meanwhile.
@@ -168,11 +224,7 @@ priv fn check_in(folder: str, file: str, project: str, config: Config, cwd: str,
     if problem.len() > 0 { return .Err(problem) }
     let home: str = std.path.join(config.dir, "plugins")
     if project.len() == 0 && real_path(parent_dir(file)) != real_path(home) { p.file = std.path.join(home, last_part(file)) }
-    let (allowed, _) = allowed_plugins(config.dir)
-    let check: PluginCheck = PluginCheck { from: file.clone(), plugin: p }
-    for old in allowed {
-        if old.name == name && old.project == project { check.replaces = true }
-    }
+    let check: PluginCheck = PluginCheck { from: file.clone(), plugin: p, replaces: found.replaces }
     if keep {
         let place: str = parent_dir(plugin_program(config.dir, sha))
         try {

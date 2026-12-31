@@ -11,9 +11,14 @@ fn ui_plugins(mut ui: Ui, mut h: Hub, rest: str) needs { Sys } {
         let text: str = list_plugins(h.config, ui.cwd)
         ui_say(mut ui, DIM, "  ", text.trim())
     } else if verb == "allow" && name.len() > 0 {
-        ui_say(mut ui, DIM, "  ", "Looking at ${plain_text(name)}...")
-        // The session does it: compiling must not stop the screen.
-        ui_ask(mut h, "main", "u-plugin", "plugin_check", [("plugin", j_quote(name))])
+        match look_at_plugin(h.config, ui.cwd, name) {
+            .Err(why) => ui_say(mut ui, BAD, "", why),
+            .Ok(found) => if found.compiled {
+                ui_say(mut ui, DIM, "  ", "Looking at ${plain_text(name)}...")
+                // The session does it: compiling must not stop the screen.
+                ui_ask(mut h, "main", "u-plugin", "plugin_check", [("plugin", j_quote(found.file))])
+            } else { ask_program_allowed(mut ui, found) },
+        }
     } else if verb == "remove" && name.len() > 0 {
         let (said, done) = remove_plugin(h.config, ui.cwd, name)
         ui_say(mut ui, if done { DIM } else { BAD }, if done { "  " } else { "" }, said)
@@ -22,8 +27,74 @@ fn ui_plugins(mut ui: Ui, mut h: Hub, rest: str) needs { Sys } {
     }
 }
 
+/// Asks the user about a plugin that has to run to say what it offers, before it does.
+priv fn ask_program_allowed(mut ui: Ui, found: PluginFound) {
+    ui_say(mut ui, "", "  ", found.warning(ui.home))
+    let p: Picker = new_picker("program", if found.replaces { "Let this version of ${found.name} run instead of the one you allowed?" } else { "Let the plugin ${found.name} run?" }, [
+        Choice { id: "yes", text: "Allow it", note: "it runs now to say what it offers, and then in every session" },
+        Choice { id: "no", text: "Not now" },
+    ], "no")
+    p.about = found.sha.clone()
+    p.before = found.file.clone()
+    p.help = "Enter to choose"
+    ui.picker = .Some(p)
+}
+
+/// A plugin is ready: it is allowed if the user has said so already, or else the user is asked.
+fn plugin_checked(mut ui: Ui, h: Hub, asked: str, data: std.json.Value) needs { Sys } {
+    if asked != "u-plugin-yes" {
+        ask_plugin_allowed(mut ui, data)
+        return
+    }
+    let text: str = data.encode()
+    let check: PluginCheck = decode_check(text) ?? return
+    ui_say(mut ui, "", "  ", "${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
+    plugin_answered(mut ui, h, text, true)
+}
+
+/// Does what the user chose about a program that has not run, or about a call that waits.
+fn plugin_choice(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
+    if p.kind == "question" {
+        h.answer_question(p.about, yes)
+        ui_say(mut ui, DIM, "  ", if yes { "You said yes" } else { "You said no" })
+    } else if yes {
+        ui_ask(mut h, "main", "u-plugin-yes", "plugin_check", [("plugin", j_quote(p.before)), ("agreed", j_quote(p.about))])
+    } else {
+        ui_say(mut ui, DIM, "  ", "${plain_text(plugin_name(p.before))} stays out, and has not run")
+    }
+}
+
+/// Asks the user what the plugins of the sessions want to know, one question at a time. It never takes
+/// the place of what is being written, nor of another list.
+fn ui_questions(mut ui: Ui, mut h: Hub) needs { std.sys.Stdio } {
+    let next: Option<UserQuestion> = h.question()
+    if ui.picker is .Some(p) {
+        if p.kind != "question" { return }
+        if next is .Some(q) && q.id == p.about { return }
+        // Its session stopped.
+        ui.picker = .None
+    }
+    let q: UserQuestion = next ?? return
+    let i: u64 = h.find(q.thread) ?? return
+    let writing: bool = ui.editor.text.len() > 0
+    if !q.told {
+        h.questions[0].told = true
+        ui_write("\u{7}")
+        ui_say(mut ui, WARN, "", "${if q.thread == ui.focus { "" } else { "[${ui_thread_name(h, i)}] " }}${plain_text(q.title)}: ${plain_text(q.text)}")
+        if writing { ui_say(mut ui, DIM, "  ", "You can answer once you send or delete what you are writing") }
+    }
+    if writing { return }
+    let p: Picker = new_picker("question", "Let it run?", [
+        Choice { id: "yes", text: "Run it", note: "this once" },
+        Choice { id: "no", text: "Don't run it" },
+    ], "no")
+    p.about = q.id.clone()
+    p.help = "Enter to choose"
+    ui.picker = .Some(p)
+}
+
 /// Asks the user about a plugin that has been checked.
-fn ask_plugin_allowed(mut ui: Ui, data: std.json.Value) {
+priv fn ask_plugin_allowed(mut ui: Ui, data: std.json.Value) {
     let text: str = data.encode()
     let check: PluginCheck = decode_check(text) ?? return
     ui_say(mut ui, "", "  ", "${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")

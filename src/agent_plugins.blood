@@ -2,6 +2,15 @@
 /// runs, and do the work of the tools that are theirs.
 namespace pib;
 
+/// A call that waits for the user: the plugin that asks, its place in the list, and the call.
+struct UserAsk {
+    id: str
+    plugin: str
+    index: u64
+    about: str
+    text: str
+}
+
 /// Reads the plugins again if the user has allowed or removed one, and changes the tools.
 fn Agent.refresh_plugins(mut a: Agent) needs { std.sys.Fs } {
     let theirs: Vec<str> = []
@@ -72,21 +81,77 @@ fn step_asks(mut a: Agent, share: u64) needs { Sys } {
                 a.slots[i].changed.push(plugin)
                 ask_next(mut a, i, index + 1)
             },
+            .Ask { text } => ask_the_user(mut a, i, plugin, index, text),
             .Block { why } => finish_call(mut a, i, error_output("Blocked by the plugin $plugin: $why")),
             .Result { text, is_error } => finish_call(mut a, i, if is_error { error_output(text) } else { text_output(text) }),
             .Failed { why } => finish_call(mut a, i, error_output(if a.checking { "Not run: the plugin $plugin has to say whether it may, and $why" } else { "The plugin $plugin failed: $why" })),
             _ => finish_call(mut a, i, error_output("The plugin $plugin answered something else")),
         }
     }
-    if a.checking && a.asks.len() == 0 {
+    if_all_asked(mut a)
+}
+
+/// Runs the calls once no plugin and no question is left.
+priv fn if_all_asked(mut a: Agent) needs { Sys } {
+    if a.checking && a.asks.len() == 0 && a.questions.len() == 0 {
         a.checking = false
         execute_all(mut a)
     }
 }
 
+priv fn unanswered(plugin: str, text: str) -> ToolOutput {
+    error_output("Not run: the plugin $plugin asks the user \"${brief(text, 500)}\", and nobody answered")
+}
+
+/// What a call does, for whoever has to say yes to it: the whole command, or how much of it is not
+/// there. For a tool that has a path, the file.
+fn about_to_run(call: Block) -> str {
+    let args: std.json.Value = j_parse(call.text) ?? .Null
+    let text: str = plain_text(j_str(args, "command") ?? j_str(args, "path") ?? call.text)
+    if text.len() <= 4000 { return text }
+    let end: u64 = text.floor_char_boundary(4000)
+    "${text[0..end]}\n[and ${text.len() - end} bytes more, which are not shown]"
+}
+
+/// Has the user say if call `i` may run. It waits for as long as that takes.
+priv fn ask_the_user(mut a: Agent, i: u64, plugin: str, index: u64, text: str) needs { Sys } {
+    if !a.has_user {
+        finish_call(mut a, i, unanswered(plugin, text))
+        return
+    }
+    let call: Block = a.slots[i].call.clone()
+    let id: str = random_hex(16)
+    a.questions.push(UserAsk { id: id.clone(), plugin: plugin.clone(), index, about: call.id.clone(), text: text.clone() })
+    // The plugin says what it likes; what is about to run is for pib to say.
+    a.events.push(.AskUser { id, plugin: plugin.clone(), text: "${brief(plain_text(text), 1000)}\n${call.name}: ${about_to_run(call)}" })
+}
+
+/// Takes the answer to question `id`, or nothing when nobody could give one. False when there is no
+/// such question.
+pub fn Agent.answer_user(mut a: Agent, id: str, yes: Option<bool>) -> bool needs { Sys } {
+    let asked: Vec<UserAsk> = std.mem.replace(mut a.questions, [])
+    let found: bool = false
+    for q in asked {
+        if q.id != id {
+            a.questions.push(q.clone())
+            continue
+        }
+        found = true
+        let i: u64 = slot_of(a, q.about) ?? continue
+        match yes {
+            .Some(true) => ask_next(mut a, i, q.index + 1),
+            .Some(false) => finish_call(mut a, i, error_output("Not run: the plugin ${q.plugin} asked the user \"${brief(q.text, 500)}\", and the answer was no")),
+            .None => finish_call(mut a, i, unanswered(q.plugin, q.text)),
+        }
+    }
+    if found { if_all_asked(mut a) }
+    found
+}
+
 /// Ends the plugins that are at work.
 fn stop_asks(mut a: Agent) needs { std.sys.Process } {
     a.checking = false
+    a.questions = []
     let asked: Vec<PluginJob> = std.mem.replace(mut a.asks, [])
     for q in move asked { q.stop() }
 }

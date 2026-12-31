@@ -5,7 +5,7 @@ namespace pib;
 const PLUGIN_GUIDE: str = r#"HOW TO MAKE A PLUGIN FOR PIB
 
 A plugin is one file. It can give the model a tool, give the user a /command, or look at the
-calls of the model before they run, to block or change them. It can't draw on the screen, or keep
+calls of the model before they run, to block or change them, or have the user decide. It can't draw on the screen, or keep
 anything in memory: it runs once for each question. What it has to remember goes in a file.
 
 1. WRITE it with the write tool, in a folder for temporary files: not in the folder of plugins, nor
@@ -44,8 +44,8 @@ pub fn answer(ask: Ask) -> Answer {
   Of the question: ask.event ("before", "tool" or "command"), ask.name, ask.text("arg"),
   ask.number("arg") (an Option<f64>), ask.flag("arg"), ask.path("arg") (the whole path), ask.line (what follows
   a command), ask.cwd, ask.session.
-  Answers: to before, allow(), block("why") or change(ask, "arg", "new text"). To a tool, result("text") or
-  failure("why"). To a command, say("text"), or prompt("text") to have the model answer that text.
+  Answers: to before, allow(), block("why"), ask_user("Run it?") or change(ask, "arg", "new text"). ask_user has
+  the user decide, and blocks when nobody can answer. To a tool, result("text") or failure("why"). To a command, say("text"), or prompt("text") to have the model answer that text.
   before has 5 seconds and the others 60; `tool(...).within(300)` gives more.
 
   A plugin reaches nothing that `answer` does not name, on its first line, and pib tells the user
@@ -72,7 +72,7 @@ if q["event"] == "offers":
                     {"kind": "tool", "name": "add", "about": "Adds two numbers.", "seconds": 60, "schema":
                      {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}}]}
 elif q["event"] == "before":   # {"event": "before", "name": "bash", "args": {"command": "ls"}, "cwd": ..., "session": ...}
-    a = {"block": "sudo is not allowed here"} if "sudo" in q["args"]["command"] else {}   # or {"args": {...}}
+    a = {"block": "sudo is not allowed here"} if "sudo" in q["args"]["command"] else {}   # or {"ask": "Run it?"}, {"args": {...}}
 elif q["event"] == "command":  # {"event": "command", "name": "hello", "line": "what follows", ...}
     a = {"say": "Hello, " + q["line"]}                                                     # or {"prompt": ...}
 else:                          # {"event": "tool", "name": "add", "args": {"a": 1, "b": 2}, ...}
@@ -86,14 +86,15 @@ print(json.dumps(a))
   PIB plugins check name.blood
   PIB plugins try name.blood '{"event": "before", "name": "bash", "args": {"command": "sudo ls"}}'
 
-  The second one compiles it and shows its answer. Try what it has to do and what it has to leave alone.
+  The second one shows its answer. Try what it has to do and what it has to leave alone. Both run it before
+  anybody has allowed it: use them only on what you wrote, or when the user asks you to run it.
 
 3. TELL the user what it does, and to write this, with the whole path of the file:
 
   /plugins allow /path/to/name.blood
 
-  Only the user can. pib then shows what it offers and what it can reach, and when the user agrees it keeps a
-  copy in its own folder of plugins, which works from the next call on, in every project. You can delete the
+  Only the user can. pib then shows what it can reach and, if it is in Blood, what it offers: one in another
+  language has to run to say that, so it says it after the user agrees. Then pib keeps a copy in its own folder of plugins, which works from the next call on, in every project. You can delete the
   file after that. For a plugin that belongs to one project the file goes in its .pib/plugins folder, and it
   works for each person who allows it. Never write in the folder of plugins of pib or in plugins.json yourself,
   and don't look for another way in.

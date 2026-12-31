@@ -252,6 +252,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
 }
 
 fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
+    drop_questions(mut h, i)
     if h.threads[i].unacked > 0 || h.threads[i].status == .Stopped { return }
     h.threads[i].wait = .None
     h.threads[i].activity = ""
@@ -268,22 +269,9 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     finish(mut h, i, if aborted { .Stopped } else { .Done })
 }
 
-/// A plugin took care of a message, so nothing else comes of it.
-fn plugin_settled(mut h: Hub, i: u64, busy: bool) needs { Sys } {
-    let thread: str = h.threads[i].id.clone()
-    h.events.push(HubEvent { thread, kind: "handled" })
-    if busy || h.threads[i].unacked > 0 { return }
-    if i == 0 || h.threads[i].turns == 0 {
-        session_settled(mut h, i, false)
-    } else if h.threads[i].status == .Running {
-        // It has given its report before, and this is not another.
-        h.threads[i].status = .Done
-        h.threads[i].ended_ms = mono_ms()
-    }
-}
-
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
+    drop_questions(mut h, i)
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.
         h.threads[i].closing = false

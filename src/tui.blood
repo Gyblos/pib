@@ -327,7 +327,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
     } else if command == "clear_queue" && asked == "u-queue" {
         ui_dequeued(mut ui, mut h, id, inner)
     } else if command == "plugin_check" {
-        ask_plugin_allowed(mut ui, inner)
+        plugin_checked(mut ui, h, asked, inner)
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
     } else if command == "set_session_name" {
@@ -657,6 +657,7 @@ priv fn ui_patience(ui: Ui, active: bool, typed: bool, reading: bool, watched: b
 /// Reads what the sessions of leader `k` have to say, waiting at most `wait_ns`.
 priv fn step_leader(mut all: Vec<Leader>, k: u64, wait_ns: u64) needs { Sys } {
     for e in all[k].hub.step(wait_ns) { ui_event(mut all[k].ui, mut all[k].hub, e) }
+    ui_questions(mut all[k].ui, mut all[k].hub)
 }
 
 /// Handles the keys that have come. Returns whether there were any, or nothing once the terminal is gone.

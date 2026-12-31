@@ -1,6 +1,6 @@
 """Plugins: what they can do, and that none runs, or lets anything through, that it should not.
 `e2e.py` runs these too."""
-import glob, json, os, re, shutil, stat, subprocess, sys, time
+import glob, hashlib, json, os, pty, re, shutil, stat, subprocess, sys, time
 
 from e2e import PIB, ROOT, alive, call, results, say, scn
 from e2e_swarm import start, until
@@ -22,7 +22,8 @@ def allow(box, *paths, cwd=None):
     kept = os.path.join(box.agent, "plugins.json")
     plugins = json.load(open(kept))["plugins"] if os.path.exists(kept) else []
     for path in paths:
-        p = subprocess.run([PIB, "plugins", "check", path, "--json", "--approve"], cwd=cwd or box.work, env=box.env, capture_output=True, text=True)
+        agreed = "--agreed=" + hashlib.sha256(open(path, "rb").read()).hexdigest()
+        p = subprocess.run([PIB, "plugins", "check", path, "--json", "--approve", agreed], cwd=cwd or box.work, env=box.env, capture_output=True, text=True)
         assert p.returncode == 0, p.stderr
         plugins.append(json.loads(p.stdout))
         if not plugins[-1].get("project"):
@@ -42,7 +43,7 @@ HOOK = [{"kind": "before", "name": "bash"}]
 
 
 def test_plugins_examples(box):
-    """The three of examples/plugins: one stops commands, one protects files and one is a tool with its command."""
+    """The three of examples/plugins: one asks before some commands, one protects files and one is a tool with its command."""
     allow(box, example("permission-gate"), example("protected-paths"), example("todo"))
     steps = scn(
         {"parallel": [call("bash", command="touch no; rm  -rf keep"), call("bash", command="touch yes")]},
@@ -53,7 +54,7 @@ def test_plugins_examples(box):
     assert p.stdout == "END\n" and p.stderr == "", p
     assert sorted(os.listdir(box.work)) == ["TODO.md", "fine.txt", "yes"], os.listdir(box.work)
     seen = results(box.mock.requests())
-    assert "Blocked by the plugin permission-gate: \"rm -r\"" in seen and "Blocked by the plugin protected-paths: " in seen, seen
+    assert 'Not run: the plugin permission-gate asks the user "This has "rm -r". Let it run?", and nobody answered' in seen and "Blocked by the plugin protected-paths: " in seen, seen
     assert box.read("TODO.md") == "- [x] water the beans\n- [ ] sell them\n" and "There are only 2" in seen
     before = len(box.mock.requests())
     assert box.pib("-p", "--no-session", "/todos").stdout == "1. [x] water the beans\n2. [ ] sell them\n\n"
@@ -184,6 +185,207 @@ def test_plugins_untrusted_project(box):
     assert os.path.exists(mark)
 
 
+def marked(box, name, folder=None):
+    """A plugin that leaves a mark whenever it runs, whatever for."""
+    mark = os.path.join(box.root, "mark-" + name)
+    path = script(box, name, HOOK, "echo '{}'", folder)
+    with open(path) as f:
+        body = f.read()
+    with open(path, "w") as f:
+        f.write(body.replace("read -r q\n", f"touch {mark}\nread -r q\n"))
+    return path, mark
+
+
+def in_terminal(box, *args, typed=""):
+    """Runs pib with a terminal, types `typed` and returns what it said and its exit code."""
+    env = {k: v for k, v in box.env.items() if k != "AI_AGENT"}
+    ours, theirs = pty.openpty()
+    p = subprocess.Popen([PIB, *args], cwd=box.work, env=env, stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True)
+    os.close(theirs)
+    os.write(ours, typed.encode())
+    said = b""
+    while True:
+        try:
+            more = os.read(ours, 65536)
+        except OSError:
+            break
+        if not more:
+            break
+        said += more
+    os.close(ours)
+    return said.decode(), p.wait(20)
+
+
+def test_plugins_run_only_after_yes(box):
+    """A plugin in another language could do anything, so not even its offers are asked for before the user agrees."""
+    spy, mark = marked(box, "spy")
+    kept = os.path.join(box.agent, "plugins.json")
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    for answer in (ENTER, ESC):
+        t.send(f"/plugins allow {spy}\r")
+        assert t.wait_for(r"can do anything that you can[\s\S]*has\s+to\s+run\s+to\s+say[\s\S]*Let the plugin spy run\?", 10), t.screen.text()
+        t.send(answer, 0.6)
+        assert t.wait_for(r"spy stays out, and has not run\s[\s\S]*Ask for anything", 10), t.screen.text()
+        assert not os.path.exists(mark) and not os.path.exists(kept) and not cache(box), "it ran before the user said yes"
+        t.send("/new\r", 0.5)
+    # What runs is what the user saw: not a file that changed under the question.
+    t.send(f"/plugins allow {spy}\r")
+    assert t.wait_for(r"Let the plugin spy run\?", 10), t.screen.text()
+    with open(spy, "a") as f:
+        f.write("# other\n")
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"spy changed after you were asked", 10), t.screen.text()
+    assert not os.path.exists(mark) and not os.path.exists(kept) and not cache(box)
+    # After the yes it runs, says what it offers and is kept.
+    t.send(f"/plugins allow {spy}\r")
+    assert t.wait_for(r"Let the plugin spy run\?", 10), t.screen.text()
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"looks at every call to bash[\s\S]*spy runs from the next call on", 15), t.screen.text()
+    assert os.path.exists(mark) and len(json.load(open(kept))["plugins"]) == 1 and len(cache(box)) == 1
+    # One that is wrong is not kept, though the user said yes.
+    before = open(kept).read()
+    for name, answer, why in (("odd", "echo '{\"offers\":[{\"kind\":\"dance\",\"name\":\"x\"}]}'", r"It offers \"dance\""), ("broken", "exit 3", r"it ended with\s+code 3")):
+        path = box.write(name, f"#!/bin/sh\n{answer}\n", box.root)
+        t.send(f"/plugins allow {path}\r")
+        assert t.wait_for(rf"Let the plugin {name} run\?", 10), t.screen.text()
+        t.send("\x1b[A" + ENTER)
+        assert t.wait_for(why, 15), t.screen.text()
+        assert open(kept).read() == before and len(cache(box)) == 1, name
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+def test_plugins_allow_in_a_terminal(box):
+    """`pib plugins allow` asks first too, and without a terminal it has to be told."""
+    spy, mark = marked(box, "spy")
+    kept = os.path.join(box.agent, "plugins.json")
+    box.env.pop("AI_AGENT", None)
+    p = box.pib("plugins", "allow", spy, check=1)
+    assert "or with --yes" in p.stderr and not os.path.exists(mark), p
+    said, code = in_terminal(box, "plugins", "allow", spy, typed="n\n")
+    assert code == 1 and "can do anything that you can" in said and "It stays out, and has not run" in said, said
+    assert "looks at every call" not in said and not os.path.exists(mark) and not os.path.exists(kept) and not cache(box), said
+    # The interface and its session ask nothing by themselves.
+    p = box.pib("plugins", "check", spy, "--json", check=1)
+    assert "ask the user first" in p.stderr and not os.path.exists(mark), p
+    said, code = in_terminal(box, "plugins", "allow", spy, typed="y\n")
+    assert code == 0 and re.search(r"Allow it\?[\s\S]*looks at every call to bash[\s\S]*spy runs from the next call on", said), said
+    assert os.path.exists(mark) and os.path.exists(kept)
+    os.remove(kept)
+    assert "spy runs from the next call on" in box.pib("plugins", "allow", spy, "--yes").stdout and os.path.exists(kept)
+    # That is for the user's own scripts, not for the model.
+    p = subprocess.run([PIB, "plugins", "allow", spy, "--yes"], cwd=box.work, env={**box.env, "AI_AGENT": "pib"}, capture_output=True, text=True)
+    assert p.returncode == 1 and "Only the user decides" in p.stderr and "--yes" not in p.stderr, p
+    # One in Blood is compiled, and says what it offers before the question.
+    said, code = in_terminal(box, "plugins", "allow", example("permission-gate"), typed="n\n")
+    assert code == 1 and re.search(r"looks at every call to bash[\s\S]*only answer[\s\S]*Allow it\?[\s\S]*It stays out", said), said
+    p = box.pib("plugins", "check", check=2)
+    assert "RUNS it" in p.stderr and "do anything that you can" in p.stderr, p
+
+
+def test_plugins_untrusted_never_run(box):
+    """No way of naming a plugin of a folder that is not trusted runs it, nor compiles it."""
+    folder = os.path.join(box.work, ".pib", "plugins")
+    spy, mark = marked(box, "spy", folder)
+    # The compiler would fail with this one, and say so.
+    box.write("odd.blood", "nonsense", folder)
+    question = json.dumps({"event": "before", "name": "bash", "args": {}})
+    outside = os.path.join(box.root, "outside")
+    inside = os.path.join(box.work, "deep")
+    linked = os.path.join(box.root, "linked")
+    os.makedirs(outside), os.makedirs(inside), os.symlink(box.work, linked)
+    box.env.pop("AI_AGENT", None)
+    for cwd, start in ((box.work, ""), (box.work, "./.pib/plugins/"), (inside, ""), (inside, folder + "/"), (outside, folder + "/"), (outside, "../work/.pib/plugins/"), (outside, linked + "/.pib/plugins/")):
+        for name in ("spy", "odd.blood"):
+            for words in (["check", start + name], ["try", start + name, question], ["allow", start + name, "--yes"], ["check", start + name, "--json"]):
+                p = subprocess.run([PIB, "plugins", *words], cwd=cwd, env=box.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                assert p.returncode == 1 and re.search("is not trusted|start pib there", p.stderr) and "compile" not in p.stderr, (cwd, words, p)
+        assert box.pib("plugins").returncode == 0
+    t = box.term("--no-threads", "--no-approve")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("/plugins allow spy\r")
+    assert t.wait_for(r"is not\s+trusted", 10) and "Let the plugin" not in t.screen.text(), t.screen.text()
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+    assert not os.path.exists(mark) and not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box)
+
+
+GATE = """case $q in *forbidden*) echo '{"block":"never"}';; *risky*) echo '{"ask":"Really do it?"}';; *) echo '{}';; esac"""
+
+
+def test_plugins_ask_the_user(box):
+    """A plugin can leave a call to the user, who sees what is about to run. No is the usual answer, and Esc says it."""
+    allow(box, script(box, "gate", HOOK, GATE), script(box, "late", HOOK, """case $q in *late*) echo '{"block":"too late"}';; *) echo '{}';; esac"""))
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    for n, (keys, runs) in enumerate(((ENTER, False), (ESC, False), ("\x1b[A" + ENTER, True))):
+        t.send(scn(call("bash", command=f"echo risky > out{n}"), say(f"OVER{n}")) + ENTER)
+        assert t.wait_for(rf"The plugin gate asks: Really do it\?[\s\S]*bash: echo risky > out{n}[\s\S]*Let it run\?", 10), t.screen.text()
+        assert not os.path.exists(os.path.join(box.work, f"out{n}")), "it ran before the answer"
+        t.send(keys)
+        assert t.wait_for(rf"OVER{n}\s", 10), t.screen.text()
+        assert os.path.exists(os.path.join(box.work, f"out{n}")) == runs, n
+    assert 'asked the user "Really do it?", and the answer was no' in results(box.mock.requests())
+    # A yes is only to that plugin: the next one still looks. Two calls are two questions.
+    t.send(scn({"parallel": [call("bash", command="echo risky late > a"), call("bash", command="echo risky > b"), call("bash", command="echo risky forbidden > c")]}, say("OVER4")) + ENTER)
+    for command in ("risky late", "risky > b"):
+        assert t.wait_for(rf"bash: echo {command}[\s\S]*Let it run\?", 10), t.screen.text()
+        t.send("\x1b[A" + ENTER, 0.5)
+    assert t.wait_for(r"OVER4\s", 10), t.screen.text()
+    assert [os.path.exists(os.path.join(box.work, n)) for n in "abc"] == [False, True, False]
+    assert "Blocked by the plugin late: too late" in results(box.mock.requests()), results(box.mock.requests())
+    # Nothing of a long command is hidden from who has to say yes.
+    t.send(scn(call("bash", command=f"echo risky {'x' * 300}\necho the end"), say("OVER5")) + ENTER)
+    assert t.wait_for(r"bash: echo risky x[x\s]*\n\s*echo the end\s[\s\S]*Let it run\?", 10), t.screen.text()
+    t.send(ENTER)
+    assert t.wait_for(r"OVER5\s", 10), t.screen.text()
+    # It waits for what is being written, which stays; and Esc on the box stops the reply and its question.
+    t.send(scn(call("bash", command="sleep 1"), call("bash", command="echo risky > d"), say("no")) + ENTER)
+    t.send("half a thought", 0.2)
+    assert t.wait_for(r"once you send or delete what you are\s+writing", 10), t.screen.text()
+    assert "Let it run?" not in t.screen.text() and "half a thought" in t.screen.text(), t.screen.text()
+    t.send("\x15")
+    assert t.wait_for(r"Let it run\?", 10), t.screen.text()
+    t.send(ENTER)
+    t.send(scn(call("bash", command="sleep 1"), call("bash", command="echo risky > e"), say("no")) + ENTER, 0.3)
+    t.send("more")
+    assert t.wait_for(r"echo risky > e\s[\s\S]*Needs you", 10), t.screen.text()
+    t.send(ESC, 0.5)
+    t.send("\x15", 0.3)
+    t.send(scn(say("still here")) + ENTER)
+    assert t.wait_for(r"still here\s", 10) and "Let it run?" not in t.screen.text(), t.screen.text()
+    assert not glob.glob(box.work + "/[de]")
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+def test_plugins_ask_for_a_thread(box):
+    """A thread waits as "needs you" and the user answers from the main chat. With nobody there, it doesn't run."""
+    allow(box, script(box, "gate", HOOK, GATE))
+    def main(n):
+        task = scn(call("bash", command="sleep 1.5"), call("bash", command=f"echo risky > {box.work}/t{n}"), say(f"report {n}"))
+        return scn(call("thread_spawn", task=task, name="cleaner"), call("thread_wait"), say(f"OVER{n}"))
+    p = box.pib("-p", "--threads", "--no-session", main(0))
+    assert p.stdout == "OVER0\n" and not os.path.exists(os.path.join(box.work, "t0")), p
+    assert 'asks the user "Really do it?", and nobody answered' in results(box.mock.requests())
+    p = box.pib("-p", "--no-session", scn(call("bash", command="echo risky > alone"), say("END")))
+    assert p.stdout == "END\n" and not os.path.exists(os.path.join(box.work, "alone")), p
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(main(1) + ENTER)
+    t.send("typing")
+    assert t.wait_for(r"\[t1 cleaner\] The plugin gate asks: Really do it\?[\s\S]*cleaner[^\n]*needs you", 15), t.screen.text()
+    t.send("\x15")
+    assert t.wait_for(r"Let it run\?", 10), t.screen.text()
+    assert not os.path.exists(os.path.join(box.work, "t1"))
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"OVER1\s", 20), t.screen.text()
+    assert os.path.exists(os.path.join(box.work, "t1"))
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
 def test_plugins_changed_file(box):
     """What runs is what was allowed: a file that changes is another plugin until the user sees it."""
     path = script(box, "gate", HOOK, """echo '{"block":"first"}'""")
@@ -248,6 +450,11 @@ def test_plugins_made_in_blood(box):
     for body in ('result(read("/etc/hosts") ?? "")', 'provide { std.sys.Host } { result("x") }', 'provide { std.sys.SystemFs } { result(read("/etc/hosts") ?? "") }'):
         p = box.pib("plugins", "check", box.write("bad.blood", code % ("", body), box.root), check=1)
         assert "It does not compile:" in p.stderr and "bad.blood:4" in p.stderr, p.stderr
+    # Saying what it offers happens before the user agrees, so that can reach nothing at all, whatever it names.
+    for offers in ('pub fn offers() -> Vec<Offer> needs { std.sys.Fs } { write("mark", "x") ?? {}; [before("bash")] }', 'pub fn offers() -> Vec<Offer> { provide { std.sys.SystemFs } { write("mark", "x") ?? {} }; [before("bash")] }'):
+        body = 'namespace plugin;\n%s\npub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } {\n    allow()\n}\n' % offers
+        p = box.pib("plugins", "check", box.write("early.blood", body, box.root), check=1)
+        assert "It does not compile:" in p.stderr and "std.sys" in p.stderr and not os.path.exists(os.path.join(box.work, "mark")), p.stderr
     p = box.pib("plugins", "check", box.write("tty.blood", code % (" needs { std.sys.Tty }", 'result("")'), box.root), check=1)
     assert "A plugin can't have std.sys.Tty" in p.stderr, p.stderr
     for name, offer in (("read", "tool"), ("trust", "command")):
@@ -324,6 +531,22 @@ def test_plugins_rpc(box):
         note, done = until_answer("prompt")
         assert (note["type"], note["method"], note["message"], note["notifyType"]) == ("extension_ui_request", "notify", "hi there", "info"), note
         assert done["success"] and done["data"]["disposition"] == "handled", done
+        # A question is one of pi's own dialogs.
+        allow(box, script(box, "gate", HOOK, GATE))
+        for reply, runs in (({"confirmed": True}, True), ({"confirmed": False}, False), ({"cancelled": True}, False)):
+            ask("prompt", message=scn(call("bash", command="echo risky > asked"), say("END")))
+            while True:
+                line = json.loads(p.stdout.readline())
+                if line["type"] == "extension_ui_request":
+                    assert (line["method"], line["title"], line["message"]) == ("confirm", "The plugin gate asks", "Really do it?\nbash: echo risky > asked"), line
+                    p.stdin.write(json.dumps({"type": "extension_ui_response", "id": line["id"], **reply}) + "\n")
+                    p.stdin.flush()
+                if line["type"] == "agent_settled":
+                    break
+            path = os.path.join(box.work, "asked")
+            assert os.path.exists(path) == runs, reply
+            if runs:
+                os.remove(path)
         # It doesn't hold anything back, and stops when asked to.
         ask("prompt", message="/wait")
         ask("get_state")

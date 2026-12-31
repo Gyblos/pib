@@ -74,6 +74,9 @@ pub fn allow() -> Answer { Answer { kind: "allow" } }
 /// Doesn't. The model is told why.
 pub fn block(why: str) -> Answer { Answer { kind: "block", text: why.clone() } }
 
+/// Leaves it to the user, who is asked `question`. With nobody to answer, it doesn't run.
+pub fn ask_user(question: str) -> Answer { Answer { kind: "ask", text: question.clone() } }
+
 /// Lets it run with another value for one of its arguments.
 pub fn change(ask: Ask, name: str, value: str) -> Answer {
     let w: std.json.Writer = std.json.Writer.new()
@@ -166,7 +169,7 @@ priv fn offers_json(offers: Vec<plugin.Offer>) -> str {
 priv fn answer_json(a: plugin.Answer) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
-    if a.kind == "block" { w.field_str("block", a.text) }
+    if a.kind == "block" || a.kind == "ask" { w.field_str(a.kind, a.text) }
     if a.kind == "change" {
         w.key("args")
         try { w.raw(a.args)? } catch { std.json.Bad { .. } => w.null() }
