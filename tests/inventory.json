@@ -62,11 +62,8 @@
   {
     "title": "Sign-in",
     "status": "later",
-    "text": "`/login`, `/logout`, `pib auth`, OAuth and subscriptions, and so the providers that have nothing else: GitHub Copilot and ChatGPT (`openai-codex`), with the WebSocket that ChatGPT answers through.",
+    "text": "The plans of GitHub Copilot, Claude, xAI and Meta, the sign-in of Kimi Code, whose keys do work, and Radius's ([why](providers.md#sign-ins-that-pib-does-not-have)). pib signs in with ChatGPT in the way OpenAI documents for other apps, not as pi's `openai-codex`, and so without its WebSocket. `pib auth` has no `check`, `print-api-key` or `print-bearer-token`.",
     "items": [
-      "commands:/login",
-      "commands:/logout",
-      "subcommands:auth",
       "settings:warnings.anthropicExtraUsage",
       "environment:PI_RADIUS_GATEWAY",
       "settings:radiusIntroShown",

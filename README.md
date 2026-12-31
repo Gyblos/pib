@@ -27,7 +27,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
 - **At home with pi.** Same session files, settings, skills, prompt templates and JSON modes. It can also run your installed pi in every thread.
 
-If you want a mature agent with extensions, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
+If you want a mature agent with extensions, MCP or a GitHub Copilot login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
 
 ## Quick start
 
@@ -59,6 +59,8 @@ You need one of these:
    cd ~/my-project
    pib --max-cost 2
    ```
+
+   Or start pib without a key and type `/login`: it signs in with your ChatGPT plan or OpenRouter, or saves a key ([how](docs/providers.md#connecting-an-account)). The two sign-ins are new and nobody has tried them with a real account yet.
 
 No key at hand? You can [try it with the mock model](CONTRIBUTING.md#try-it-without-a-key).
 

@@ -471,6 +471,7 @@ def test_login_fire_pass(box):
     out = box.pib("--mode", "json", "hello").stdout
     sent = box.mock.requests()[-1]
     assert box.mock.body()["model"] == "accounts/fireworks/routers/kimi-fast-latest" and "fpk_secret" in sent["auth"], sent
+    assert box.mock.body()["max_tokens"] == 131072, box.mock.body()["max_tokens"]
     assert '"total":0' in out.replace(" ", ""), out[-2000:]
     listed = [line.split()[1] for line in box.pib("--list-models", "fireworks/").stdout.splitlines()[1:]]
     assert listed == ["accounts/fireworks/routers/kimi-fast-latest"], listed

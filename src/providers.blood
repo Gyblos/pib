@@ -186,7 +186,7 @@ pub fn connect_model(mut m: Model, a: Account, home: str) -> bool needs { std.sy
         return true
     }
     if a.key.len() > 0 { m.api_key = a.key.clone() }
-    m.plan = key_plan(m.provider, a.key).len() > 0
+    m.set_plan(a.key)
     if a.bearer { m.auth_header = true }
     for pair in a.env { m.env.push(pair.clone()) }
     if m.base_url.contains("{CLOUDFLARE_") {

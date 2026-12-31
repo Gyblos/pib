@@ -56,7 +56,18 @@ fn Account.covers(a: Account, m: Model) -> bool {
 fn Model.give_key(mut m: Model, key: str) {
     m.api_key = key.clone()
     m.signed = ""
-    m.plan = key_plan(m.provider, key).len() > 0
+    m.set_plan(key)
+}
+
+/// Says whether a plan pays for `m` with `key`, and keeps to what the plan gives.
+fn Model.set_plan(mut m: Model, key: str) {
+    let plan: str = key_plan(m.provider, key)
+    m.plan = plan.len() > 0
+    // Its page gives this route less room than the catalog does.
+    if plan == "Fire Pass" {
+        m.context_window = std.num.min(m.context_window, 1040000)
+        m.max_tokens = std.num.min(m.max_tokens, 131072)
+    }
 }
 
 test "a plan is known by its provider or by its key" {
