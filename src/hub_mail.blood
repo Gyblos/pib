@@ -59,7 +59,12 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     h.threads[i].wakes = 0
-    if h.threads[i].paused && h.threads[i].inbox.len() > 0 { h.threads[i].overdue = true }
+    if h.threads[i].paused {
+        // What was held back for this message is due with it, whatever is still at work.
+        let due: Vec<Note> = []
+        for n in h.threads[i].inbox { due.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: true }) }
+        h.threads[i].inbox = due
+    }
     h.threads[i].paused = false
     let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
@@ -213,7 +218,7 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             parts.push(report_text(h, j))
             let rest: Vec<Note> = []
             for n in h.threads[p].inbox {
-                if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone() }) }
+                if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: n.overdue }) }
             }
             h.threads[p].inbox = rest
         }
@@ -298,20 +303,27 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
         let status: ThreadStatus = h.threads[p].status
         if status != .Done && status != .Waiting { continue }
         if h.threads[p].wait is .Some(_) { continue }
-        if h.threads[p].inbox.len() == 0 { h.threads[p].overdue = false }
-        if busy_children(h, h.threads[p].id) && !h.threads[p].overdue { continue }
+        let busy: bool = busy_children(h, h.threads[p].id)
+        let overdue: bool = false
+        for n in h.threads[p].inbox {
+            if n.overdue { overdue = true }
+        }
+        if busy && !overdue { continue }
         if h.threads[p].inbox.len() == 0 {
             if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
-        if h.threads[p].paused { continue }
+        if h.threads[p].paused {
+            // The reports stay for the user's next message, which must not leave it waiting.
+            if status == .Waiting && !busy { finish(mut h, p, .Done) }
+            continue
+        }
         if h.threads[p].wakes >= WAKE_LIMIT {
             h.threads[p].inbox = []
             warn(mut h, p, "Thread reports were not delivered: the session has been woken $WAKE_LIMIT times without a message from you")
             if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
-        h.threads[p].overdue = false
         let notes: Vec<Note> = std.mem.replace(mut h.threads[p].inbox, [])
         let texts: Vec<str> = []
         for n in notes { texts.push(n.text.clone()) }

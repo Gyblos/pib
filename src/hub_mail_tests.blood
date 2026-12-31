@@ -878,3 +878,50 @@ test "a command starts the process of a session that has none, and its answer is
         close_test_hub(move h)
     }
 }
+
+test "a session that stays paused after thread_send is done, not waiting for ever" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        report_from(mut h, "t1", "main", "finished before the abort")
+        h.abort("main")
+        session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, t2)
+        let _ = call_tool(mut h, t2, "thread_send", r#"{"to":"parent","message":"a question"}"#)
+        finish_turn(mut h, t2)
+        finish_turn(mut h, 0)
+        flush_inboxes(mut h)
+
+        assert h.threads[0].status == .Done
+        assert h.threads[0].inbox.len() == 2
+        assert h.idle()
+        close_test_hub(move h)
+    }
+}
+
+test "a report collected with thread_wait after an abort does not make later ones due" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        report_from(mut h, "t1", "main", "before the abort")
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        let _ = add_thread(mut h, "t3", "main", .Running)
+        h.abort("main")
+        session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+        let none: Vec<Block> = []
+        assert h.prompt("main", "go on", none, "steer")
+        tool_request(mut h, 0, "w", "thread_wait", r#"{"ids":["t1"]}"#)
+        assert h.threads[0].inbox.len() == 0
+
+        reply(mut h, t2, "the second", 0.0)
+        finish_turn(mut h, t2)
+        finish_turn(mut h, 0)
+        let _ = sent(mut h, 0)
+        flush_inboxes(mut h)
+
+        assert sent(mut h, 0).len() == 0
+        assert h.threads[0].inbox.len() == 1
+        close_test_hub(move h)
+    }
+}
