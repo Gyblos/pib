@@ -371,7 +371,7 @@ priv fn note_end(mut h: Hub, n: u64) needs { Sys } {
 /// limit of the run. Nothing when there is no limit.
 priv fn grind_left(h: Hub, n: u64) -> Option<f64> {
     let g: view Grind = h.grinds[n]
-    let left: Option<f64> = if h.limit is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
+    let left: Option<f64> = if h.tight_limit() is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
     if g.plan.max_cost is .Some(most) {
         let own: f64 = most - (h.spent - g.order.since)
         if !(left is .Some(v) && v < own) { left = .Some(own) }

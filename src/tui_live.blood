@@ -177,7 +177,7 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
     }
     let cost: f64 = 0.0
     for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money_limit(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    if h.purse() is .Some(p) { parts.push("$$${money(p.0)} of $$${money_limit(p.1)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.
@@ -327,6 +327,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
             .None => .None,
         },
     }
+    if ui.shelf is .Some(s) { whole = .Some(shelf_lines(ui, s)) }
     if whole is .Some(screen) {
         // These have a screen of their own. What the chat has to print waits for them to close.
         let (lines, row, column) = screen

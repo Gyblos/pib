@@ -25,7 +25,7 @@ test "write and edit leave pib's configuration alone, however it is named" {
 
         // None of these exists yet, except `models.json`.
         for path in [
-            "$config/models.json", "$config/auth.json", "$config/settings.json", "$config/trust.json", "$config/keybindings.json",
+            "$config/models.json", "$config/auth.json", "$config/settings.json", "$config/trust.json", "$config/keybindings.json", "$config/projects.json",
             "$config/SYSTEM.md", "$config/APPEND_SYSTEM.md", "$config/AGENTS.md", "$config/CLAUDE.md", "$config/skills/new/SKILL.md",
             "$config/prompts/new.md", "$config/bin/rg", "$config/pib-threads.ts", "$config/extensions/x.ts",
             "../.pib/models.json", "~/.pib/settings.json", "$config//./models.json", "nowhere/../../.pib/auth.json",

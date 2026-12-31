@@ -1,0 +1,252 @@
+/// Opening a project: going to its leader, or starting one on its latest chat. Also `/project`, and
+/// bringing a repository from GitHub.
+namespace pib;
+
+/// The options of a new chat in a project that has a model of its own. The one that the user gave
+/// for this run comes first, and a chat that goes on keeps the one it had.
+fn use_project_model(mut o: Options, dir: str, cwd: str) needs { std.sys.Fs } {
+    if o.model.len() > 0 || o.provider.len() > 0 || o.thinking.len() > 0 { return }
+    if o.session.len() > 0 || o.continue_last || o.resume || o.fork.len() > 0 || o.session_id is .Some(_) { return }
+    let list: ProjectList = read_projects(dir)
+    let k: u64 = list.of_folder(cwd) ?? return
+    o.model = list.all[k].model.clone()
+}
+
+/// Says why something can't be done: on the screen of projects, or in the chat when that is closed.
+priv fn project_says(mut ui: Ui, why: str) {
+    match std.mem.replace(mut ui.shelf, .None) {
+        .Some(open) => {
+            let s: Shelf = open
+            s.warning = why.clone()
+            ui.shelf = .Some(s)
+        },
+        .None => ui_say(mut ui, WARN, "", why),
+    }
+    ui.dirty = true
+}
+
+/// The leader to go to among those in `folder`: the one on screen, or else the one with most to say.
+priv fn leader_in(all: Vec<Leader>, at: u64, folder: str) -> Option<u64> {
+    if all[at].ui.cwd == folder { return .Some(at) }
+    for news in ["asks", "failed", "done"] {
+        for k in 0..all.len() {
+            if all[k].ui.cwd == folder && all[k].news == news { return .Some(k) }
+        }
+    }
+    for k in 0..all.len() {
+        if all[k].ui.cwd == folder { return .Some(k) }
+    }
+    .None
+}
+
+/// Goes to leader `to`, from the screen of projects or from the chat.
+priv fn go_from_shelf(mut all: Vec<Leader>, at: u64, to: u64) -> u64 needs { std.sys.Stdio, std.sys.Clock } {
+    if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
+    show_leader(mut all, at, to)
+    to
+}
+
+/// Opens a project. `asked` is its id, the answer about trusting its folder (`-` if nobody asked) and
+/// the file of one of its chats, or nothing for its leader or its latest chat. Returns which leader
+/// is on screen then.
+fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str) -> u64 needs { Sys } {
+    let words: Vec<str> = std.text.split(asked, " ")
+    if words.len() < 2 { return at }
+    let trust: str = if words[1] == "-" { "" } else { words[1].clone() }
+    let chat: str = if words.len() > 2 { asked[words[0].len() + words[1].len() + 2..].clone() } else { "" }
+    let dir: str = all[at].hub.config.dir.clone()
+    let list: ProjectList = read_projects(dir)
+    let p: Project = Project { id: "", name: "", folder: "" }
+    for q in list.all {
+        if q.id == words[0] { p = q.clone() }
+    }
+    if p.id.len() == 0 {
+        project_says(mut all[at].ui, if list.problem.len() > 0 { list.problem } else { "This project is no longer in the list" })
+        return at
+    }
+    if chat.len() > 0 {
+        for k in 0..all.len() {
+            if all[k].hub.threads[0].session_file == chat { return go_from_shelf(mut all, at, k) }
+        }
+    } else if leader_in(all, at, p.folder) is .Some(k) {
+        return go_from_shelf(mut all, at, k)
+    }
+    let home: str = all[at].ui.home.clone()
+    if !is_folder(p.folder) {
+        project_says(mut all[at].ui, "The folder of ${p.name}, ${short_path(p.folder, home)}, is not there. ${all[at].ui.bindings.shown("app.project.edit")} or /project edit changes it")
+        return at
+    }
+    if all.len() >= LEADER_LIMIT {
+        project_says(mut all[at].ui, "$LEADER_LIMIT leaders are open, and there is no room for another: go to one and /close it first")
+        return at
+    }
+    let mine: Options = o.clone()
+    if mine.approve is .Some(true) && real_path(p.folder) != real_path(origin) { mine.approve = .None }
+    let config: Config = Config { dir, home, settings: load_settings(all[at].hub.config.dir), models: [] }
+    let answer: str = if trust.len() > 0 { trust.clone() } else { find_trust(mine, config, p.folder) }
+    if answer == "ask" {
+        ask_on_shelf(mut all[at].ui, p.id, chat, trust_question(mine, config, p.folder), trust_answers(config, p.folder))
+        return at
+    }
+    config.use_project(p.folder, answer)
+    if o.no_session {
+        if chat.len() > 0 {
+            project_says(mut all[at].ui, "This run keeps no sessions (--no-session), so it can't go on with one")
+            return at
+        }
+    } else if chat.len() == 0 {
+        for file in project_sessions(o, config, p.folder) {
+            chat = file.clone()
+            break
+        }
+    }
+    if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
+    start_leader(mut all, at, o, origin, NewLeader { cwd: p.folder.clone(), session: chat, trust })
+}
+
+// ---------------------------------------------------------------------------------------------
+// `/project`
+
+priv const PROJECT_WORDS: str = "new|a name for a folder and its chats
+edit|its name, folder, model and limit
+rename|give it another name
+remove|take it off the list: its folder and chats stay"
+
+fn offered_projects(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for line in std.text.split(PROJECT_WORDS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push((f[0].clone(), f[1].clone()))
+    }
+    for p in read_projects(dir).all { out.push((p.name.clone(), "open it")) }
+    out
+}
+
+/// `name` and `folder` of `/project new`, which may come both, one or none.
+priv fn new_words(text: str) -> (str, str) {
+    let at: u64 = 0
+    // A folder may have spaces, so it goes from where it starts to the end.
+    for word in std.text.split(text, " ") {
+        let path: bool = word.starts_with("/") || word.starts_with("~") || word.starts_with(".") || word.ends_with("/") || word.contains("github.com")
+        if path { return (text[0..at].trim().clone(), text[at..].trim().clone()) }
+        at += word.len() + 1
+    }
+    (text.trim().clone(), "")
+}
+
+/// `/project` with what follows it.
+fn project_command(mut ui: Ui, h: Hub, rest: str) needs { Sys } {
+    let at: u64 = find_at(rest, " ", 0) ?? rest.len()
+    let word: str = rest[0..at].clone()
+    let name: str = rest[at..].trim().clone()
+    let list: ProjectList = read_projects(h.config.dir)
+    if list.problem.len() > 0 {
+        ui_say(mut ui, BAD, "", list.problem)
+        return
+    }
+    if word == "new" {
+        let (called, folder) = new_words(name)
+        open_shelf(mut ui, "")
+        show_form(mut ui, h, new_form(ui, h, list, called, folder), true)
+        return
+    }
+    if word.len() == 0 {
+        open_shelf(mut ui, "")
+        return
+    }
+    let changes: bool = word == "edit" || word == "rename" || word == "remove"
+    let found: Option<u64> = if !changes { list.called(rest) } else if name.len() == 0 { list.of_folder(ui.cwd) } else { list.called(name) }
+    let k: u64 = match found {
+        .Some(i) => i,
+        .None => {
+            ui_say(mut ui, BAD, "", if changes && name.len() == 0 { "This folder is no project: /project $word <name>" } else { "There is no project \"${if changes { name } else { rest }}\": /projects lists them, and /project new makes one" })
+            return
+        },
+    }
+    let p: Project = list.all[k].clone()
+    if !changes {
+        ui.wish = "project ${p.id} -"
+        return
+    }
+    open_shelf(mut ui, "")
+    if word == "remove" { ask_to_forget(mut ui, p, true) } else { show_form(mut ui, h, edit_form(ui, h, p), true) }
+}
+
+test "the words after /project new" {
+    let of: fn(str) -> str = { text =>
+        let (name, folder) = new_words(text)
+        "$name|$folder"
+    }
+    assert of("") == "|" && of("Shop") == "Shop|" && of("My shop ~/work/my shop") == "My shop|~/work/my shop"
+    assert of("./here") == "|./here" && of("Shop https://github.com/acme/shop") == "Shop|https://github.com/acme/shop"
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bringing a repository
+
+/// Brings the repository $1 to the folder $2, without asking anything: there is no one to answer.
+priv const CLONE_SCRIPT: str = r#"
+export GIT_TERMINAL_PROMPT=0 LC_ALL=C
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-$(git config --get core.sshCommand || echo ssh)} -oBatchMode=yes"
+exec git clone --quiet -- "$1" "$2" 2>&1
+"#
+
+/// Asks the command to end, so that git takes away what it had brought, and waits for it a moment.
+fn stop_clone(mut w: ProjectWatch) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let job: BashJob = match move std.mem.replace(mut w.cloning, .None) {
+        .Some(running) => running,
+        .None => return,
+    }
+    let groups: Vec<u64> = []
+    job.add_group(mut groups)
+    let cmd: std.sys.Command = std.sys.command("kill")
+    std.sys.arg(mut cmd, "-TERM")
+    std.sys.arg(mut cmd, "--")
+    for g in groups { std.sys.arg(mut cmd, "-$g") }
+    if groups.len() > 0 {
+        try {
+            let _ = std.sys.Process.run(cmd)?
+        } catch {
+            _ => {},
+        }
+    }
+    let until: u64 = mono_ms() + 3000
+    while !job.done && mono_ms() < until { job.step(20000000) }
+    let _ = job.into_result()
+}
+
+priv fn keep_clone(mut w: ProjectWatch, move job: BashJob) needs { std.sys.Process } {
+    match move std.mem.replace(mut w.cloning, .Some(move job)) {
+        .Some(old) => { let _ = old.into_result() },
+        .None => {},
+    }
+}
+
+/// Starts, follows or stops the clone that the form on the screen of leader `at` asks for.
+fn follow_clone(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
+    let wanted: Option<(str, str)> = clone_wanted(all[at].ui)
+    let job: BashJob = match move std.mem.replace(mut w.cloning, .None) {
+        .Some(running) => running,
+        .None => {
+            if wanted is .Some(order) { keep_clone(mut w, run_in_shell("", ["-c", CLONE_SCRIPT, "pib", order.0, order.1], w.dir, 1800.0, [], all[at].hub.config.settings.hidden_env, std.sys.Stream.MergeStdout, "")) }
+            return
+        },
+    }
+    if wanted is .None {
+        // The user has gone back, or to another leader.
+        keep_clone(mut w, move job)
+        stop_clone(mut w)
+        return
+    }
+    job.step(0)
+    if !job.done {
+        keep_clone(mut w, move job)
+        return
+    }
+    let output: ToolOutput = job.into_result()
+    let said: str = if output.content.len() > 0 { output.content[0].text.clone() } else { "" }
+    if output.is_error && find_at(said, "\n\nCommand ", 0) is .Some(end) { said = said[0..end].clone() }
+    tell_clone(mut all[at], if output.is_error { said } else { "" })
+}
+
+priv fn tell_clone(mut l: Leader, why: str) needs { Sys } { clone_ended(mut l.ui, l.hub, why) }

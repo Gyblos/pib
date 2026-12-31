@@ -177,6 +177,10 @@ pub struct Hub {
     /// Dollars that this run, all its sessions included, may spend and has spent.
     pub limit: Option<f64> = .None
     pub spent: f64 = 0.0
+    /// The limit of its project, if it has one of its own.
+    pub quota: Option<Quota> = .None
+    /// The model that keeps it from counting, or "".
+    unkept: str = ""
     /// Why the hub stopped every session, once it has, and since when.
     pub capped: str = ""
     priv capped_at: u64 = 0
@@ -365,7 +369,7 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
         if used > 0 { h.threads[i].context_tokens = used }
         h.threads[i].error = if m.stop_reason == "error" { m.error_message.clone() } else { "" }
         charge(mut h, i, m.usage.cost_total())
-        if h.limit is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
+        if h.tight_limit() is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
             cap(mut h, "pi reports no cost for ${h.threads[i].model}, so the spending limit cannot be kept")
         }
     } else if m.role == "user" {
@@ -630,7 +634,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_grind(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _, swarm: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, quota: _, unkept: _, capped: _, swarm: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },

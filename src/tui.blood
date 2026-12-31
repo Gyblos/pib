@@ -101,7 +101,11 @@ struct Ui {
     cards: Vec<LeaderCard> = []
     tabs_seen: str = ""
     lobby: Option<Lobby> = .None
-    /// What it asks of the loop: `go 2`, `new docs` or `close 2`.
+    /// The screen of projects, what it knows of them while it is open, and the name of its own.
+    shelf: Option<Shelf> = .None
+    projects: Vec<ProjectState> = []
+    project: str = ""
+    /// What it asks of the loop: `go 2`, `new docs`, `close 2` or `project` and which one.
     wish: str = ""
     /// Until when another request to quit counts, with other leaders at work.
     leave_until: u64 = 0
@@ -530,7 +534,8 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
         .Some(v) => "of a limit of $$${money_limit(v)}",
         .None => "with no limit",
     }
-    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit")
+    let own: str = if h.quota is .Some(q) { ". ${q.project}: $$${money(h.spent + q.elsewhere)} of its own limit of $$${money_limit(q.most)}" } else { "" }
+    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit$own")
 }
 
 fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
@@ -639,6 +644,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
     let what: str = std.mem.replace(mut all[at].ui.outside, "")
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {
@@ -711,7 +717,7 @@ priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
         if h.threads[k].status.unfinished() && !h.threads[k].of_grind && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
     }
     // The screen of leaders shows what the others do too, but that can wait a little longer.
-    if active && now >= ui.spun_at + 60 || elsewhere && ui.lobby is .Some(_) && now >= ui.spun_at + 250 {
+    if active && now >= ui.spun_at + 60 || elsewhere && (ui.lobby is .Some(_) || ui.shelf is .Some(_)) && now >= ui.spun_at + 250 {
         ui.spinner = now / 90
         ui.light = now / 40
         ui.spun_at = now
@@ -760,6 +766,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
         return to
     }
     if what == "new" { return add_leader(mut all, at, o, origin, rest) }
+    if what == "project" { return open_project(mut all, at, o, origin, rest) }
     let gone: u64 = std.text.parse_u64(rest) ?? at
     if gone >= all.len() { return at }
     if all.len() == 1 {
@@ -776,6 +783,8 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
     let name: str = leader_name(all[gone])
     let farewell: str = all[gone].hub.grind_farewell()
     all[to].inherited += all[gone].hub.spent + all[gone].inherited
+    all[to].past.push((all[gone].ui.cwd.clone(), all[gone].hub.spent))
+    for before in all[gone].past.clone() { all[to].past.push(before.clone()) }
     let old: Vec<Leader> = std.mem.replace(mut all, [])
     let k: u64 = 0
     for l in move old {
@@ -792,9 +801,10 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
 priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
+    let watch: ProjectWatch = ProjectWatch { dir: all[0].hub.config.dir.clone() }
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_)
+        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_) || watch.busy()
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []
@@ -809,7 +819,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
             }
             all[at].hub.hear(outlets, version)
         }
-        let reading: bool = all[at].ui.listed.waiting.len() > 0
+        let reading: bool = all[at].ui.listed.waiting.len() > 0 || watch.reading
         let watched: bool = all[at].watched
         let typed: bool = ui_keys(mut all[at].ui, mut all[at].hub, if watched || active || elsewhere || all[at].ui.dirty || reading { 0 } else { idle_wait }) ?? break
         if all[at].ui.outside.len() > 0 { ui_step_out(mut all, at, term, saved) }
@@ -834,11 +844,13 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         tick_leader(mut all[at], active, elsewhere, now)
         if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
         follow_leaders(mut all, at, now)
+        follow_projects(mut watch, mut all, at)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
         }
     }
+    watch.close()
     at
 }
 
@@ -916,6 +928,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         // `--resume` starts with nothing, until a session is chosen.
         let start: Options = o.clone()
         start.resume = false
+        use_project_model(mut start, config.dir, cwd)
         start_hub(start, config, cwd)?
     } catch {
         SetupError { message } => {
@@ -974,6 +987,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let at: u64 = ui_loop(mut all, o, cwd, term, saved, watcher)
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {

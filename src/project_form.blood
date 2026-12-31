@@ -1,0 +1,518 @@
+/// The form of a project: its name, its folder, and the model and the limit it may have of its own.
+namespace pib;
+
+/// Something that completes what is in a field.
+priv struct FormOffer {
+    insert: str
+    note: str = ""
+}
+
+/// A repository to bring from GitHub: first where to, then `git` at work.
+priv struct CloneStep {
+    place: GitHubPlace
+    to: Editor
+    /// Since when git works, or 0 while it is asked.
+    since: u64 = 0
+}
+
+struct ProjectForm {
+    /// "" for a new one.
+    id: str = ""
+    /// The name, the folder, the model and the limit.
+    priv fields: Vec<Editor>
+    /// The one that is being written.
+    priv at: u64 = 0
+    /// The user has written the name, so it no longer follows the folder.
+    priv named: bool = false
+    priv offers: Vec<FormOffer> = []
+    /// The offer that the arrows have chosen.
+    priv pick: Option<u64> = .None
+    /// Something to know about what is written, and what is wrong with it.
+    priv note: str = ""
+    priv problem: str = ""
+    /// Its folder before, and how many chats that one has.
+    priv before: str = ""
+    priv chats: u64 = 0
+    /// Folders with chats that are not a project, and their age.
+    priv used: Vec<(str, u64)> = []
+    priv clone: Option<CloneStep> = .None
+}
+
+priv const FIELD_NAMES: [str; 4] = ["Name", "Folder", "Model", "Limit"]
+priv const NAME: u64 = 0
+priv const FOLDER: u64 = 1
+priv const MODEL: u64 = 2
+priv const LIMIT: u64 = 3
+priv const OFFERS_SHOWN: u64 = 6
+
+priv fn field_with(text: str) -> Editor {
+    let e: Editor = Editor {}
+    e.set(one_line(text))
+    e
+}
+
+/// The form of a new project. Without a folder it starts with the one pib is in, unless that has one.
+fn new_form(ui: Ui, h: Hub, list: ProjectList, name: str, folder: str) -> ProjectForm needs { std.sys.Fs, std.sys.Env } {
+    let start: str = folder.clone()
+    if start.len() == 0 && list.of_folder(ui.cwd) is .None && ui.cwd != ui.home && ui.cwd != "/" { start = short_path(ui.cwd, ui.home) }
+    let f: ProjectForm = ProjectForm { fields: [field_with(name), field_with(start), field_with(""), field_with("")], named: name.len() > 0 }
+    let own: Config = Config { dir: h.config.dir.clone(), home: ui.home.clone(), settings: h.config.settings.clone(), models: [] }
+    for used in used_folders(h.options, own, ui.cwd) {
+        if list.of_folder(used.0) is .None && used.0 != ui.home { f.used.push(used.clone()) }
+    }
+    if name.len() > 0 && folder.len() == 0 { f.at = FOLDER }
+    f
+}
+
+/// The form of a project that is there.
+fn edit_form(ui: Ui, h: Hub, p: Project) -> ProjectForm needs { std.sys.Fs, std.sys.Env } {
+    let limit: str = if p.limit is .Some(most) { money_limit(most) } else { "" }
+    let f: ProjectForm = ProjectForm { id: p.id.clone(), fields: [field_with(p.name), field_with(short_path(p.folder, ui.home)), field_with(p.model), field_with(limit)], named: true, before: p.folder.clone() }
+    for s in ui.projects {
+        if s.id == p.id { f.chats = s.chats_in_all }
+    }
+    if f.chats == 0 && !h.options.no_session { f.chats = project_sessions(h.options, h.config, p.folder).len() }
+    f
+}
+
+fn show_form(mut ui: Ui, h: Hub, form: ProjectForm, alone: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    let f: ProjectForm = form.clone()
+    f.look(ui, h)
+    s.form = .Some(f)
+    s.alone = alone
+    ui.shelf = .Some(s)
+    ui.dirty = true
+}
+
+// ---------------------------------------------------------------------------------------------
+// What it offers
+
+/// The branch and the repository of a folder, in words. Only files are read: git is not run in a
+/// folder that the user has not chosen yet.
+priv fn folder_note(folder: str) -> str needs { std.sys.Fs } {
+    if git_folder(folder).len() == 0 { return "no git" }
+    let w: Whereabouts = whereabouts(folder, 0)
+    let out: str = "git"
+    if w.branch.len() > 0 { out.push(" · ${w.branch}") }
+    if w.repo.len() > 0 { out.push(" · ${w.repo}") }
+    out
+}
+
+/// The folders that start with what is written, and then those used before that have it in their path.
+priv fn folder_offers(f: ProjectForm, cwd: str, home: str, now: u64) -> Vec<FormOffer> needs { std.sys.Fs } {
+    let typed: str = f.fields[FOLDER].text.trim().clone()
+    let out: Vec<FormOffer> = []
+    if github_place(typed) is .Some(_) { return out }
+    if typed.contains("/") {
+        let cut: u64 = std.text.rfind(typed, "/") ?? 0
+        let above: str = absolute(expand_home(if cut == 0 { "/" } else { typed[0..cut].clone() }, home), cwd)
+        let start: str = std.text.lower(typed[cut + 1..].clone())
+        let names: Vec<str> = []
+        try {
+            for e in std.sys.Fs.list(above)? {
+                if !std.text.lower(e.name).starts_with(start) || (e.name.starts_with(".") && !start.starts_with(".")) { continue }
+                if e.kind is std.sys.FileKind.Dir || e.kind is std.sys.FileKind.Symlink && is_folder(std.path.join(above, e.name)) { names.push(e.name.clone()) }
+            }
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+        names.sort_by { a, b => a.cmp(b) }
+        for name in names {
+            if out.len() >= OFFERS_SHOWN { break }
+            out.push(FormOffer { insert: "${typed[0..cut + 1]}$name", note: folder_note(std.path.join(above, name)) })
+        }
+    }
+    let words: str = std.text.lower(typed)
+    for (folder, used) in f.used {
+        if out.len() >= OFFERS_SHOWN { break }
+        let shown: str = short_path(folder, home)
+        if !std.text.lower(shown).contains(words) || out.any({ o => o.insert == shown }) { continue }
+        out.push(FormOffer { insert: shown, note: "${folder_note(folder)} · used ${if age_text(used, now) == "now" { "now" } else { "${age_text(used, now)} ago" }}" })
+    }
+    out
+}
+
+/// The models that what is written may be, or the levels of the one that is written whole.
+priv fn model_offers(f: ProjectForm, h: Hub) -> Vec<FormOffer> {
+    let typed: str = f.fields[MODEL].text.trim().clone()
+    let out: Vec<FormOffer> = []
+    if typed.len() == 0 && f.at != MODEL { return out }
+    for m in h.config.models {
+        let name: str = "${m.provider}/${m.id}"
+        if !typed.starts_with("$name:") { continue }
+        for level in thinking_levels(m) {
+            if out.len() < OFFERS_SHOWN && "$name:$level".starts_with(typed) { out.push(FormOffer { insert: "$name:$level", note: "thinking level" }) }
+        }
+        return out
+    }
+    let texts: Vec<str> = []
+    for m in h.config.models { texts.push("${m.provider}/${m.id} ${m.name}") }
+    for k in fuzzy_order(typed, texts) {
+        if out.len() >= OFFERS_SHOWN { break }
+        out.push(FormOffer { insert: "${h.config.models[k].provider}/${h.config.models[k].id}", note: h.config.models[k].name.clone() })
+    }
+    out
+}
+
+/// The folder that is written, with its links resolved, or "" if it is not there.
+priv fn ProjectForm.folder(f: ProjectForm, cwd: str, home: str) -> str needs { std.sys.Fs } {
+    let typed: str = f.fields[FOLDER].text.trim().clone()
+    if typed.len() == 0 { return "" }
+    let place: str = try {
+        std.sys.Fs.resolve(absolute(expand_home(typed, home), cwd))?
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
+    if place.len() > 0 && is_folder(place) { place } else { "" }
+}
+
+/// Works out what goes with what is written: the offers, the name that follows the folder, and what
+/// there is to know.
+priv fn ProjectForm.look(mut f: ProjectForm, ui: Ui, h: Hub) needs { std.sys.Fs, std.sys.Clock } {
+    f.pick = .None
+    f.problem = ""
+    f.note = ""
+    f.offers = if f.at == FOLDER { folder_offers(f, ui.cwd, ui.home, now_ms()) } else if f.at == MODEL { model_offers(f, h) } else { [] }
+    let typed: str = f.fields[FOLDER].text.trim().clone()
+    let place: Option<GitHubPlace> = github_place(typed)
+    if !f.named {
+        let bare: str = if typed.ends_with("/") { typed[0..typed.len() - 1].clone() } else { typed.clone() }
+        let name: str = if place is .Some(g) { g.name.clone() } else if bare == "~" || bare.len() == 0 { "" } else { last_part(bare) }
+        f.fields[NAME].set(name)
+    }
+    if place is .Some(g) {
+        f.note = "${g.shown} is on GitHub. pib asks where to put it before it brings it."
+        return
+    }
+    let folder: str = f.folder(ui.cwd, ui.home)
+    if folder.len() == 0 { return }
+    if f.before.len() > 0 && folder != f.before && f.chats > 0 {
+        f.note = "Its ${f.chats} chat${if f.chats == 1 { "" } else { "s" }} belong to ${short_path(f.before, ui.home)} and stay there. In the new folder, /resume and Tab find them."
+        return
+    }
+    let o: Options = h.options.clone()
+    if o.approve is .Some(true) && folder != ui.cwd { o.approve = .None }
+    if folder != f.before && find_trust(o, h.config, folder) == "ask" { f.note = "You never opened this folder. pib asks before it follows its instructions." }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// The part of a field that is shown in `room` columns, and the column of the cursor in it: with the
+/// cursor, the part that it is in, and else the start.
+fn field_part(e: Editor, here: bool, room: u64) -> (str, u64) {
+    let shown: (str, u64) = ("", 0)
+    for (from, to) in wrap_places(e.text, room) {
+        if from > 0 && (!here || e.cursor < from) { break }
+        shown = (e.text[from..to].clone(), text_width(e.text[from..std.num.min(std.num.max(e.cursor, from), to)]))
+    }
+    shown
+}
+
+fn form_lines(ui: Ui, f: ProjectForm, width: u64, height: u64) -> (Vec<str>, u64, u64) needs { std.sys.Clock } {
+    if f.clone is .Some(c) { return clone_lines(ui, f, c, width, height) }
+    let lines: Vec<str> = [" $BOLD${if f.id.len() > 0 { "Change ${cut_text(f.fields[NAME].text, width / 2)}" } else { "New project" }}$PLAIN", ""]
+    let (row, column): (u64, u64) = (0, 0)
+    let room: u64 = if width > 18 { width - 14 } else { 4 }
+    for k in 0..f.fields.len() {
+        let here: bool = k == f.at
+        let empty: str = if k == NAME { "what you call it" } else if k == FOLDER { "~/work/shop, or an address of GitHub" } else if k == MODEL { "the usual one" } else { "none of its own" }
+        let (text, at) = field_part(f.fields[k], here, room)
+        if here {
+            row = lines.len()
+            column = 11 + at
+        }
+        lines.push(" ${if here { "$ACCENT▌$PLAIN" } else { " " }}${if here { "" } else { DIM }}${padded(FIELD_NAMES[k], 9)}$PLAIN${if f.fields[k].text.len() == 0 { "$FAINT${cut_text(empty, room)}$PLAIN" } else { text }}")
+        if !here { continue }
+        let widest: u64 = 0
+        for o in f.offers { widest = std.num.max(widest, text_width(o.insert)) }
+        widest = std.num.min(widest, room * 2 / 3)
+        for n in 0..f.offers.len() {
+            if lines.len() + 10 > height { break }
+            let o: view FormOffer = f.offers[n]
+            let chosen: bool = f.pick is .Some(p) && p == n
+            let left: u64 = if room > widest + 4 { room - widest - 3 } else { 0 }
+            let line: str = "         ${if chosen { "$ACCENT❯$PLAIN" } else { " " }} ${if chosen { "" } else { DIM }}${padded(one_line(o.insert), widest)}$PLAIN${if left > 4 { "  $DIM${cut_text(one_line(o.note), left)}$PLAIN" } else { "" }}"
+            lines.push(if chosen { banded(line, width - 1) } else { line })
+        }
+    }
+    lines.push("")
+    let hint: str = if f.at == MODEL { "Its new chats start with it. Those that are there keep the one they have." } else if f.at == LIMIT { "In dollars, for all its leaders in each run of pib. The limit of the whole run counts too." } else { "" }
+    if hint.len() > 0 {
+        for part in wrap_text(hint, width - 3) { lines.push("  $DIM$part$PLAIN") }
+        lines.push("")
+    }
+    let said: str = if f.problem.len() > 0 { f.problem.clone() } else { f.note.clone() }
+    if said.len() > 0 {
+        for part in marked(said, if f.problem.len() > 0 { "$BAD$ICON_BAD$PLAIN" } else { "$WARN$ICON_WARNING$PLAIN" }, width) { lines.push(part.clone()) }
+        lines.push("")
+    }
+    lines.push(" $FAINT${std.text.repeat("─", width - 2)}$PLAIN")
+    let keys: view Bindings = ui.bindings
+    let enter: str = keys.shown("tui.select.confirm")
+    let help: str = if f.pick is .Some(_) { "$enter takes it" } else if f.id.len() > 0 { "$enter saves it" } else { "$enter creates it and opens its main chat" }
+    for part in wrap_text("${keys.shown("tui.input.tab")} completes or goes on · up and down choose · $help · ${keys.shown("tui.select.cancel")} goes back", width - 2) { lines.push(" $DIM$part$PLAIN") }
+    while lines.len() < height { lines.push("") }
+    (lines, row, std.num.min(column, width - 1))
+}
+
+priv fn clone_lines(ui: Ui, f: ProjectForm, c: CloneStep, width: u64, height: u64) -> (Vec<str>, u64, u64) needs { std.sys.Clock } {
+    let lines: Vec<str> = [" ${BOLD}New project$PLAIN", "", " Bring $BOLD${cut_text(c.place.shown, if width > 12 { width - 8 } else { 4 })}$PLAIN", ""]
+    let keys: view Bindings = ui.bindings
+    let cursor: (u64, u64) = (0, 0)
+    if c.since > 0 {
+        lines.push(" ${spinner(ui.spinner)} ${cut_text("git is bringing it to ${c.to.text}", if width > 20 { width - 12 } else { 4 })}$DIM  ${elapsed_text(mono_ms() - c.since)}$PLAIN")
+        lines.push("")
+        lines.push(" $DIM${keys.shown("tui.select.cancel")} stops it and leaves nothing behind$PLAIN")
+    } else {
+        let (text, at) = field_part(c.to, true, if width > 16 { width - 9 } else { 4 })
+        lines.push(" To  $ACCENT❯$PLAIN $text")
+        cursor = (4, 7 + at)
+        lines.push("")
+        if f.problem.len() > 0 {
+            for part in marked(f.problem, "$BAD$ICON_BAD$PLAIN", width) { lines.push(part.clone()) }
+            lines.push("")
+        }
+        for part in wrap_text("${keys.shown("tui.select.confirm")} runs git clone · ${keys.shown("tui.select.cancel")} goes back", width - 2) { lines.push(" $DIM$part$PLAIN") }
+    }
+    while lines.len() < height { lines.push("") }
+    (lines, cursor.0, std.num.min(cursor.1, width - 1))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys
+
+/// Puts the form back after a key.
+priv fn keep_form(mut ui: Ui, f: ProjectForm) {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    s.form = .Some(f.clone())
+    ui.shelf = .Some(s)
+}
+
+priv fn leave_form(mut ui: Ui) needs { std.sys.Stdio } {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    s.form = .None
+    s.known = false
+    let alone: bool = s.alone
+    ui.shelf = .Some(s)
+    if alone { close_shelf(mut ui) }
+}
+
+/// A key on the form.
+fn form_key(mut ui: Ui, h: Hub, key: Press) needs { Sys } {
+    let open: Shelf = match ui.shelf {
+        .Some(s) => s.clone(),
+        .None => return,
+    }
+    let f: ProjectForm = open.form.clone() ?? return
+    if f.clone is .Some(_) {
+        clone_key(mut ui, mut f, key)
+        keep_form(mut ui, f)
+        return
+    }
+    let b: view Bindings = ui.bindings
+    let n: u64 = f.fields.len()
+    if b.has("tui.select.cancel", key.key) {
+        leave_form(mut ui)
+        return
+    }
+    if b.has("tui.select.confirm", key.key) {
+        if f.pick is .Some(p) {
+            f.take(p)
+            f.look(ui, h)
+            keep_form(mut ui, f)
+            return
+        }
+        submit_form(mut ui, h, f)
+        return
+    }
+    let to: u64 = f.at
+    if b.has("tui.input.tab", key.key) {
+        // What is chosen, or else the first one.
+        let first: u64 = f.pick ?? 0
+        if first < f.offers.len() && f.offers[first].insert != f.fields[f.at].text.trim() && (f.pick is .Some(_) || f.fields[f.at].text.trim().len() > 0) {
+            f.take(first)
+            f.look(ui, h)
+            keep_form(mut ui, f)
+            return
+        }
+        to = (f.at + 1) % n
+    } else if key.key == "shift+tab" {
+        to = (f.at + n - 1) % n
+    } else if b.has("tui.select.down", key.key) {
+        let next: u64 = if f.pick is .Some(p) { p + 1 } else { 0 }
+        if next < f.offers.len() { f.pick = .Some(next) } else { to = (f.at + 1) % n }
+    } else if b.has("tui.select.up", key.key) {
+        if f.pick is .Some(p) {
+            f.pick = if p > 0 { .Some(p - 1) } else { .None }
+        } else {
+            to = (f.at + n - 1) % n
+        }
+    } else {
+        let before: str = f.fields[f.at].text.clone()
+        let _ = f.fields[f.at].field_key(b, key)
+        if f.fields[f.at].text != before {
+            if f.at == NAME { f.named = true }
+            f.look(ui, h)
+        }
+    }
+    if to != f.at {
+        // Left empty, the name follows the folder again.
+        if f.at == NAME && f.fields[NAME].text.trim().len() == 0 { f.named = false }
+        f.at = to
+        f.look(ui, h)
+    }
+    keep_form(mut ui, f)
+}
+
+/// Puts the offer number `k` in the field.
+priv fn ProjectForm.take(mut f: ProjectForm, k: u64) {
+    let text: str = f.offers[k].insert.clone()
+    f.fields[f.at].set(text)
+}
+
+/// The model that is written, as it is kept, or why it can't be. "" stays "".
+priv fn form_model(h: Hub, text: str) -> Result<str, str> {
+    if text.len() == 0 { return .Ok("") }
+    // pi knows more models than pib's catalog does.
+    if runs_pi(h.options) { return .Ok(text.clone()) }
+    let (models, warnings) = scoped_models(h.config, [text.clone()])
+    if models.len() == 1 { return .Ok("${models[0].model.provider}/${models[0].model.id}${if models[0].level.len() > 0 { ":${models[0].level}" } else { "" }}") }
+    .Err(if warnings.len() > 0 { warnings[0].clone() } else { "\"$text\" is more than one model: write its name whole" })
+}
+
+/// Checks what is written and saves it. A new project is opened then.
+fn submit_form(mut ui: Ui, h: Hub, form: ProjectForm) needs { Sys } {
+    let f: ProjectForm = form.clone()
+    let typed: str = f.fields[FOLDER].text.trim().clone()
+    let p: Project = Project { id: f.id.clone(), name: f.fields[NAME].text.trim().clone(), folder: f.folder(ui.cwd, ui.home) }
+    let place: Option<GitHubPlace> = github_place(typed)
+    f.problem = ""
+    match form_model(h, f.fields[MODEL].text.trim()) {
+        .Ok(name) => p.model = name,
+        .Err(why) => f.problem = why,
+    }
+    let limit: str = f.fields[LIMIT].text.trim().clone()
+    if limit.len() > 0 {
+        match parse_cost(limit) {
+            .Some(wanted) => {
+                p.limit = wanted
+                if wanted is .Some(most) && most <= 0.0 { f.problem = "A limit has to be more than nothing. Leave it empty for none" }
+            },
+            .None => f.problem = "The limit is an amount in dollars, such as 20, or empty for none",
+        }
+    }
+    if p.limit is .Some(_) && p.model.len() > 0 && !runs_pi(h.options) {
+        let (name, _) = split_thinking(p.model)
+        for m in h.config.models {
+            if "${m.provider}/${m.id}" == name && !m.priced { f.problem = "A limit needs the price of ${m.provider}/${m.id}, and pib does not know it: add its \"cost\" to models.json" }
+        }
+    }
+    if f.problem.len() == 0 && place is .None && p.folder.len() == 0 { f.problem = if typed.len() == 0 { "A project needs a folder" } else { "There is no folder $typed" } }
+    let list: ProjectList = read_projects(h.config.dir)
+    if f.problem.len() == 0 { f.problem = if list.problem.len() > 0 { list.problem.clone() } else { list.objection(p) } }
+    if f.problem.len() > 0 {
+        keep_form(mut ui, f)
+        return
+    }
+    if place is .Some(g) {
+        f.clone = .Some(CloneStep { place: g.clone(), to: field_with("${short_path(usual_place(list, ui), ui.home)}/${g.name}") })
+        keep_form(mut ui, f)
+        return
+    }
+    let fresh: bool = p.id.len() == 0
+    if fresh { p.id = random_hex(4) }
+    let why: str = save_project(h.config.dir, p)
+    if why.len() > 0 {
+        f.problem = why
+        keep_form(mut ui, f)
+        return
+    }
+    if fresh {
+        // The list stays behind, in case there is something to ask.
+        let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+        s.form = .None
+        s.known = false
+        ui.shelf = .Some(s)
+        ui.wish = "project ${p.id} -"
+        return
+    }
+    let alone: bool = if ui.shelf is .Some(s) { s.alone } else { false }
+    leave_form(mut ui)
+    if alone { ui_say(mut ui, DIM, "  ", "Saved ${p.name}") }
+}
+
+// ---------------------------------------------------------------------------------------------
+// From GitHub
+
+/// Where a repository would go: next to the last project, or to the folder pib is in.
+priv fn usual_place(list: ProjectList, ui: Ui) -> str {
+    for p in list.all { return parent_dir(p.folder) }
+    if ui.cwd == ui.home || ui.cwd == "/" { ui.home.clone() } else { parent_dir(ui.cwd) }
+}
+
+/// Why nothing can be brought to `to`, or "".
+priv fn clone_problem(to: str, typed: str) -> str needs { std.sys.Fs } {
+    if typed.trim().len() == 0 { return "Write the folder to put it in" }
+    if path_exists(to) {
+        let empty: bool = try {
+            std.sys.Fs.list(to)?.len() == 0
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !empty { return "$typed is there already. Choose another place, or go back and make a project of it" }
+    }
+    if !is_folder(parent_dir(to)) { return "There is no folder ${parent_dir(to)}" }
+    ""
+}
+
+priv fn clone_key(mut ui: Ui, mut f: ProjectForm, key: Press) needs { std.sys.Fs, std.sys.Clock } {
+    let c: CloneStep = std.mem.replace(mut f.clone, .None) ?? return
+    let b: view Bindings = ui.bindings
+    f.problem = ""
+    if b.has("tui.select.cancel", key.key) {
+        if c.since == 0 { return }
+        c.since = 0
+        f.problem = "Stopped. Nothing was left behind"
+    } else if c.since > 0 {
+        // Only stopping it makes sense meanwhile.
+    } else if b.has("tui.select.confirm", key.key) {
+        f.problem = clone_problem(absolute(expand_home(c.to.text.trim(), ui.home), ui.cwd), c.to.text)
+        if f.problem.len() == 0 { c.since = mono_ms() }
+    } else {
+        let _ = c.to.field_key(b, key)
+    }
+    f.clone = .Some(c)
+}
+
+/// The address and the folder of the clone that should be under way, if one should.
+fn clone_wanted(ui: Ui) -> Option<(str, str)> {
+    let s: Shelf = match ui.shelf {
+        .Some(open) => open.clone(),
+        .None => return .None,
+    }
+    let f: ProjectForm = s.form ?? return .None
+    let c: CloneStep = f.clone ?? return .None
+    if c.since == 0 { return .None }
+    .Some((c.place.url.clone(), absolute(expand_home(c.to.text.trim(), ui.home), ui.cwd)))
+}
+
+/// The repository has come, or `why` not.
+fn clone_ended(mut ui: Ui, h: Hub, why: str) needs { Sys } {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    let f: ProjectForm = s.form.clone() ?? return
+    let c: CloneStep = f.clone.clone() ?? return
+    ui.shelf = .Some(s)
+    ui.dirty = true
+    if why.len() > 0 {
+        c.since = 0
+        f.clone = .Some(c)
+        f.problem = "git could not bring it: ${one_line(why).trim()}"
+        keep_form(mut ui, f)
+        return
+    }
+    f.clone = .None
+    f.fields[FOLDER].set(c.to.text)
+    submit_form(mut ui, h, f)
+}

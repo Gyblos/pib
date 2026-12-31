@@ -293,7 +293,7 @@ priv fn thread_model(h: Hub, i: u64, args: std.json.Value) -> Result<(str, str),
     let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
     if wanted.len() == 0 { return .Ok((h.threads[i].model.clone(), thinking)) }
     match select_model(h.config, "", wanted) {
-        .Some(m) => if h.limit is .Some(_) && !m.priced && !runs_pi(h.options) { .Err(no_price(m)) } else { .Ok(("${m.provider}/${m.id}", thinking)) },
+        .Some(m) => if h.tight_limit() is .Some(_) && !m.priced && !runs_pi(h.options) { .Err(no_price(m)) } else { .Ok(("${m.provider}/${m.id}", thinking)) },
         // pi knows more models than pib's catalog does: let it resolve the name.
         .None => if runs_pi(h.options) { .Ok((wanted, thinking)) } else { .Err(missing_model(h.config, "", wanted)) },
     }

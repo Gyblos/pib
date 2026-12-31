@@ -178,19 +178,41 @@ pub fn left_out(o: Options, config: Config, folder: str) -> str needs { std.sys.
     std.text.join(shown, ", ")
 }
 
-/// Asks the user on the terminal, saves the answer, and returns `yes` or `no`.
-pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
-    let up: str = parent_dir(cwd)
-    let offer_parent: bool = up != cwd && up != "/" && !within(real_path(config.home), up)
+/// What to ask of a folder that nobody has decided about, up to the answers.
+fn trust_question(o: Options, config: Config, cwd: str) -> str needs { std.sys.Fs } {
     let text: str = "Do you trust this folder?\n  ${plain_text(cwd)}\n\nIt has files that tell the agent how to behave:\n"
     for name in project_resources(cwd, config.home, config.dir, runs_pi(o)) { text.push("  ${plain_text(name)}\n") }
-    text.push("\nIn a folder you don't know, they could make the agent run harmful commands.\n\n")
-    text.push("  1  Trust it\n  2  Trust it this time only\n  3  Don't trust it: leave those files out\n  4  Leave them out this time only\n")
-    if offer_parent { text.push("  5  Trust everything in ${plain_text(up)}\n") }
+    text.push("\nIn a folder you don't know, they could make the agent run harmful commands.\n")
+    text
+}
+
+/// The answers there are, the first one being number 1.
+fn trust_answers(config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = ["Trust it", "Trust it this time only", "Don't trust it: leave those files out", "Leave them out this time only"]
+    let up: str = parent_dir(cwd)
+    if up != cwd && up != "/" && !within(real_path(config.home), up) { out.push("Trust everything in ${plain_text(up)}") }
+    out
+}
+
+/// Saves the answer number `choice` if it is for later. Returns `yes` or `no`, and why it could not
+/// be saved, or "".
+fn settle_trust(config: Config, cwd: str, choice: u64) -> (str, str) needs { std.sys.Fs } {
+    if choice == 1 { return ("yes", save_trust(config, cwd, .Some(true))) }
+    if choice == 2 { return ("yes", "") }
+    if choice == 3 { return ("no", save_trust(config, cwd, .Some(false))) }
+    if choice == 5 { return ("yes", save_trust(config, parent_dir(cwd), .Some(true))) }
+    ("no", "")
+}
+
+/// Asks the user on the terminal, saves the answer, and returns `yes` or `no`.
+pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    let answers: Vec<str> = trust_answers(config, cwd)
+    let text: str = "${trust_question(o, config, cwd)}\n"
+    for k in 0..answers.len() { text.push("  ${k + 1}  ${answers[k]}\n") }
     let _ = out_text(text)
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
-        let _ = out_text("\nChoose 1-${if offer_parent { "5" } else { "4" }}: ")
+        let _ = out_text("\nChoose 1-${answers.len()}: ")
         let line: Option<str> = .None
         while line is .None {
             line = take_line(mut input)
@@ -199,28 +221,12 @@ pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Lib
                 return "no"
             }
         }
-        let choice: str = (line ?? "").trim().clone()
-        let problem: str = ""
-        let answer: str = ""
-        if choice == "1" {
-            problem = save_trust(config, cwd, .Some(true))
-            answer = "yes"
-        } else if choice == "2" {
-            answer = "yes"
-        } else if choice == "3" {
-            problem = save_trust(config, cwd, .Some(false))
-            answer = "no"
-        } else if choice == "4" {
-            answer = "no"
-        } else if choice == "5" && offer_parent {
-            problem = save_trust(config, up, .Some(true))
-            answer = "yes"
-        }
+        let choice: u64 = std.text.parse_u64((line ?? "").trim()) ?? 0
+        if choice < 1 || choice > answers.len() { continue }
+        let (answer, problem) = settle_trust(config, cwd, choice)
         if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
-        if answer.len() > 0 {
-            let _ = out_text("\n")
-            return answer
-        }
+        let _ = out_text("\n")
+        return answer
     }
 }
 

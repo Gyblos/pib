@@ -1,0 +1,90 @@
+/// The list of projects on disk: damaged, shared with other pibs, and private.
+namespace pib;
+
+priv fn names_in(l: ProjectList) -> str {
+    let out: Vec<str> = []
+    for p in l.all { out.push(p.name.clone()) }
+    std.text.join(out, ",")
+}
+
+test "projects are kept, private, and the last opened goes first" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        let dir = "$root/config"
+        std.sys.Fs.make_dir_all("$root/shop")?
+        std.sys.Fs.make_dir_all("$root/web")?
+        assert read_projects(dir).problem == "" && read_projects(dir).all.len() == 0
+        assert save_project(dir, Project { id: "a", name: "Shop", folder: "$root/shop", model: "x/y:high", limit: .Some(2.5) }) == ""
+        assert save_project(dir, Project { id: "b", name: "Web", folder: "$root/web" }) == ""
+        assert note_opened(dir, "b", 9) == ""
+        let l = read_projects(dir)
+        assert names_in(l) == "Web,Shop"
+        assert l.all[1].model == "x/y:high" && (l.all[1].limit ?? 0.0) == 2.5 && l.all[0].limit is .None
+        assert l.of_folder("$root/web") is .Some(0) && l.of_folder("$root") is .None
+        assert l.called("shop") is .Some(1) && l.called("s") is .Some(1) && l.called("x") is .None && l.called("") is .None
+        assert mode_of(projects_path(dir))? == 384u16
+        // Nothing but the file itself.
+        assert std.sys.Fs.list(dir)?.len() == 1
+
+        // One name and one folder each.
+        assert save_project(dir, Project { id: "c", name: "shop", folder: root.clone() }).contains("already a project called Shop")
+        std.sys.Fs.symlink("$root/shop", "$root/link")?
+        assert save_project(dir, Project { id: "c", name: "Other", folder: "$root/link" }).contains("Shop already has this folder")
+        assert save_project(dir, Project { id: "c", name: " ", folder: root.clone() }).contains("needs a name")
+
+        // A change keeps when it was opened, and taking one off touches no folder.
+        assert save_project(dir, Project { id: "b", name: "Site", folder: "$root/web" }) == ""
+        assert names_in(read_projects(dir)) == "Site,Shop"
+        assert forget_project(dir, "a") == ""
+        assert names_in(read_projects(dir)) == "Site" && std.sys.Fs.exists("$root/shop")?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a damaged list costs only what is damaged, and is never written over" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all(dir)?
+        let path = projects_path(dir)
+        for bad in ["{\"projects\": [", "[]", "true", "{\"projects\": 3}"] {
+            std.sys.write_text(path, bad)?
+            assert read_projects(dir).problem.contains("damaged") && read_projects(dir).all.len() == 0
+            assert save_project(dir, Project { id: "a", name: "A", folder: "/a" }).contains("damaged")
+            assert std.sys.Fs.read_text(path)? == bad
+        }
+        std.sys.Fs.write(path, [255, 254])?
+        assert read_projects(dir).problem.contains("damaged")
+        std.sys.write_text(path, " \n")?
+        assert read_projects(dir).problem == ""
+
+        // What this version doesn't understand stays where it is.
+        std.sys.write_text(path, r#"{"later": [1], "projects": [7, {"id": "a", "name": "A\u001b[2J", "folder": "/a", "color": "red", "maxCost": -1}, {"name": "no id"}, {"id": "b", "folder": "relative"}, {"id": "a", "name": "twice", "folder": "/b"}]}"#)?
+        let l = read_projects(dir)
+        assert names_in(l) == "A" && l.all[0].limit is .None
+        assert note_opened(dir, "a", 5) == ""
+        let text = std.sys.Fs.read_text(path)?
+        for kept in ["\"later\"", "\"red\"", "no id", "relative", "twice", "7"] { assert text.contains(kept) }
+        assert read_projects(dir).all[0].opened == 5
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "while one pib writes the list, another waits" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all(dir)?
+        let fd = std.sys.Fs.open(dir, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let held = hold_file(dir)
+        let free = try {
+            std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        assert !free
+        let_go(move held)
+        std.sys.Fs.lock(fd, std.os.FlockMode.ExclusiveNonBlocking)?
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

@@ -546,3 +546,36 @@ test "with the pi engine the sessions are not told their limit" {
         close_test_hub(move h)
     }
 }
+
+test "a project has a limit of its own, which the one of the run can come before" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0 }))
+        reply(mut h, 0, "mine", 0.25)
+        let told: Vec<f64> = limits_told(sent(mut h, 0))
+        assert near(told[0], 1.0) && h.held_by_quota()
+        // Another leader of the same project.
+        h.note_elsewhere(5.0)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0, elsewhere: 0.5 }))
+        let left: Vec<f64> = limits_told(sent(mut h, 0))
+        assert left.len() == 1 && near(left[0], 0.5)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0, elsewhere: 0.5 }))
+        assert limits_told(sent(mut h, 0)).len() == 0
+
+        // The one of the run is closer now.
+        assert h.set_limit(.Some(5.5)) == "" && !h.held_by_quota() && near(h.tight_limit() ?? 0.0, 5.5)
+        assert h.set_limit(.None) == "" && h.held_by_quota()
+
+        reply(mut h, 0, "the rest", 0.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.00 of $$1" && h.capped_advice().contains("/project edit")
+        // The limit of the run has nothing to do with it.
+        assert h.set_limit(.Some(50.0)) == ""
+        assert h.capped.contains("of Shop")
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 2.0, elsewhere: 0.5 }))
+        assert h.capped == ""
+        let _ = h.note_quota(.None)
+        assert near(h.tight_limit() ?? 0.0, 50.0)
+        close_test_hub(move h)
+    }
+}

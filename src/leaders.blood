@@ -26,10 +26,12 @@ struct Leader {
     lost: bool = false
     /// What leaders that were closed had spent, which still counts for the limit.
     inherited: f64 = 0.0
+    /// The same for each folder: a project may have a limit of its own.
+    past: Vec<(str, f64)> = []
 }
 
 fn close_leader(move l: Leader) needs { Sys } {
-    let Leader { ui: _, hub, label: _, labeled: _, busy: _, busy_since: _, news: _, branch_at: _, watched: _, lost: _ } = move l
+    let Leader { ui: _, hub, label: _, labeled: _, busy: _, busy_since: _, news: _, branch_at: _, watched: _, lost: _, past: _ } = move l
     hub.close()
 }
 
@@ -44,8 +46,9 @@ struct LeaderCard {
     /// Threads that asked something, and how many were ready when the last ones ended.
     asks: u64 = 0
     ready: u64 = 0
-    /// The session it has open.
+    /// The session it has open, and its folder.
     file: str = ""
+    folder: str = ""
     /// The rest is only filled for the screen of leaders.
     task: str = ""
     said: str = ""
@@ -101,6 +104,7 @@ priv fn last_asked(t: Thread) -> str {
 }
 
 fn leader_name(l: Leader) -> str {
+    if l.ui.project.len() > 0 { return l.ui.project.clone() }
     let title: str = one_line(l.hub.threads[0].title)
     if title.len() > 0 { return title }
     if l.label.len() > 0 { l.label.clone() } else { last_part(l.ui.cwd) }
@@ -132,7 +136,7 @@ priv fn joint_strip(ui: Ui, now: u64, busy: bool, cells: u64) -> Vec<Doing> {
 
 priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
     let h: view Hub = l.hub
-    let card: LeaderCard = LeaderCard { name: leader_name(l), busy: l.busy, news: l.news.clone(), threads: h.threads.len() - 1, file: h.threads[0].session_file.clone() }
+    let card: LeaderCard = LeaderCard { name: leader_name(l), busy: l.busy, news: l.news.clone(), threads: h.threads.len() - 1, file: h.threads[0].session_file.clone(), folder: l.ui.cwd.clone() }
     for k in 1..h.threads.len() {
         if h.threads[k].status == .Running || h.threads[k].status == .Waiting { card.working += 1 }
     }
@@ -199,7 +203,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
         }
     }
     if looking { all[at].news = "" }
-    let open: bool = all[at].ui.lobby is .Some(_)
+    let open: bool = all[at].ui.lobby is .Some(_) || all[at].ui.shelf is .Some(_)
     let cards: Vec<LeaderCard> = []
     if all.len() > 1 || open {
         for k in 0..all.len() {
@@ -472,6 +476,7 @@ fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, 
     if from == to { return }
     if all[from].ui.board is .Some(_) { close_board(mut all[from].ui) }
     if all[from].ui.lobby is .Some(_) { close_lobby(mut all[from].ui) }
+    if all[from].ui.shelf is .Some(_) { close_shelf(mut all[from].ui) }
     ui_clear_live(mut all[from].ui)
     // What was on the screen comes back with its leader; the lines above it stay where they are.
     ui_write("\u{1b}[H\u{1b}[J")
@@ -532,8 +537,28 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str
         if name.len() == 0 && place != cwd { name = last_part(place) }
         cwd = place
     }
+    start_leader(mut all, at, o, origin, NewLeader { cwd, name })
+}
+
+/// How a leader starts.
+struct NewLeader {
+    /// A folder that is there, with its links resolved.
+    cwd: str
+    /// The name for its session.
+    name: str = ""
+    /// The session to go on with, or "" for a new one.
+    session: str = ""
+    /// Whether the user has just trusted its folder: `yes`, `no`, or "" when nobody asked.
+    trust: str = ""
+}
+
+/// Starts a leader and shows it. Returns which one is on screen.
+fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLeader) -> u64 needs { Sys } {
+    let home: str = all[at].ui.home.clone()
+    let cwd: str = n.cwd.clone()
+    let name: str = n.name.clone()
     let mine: Options = o.clone()
-    mine.session = ""
+    mine.session = n.session.clone()
     mine.session_id = .None
     mine.fork = ""
     mine.continue_last = false
@@ -544,7 +569,8 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str
     // `--approve` is about the folder pib was started in, as for threads.
     if mine.approve is .Some(true) && real_path(cwd) != real_path(origin) { mine.approve = .None }
     let config: Config = load_config()
-    let trust: str = find_trust(mine, config, cwd)
+    let trust: str = if n.trust.len() > 0 { n.trust.clone() } else { find_trust(mine, config, cwd) }
+    use_project_model(mut mine, config.dir, cwd)
     let undecided: bool = trust == "ask"
     config.use_project(cwd, if undecided { "no" } else { trust })
     config.use_key(mine, "")
@@ -577,6 +603,7 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str
     }
     for w in warnings { ui_say(mut ui, WARN, "", w) }
     ui_blank(mut ui)
+    if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
     let watched: bool = hub.watch_keyboard()
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)

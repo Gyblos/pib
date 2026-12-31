@@ -7,9 +7,9 @@ namespace pib;
 
 /// The entries of a configuration directory that are protected, folders with everything in them.
 /// Sessions and worktrees are kept there too and are not among them.
-priv const PROTECTED: [str; 21] = [
-    // Where requests and keys go, what runs, what is trusted and what the keys do.
-    "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json",
+priv const PROTECTED: [str; 22] = [
+    // Where requests and keys go, what runs, what is trusted, what the keys do and what a project may spend.
+    "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json", "projects.json",
     // What every later session is told.
     "SYSTEM.md", "APPEND_SYSTEM.md", "AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD", "skills", "prompts",
     // Programs that are run: `rg` and `fd`, and the thread tools given to pi.
