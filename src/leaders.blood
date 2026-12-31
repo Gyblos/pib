@@ -499,6 +499,7 @@ fn trim_unseen(mut ui: Ui) {
 /// Puts leader `to` on the screen in the place of `from`.
 fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { Sys } {
     if from == to { return }
+    share_thread_model(mut all, from)
     if all[from].ui.board is .Some(_) { close_board(mut all[from].ui) }
     if all[from].ui.lobby is .Some(_) { close_lobby(mut all[from].ui) }
     if all[from].ui.shelf is .Some(_) { close_shelf(mut all[from].ui) }

@@ -175,7 +175,7 @@ fn Hub.ask_thread(mut h: Hub, id: str, said: str, behavior: str) -> str needs { 
 /// there. The limits are the same as for a thread that the model starts.
 fn Hub.open_thread(mut h: Hub, said: str) -> Result<str, str> needs { Sys } {
     if !h.can_swarm("thread_spawn") { return .Err("The thread tools are off, so there are no new threads") }
-    let args: std.json.Value = j_parse("{\"task\":${j_quote(said)},\"name\":${j_quote(few_words(said))}}") ?? .Null
+    let args: std.json.Value = j_parse("{\"task\":${j_quote(said)},\"name\":${j_quote(few_words(said))},\"context\":\"fork\"}") ?? .Null
     let problem: str = spawn_problem(h, 0, args)
     if problem.len() > 0 { return .Err(problem) }
     let t: u64 = enlist_thread(mut h, 0, args)
@@ -230,7 +230,7 @@ fn Hub.move_question(mut h: Hub, id: str, to: str) -> str needs { Sys } {
     let text: str = h.questions[k].text.clone()
     let none: Vec<Block> = []
     if to == "new" {
-        let args: std.json.Value = j_parse("{\"task\":${j_quote(text)}}") ?? .Null
+        let args: std.json.Value = j_parse("{\"task\":${j_quote(text)},\"context\":\"fork\"}") ?? .Null
         let problem: str = spawn_problem(h, 0, args)
         if problem.len() > 0 { return problem }
     } else if h.find(to) is .Some(i) {

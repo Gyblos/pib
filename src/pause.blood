@@ -125,17 +125,18 @@ fn cap(mut h: Hub, why: str) needs { Sys } {
 fn plan_ran_out(mut h: Hub, i: u64, why: str) needs { Sys } {
     h.out_model = h.threads[i].model.clone()
     h.out_main = h.threads[0].model.clone()
+    h.out_usual = h.said_thread_model().0
     cap(mut h, why)
 }
 
-/// Once the user has chosen another model for the main session, the threads that the plan had stopped go on with it too.
+/// Once the user has chosen another model, for the threads or for the main session, those that the plan had stopped go on with it.
 priv fn change_plan(mut h: Hub) needs { Sys } {
-    let chosen: str = h.threads[0].model.clone()
-    if chosen == h.out_main { return }
+    let (chosen, level) = h.after_plan() ?? return
     let (provider, id) = model_parts(chosen)
     for i in 1..h.threads.len() {
         if !h.threads[i].on_hold() || !same_provider(h.threads[i].model, h.out_model) { continue }
         h.threads[i].model = chosen.clone()
+        if level.len() > 0 { h.threads[i].thinking = level.clone() }
         // One whose process is still there does not start again with it.
         if h.workers[i] is .Some(_) && !h.threads[i].closing { let _ = tell(mut h, i, "{\"type\":\"set_model\",\"provider\":${j_quote(provider)},\"modelId\":${j_quote(id)}}") }
     }
@@ -548,7 +549,7 @@ fn pause_lines(h: Hub, width: u64) -> Vec<str> {
     if h.capped.len() > 0 {
         if h.plan_is_out() {
             // Up to the page that says when it renews, which is in the chat.
-            parts = [h.capped[0..find_at(h.capped, " is reached", 0) ?? find_at(h.capped, " is used up", 0) ?? h.capped.len()].clone(), "Enter tries again", "/model for another model"]
+            parts = [h.capped[0..find_at(h.capped, " is reached", 0) ?? find_at(h.capped, " is used up", 0) ?? h.capped.len()].clone(), "Enter tries again", if h.out_of_threads() { "${if h.project_threads is .Some(_) { "/project edit" } else { "/settings" }} for another model of the threads" } else { "/model for another model" }]
             parts[0].push(" is reached")
         } else if h.offer() is .Some(more) && h.purse() is .Some(p) {
             let whose: str = if h.held_by_quota() && h.quota is .Some(q) { " for ${q.project}" } else { "" }

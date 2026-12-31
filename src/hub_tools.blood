@@ -305,9 +305,23 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
 }
 
-/// The model and the thinking level for a thread of session `i`, or why there can't be one.
+/// Whether the thread that `args` describes starts with a copy of the conversation of session `i`.
+priv fn starts_as_copy(h: Hub, i: u64, args: std.json.Value) -> bool {
+    j_str_or(args, "context", "fresh") == "fork" && h.folder.len() > 0 && h.threads[i].session_file.len() > 0
+}
+
+/// The model and the thinking level for a thread of session `i`, or why there can't be one: what the
+/// call names, or else what was chosen for the threads, or else those of the session.
 priv fn thread_model(h: Hub, i: u64, args: std.json.Value) -> Result<(str, str), str> {
-    let (wanted, level) = split_thinking(j_str_or(args, "model", ""))
+    let (wanted, level) = split_thinking(j_str_or(args, "model", "").trim())
+    // Another model could not use what the provider keeps of the conversation.
+    if wanted.len() == 0 && !starts_as_copy(h, i, args) {
+        match h.usual_thread_model() {
+            .Ok(.Some(t)) => return .Ok((t.name, if t.level.len() > 0 { t.level } else { h.threads[i].thinking.clone() })),
+            .Ok(.None) => {},
+            .Err(why) => return .Err("$why. Only the user may choose another one"),
+        }
+    }
     let thinking: str = if level.len() > 0 { level } else { h.threads[i].thinking.clone() }
     if wanted.len() == 0 { return .Ok((h.threads[i].model.clone(), thinking)) }
     match select_model(h.config, "", wanted) {

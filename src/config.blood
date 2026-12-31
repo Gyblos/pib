@@ -137,6 +137,8 @@ pub struct Settings {
     // The rest is read from the user's settings only, never from a project's.
     /// Dollars one run may spend, unless `--max-cost` says otherwise.
     pub max_cost: Option<f64> = .None
+    /// The model of the threads, `provider/id` or `provider/id:level`, or "" for that of their session.
+    pub thread_model: str = ""
     /// `ask`, `always` or `never` trust folders nobody has decided about.
     pub default_trust: str = "ask"
     /// Variables with provider keys, and those of `bashHiddenEnv`, which commands don't get to see.
@@ -567,6 +569,7 @@ fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.
     s.secret_env = s.hidden_env.clone()
     if load_json(path) is .Some(doc) {
         if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
+        s.thread_model = one_line(j_str_or(doc, "threadModel", "")).trim()
         if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }
         if j_bool_or(doc, "bashApiKeys", false) { s.hidden_env = [] }
         for name in names_to_hide(doc) { s.hidden_env.push(name.clone()) }

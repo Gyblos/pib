@@ -110,7 +110,7 @@ The table above had one "half" and three "bad" before this step, and the tests f
 
 ### 2. Swarms
 
-- **Roles**: a role has a model, tools, a spending limit and a time limit. "Workers use model X, at most $0.10 and 10 minutes each" is one setting.
+- **Roles**: a role has a model, tools, a spending limit and a time limit. "Workers use model X, at most $0.10 and 10 minutes each" is one setting. [The model of the threads](threads.md#their-model) is there, and would be that of the usual role.
 - **Escalation**: a worker that fails or gives up is tried again, on a stronger model if there is one.
 - **One brake for each provider**: when it says "slow down" to one thread, the others wait too, instead of each finding out.
 - **Short reports**: the parent gets a summary, and the full text stays in a file it can read. Otherwise 50 reports fill its context.

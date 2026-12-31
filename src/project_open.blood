@@ -108,7 +108,7 @@ fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: s
 // `/project`
 
 priv const PROJECT_WORDS: str = "new|a name for a folder and its chats
-edit|its name, folder, model and limit
+edit|its name, folder, models and limit
 rename|give it another name
 remove|take it off the list: its folder and chats stay"
 

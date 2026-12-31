@@ -32,6 +32,11 @@ test "projects are kept, private, and the last opened goes first" {
         assert save_project(dir, Project { id: "c", name: "Other", folder: "$root/link" }).contains("Shop already has this folder")
         assert save_project(dir, Project { id: "c", name: " ", folder: root.clone() }).contains("needs a name")
 
+        // The model of its threads comes and goes, and one without it says nothing about it.
+        assert !std.sys.Fs.read_text(projects_path(dir))?.contains("threadModel") && read_projects(dir).threads_in("$root/shop") is .None
+        assert save_project(dir, Project { id: "a", name: "Shop", folder: "$root/shop", threads: "x/z:low" }) == ""
+        assert read_projects(dir).threads_in("$root/shop") is .Some(own) && own.0 == "Shop" && own.1 == "x/z:low"
+
         // A change keeps when it was opened, and taking one off touches no folder.
         assert save_project(dir, Project { id: "b", name: "Site", folder: "$root/web" }) == ""
         assert names_in(read_projects(dir)) == "Site,Shop"

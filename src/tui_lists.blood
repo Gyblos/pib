@@ -24,7 +24,7 @@ fn ui_saved(mut ui: Ui, h: Hub, group: str, name: str, value: str) -> bool needs
 // ---------------------------------------------------------------------------------------------
 // Models
 
-priv fn model_choices(h: Hub, chosen_only: bool, current: str) -> Vec<Choice> {
+fn model_choices(h: Hub, chosen_only: bool, current: str) -> Vec<Choice> {
     let models: Vec<Model> = []
     if chosen_only {
         for s in h.config.scope { models.push(s.model.clone_model()) }
@@ -571,8 +571,9 @@ fn open_fork(mut ui: Ui, data: std.json.Value) {
 // ---------------------------------------------------------------------------------------------
 // The settings
 
-/// `id|label|the values it can take`.
-priv const SETTINGS_LIST: str = "compaction|Compact long conversations by themselves|true false
+/// `id|label|the values it can take`. The first one has a list of its own.
+priv const SETTINGS_LIST: str = "threads|Model of the threads|
+compaction|Compact long conversations by themselves|true false
 steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
@@ -597,6 +598,7 @@ priv const IDLE_TIMES: str = "30s:30000 1m:60000 2m:120000 5m:300000 disabled:0"
 
 priv fn setting_value(s: Settings, id: str) -> str {
     let order: fn(bool) -> str = { all => if all { "all" } else { "one-at-a-time" } }
+    if id == "threads" { return thread_model_value(s) }
     if id == "compaction" { return "${s.compaction}" }
     if id == "steering" { return order(s.steer_all) }
     if id == "followUp" { return order(s.follow_all) }
@@ -632,8 +634,9 @@ priv fn setting_choices(ui: Ui) -> Vec<Choice> {
     out
 }
 
-fn open_settings(mut ui: Ui) {
-    let p: Picker = new_picker("settings", "Settings", setting_choices(ui), "")
+/// `selected` is the row where the cursor starts, or "" for the first.
+fn open_settings(mut ui: Ui, selected: str) {
+    let p: Picker = new_picker("settings", "Settings", setting_choices(ui), selected)
     p.help = "Enter or Space to change · Esc to finish · the rest is in settings.json"
     ui.picker = .Some(p)
 }
@@ -816,6 +819,10 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
         show_tree(mut ui, p.before)
     } else if p.kind == "scope" {
         apply_scope(mut ui, mut h)
+    } else if p.kind == "thread-model" {
+        open_settings(mut ui, "threads")
+    } else if p.kind == "thread-level" {
+        open_thread_models(mut ui, h, p.before)
     } else if p.kind == "settings" && ui.changed {
         if runs_pi(h.options) {
             ui.changed = false
@@ -841,6 +848,18 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
     let id: str = p.selected_id()
     let kind: str = p.kind.clone()
     if id.len() == 0 { return true }
+    if kind == "settings" && id == "threads" {
+        open_thread_models(mut ui, h, "")
+        return false
+    }
+    if kind == "thread-model" {
+        p.warning = thread_model_chosen(mut ui, mut h, id)
+        return p.warning.len() > 0
+    }
+    if kind == "thread-level" {
+        thread_level_chosen(mut ui, mut h, p.before, id)
+        return false
+    }
     if kind == "settings" {
         next_setting(mut ui, mut h, id)
         p.offer(setting_choices(ui), id)

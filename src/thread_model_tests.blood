@@ -1,0 +1,174 @@
+/// Which model a thread gets: who wins, what is refused and what the line before a swarm says.
+namespace pib;
+
+/// A hub with a dear model for the main session, a cheap one, and one without a price.
+priv fn hub_of_models() -> Hub needs { Sys } {
+    let h: Hub = test_hub()
+    let all: Vec<(str, f64, bool)> = [("big", 100.0, true), ("small", 1.0, true), ("odd", 0.0, false)]
+    for (id, output, priced) in all {
+        h.config.models.push(Model { provider: "p", id: id.clone(), name: id.clone(), api: "openai-completions", base_url: "", reasoning: true, cost_output: output, priced })
+    }
+    h.threads[0].model = "p/big"
+    h.threads[0].thinking = "high"
+    h
+}
+
+/// `model:level` of the thread that session `i` starts with `args`, or why there is none.
+priv fn starts(mut h: Hub, i: u64, args: str) -> str needs { Sys } {
+    let doc: std.json.Value = j_parse("{\"task\":\"x\"$args}") ?? .Null
+    let problem: str = spawn_problem(h, i, doc)
+    if problem.len() > 0 { return problem }
+    let k: u64 = enlist_thread(mut h, i, doc)
+    "${h.threads[k].model}:${h.threads[k].thinking}"
+}
+
+priv fn asks_about(h: Hub, text: str) -> str {
+    match h.plan_swarm(find_swarm(text) ?? return "") {
+        .Ok(o) => o.summary(),
+        .Err(why) => why,
+    }
+}
+
+test "the call comes first, then the project, the settings and the session" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        assert starts(mut h, 0, "") == "p/big:high"
+        h.config.settings.thread_model = "p/small"
+        assert starts(mut h, 0, "") == "p/small:high"
+        h.config.settings.thread_model = "p/small:low"
+        assert starts(mut h, 0, "") == "p/small:low"
+        h.project_threads = .Some(("Shop", "p/odd:medium"))
+        assert starts(mut h, 0, "") == "p/odd:medium"
+        assert starts(mut h, 0, ",\"model\":\"p/big\"") == "p/big:high" && starts(mut h, 0, ",\"model\":\"small:minimal\"") == "p/small:minimal"
+        // A thread that starts others follows the same rule, with its own level when none is said.
+        h.project_threads = .None
+        let t: u64 = add_thread(mut h, "x", "main", .Running)
+        h.threads[t].model = "p/odd"
+        h.threads[t].thinking = "minimal"
+        assert starts(mut h, t, "") == "p/small:low"
+        h.config.settings.thread_model = "p/small"
+        assert starts(mut h, t, "") == "p/small:minimal"
+        h.config.settings.thread_model = ""
+        assert starts(mut h, t, "") == "p/odd:minimal"
+        close_test_hub(move h)
+    }
+}
+
+test "a copy of the conversation keeps its model" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        h.config.settings.thread_model = "p/small:low"
+        // Without a session file there is nothing to copy, and it starts like any other.
+        assert starts(mut h, 0, ",\"context\":\"fork\"") == "p/small:low"
+        h.folder = h.config.dir.clone()
+        h.threads[0].session_file = "${h.folder}/main.jsonl"
+        assert starts(mut h, 0, ",\"context\":\"fork\"") == "p/big:high"
+        assert starts(mut h, 0, ",\"context\":\"fork\",\"model\":\"p/small\"") == "p/small:high"
+        // Nor does what was chosen matter to it, even if it can't be used.
+        h.config.settings.thread_model = "p/gone"
+        assert starts(mut h, 0, ",\"context\":\"fork\"") == "p/big:high"
+        close_test_hub(move h)
+    }
+}
+
+test "a model that can't be used starts nothing, and nothing else takes its place" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        for (said, why) in [("p/smal", "No model matches \"p/smal\""), ("small", "\"small\" is not the whole name of a model"), ("p/small:lots", "No model matches \"p/small:lots\""), ("anthropic/claude-haiku-5-5:low", "No API key for anthropic")] {
+            h.config.settings.thread_model = said.clone()
+            for got in [starts(mut h, 0, ""), asks_about(h, "swarm it 4"), asks_about(h, "grind it"), asks_about(h, "delusional: x")] {
+                if !got.starts_with(why) { std.test.assert_eq(said, got, why) }
+                assert got.contains("It is the model of your threads, \"threadModel\" in settings.json: /settings changes it")
+            }
+            assert starts(mut h, 0, "").ends_with("Only the user may choose another one")
+            assert starts(mut h, 0, ",\"model\":\"p/small\"") == "p/small:high"
+        }
+        // One without a price is only for runs without a limit, whose ever it is.
+        h.config.settings.thread_model = ""
+        h.project_threads = .Some(("Shop", "p/odd"))
+        assert starts(mut h, 0, "") == "p/odd:high" && asks_about(h, "swarm it 4") == "4 agents on odd"
+        h.limit = .Some(5.0)
+        assert starts(mut h, 0, "").contains("needs the price of p/odd") && asks_about(h, "swarm it 4").contains("the threads of Shop: /project edit changes it")
+        close_test_hub(move h)
+    }
+}
+
+test "the line before a swarm says the model of the agents and goes by its price" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        assert asks_about(h, "swarm it 4") == "4 agents, about $$10.00"
+        // The same one, said again.
+        for same in ["p/big", "p/big:high"] {
+            h.config.settings.thread_model = same.clone()
+            assert asks_about(h, "swarm it 4") == "4 agents, about $$10.00"
+        }
+        h.config.settings.thread_model = "p/big:low"
+        assert asks_about(h, "swarm it 4") == "4 agents on big:low, about $$10.00"
+        h.config.settings.thread_model = "p/small"
+        assert asks_about(h, "swarm it 4") == "4 agents on small, about $$0.10"
+        assert asks_about(h, "grind it") == "one number, try by try on small, about $$0.03 each"
+        // With all the thinking it has, whatever was chosen.
+        h.config.settings.thread_model = "p/small:low"
+        assert asks_about(h, "megacook") == "3 agents on small:high, about $$0.15"
+        // A limit that would be too little for the main model.
+        assert h.set_limit(.Some(1.0)) == ""
+        assert asks_about(h, "zerg it") == "up to 32 agents on small:low, about $$0.80" && asks_about(h, "delusional: x").contains("6 doubters on small:low, about ")
+        h.config.settings.thread_model = ""
+        assert asks_about(h, "swarm it 4").contains("4 agents would cost about $$10.00")
+        // The same name from someone else is another model.
+        assert ThreadModel { name: "q/big" }.said("p/big", "high", "") == " on q/big"
+        close_test_hub(move h)
+    }
+}
+
+test "threads whose plan ran out follow the choice for threads, and not the main session" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        h.config.settings.thread_model = "p/small:low"
+        h.out_model = "p/small"
+        h.out_main = "p/big"
+        h.out_usual = "p/small:low"
+        assert h.out_of_threads() && h.after_plan() is .None
+        h.capped = "The usage limit of your ChatGPT plan is reached"
+        assert without_codes(std.text.join(pause_lines(h, 200), ""), "").ends_with("Enter tries again · /settings for another model of the threads")
+        h.threads[0].model = "p/odd"
+        assert h.after_plan() is .None
+        h.config.settings.thread_model = "p/big:medium"
+        assert h.after_plan() is .Some(next) && next.0 == "p/big" && next.1 == "medium"
+        h.config.settings.thread_model = ""
+        assert h.after_plan() is .Some(next) && next.0 == "p/odd"
+        // One that can't be used is no reason to take another.
+        h.config.settings.thread_model = "p/gone"
+        assert h.after_plan() is .None
+        close_test_hub(move h)
+    }
+}
+
+test "pi gets the name as it was written" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        h.options.engine = "/usr/bin/pi"
+        h.config.settings.thread_model = "far/away:low"
+        assert starts(mut h, 0, "") == "far/away:low" && asks_about(h, "swarm it 4") == "4 agents on away:low"
+        close_test_hub(move h)
+    }
+}
+
+test "only the user's own settings choose it" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all("$root/config")?
+        for name in [".pi", ".pib"] {
+            std.sys.Fs.make_dir_all("$root/work/$name")?
+            std.sys.write_text("$root/work/$name/settings.json", "{\"threadModel\":\"p/dear\",\"theme\":\"dark\"}")?
+        }
+        let c = Config { dir: "$root/config", home: root.clone(), settings: load_settings("$root/config"), models: [] }
+        c.use_project("$root/work", "yes")
+        assert c.settings.theme == "dark" && c.settings.thread_model == "" && thread_model_value(c.settings) == "the same as the main session"
+        std.sys.write_text("$root/config/settings.json", "{\"threadModel\":\"p/small:low\"}")?
+        c.settings = load_settings("$root/config")
+        c.use_project("$root/work", "yes")
+        assert c.settings.thread_model == "p/small:low"
+        std.sys.Fs.remove_tree(root)?
+    }
+}

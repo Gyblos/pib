@@ -217,7 +217,7 @@ priv fn note_opening(mut h: Hub, n: u64) needs { Sys } {
         for (name, amount) in [("forIdeas", f.for_ideas), ("forPrototypes", f.for_tries), ("forDoubts", f.for_doubts), ("forGrind", f.for_grind)] { w.field_f64(name, amount) }
     }
     w.end_object()
-    let split: str = if f.money is .Some(all) { ". At most $$${money(all)}${if h.payer(h.threads[0].model) == .Plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)}, prototypes $$${money(f.for_tries)}, doubters $$${money(f.for_doubts)}, and grind it with what is left" } else { "" }
+    let split: str = if f.money is .Some(all) { ". At most $$${money(all)}${if d.order.plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)}, prototypes $$${money(f.for_tries)}, doubters $$${money(f.for_doubts)}, and grind it with what is left" } else { "" }
     let text: str = "The check passes. ${f.ideas} ideas from ${f.scouts} agents, ${f.tries} prototypes, a doubter for each that works$split"
     note_delusion(mut h, n, move w, text)
 }
@@ -376,7 +376,10 @@ fn tool_delusional(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs
     if max_cost is .Some(v) && !(v > 0.0) { max_cost = .None }
     if problem.len() == 0 && max_cost is .None && money_unsaid(mut h, call_id) { return }
     if problem.len() == 0 { problem = spawn_problem(h, 0, part_args("x", "x", model, false)) }
-    let of_agents: Option<Model> = h.pick_model(if model.len() > 0 { split_thinking(model).0 } else { h.threads[0].model.clone() })
+    // All of them have the same one, whatever the user chooses for the threads meanwhile.
+    if model.len() == 0 { model = h.said_thread_model().0 }
+    let of_agents: Option<Model> = h.agents_model(model)
+    order.plan = if of_agents is .Some(m) { m.plan } else { false }
     let each: f64 = if of_agents is .Some(m) { h.cost_of_one(m) } else { 0.0 }
     if problem.len() == 0 && max_cost is .Some(_) && !runs_pi(h.options) && of_agents is .Some(m) && !m.priced { problem = no_price(m) }
     let funnel: Funnel = Funnel {}
