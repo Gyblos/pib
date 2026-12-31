@@ -92,6 +92,7 @@ interface or -p --threads
 | `src/anthropic.blood`, `src/openai_chat.blood`, `src/responses.blood`, `src/google.blood`, `src/mistral.blood`, `src/bedrock.blood`, `src/pi_messages.blood` | One module for each API: its requests and its replies |
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
+| `src/guard.blood` | The files that `write` and `edit` leave alone |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, and their tools |
@@ -123,7 +124,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - **Linux.** The tests pass on Ubuntu, but nobody has used the interface there for real work. Try it in your terminal and tell us what looks wrong.
 - **Providers.** Only Anthropic has been tried for real. If you have an account with [another one](docs/providers.md), try it and tell us how it went.
 - **The editor.** Completing file names and pasting images.
-- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported-yet). `/export` and `/reload` are among the small ones.
+- **Missing parts of pi.** There is a [list](docs/pi-compatibility.md#not-ported-yet). Start with one of the small ones.
 
 ## Pull requests
 

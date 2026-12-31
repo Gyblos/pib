@@ -67,7 +67,9 @@ fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
 /// Stops every session because of the spending limit.
 fn cap(mut h: Hub, why: str) needs { Sys } {
     h.capped = why.clone()
-    warn(mut h, 0, "$why. Every session was stopped.")
+    // Whoever reads this may take it for the end of their credit.
+    let hint: str = if why.starts_with("Spending limit") { " This is the limit you gave pib, not your balance with the provider: raise it with /max-cost or --max-cost." } else { "" }
+    warn(mut h, 0, "$why. Every session was stopped.$hint")
     h.threads[0].inbox = []
     // Waiting without a request of its own: it would never hear about its threads.
     if h.threads[0].status == .Waiting { h.threads[0].error = why.clone() }
@@ -100,7 +102,7 @@ pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
 }
 
 /// Whether session `i` may load what its folder brings.
-fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs, std.sys.Stdio } {
+fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs } {
     let of_parent: str = h.threads[parent].trust.clone()
     if in_worktree || cwd == h.threads[parent].cwd { return of_parent }
     // `--approve` is about the folder pib was started in, so it doesn't count here.
@@ -148,10 +150,7 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
 
 fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        std.sys.Fs.make_dir_all(parent_dir(path))?
-        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, text)?
+        append_private(path, text)?
     } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
     }

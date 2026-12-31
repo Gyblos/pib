@@ -85,7 +85,7 @@ fn session_card(path: str) -> Option<SessionCard> needs { std.sys.Fs } {
         if role != "user" && role != "assistant" { continue }
         card.messages += 1
         let content: view std.json.Value = m.get_view("content") ?? continue
-        let words: str = content_said(content)
+        let words: str = without_note(content_said(content))
         if role == "user" && card.first.trim().len() == 0 { card.first = brief(words, 300) }
         card.said.push(std.text.lower(words))
         card.said.push("\n")

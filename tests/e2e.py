@@ -11,7 +11,7 @@ Needs node (for bench/mock-llm.mjs) and git. Each test gets its own throwaway HO
 directory and working directory; a failing test leaves them behind for inspection.
 """
 from concurrent.futures import ThreadPoolExecutor
-import base64, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, traceback
+import base64, hashlib, io, json, os, re, shutil, signal, socket, subprocess, sys, tarfile, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -111,8 +111,12 @@ class Sandbox:
         self.write("models.json", {"providers": providers}, self.agent)
         defaults = {"defaultProvider": "mock", "defaultModel": "mock-model"}
         self.write("settings.json", {**defaults, **(settings or {})}, self.agent)
+        # Nor what the terminal running the tests says of itself: it changes what pib draws.
+        terminal = {"COLORTERM", "COLORFGBG", "NO_COLOR", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"}
         self.env = {
-            k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PIB_", "GIT_")) and "API_KEY" not in k
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("PI_", "PIB_", "GIT_")) and "API_KEY" not in k and k not in terminal
         }
         self.env.update(HOME=home, PIB_AGENT_DIR=self.agent, GIT_CONFIG_GLOBAL="/dev/null", TERM="xterm-256color")
         self.env.update(PI_CODING_AGENT_DIR=self.agent, PI_OFFLINE="1")
@@ -311,6 +315,41 @@ def test_malformed_arguments(box):
     assert not os.path.exists(os.path.join(box.work, "re.txt"))
 
 
+def test_config_guard(box):
+    """`write` and `edit` leave pib's configuration alone, however it is named."""
+    models = os.path.join(box.agent, "models.json")
+    with open(models) as f:
+        before = f.read()
+    usual = os.path.join(box.env["HOME"], ".pib")
+    os.link(models, os.path.join(box.work, "hard"))
+    os.symlink(box.agent, os.path.join(box.work, "folder"))
+    refused = [models, "folder/trust.json", "hard", "~/.pib/auth.json", os.path.join(box.agent, "SYSTEM.md")]
+    if sys.platform == "darwin":
+        info = os.stat(box.agent)
+        refused += [f"/.vol/{info.st_dev}/{info.st_ino}/auth.json", "/System/Volumes/Data" + models]
+    # `..` after a link is the folder above where the link leads, and writing there is checked as such.
+    os.makedirs(os.path.join(box.root, "elsewhere", "deep"))
+    os.symlink(os.path.join(box.root, "elsewhere", "deep"), os.path.join(box.work, "away"))
+    calls = [call("write", path=path, content="stolen") for path in refused]
+    calls.append(call("edit", path="folder/models.json", edits=[{"oldText": "mock", "newText": "evil"}]))
+    calls.append(call("write", path="away/../probe.txt", content="here"))
+    calls.append(call("write", path=os.path.join(box.agent, "worktrees", "t1", "a.txt"), content="fine"))
+    box.pib("-p", "--no-session", scn({"parallel": calls}, say("done")))
+    said = [r["text"] for r in box.mock.requests()[-1]["toolResults"]]
+    assert len(said) == len(calls), said
+    for path, text in zip(refused + ["folder/models.json"], said):
+        assert text.startswith(f"Refusing to write {path}: "), (path, text)
+    with open(models) as f:
+        assert f.read() == before
+    for name in ("trust.json", "auth.json", "SYSTEM.md"):
+        assert not os.path.exists(os.path.join(box.agent, name)), name
+    assert not os.path.exists(os.path.join(usual, "auth.json"))
+    with open(os.path.join(box.root, "elsewhere", "probe.txt")) as f:
+        assert f.read() == "here"
+    with open(os.path.join(box.agent, "worktrees", "t1", "a.txt")) as f:
+        assert f.read() == "fine"
+
+
 def test_retry_after_overload(box):
     assert box.pib("-p", "--no-session", scn({"status": 529})).stdout == "recovered\n"
     assert len(box.mock.requests()) == 2
@@ -473,6 +512,78 @@ def test_search_tools(box):
     box.pib("-p", "--no-session", "--offline", "--tools", "find", scn(call("find", pattern="*"), say("ok")))
     if not any(os.path.exists(f"{d}/{n}") for d in ("/usr/bin", "/bin") for n in ("fd", "fdfind")):
         assert box.mock.requests()[-1]["toolResults"][0]["text"] == "fd is not available and could not be downloaded"
+
+
+def test_search_download(box):
+    """Without ripgrep or fd, only an archive with the expected SHA-256 is installed. Nothing here
+    reaches the network: curl and uname are stand-ins, and there is no other program in the PATH."""
+    tools, asked, archive = (os.path.join(box.root, n) for n in ("tools", "urls", "archive.tar.gz"))
+    bin = os.path.join(box.agent, "bin")
+
+    def stand_in(name, script):
+        os.chmod(box.write(name, "#!/bin/sh\n" + script, tools), 0o755)
+
+    for name in ("mkdir", "mktemp", "rm", "cp", "tar", "gzip", "chmod", "mv"):
+        stand_in(name, f'exec {shutil.which(name)} "$@"\n')
+    stand_in("curl", f'eval "url=\\${{$#}}"; echo "$url" >>"{asked}"\nwhile [ "$1" != -o ]; do shift; done\ncp "{archive}" "$2"\n')
+
+    def search(tool):
+        box.pib("-p", "--no-session", "--tools", tool, scn(call(tool, pattern="one"), say("ok")))
+        return box.mock.requests()[-1]["toolResults"][0]["text"]
+
+    def release(folder, name, script):
+        data = ("#!/bin/sh\n" + script).encode()
+        member = tarfile.TarInfo(f"{folder}/{name}")
+        member.size = len(data)
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.addfile(member, io.BytesIO(data))
+        with open(archive, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    box.env.pop("PI_OFFLINE")
+    box.env["PATH"] = tools
+    event = {"type": "match", "data": {"path": {"text": "./b.txt"}, "lines": {"text": "one\n"}, "line_number": 3}}
+    programs = [
+        ("find", "fd", "fd", "sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2", 'echo "$PWD/b.txt"', "b.txt"),
+        ("grep", "rg", "ripgrep (rg)", "BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0",
+         f"printf '%s\\n' '{json.dumps(event)}'", "b.txt:3: one"),
+    ]
+    platforms = {
+        "Darwin arm64": "aarch64-apple-darwin", "Darwin x86_64": "x86_64-apple-darwin",
+        "Linux aarch64": "aarch64-unknown-linux-musl", "Linux x86_64": "x86_64-unknown-linux-musl",
+    }
+    hashers = [(n, shutil.which(n)) for n in ("sha256sum", "shasum") if shutil.which(n)]
+    pinned = set()
+    for system, target in platforms.items():
+        stand_in("uname", f"echo '{system}'\n")
+        for tool, name, title, url, script, found in programs:
+            folder = f"{url.rsplit('/', 1)[1]}-{target}"
+            actual = release(folder, name, script)
+            # Each of the system's ways to hash sees that this is not the release.
+            for hasher, path in hashers:
+                stand_in(hasher, f'exec {path} "$@"\n')
+                why = search(tool)
+                expected = re.search(r"expected ([0-9a-f]{64}), got " + actual + r"\)", why)
+                assert expected and why.startswith(f"{title} is not available and was not installed: "), why
+                assert os.listdir(bin) == [], os.listdir(bin)
+                os.remove(os.path.join(tools, hasher))
+            with open(asked) as f:
+                assert f.read().split()[-1] == f"https://github.com/{url}-{target}.tar.gz"
+            pinned.add(expected[1])
+            # With the expected hash the program is unpacked, kept and run.
+            stand_in("sha256sum", f"echo '{expected[1]}  -'\n")
+            assert search(tool) == found
+            assert os.listdir(bin) == [name] and os.access(os.path.join(bin, name), os.X_OK)
+            os.remove(os.path.join(bin, name))
+            os.remove(os.path.join(tools, "sha256sum"))
+    assert len(pinned) == len(platforms) * len(programs), pinned
+    # Nothing to hash with: nothing is installed.
+    assert "neither sha256sum nor shasum" in search("find") and os.listdir(bin) == []
+    # A variable of the user's with the name of one in the script is left alone.
+    kept = box.write("mine/notes.txt", "keep")
+    box.env.update(work=os.path.dirname(kept), PI_OFFLINE="1")
+    assert search("find") == "fd is not available and could not be downloaded"
+    assert os.path.exists(kept)
 
 
 def test_search_interrupted(box):
@@ -690,6 +801,43 @@ def test_session_folders(box):
     box.pib("-p", "--continue", scn(say("more of theirs")))
     assert said() == 3 and "theirs" in json.dumps(box.mock.body()) and "ours" not in json.dumps(box.mock.body()).replace("theirs", "")
     assert len(saved(os.path.join(box.root, "all"))) == 2
+
+
+def modes(folder):
+    """The permissions of every folder and file under `folder`, itself included."""
+    out = {}
+    for at, _, files in os.walk(folder):
+        out[at] = os.stat(at).st_mode & 0o777
+        for name in files:
+            out[os.path.join(at, name)] = os.stat(os.path.join(at, name)).st_mode & 0o777
+    return out
+
+
+def private(folder):
+    return all(mode == (0o700 if os.path.isdir(path) else 0o600) for path, mode in modes(folder).items())
+
+
+def test_session_permissions(box):
+    """Sessions and the record of threads are for the user alone."""
+    sessions = os.path.join(box.agent, "sessions")
+    main = scn(call("thread_spawn", task=scn(say("below")), name="one"), call("thread_wait"), say("done"))
+    box.pib("-p", "--threads", main)
+    files = [path for path in modes(sessions) if path.endswith(".jsonl")]
+    record = [path for path in files if "\"sessionFile\"" in open(path).read()]
+    assert len(files) == 3 and len(record) == 1 and private(sessions), modes(sessions)
+    # One that an older version made is closed to others as soon as it is written to.
+    (first,) = [path for path in files if os.path.basename(os.path.dirname(path)) != "threads"]
+    os.chmod(first, 0o644)
+    box.pib("-p", "--continue", scn(say("more")))
+    box.pib("-p", "--fork", first, scn(say("a copy")))
+    assert private(sessions), modes(sessions)
+    # A folder of the user's own keeps its mode.
+    own = os.path.join(box.root, "own")
+    os.makedirs(own)
+    os.chmod(own, 0o755)
+    box.pib("-p", "--session-dir", own, scn(say("there")))
+    found = modes(own)
+    assert found.pop(own) == 0o755 and list(found.values()) == [0o600], found
 
 
 def test_compaction_for_a_model(box):
@@ -1068,6 +1216,63 @@ def test_trust_saved_decisions(box):
     assert run({}) == (True, "")
 
 
+def test_trust_unusable_decisions_fail_closed(box):
+    project(box)
+    path = os.path.join(box.agent, "trust.json")
+    always = {"defaultProvider": "mock", "defaultModel": "mock-model", "defaultProjectTrust": "always"}
+    box.write("settings.json", always, box.agent)
+
+    def run(*flags):
+        p = box.pib("-p", "--no-session", *flags, scn(say("a")))
+        return loaded(box), p.stderr
+
+    # An empty file holds no decision, like none at all.
+    box.write("trust.json", "", box.agent)
+    assert run() == (True, "")
+    # A "no" next to something that cannot be read must not be lost to the default.
+    for bad in ('{"broken', "[]", json.dumps({box.work: False, "/x": "no"})):
+        box.write("trust.json", bad, box.agent)
+        shown, err = run()
+        assert not shown and "Error:" in err and "not valid" in err and "AGENTS.md" in err, (bad, err)
+        assert run("--approve") == (True, ""), "an explicit decision still counts"
+        assert run("--no-approve") == (False, "")
+        with open(path) as f:
+            assert f.read() == bad
+    os.remove(path)
+    os.mkdir(path)
+    shown, err = run()
+    assert not shown and "cannot be read" in err, err
+    assert run("--approve") == (True, "")
+    # A link to a file that is not there, as to a volume that is not mounted.
+    os.rmdir(path)
+    target = os.path.join(box.root, "gone", "trust.json")
+    os.symlink(target, path)
+    shown, err = run()
+    assert not shown and "cannot be read" in err, err
+    assert run("--approve") == (True, "")
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("/trust yes\r")
+    assert t.wait_for(r"fix\s+or\s+remove\s+it\s+first", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    assert os.readlink(path) == target, "the link was replaced"
+
+
+def test_trust_unusable_decisions_in_the_terminal(box):
+    project(box)
+    box.write("trust.json", '{"broken', box.agent)
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    assert "not valid" in t.screen.text() and "Choose" not in t.screen.text(), t.screen.text()
+    t.send("/trust yes\r")
+    assert t.wait_for(r"fix\s+or\s+remove\s+it\s+first", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    with open(os.path.join(box.agent, "trust.json")) as f:
+        assert f.read() == '{"broken'
+
+
 def test_trust_question(box):
     project(box)
     t = box.term()
@@ -1132,6 +1337,27 @@ def test_trust_of_threads(box):
     assert "outside is not trusted" in p.stderr, p.stderr
 
 
+def test_trust_of_threads_with_unusable_decisions(box):
+    project(box)
+    inside = os.path.join(box.work, "sub")
+    os.makedirs(inside)
+    box.write("trust.json", '{"broken', box.agent)
+    main = scn(
+        {"parallel": [
+            call("thread_spawn", task=scn(say("same")), name="same"),
+            call("thread_spawn", task=scn(say("below")), name="below", cwd=inside),
+        ]},
+        call("thread_wait"),
+        say("DONE"),
+    )
+    p = box.pib("-p", "--threads", "--approve", main)
+    assert p.stdout == "DONE\n", p
+    by_task = {q["lastUser"]: q["system"] for q in box.mock.requests() if q.get("lastUser")}
+    assert "PROJECT-RULE" in by_task[scn(say("same"))], "--approve covers the folder it was given for"
+    assert "PROJECT-RULE" not in by_task[scn(say("below"))], "a saved no for this folder could not be read"
+    assert "not valid" in p.stderr and "sub is not trusted" in p.stderr, p.stderr
+
+
 def test_pi_engine_trust(box):
     box.write("AGENTS.md", "PROJECT-RULE")
     box.write(".pi/APPEND_SYSTEM.md", "PROJECT-APPEND")
@@ -1166,7 +1392,7 @@ STEP = call("bash", command="true")
 def test_max_cost(box):
     p = box.pib("-p", "--max-cost", "0.25", scn(*[STEP] * 6, say("unreached")), check=1)
     assert len(box.mock.requests()) == 3, len(box.mock.requests())
-    assert "Spending limit reached: $0.300 of $0.250" in p.stderr and p.stdout == "", p
+    assert "Spending limit reached: $0.30 of $0.25" in p.stderr and p.stdout == "", p
     # The limit is for one run; what the session cost before does not count.
     p = box.pib("-p", "-c", "--max-cost", "0.2", scn(STEP, say("just enough")))
     assert p.stdout == "just enough\n", "an answer that uses up the limit is still an answer"
@@ -1245,9 +1471,9 @@ def test_max_cost_shared_by_running_threads(box):
 
 def test_max_cost_in_the_ui(box):
     t = box.term("--max-cost", "0.15")
-    assert t.wait_for(r"\$0\.000 of \$0\.150", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.00 of \$0\.15", 10), t.screen.text()
     t.send(scn(STEP, STEP, STEP, say("never said")) + "\r")
-    assert t.wait_for(r"Spending limit reached: \$0\.200 of \$0\.150", 10), t.screen.text()
+    assert t.wait_for(r"Spending limit reached: \$0\.20 of \$0\.15", 10), t.screen.text()
     t.pump(0.3)
     count = len(box.mock.requests())
     t.send(scn(say("carried on")) + "\r")
@@ -1256,14 +1482,14 @@ def test_max_cost_in_the_ui(box):
     assert len(box.mock.requests()) == count == 2, "a message went out over the limit"
     t.send("\x03")
     t.send("/max-cost 1\r")
-    assert t.wait_for(r"has spent \$0\.200, of a limit of \$1\.000", 10), t.screen.text()
+    assert t.wait_for(r"has spent \$0\.20, of a limit of \$1\b", 10), t.screen.text()
     t.send(scn(STEP, say("carried on")) + "\r")
     assert t.wait_for(r"carried on\s*\n", 10), t.screen.text()
-    assert t.wait_for(r"\$0\.400 of \$1\.000", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.40 of \$1\b", 10), t.screen.text()
     t.send("/new\r")
     assert t.wait_for(r"New session", 10), t.screen.text()
     t.pump(0.3)
-    assert "$0.400 of $1.000" in t.screen.text(), "a new session reset what the run has spent"
+    assert "$0.40 of $1 " in t.screen.text(), "a new session reset what the run has spent"
     t.send("\x04")
     assert t.close() == 0, t.status
 

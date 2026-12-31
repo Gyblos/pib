@@ -50,6 +50,12 @@ priv struct Url {
     path: str
 }
 
+priv fn is_loopback(host: str) -> bool {
+    // 127.x.y.z only as digits and dots: a name such as 127.example.com is not this machine.
+    let dotted: bool = host.starts_with("127.") && std.text.skip_bytes(host, 0, { c => (c >= '0' && c <= '9') || c == '.' }) == host.len()
+    host == "localhost" || host == "::1" || dotted
+}
+
 priv fn parse_url(url: str) -> Option<Url> {
     let secure: bool = url.starts_with("https://")
     if !secure && !url.starts_with("http://") { return .None }
@@ -275,6 +281,10 @@ pub fn http_post(
     match parse_url(url_text) {
         .Some(url) => if url.secure {
             open_tls(url, headers, body, move spare, proxy)
+        } else if !is_loopback(url.host) {
+            // Keys and prompts must not travel in clear text to another machine.
+            close_spare(move spare)
+            failed_stream("Refusing plain http to ${url.host}: use https://, or a server on this machine")
         } else {
             close_spare(move spare)
             open_socket(url, headers, body)
@@ -607,6 +617,15 @@ pub fn HttpStream.close(move s: HttpStream) needs { Libcurl, std.sys.Net } {
         .Some(l) => l.close(),
         .None => {},
     }
+}
+
+test "plain http is only allowed to this machine" {
+    assert is_loopback("127.0.0.1")
+    assert is_loopback("localhost")
+    assert is_loopback("::1")
+    assert !is_loopback("example.com")
+    assert !is_loopback("127.example.com")
+    assert !is_loopback("localhost.example.com")
 }
 
 test "urls split into host, port and path" {

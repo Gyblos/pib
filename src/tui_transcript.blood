@@ -102,7 +102,7 @@ fn ui_start_text(mut ui: Ui, musing: bool) {
 }
 
 fn ui_echo_user(mut ui: Ui, m: Message) {
-    let text: str = m.text()
+    let text: str = without_note(m.text())
     let images: u64 = 0
     for b in m.content {
         if b.kind == "image" { images += 1 }
@@ -168,7 +168,7 @@ priv fn ui_count_change(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
 fn ui_tool_done(mut ui: Ui, call: ToolCall, o: ToolOutcome) {
     ui.turn.tools += 1
     if (call.name == "edit" || call.name == "write") && !o.failed { ui_count_change(mut ui, call, o) }
-    if (call.name == "thread_spawn" || call.name == "thread_wait") && !o.failed && !ui.expanded { return }
+    if (call.name == "thread_spawn" || call.name == "thread_wait" || call.name == "thread_swarm") && !o.failed && !ui.expanded { return }
     let lines: Vec<str> = tool_card(call.name, j_parse(call.args) ?? .Null, o, ui_place(ui))
     ui_flush(mut ui)
     ui_card(mut ui, lines)
@@ -230,7 +230,7 @@ fn ui_print_started(mut ui: Ui, h: Hub) {
         let notes: Vec<str> = []
         if other.len() > 0 { notes.push(other) }
         if t.branch.len() > 0 { notes.push(t.branch.clone()) }
-        let line: str = title_line("$FAINT${branch_lead(depths, k)}$PLAIN${thread_ink(t.id)}$ICON_THREAD$PLAIN", [span("$BOLD${thread_ink(t.id)}", name), span("", "  ${one_line(brief(t.task, 200))}")], std.text.join(notes, " · "), width)
+        let line: str = title_line("$FAINT${branch_lead(depths, k)}$PLAIN${thread_ink(t.id)}$ICON_THREAD$PLAIN", [span("$BOLD${thread_ink(t.id)}", name), span(DIM, "  started  "), span("", one_line(brief(t.task, 200)))], std.text.join(notes, " · "), width)
         ui_card(mut ui, [line])
     }
 }

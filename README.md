@@ -1,6 +1,8 @@
 # pib
 
-**A small, fast coding agent for the terminal that can split work across parallel sessions.**
+**The coding agent for delusional engineers.**
+
+Ask for something unreasonable and say `swarm it`: pib splits the work among as many agents as you want, all at once, in one small and fast program for the terminal.
 
 pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://github.com/anomalyco/blood), with one big addition: threads. The session you talk to can start other sessions, give each one a task, follow what they do and bring their reports together.
 
@@ -15,7 +17,8 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 
 ## Why pib
 
-- **Threads.** Up to four sessions work at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
+- **Swarms.** `swarm it 14` starts fourteen agents together, `zerg it` as many as your spending limit allows, and `megacook` has three of them solve the same thing and keeps the best ([how](docs/threads.md#starting-a-swarm)).
+- **Threads.** The model can also start sessions on its own, up to four at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
 - **Several projects in one terminal.** Up to nine [main sessions](docs/usage.md#several-leaders) side by side. A line of tabs says who is working, who is done and who has a question for you.
 - **Light.** One 3 MB binary. Eight sessions at once take 20 MB, against 940 MB for pi ([measurements](docs/performance.md)).
 - **Your choice of model.** Claude, GPT, Gemini, and over a thousand more from [40 providers](docs/providers.md), or your own server.
@@ -73,7 +76,7 @@ In the interface, `/help` lists the commands and Esc interrupts.
 
 ## Threads
 
-Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch.
+Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch. To start a whole swarm at once, say `swarm it`, or `swarm it 14` for exactly fourteen agents ([more words](docs/threads.md#starting-a-swarm)).
 
 | Command | What it does |
 |---|---|

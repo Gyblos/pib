@@ -384,6 +384,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
 priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
     if ui.editor.text.trim().len() == 0 { return }
+    // Only where it was typed: what is pasted may say anything.
+    let word: Option<SwarmWord> = if ui.focus == "main" { find_swarm(ui.editor.text) } else { .None }
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
     if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
@@ -405,8 +407,14 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         ui.editor.set(text)
         return
     }
+    let problem: str = h.swarm_problem(word)
+    if problem.len() > 0 {
+        ui_say(mut ui, WARN, "", problem)
+        ui.editor.set(text)
+        return
+    }
     let none: Vec<Block> = []
-    if !h.prompt(focus, text, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
+    if !h.prompt_for(focus, text, word, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
 }
 
@@ -435,7 +443,7 @@ fn ui_dequeued(mut ui: Ui, mut h: Hub, id: str, data: std.json.Value) needs { Sy
     for (list, kind) in [("steering", "steer"), ("followUp", "follow_up")] {
         for text in text_list(data, list) ?? [] {
             // What threads say goes on waiting.
-            if from_thread(text) { ui_send(mut h, id, kind, "message", text) } else { mine.push(text.clone()) }
+            if from_thread(text) { ui_send(mut h, id, kind, "message", text) } else { mine.push(without_note(text)) }
         }
     }
     let n: u64 = mine.len()

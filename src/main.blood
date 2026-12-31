@@ -80,6 +80,10 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
             trust = "no"
         }
     }
+    if trust == "no" {
+        let problem: str = trust_error(o, config, cwd)
+        if problem.len() > 0 { std.sys.Stdio.eprintln("Error: $problem") }
+    }
     config.use_project(cwd, trust)
     config.use_key(o, "")
     let warnings: Vec<str> = config.choose_scope(o)

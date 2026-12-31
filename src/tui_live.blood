@@ -6,11 +6,25 @@ priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 
 fn spinner(at: u64) -> str { "$GLOW${SPINNER[at % 10]}$PLAIN" }
 
+/// Dollars and cents. Three decimals would look like thousands to whoever writes them with a dot, so
+/// only what is under a cent has them.
 fn money(cost: f64) -> str {
     let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
-    let rest: u64 = mills % 1000
-    let pad: str = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
-    "${mills / 1000}.$pad$rest"
+    if mills > 0 && mills < 10 { return "0.00$mills" }
+    let all: u64 = (cost * 100.0 + 0.5).to_u64()
+    "${all / 100}.${if all % 100 < 10 { "0" } else { "" }}${all % 100}"
+}
+
+/// A limit: `50`, or `2.50` when it is not whole.
+fn money_limit(limit: f64) -> str {
+    let text: str = money(limit)
+    if text.ends_with(".00") { text[0..text.len() - 3].clone() } else { text }
+}
+
+test "money is not taken for thousands" {
+    assert money(7.58) == "7.58" && money(0.05) == "0.05" && money(0.0) == "0.00" && money(1234.5) == "1234.50"
+    assert money(0.003) == "0.003" && money(0.0099) == "0.01" && money(0.996) == "1.00"
+    assert money_limit(50.0) == "50" && money_limit(2.5) == "2.50"
 }
 
 /// A number of tokens in a few letters: `850`, `2.4k`, `124k`, `1M`.
@@ -201,6 +215,13 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     let i: u64 = h.find(ui.focus) ?? 0
     let t: view Thread = h.threads[i]
     let at: u64 = std.text.rfind(t.model, "/") ?? 0
+    if ui.word is .Some(w) {
+        // What Enter is about to do is worth more than where it is.
+        return match h.plan_swarm(w) {
+            .Ok(o) => "$ROSE$ICON_SWARM $PLAIN${cut_text("${w.way.name()} · ${o.summary()} · ${ui.bindings.shown("tui.input.submit")} starts it", width - 2)}",
+            .Err(why) => "$WARN${cut_text(why, width)}$PLAIN",
+        }
+    }
     let left: str = if t.model.len() == 0 { "" } else if at > 0 { "$FAINT${t.model[0..at + 1]}$DIM${t.model[at + 1..]}$PLAIN" } else { "$DIM${t.model}$PLAIN" }
     if text_width(t.model) > width { left = "$DIM${cut_text(last_part(t.model), width)}$PLAIN" }
     if t.thinking.len() > 0 && t.thinking != "off" && text_width(t.model) + t.thinking.len() + 2 <= width { left.push("  ${level_ink(t.thinking)}${t.thinking}$PLAIN") }
@@ -212,7 +233,7 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     }
     let cost: f64 = 0.0
     for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money_limit(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.
@@ -257,7 +278,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let work: Vec<str> = []
     let place: CardPlace = ui_place(ui)
     for call in ui.running {
-        if call.name == "thread_wait" || call.name == "thread_spawn" { continue }
+        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" { continue }
         let took: u64 = if now > call.since { now - call.since } else { 0 }
         work.push(working_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width, ui.light + work.len() * 3))
         if call.line.len() > 0 { work.push("  $FAINT│ $PLAIN$DIM${cut_text(call.line, width - 4)}$PLAIN") }
@@ -274,7 +295,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     for line in crew { state.push(line.clone()) }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
-    for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(q), width - 12)}$PLAIN") }
+    for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(without_note(q)), width - 12)}$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }
     if state.len() > 0 && !(lines.len() == 0 && ui.spaced) { lines.push("") }
     for line in state { lines.push(line.clone()) }
@@ -294,6 +315,11 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let airy: bool = ui.height >= 20
     if airy || label.len() > 0 { lines.push(box_line(edge, margin, label)) }
     let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
+    if ui.word is .Some(w) {
+        let spans: Vec<(u64, u64)> = []
+        for r in ui.editor.rows(ui.editor.width) { spans.push((r.from, r.to)) }
+        rows = light_word(w, ui.editor.text, spans, if ui.settings.shine { ui.light } else { 0 })
+    }
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
@@ -338,6 +364,7 @@ priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
 }
 
 fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
+    ui.word = if ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
     ui_title(mut ui, h, mut out)

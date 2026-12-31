@@ -1,0 +1,400 @@
+/// The limits of the hub: how many threads run, how deep they nest and how many there can be. Also
+/// the helpers that the tests of the hub share.
+///
+/// Sessions here are `cat`, so what the hub writes to one can be read back, and what a session
+/// says is handed to `session_line`, as if its process had written it.
+namespace pib;
+
+/// A hub with its main session, whose threads and files live in a folder of their own.
+fn test_hub() -> Hub needs { Sys } {
+    let dir: str = "/tmp/pib-hub-test-${random_hex(8)}"
+    let _ = write_tool("session.sh", "#!/bin/sh\nexec cat\n", dir, "/")
+    let chmod: std.sys.Command = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "+x")
+    std.sys.arg(mut chmod, "$dir/session.sh")
+    try {
+        let _ = std.sys.Process.run(chmod)?
+    } catch {
+        _ => assert false,
+    }
+    let config: Config = Config { dir: dir.clone(), home: dir.clone(), settings: Settings {}, models: [] }
+    let h: Hub = Hub { options: Options {}, config, program: "$dir/session.sh", folder: "", watch: open_watch() }
+    h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: dir.clone() })
+    h.workers.push(.None)
+    h
+}
+
+fn close_test_hub(move h: Hub) needs { Sys } {
+    let dir: str = h.config.dir.clone()
+    h.close()
+    try {
+        std.sys.Fs.remove_tree(dir)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not remove $dir"),
+    }
+}
+
+/// Adds a thread without starting a process for it.
+fn add_thread(mut h: Hub, id: str, parent: str, status: ThreadStatus) -> u64 {
+    let depth: u64 = if h.find(parent) is .Some(p) { h.threads[p].depth + 1 } else { 1 }
+    let cwd: str = h.threads[0].cwd.clone()
+    h.threads.push(Thread { id: id.clone(), name: "name-$id", parent: parent.clone(), depth, task: "task of $id", status, cwd })
+    h.workers.push(.None)
+    h.threads.len() - 1
+}
+
+/// The lines the hub has written to session `i` since the last call. `cat` gives them back in
+/// order, so all of them are there once a marker written now comes back.
+fn sent(mut h: Hub, i: u64) -> Vec<str> needs { Sys } {
+    let marker: str = r#"{"type":"test-marker"}"#
+    assert tell(mut h, i, marker)
+    let lines: Vec<str> = []
+    match move std.mem.replace(mut h.workers[i], .None) {
+        .Some(w) => {
+            let worker: Worker = move w
+            let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+            loop {
+                let found: bool = false
+                loop {
+                    match take_line_from(mut worker.out, mut worker.seen) {
+                        .Some(line) => {
+                            if line == marker {
+                                found = true
+                                break
+                            }
+                            lines.push(line)
+                        },
+                        .None => break,
+                    }
+                }
+                if found { break }
+                chunk.clear()
+                let got: u64 = try {
+                    worker.child.read_stdout_within(mut chunk, 30_000_000_000)?
+                } catch {
+                    std.sys.IoError { .. } => 0,
+                }
+                assert got > 0
+                worker.out.push_bytes(chunk.view_of())
+            }
+            put_worker(mut h, i, move worker)
+        },
+        .None => assert false,
+    }
+    lines
+}
+
+/// Starts the process of session `i` and forgets what the hub wrote on starting it.
+fn attach(mut h: Hub, i: u64) needs { Sys } {
+    assert launch(mut h, i)
+    let _ = sent(mut h, i)
+}
+
+/// What a line the hub wrote says under `key`.
+fn said(line: str, key: str) -> str {
+    j_str_or(j_parse(line) ?? .Null, key, "")
+}
+
+/// The prompts among `lines`.
+fn prompts(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        if said(line, "type") == "prompt" { out.push(line.clone()) }
+    }
+    out
+}
+
+/// The answer to the tool call `call_id`: what it says and whether it is an error.
+fn answer_to(lines: Vec<str>, call_id: str) -> (str, bool) {
+    for line in lines {
+        if said(line, "type") == "extension_ui_response" && said(line, "id") == call_id {
+            let value: std.json.Value = j_parse(said(line, "value")) ?? .Null
+            return (j_str_or(value, "text", ""), j_bool_or(value, "isError", false))
+        }
+    }
+    assert false
+    ("", true)
+}
+
+/// Session `i` calls a thread tool, as its process would.
+fn tool_request(mut h: Hub, i: u64, call_id: str, tool: str, args: str) needs { Sys } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "extension_ui_request")
+    w.field_str("id", call_id)
+    w.field_str("title", "$HUB_PREFIX{\"tool\":\"$tool\",\"args\":$args}")
+    w.end_object()
+    session_line(mut h, i, w.finish())
+}
+
+/// Calls a thread tool and returns its answer. Session `i` must be attached.
+fn call_tool(mut h: Hub, i: u64, tool: str, args: str) -> (str, bool) needs { Sys } {
+    tool_request(mut h, i, "call", tool, args)
+    answer_to(sent(mut h, i), "call")
+}
+
+/// Session `i` writes a reply that cost `cost` dollars.
+fn reply(mut h: Hub, i: u64, text: str, cost: f64) needs { Sys } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "message_end")
+    w.key("message")
+    w.begin_object()
+    w.field_str("role", "assistant")
+    w.key("content")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("type", "text")
+    w.field_str("text", text)
+    w.end_object()
+    w.end_array()
+    w.key("usage")
+    w.begin_object()
+    w.field_u64("input", 10)
+    w.field_u64("output", 5)
+    w.key("cost")
+    w.begin_object()
+    w.field_f64("input", cost)
+    w.end_object()
+    w.end_object()
+    w.field_str("stopReason", "stop")
+    w.end_object()
+    w.end_object()
+    session_line(mut h, i, w.finish())
+}
+
+/// Session `i` accepts what it was sent and stops working.
+fn finish_turn(mut h: Hub, i: u64) needs { Sys } {
+    while h.threads[i].unacked > 0 {
+        session_line(mut h, i, r#"{"type":"response","id":"h-prompt-0","success":true}"#)
+    }
+    session_line(mut h, i, r#"{"type":"agent_settled"}"#)
+}
+
+fn statuses(h: Hub) -> str {
+    let out: Vec<str> = []
+    for i in 1..h.threads.len() { out.push(h.threads[i].status.text()) }
+    std.text.join(out, " ")
+}
+
+test "no more threads run than --max-threads; the rest start in order" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 2
+        attach(mut h, 0)
+
+        let (first, _) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"one","name":"a"}"#)
+        assert first.starts_with("Started thread \"a\" (t1)")
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"two"}"#)
+        let (third, is_error) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"three"}"#)
+        assert third.starts_with("Queued thread \"t3\" (t3): at most 2 run at once")
+        assert !is_error
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"four"}"#)
+        assert statuses(h) == "running running queued queued"
+        assert h.workers[3] is .None
+
+        reply(mut h, 1, "one done", 0.0)
+        finish_turn(mut h, 1)
+        start_queued(mut h)
+        assert statuses(h) == "done running running queued"
+        // The oldest in the queue went first, and was given its task.
+        let lines: Vec<str> = prompts(sent(mut h, 3))
+        assert lines.len() == 1
+        assert said(lines[0], "message") == "three"
+        close_test_hub(move h)
+    }
+}
+
+test "a thread that waits for its own threads does not take up a slot" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"split the work"}"#)
+        let (queued, _) = call_tool(mut h, 1, "thread_spawn", r#"{"task":"a part"}"#)
+        assert queued.starts_with("Queued")
+        assert statuses(h) == "running queued"
+
+        tool_request(mut h, 1, "w", "thread_wait", "{}")
+        start_queued(mut h)
+        assert statuses(h) == "waiting running"
+        close_test_hub(move h)
+    }
+}
+
+test "--max-threads 0 still runs one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 0
+        let _ = add_thread(mut h, "t1", "main", .Queued)
+        let _ = add_thread(mut h, "t2", "main", .Queued)
+        start_queued(mut h)
+        assert statuses(h) == "running queued"
+        close_test_hub(move h)
+    }
+}
+
+test "a queued thread that is stopped never starts" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        let _ = add_thread(mut h, "t1", "main", .Running)
+        let _ = add_thread(mut h, "t2", "main", .Queued)
+        assert h.stop("t2") == 1
+        assert h.stop("t1") == 1
+        start_queued(mut h)
+        assert statuses(h) == "stopped stopped"
+        assert h.workers[2] is .None
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose process cannot start waits while others run, and fails when none does" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.program = "${h.config.dir}/no-such-program"
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Queued)
+        start_queued(mut h)
+        assert h.threads[t2].status == .Queued
+        assert h.threads[t2].error == ""
+        // It is not tried again right away.
+        assert h.full_until > 0
+
+        h.threads[t1].status = .Done
+        h.full_until = 0
+        start_queued(mut h)
+        assert h.threads[t2].status == .Failed
+        assert h.threads[t2].error.starts_with("Could not start")
+        // The parent is told.
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].inbox[0].text.contains("Could not start")
+        close_test_hub(move h)
+    }
+}
+
+test "threads cannot nest deeper than --max-depth" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_depth = 2
+        attach(mut h, 0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"one"}"#)
+        let (_, child_refused) = call_tool(mut h, 1, "thread_spawn", r#"{"task":"two"}"#)
+        assert !child_refused
+        assert h.threads[2].parent == "t1"
+        assert h.threads[2].depth == 2
+
+        let (why, is_error) = call_tool(mut h, 2, "thread_spawn", r#"{"task":"three"}"#)
+        assert is_error
+        assert why == "Threads cannot be nested deeper than 2; do this yourself"
+        assert h.threads.len() == 3
+
+        // Each session is told how deep it is.
+        let env: Vec<str> = worker_env(h, 2)
+        assert env.contains("PIB_DEPTH=2")
+        assert env.contains("PIB_MAX_DEPTH=2")
+        assert env.contains("PIB_THREAD_ID=t2")
+
+        h.options.max_depth = 0
+        let (_, refused) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"four"}"#)
+        assert refused
+        close_test_hub(move h)
+    }
+}
+
+test "there is a limit of unfinished threads" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for n in 0..OPEN_LIMIT { let _ = add_thread(mut h, "t${n + 1}", "main", .Waiting) }
+        let (why, is_error) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"one more"}"#)
+        assert is_error
+        assert why == "256 threads have not finished yet: wait for some of them first"
+        assert h.threads.len() == OPEN_LIMIT + 1
+
+        h.threads[1].status = .Done
+        h.spawned = OPEN_LIMIT
+        let (_, refused) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"one more"}"#)
+        assert !refused
+        close_test_hub(move h)
+    }
+}
+
+test "there is a limit of threads in all" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for n in 0..THREAD_LIMIT - 1 { let _ = add_thread(mut h, "t${n + 1}", "main", .Done) }
+        h.spawned = THREAD_LIMIT - 1
+        let (_, refused) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the last one"}"#)
+        assert !refused
+
+        let (why, is_error) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"one too many"}"#)
+        assert is_error
+        assert why == "This session has started 2000 threads, which is the limit"
+        close_test_hub(move h)
+    }
+}
+
+test "every thread tool the model is offered is carried out" {
+    for spec in thread_specs() { assert j_parse(spec.schema) is .Some(_) }
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for name in thread_tool_names() {
+            let (text, _) = call_tool(mut h, 0, name, "{}")
+            assert !text.starts_with("Unknown tool")
+        }
+        let (text, is_error) = call_tool(mut h, 0, "thread_nothing", "{}")
+        assert is_error
+        assert text == "Unknown tool thread_nothing"
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose worktree is still being made does not start" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        h.threads[t1].preparing = true
+        start_queued(mut h)
+        assert h.threads[t1].status == .Queued
+        assert h.workers[t1] is .None
+
+        h.threads[t1].preparing = false
+        start_queued(mut h)
+        assert h.threads[t1].status == .Running
+        assert h.threads[t1].started_ms > 0
+        close_test_hub(move h)
+    }
+}
+
+test "queued threads wait while the hub has no room for more processes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        h.full_until = mono_ms() + 600_000
+        start_queued(mut h)
+        assert h.threads[t1].status == .Queued
+        assert h.workers[t1] is .None
+
+        h.full_until = 0
+        start_queued(mut h)
+        assert h.threads[t1].status == .Running
+        assert h.workers[t1] is .Some(_)
+        close_test_hub(move h)
+    }
+}
+
+test "the main session does not count among the unfinished threads" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for n in 0..OPEN_LIMIT - 1 { let _ = add_thread(mut h, "t${n + 1}", "main", .Waiting) }
+        h.threads[0].status = .Running
+        h.spawned = OPEN_LIMIT - 1
+        let (_, refused) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the last one"}"#)
+        assert !refused
+        close_test_hub(move h)
+    }
+}

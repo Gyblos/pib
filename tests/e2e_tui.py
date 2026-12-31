@@ -477,8 +477,6 @@ def test_tui_change(box):
 def test_tui_colors(box):
     """The colors suit the terminal: its background, how many it has, or none at all."""
     def drawn(answer="", **env):
-        box.env.pop("COLORTERM", None)
-        box.env.pop("COLORFGBG", None)
         saved = dict(box.env)
         box.env.update(env)
         t = box.term("--no-threads")
@@ -498,6 +496,7 @@ def test_tui_colors(box):
     assert dark in drawn(COLORTERM="truecolor")
     assert light in drawn("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c", COLORTERM="truecolor")
     assert light in drawn(COLORTERM="truecolor", COLORFGBG="0;15")
+    assert dark in drawn(TERM_PROGRAM="ghostty")
     assert "38;5;" in drawn() and "38;2;" not in drawn()
     assert "38;" not in drawn(NO_COLOR="1")
     plain = drawn(TERM="linux")
@@ -596,6 +595,25 @@ def test_tui_nested_threads(box):
     assert t.close() == 0, t.status
     saved = [json.loads(line) for name in glob.glob(box.root + "/**/threads/*.jsonl", recursive=True) for line in open(name) if '"toolCalls"' in line]
     assert any(r["name"] == "deep" and r["tools"] == "read 1,bash 2" and r["skills"] == "tidy" and r["contextTokens"] > 0 for r in saved), saved
+
+
+def test_tui_board_models(box):
+    """Each line of the board says which model a session uses and how much it thinks, while there is room."""
+    thinking_models(box)
+    task = scn(call("bash", command="sleep 4"), say("over"))
+    main = scn({"parallel": [call("thread_spawn", task=task, name="deep", model="think-two:high"), call("thread_spawn", task=task, name="same")]}, call("thread_wait"), say("Back."))
+    for cols in (120, 82, 50):
+        t = box.term("--model", "think-one:low", cols=cols)
+        assert t.wait_for(r"/help", 10), t.screen.text()
+        t.send(main + ENTER)
+        assert t.wait_for(r"Waiting for 2 threads", 10), t.screen.text()
+        t.send(TAB)
+        seen = r"main +think-one +low [\s\S]*deep +think-two +high [\s\S]*same +think-one +low " if cols > 60 else r"── deep ─[\s\S]*think-two +high"
+        assert t.wait_for(seen, 5), t.screen.text()
+        assert ("think-one" in t.screen.text()) == (cols > 60), t.screen.text()
+        t.send(TAB + "\x1b", 0.3)
+        t.send("\x03\x04")
+        assert t.close() == 0, t.status
 
 
 def test_tui_many_threads(box):
@@ -743,3 +761,43 @@ def test_tui_suspend(box):
     t.send(CTRL_D)
     t.send("exit\r")
     assert t.close() == 0, t.status
+
+
+def test_tui_swarm_word(box):
+    """The box says what the word will do before it is sent, and what pib adds to the message is never shown."""
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("tidy up, swarm it 2")
+    assert t.wait_for(r"swarm it · 2 agents · \S+ starts it", 5), t.screen.text()
+    jobs = [{"name": n, "task": scn(call("bash", command="sleep 1"), say(f"{n} is tidy"))} for n in ("north", "south")]
+    t.send(" " + scn(call("thread_swarm", agents=jobs), say("all is tidy")) + "\r")
+    assert t.wait_for(r"north[\s\S]*started", 10) and t.wait_for(r"all is tidy\s*\n", 15), t.screen.text()
+    assert "pib-swarm" not in t.screen.text() and "asks pib for" not in t.screen.text(), t.screen.text()
+    t.send("/tree\r")
+    assert t.wait_for(r"user: tidy up", 5) and "pib-swarm" not in t.screen.text(), t.screen.text()
+    t.send("\x1b")
+    assert t.wait_for(r"Ask for anything", 5), t.screen.text()
+    t.send("zerg it\x1b[D")
+    assert t.wait_for(r"zerg it · up to 48 agents", 5), t.screen.text()
+    t.send("\x15\x0b")
+    assert t.wait_for(r"Ask for anything", 5), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_swarm_too_dear(box):
+    """A swarm that doesn't fit in the limit stays in the box, with what to do about it."""
+    t = box.term("--max-cost", "4000")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("swarm it 6 now")
+    assert t.wait_for(r"6 agents would cost", 5), t.screen.text()
+    t.send("\r")
+    assert t.wait_for(r"Raise it with /max-cost 18\d+[\s\S]*swarm it 6 now", 5), t.screen.text()
+    assert not box.mock.requests()
+    t.send("\x15\x0b/max-cost 20000\r")
+    assert t.wait_for(r"20000", 5), t.screen.text()
+    t.send("swarm it 6 now")
+    assert t.wait_for(r"6 agents, about \$15000", 5), t.screen.text()
+
+
+test_tui_swarm_too_dear.sandbox = {"price": 0.1}

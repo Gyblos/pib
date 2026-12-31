@@ -37,7 +37,9 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 
 - **The system prompt is not a message**: pi stores its prompt and its tools as the first message of a session, and RPC clients see it. pib builds them for each request, and skips that message in sessions that pi wrote.
 - **Proxies**: `HTTPS_PROXY` and the others are read by libcurl. As in curl, for plain HTTP the name has to be `http_proxy`.
+- **Private sessions**: pib makes session files and the record of threads readable by you alone (mode 600, in folders of mode 700), since they hold what the tools gave. One that others could read is closed to them when pib next writes to it. Folders that were already there keep their mode.
 - **Exported pages**: The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.
 - **The interface**: It prints into the terminal's own scrollback, so what is already there stays as it was: showing tool output in full (Ctrl+O) prints the last one again. `/share` asks before it uploads, and `/import` does not ask. A session of another folder opens as a copy in this one. The times of labels are in UTC.
+- **Programs that search**: pi downloads the latest ripgrep and fd. pib downloads fixed releases, and installs one only if its SHA-256 is the one it expects.
 
 <!-- End of the generated part -->
