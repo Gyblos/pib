@@ -409,7 +409,8 @@ fn receipt_lines(ui: Ui, h: Hub, id: str, now: u64, width: u64) -> Vec<str> {
                     _ => if wants_user(ui, h, h.find(t.id) ?? 0) { ("$BOLD$WARN? $name$DIM  asks something$PLAIN", "") } else { ("$GOOD$ICON_GOOD $name$DIM  answered in $took$PLAIN", "") },
                 })
             } else if t.status == .Queued { rows.push(("$FAINT$ICON_QUEUED $name$DIM  ${how}waits its turn$PLAIN", "")) } else {
-                rows.push(("${thread_ink(t.id)}● $name$DIM  $how${thread_doing(ui, h, t)}$PLAIN", whole_time(now - one.since)))
+                let mark: str = if t.status == .Waiting { "$DIM$ICON_QUEUED $PLAIN" } else { "${thread_ink(t.id)}●$PLAIN " }
+                rows.push(("$mark$name$DIM  $how${thread_doing(ui, h, t)}$PLAIN", whole_time(now - one.since)))
             }
         }
     }

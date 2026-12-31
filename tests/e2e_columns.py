@@ -122,7 +122,7 @@ def test_columns_move(box):
     see(r"Who takes [\s\S]*work +it chooses[\s\S]*A new thread")
     t.send(ENTER)
     # The new one gets the same words, so it does the same.
-    see(r"╰─● (?!hero)\S+.*new thread · ")
+    see(r"╰─[●◌] (?!hero)\S+.*new thread · ")
     see(r"■ hero ")
     # What the main session has not read yet leaves its queue.
     t.send(scn(call("bash", command="sleep 3"), say("main is over")) + ENTER)
