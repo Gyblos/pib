@@ -91,6 +91,9 @@ pub struct Agent {
     pub thinking: str = "off"
     pub system: str
     pub tools: Vec<ToolSpec>
+    /// Tools that the model gets once the user says a word, and those it has got.
+    pub kept: Vec<ToolSpec> = []
+    pub heard: Vec<str> = []
     /// Names of the tools the host runs.
     pub external: Vec<str> = []
     pub cwd: str
@@ -352,6 +355,7 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
         if message.timestamp == 0 { message.timestamp = now_ms() }
         a.events.push(.MessageStart { message: message.clone_message() })
         let _ = a.session.append_message(message)
+        if message.role == "user" { a.hear_word(message.text()) }
         a.events.push(.MessageEnd { message: message.clone_message() })
         a.run_messages.push(message)
     }
@@ -1000,6 +1004,7 @@ priv fn content_text(doc: std.json.Value) -> str {
 priv fn finish_move(mut a: Agent, m: Move, summary: Option<Compacted>) needs { Sys } {
     let entry: str = ""
     if summary is .Some(c) { entry = a.session.append_branch_summary(m.to, c) } else { a.session.move_to(m.to) }
+    a.hear_past()
     if m.label.len() > 0 { a.session.append_label(if entry.len() > 0 { entry } else { m.chosen }, m.label) }
     a.events.push(.Moved { text: m.text.clone(), summary: entry, aborted: false, error: "" })
 }

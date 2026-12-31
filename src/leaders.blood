@@ -620,7 +620,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
     hub.patience_ms = ui.crew.quiet_ms
-    let watched: bool = hub.watch_keyboard()
+    let watched: bool = hub.watch_user(all[at].hub.alarms)
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)
     to

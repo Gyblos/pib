@@ -528,12 +528,15 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let tools: Vec<ToolSpec> = chosen_tools(o, config.settings, plugins)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
+    // Only the user asks for these, with a word, and does so in the main session. They are not in the
+    // system prompt, which stays the same when they come.
+    let kept: Vec<ToolSpec> = []
     if under_hub && !o.no_tools {
         for t in thread_specs() {
-            // Only the user asks for these, with a word, and does so in the main session.
             let word: bool = starts_work(t.name)
-            if word && hub_depth("PIB_DEPTH", 0) > 0 { continue }
-            if (can_spawn || t.name != "thread_spawn" && !word) && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
+            if word && hub_depth("PIB_DEPTH", 0) > 0 || names_tool(comma_list(o.exclude_tools), t.name) { continue }
+            if !can_spawn && (word || t.name == "thread_spawn") { continue }
+            if word { kept.push(t.clone()) } else { tools.push(t.clone()) }
         }
     }
     let system: str = build_system_prompt(o, config, cwd, tools)
@@ -550,6 +553,8 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     agent.offline = o.offline
     agent.programs = std.path.join(config.dir, "bin")
     if under_hub { agent.external = thread_tool_names() }
+    agent.kept = kept
+    agent.hear_past()
     agent
 }
 

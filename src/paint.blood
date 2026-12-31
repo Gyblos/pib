@@ -314,12 +314,11 @@ fn dark_reply(text: str) -> Option<bool> {
     .Some(light < 12800)
 }
 
-/// Whether to use the colors for a dark background: what the user chose (`theme`), else what the
-/// terminal said, else what `COLORFGBG` says. `light/dark` is pi's way to say "as the terminal".
-fn wants_dark(chosen: str, reply: Option<bool>) -> bool needs { std.sys.Env } {
+/// Whether to start with the colors for a dark background: what the user chose (`theme`), else what
+/// `COLORFGBG` says, until the terminal answers. `light/dark` is pi's way to say "as the terminal".
+fn wants_dark(chosen: str) -> bool needs { std.sys.Env } {
     if chosen == "dark" { return true }
     if chosen == "light" { return false }
-    if reply is .Some(dark) { return dark }
     let said: Vec<str> = std.text.split(env_get("COLORFGBG") ?? "", ";")
     let behind: str = said[said.len() - 1].trim().clone()
     !(behind == "7" || behind == "15")

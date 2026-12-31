@@ -1053,10 +1053,15 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     }
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let eof: bool = false
+    // With nothing to do it sleeps until a line comes, or a signal.
+    let watch: Watch = open_watch()
+    let sleeps: bool = watch.add_alarms([signal_outlet(watcher)]) && watch.add_keyboard()
     while r.open && !eof {
         let active: bool = agent.busy() || r.shells.len() > 0 || r.asks.len() > 0
         let outside: bool = agent.waits_outside() && r.shells.len() == 0 && r.asks.len() == 0
-        if !read_stdin(mut input, if active && !outside { 0 } else { 100000000 }) { eof = true }
+        let before: u64 = input.len()
+        if !read_stdin(mut input, if active && !outside || sleeps && !active { 0 } else { 100000000 }) { eof = true }
+        let quiet: bool = !eof && !active && input.len() == before
         loop {
             match take_line(mut input) {
                 .Some(line) => {
@@ -1081,7 +1086,10 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
         tell_groups(mut r, agent)
         if interrupted(watcher) { break }
+        // The round before has said all there was to say.
+        if quiet && sleeps && !agent.busy() { let _ = watch.wait(LONG_SLEEP_NS) }
     }
+    watch.close()
     agent.abort()
     publish(mut r, agent.drain())
     cancel_shells(mut r)

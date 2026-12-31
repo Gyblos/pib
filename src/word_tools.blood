@@ -1,0 +1,64 @@
+/// The tools that start what a word asks for (`swarm it`, `grind it`, `delusional:`) are long, and of
+/// no use until the user says the word. A session keeps them back until then: the note that the hub
+/// puts after such a message brings them. From there on they stay, because each change in the tools
+/// makes the provider read the whole conversation again, without its cache.
+namespace pib;
+
+/// Whether `note`, or a message that ends with it, asks for `tool`.
+priv fn asks_for(message: str, tool: str) -> bool {
+    let note: str = note_of(message)
+    // The second step of `delusional` comes with the first.
+    note.len() > 0 && note.contains(if tool == "thread_pick" { "thread_delusional" } else { tool })
+}
+
+/// Gives the session the tools that `text`, a message of the user, asks for.
+pub fn Agent.hear_word(mut a: Agent, text: str) {
+    if a.kept.len() == 0 || note_of(text).len() == 0 { return }
+    let named: bool = false
+    for t in a.kept {
+        if asks_for(text, t.name) && !has_name(a.heard, t.name) {
+            a.heard.push(t.name.clone())
+            named = true
+        }
+    }
+    if named { a.set_heard() }
+}
+
+/// Puts those that were asked for after the others, always in the same order: a session that is opened
+/// again sends what it sent before.
+fn Agent.set_heard(mut a: Agent) {
+    let out: Vec<ToolSpec> = []
+    for t in a.tools {
+        if !starts_work(t.name) { out.push(t.clone()) }
+    }
+    for t in a.kept {
+        if has_name(a.heard, t.name) { out.push(t.clone()) }
+    }
+    a.tools = out
+}
+
+/// The same for all that was said on the way to where the session is now, summed up or not.
+pub fn Agent.hear_past(mut a: Agent) {
+    if a.kept.len() == 0 { return }
+    a.heard = []
+    for i in a.session.path() {
+        if a.session.entries[i].kind != "message" || !a.session.entries[i].line.contains(NOTE_MARK) { continue }
+        if a.session.entries[i].said() is .Some(m) && m.role == "user" { a.hear_word(m.text()) }
+    }
+    a.set_heard()
+}
+
+priv fn word_note(way: SwarmWay) -> str { SwarmOrder { way, least: 2, most: 4, each: 0.0 }.note() }
+
+test "every word brings its own tools, and only them" {
+    for (way, wanted) in [(SwarmWay.Swarm, "thread_swarm"), (SwarmWay.Zerg, "thread_swarm"), (SwarmWay.Cook, "thread_swarm"), (SwarmWay.Grind, "thread_grind"), (SwarmWay.Delusional, "thread_delusional thread_pick")] {
+        let got: Vec<str> = []
+        for t in thread_specs() {
+            if starts_work(t.name) && asks_for("do it${word_note(way)}", t.name) { got.push(t.name.clone()) }
+        }
+        std.test.assert_eq(way.name(), std.text.join(got, " "), wanted)
+    }
+    // The user may write about them.
+    assert !asks_for("what does thread_grind do?", "thread_grind")
+    assert !asks_for("<pib-swarm> thread_grind", "thread_grind")
+}
