@@ -41,6 +41,7 @@ fn tell(mut h: Hub, i: u64, line: str) -> bool needs { std.sys.Process, std.sys.
 fn unwatch(mut h: Hub, i: u64) needs { std.sys.Poll } {
     for fd in h.threads[i].watched { h.watch.remove(fd) }
     h.threads[i].watched = []
+    h.wired += 1
     h.threads[i].due = false
 }
 
@@ -244,6 +245,7 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
     if watched.len() == 2 && h.watch.add(watched[0], i) {
         if h.watch.add(watched[1], i) {
             h.threads[i].watched = watched
+            h.wired += 1
         } else {
             h.watch.remove(watched[0])
         }

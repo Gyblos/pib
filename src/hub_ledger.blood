@@ -5,10 +5,27 @@ namespace pib;
 fn allowance(h: Hub, i: u64) -> Option<f64> {
     match h.limit {
         .Some(limit) => {
-            let left: f64 = limit - h.spent
+            let left: f64 = limit - h.spent_in_all()
             .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
         },
         .None => .None,
+    }
+}
+
+/// What this run has spent, with the other hubs of the terminal.
+pub fn Hub.spent_in_all(h: Hub) -> f64 { h.spent + h.elsewhere }
+
+/// Takes note of what the other hubs of the terminal have spent.
+pub fn Hub.note_elsewhere(mut h: Hub, spent: f64) needs { Sys } {
+    if spent == h.elsewhere { return }
+    h.elsewhere = spent
+    let limit: f64 = h.limit ?? return
+    if h.capped.len() > 0 { return }
+    if h.spent_in_all() >= limit {
+        let why: str = spending_text(h.spent_in_all(), limit)
+        cap(mut h, why)
+    } else {
+        share_limit(mut h, .None)
     }
 }
 
@@ -39,8 +56,8 @@ fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
     h.spent += cost
     let limit: f64 = h.limit ?? return
     if h.capped.len() > 0 { return }
-    if h.spent >= limit {
-        let why: str = spending_text(h.spent, limit)
+    if h.spent_in_all() >= limit {
+        let why: str = spending_text(h.spent_in_all(), limit)
         cap(mut h, why)
     } else {
         share_limit(mut h, .Some(i))
@@ -75,8 +92,8 @@ pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
     h.limit = limit
     h.capped = ""
     share_limit(mut h, .None)
-    if limit is .Some(v) && h.spent >= v {
-        let why: str = spending_text(h.spent, v)
+    if limit is .Some(v) && h.spent_in_all() >= v {
+        let why: str = spending_text(h.spent_in_all(), v)
         cap(mut h, why)
     }
     ""

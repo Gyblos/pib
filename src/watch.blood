@@ -3,6 +3,8 @@ namespace pib;
 
 /// The token of the keyboard; any other is the number of a session.
 priv const KEYBOARD: u64 = 1000000
+/// The token of what belongs to another hub in the same terminal.
+const ELSEWHERE: u64 = 1000001
 /// How long to wait at most when something can't be watched.
 const BLIND_WAIT_NS: u64 = 10000000
 
@@ -60,7 +62,7 @@ fn Watch.wait(mut w: Watch, wait_ns: u64) -> Vec<u64> needs { std.sys.Poll, std.
         std.sys.IoError { .. } => return found,
     }
     for e in w.ready {
-        if e.token.raw != KEYBOARD && !found.contains(e.token.raw) { found.push(e.token.raw) }
+        if e.token.raw < KEYBOARD && !found.contains(e.token.raw) { found.push(e.token.raw) }
     }
     found
 }
