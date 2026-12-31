@@ -1,7 +1,8 @@
 """Tests of the block of the threads at work and of what stays when they end. Run by tests/e2e.py."""
-import os, subprocess
+import os, re, subprocess
 
 from e2e import call, say, scn
+from e2e_grind import grind, project
 
 ENTER, TAB, ESC = "\r", "\t", "\x1b"
 
@@ -215,4 +216,20 @@ def test_crew_queue(box):
     see(r"\n❯ and this *\n╰─main reads it at its next step .*\n❯ and after that *\n╰─main reads it when it ends .*\n")
     text = see(r"\n❯ and this +\d\d:\d\d *\n[\s\S]*\n❯ and after that +\d\d:\d\d *\n")
     assert "takes it back" not in text, text
+    end(t)
+
+
+def test_crew_beside_a_grind(box):
+    """The tries of a grind are in its own view, once each; other threads that work meanwhile keep their block."""
+    project(box)
+    t, see = start(box, rows=60)
+    jobs = [call("thread_spawn", task=scn(call("bash", command=f"sleep {n}"), say("over")), name=f"job-{n}") for n in (4, 5)]
+    t.send(scn({"parallel": jobs}, say("They are on their way.")) + ENTER)
+    see(r"2 threads .* 0 of 2")
+    t.send(grind(box, "sleep 1; echo 60 > value.txt", "sleep 1.5; echo 80 > value.txt", patience=1) + ENTER)
+    text = see(r"\n\S Grinding .*\n╰─● try 2 .*\n  100 ms → 60 ms .*\n(?:.*\n){4}\n2 threads  ░+  0 of 2 .*\n├─● job-4 .*\n╰─● job-5 .*\n\n▌")
+    assert len(re.findall(r"● try \d", text)) == 1 and len(re.findall(r"try 1\b", text[text.rindex("SCN>>"):])) == 1, text
+    text = see(r"✓ 2 threads  2 of 2 .*\n╰─job-4  job-5 ", 15)
+    see(r"Done grinding\s+100 ms → 60 ms")
+    assert "3 threads" not in text and "4 threads" not in text, text
     end(t)
