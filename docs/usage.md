@@ -129,7 +129,7 @@ A thread that works alone leaves one line, with the start of its report.
 
 ### The view with columns
 
-Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a screen of its own. The same key goes back to the usual screen, which is as you left it plus what was said meanwhile.
+Ctrl+N, or `/columns`, shows the main chat in the middle, its threads at the right and your [projects](#projects) at the left, on a screen of its own. The same key goes back to the usual screen, which is as you left it plus what was said meanwhile. With one project, or none, there are two columns:
 
 ```
  Web  ● free, you can keep asking                   $0.21 │ Threads             ? 1  ● 1  ✓ 1
@@ -159,6 +159,7 @@ Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a s
 | Ctrl+R | Give a question to someone else. Whoever had it leaves it, and a thread that was only for it stops |
 | → in an empty box | Go to the threads: ↑ ↓ choose, Enter opens its chat, `y` and `n` answer a question, `s` stops it, `x` leaves it for later, `w` hides the column or brings it back, Esc comes back |
 | Esc, in the chat of a thread | Back to the main one |
+| ← in an empty box | Go to the [projects](#the-projects-at-the-left) |
 | ↑ ↓ in an empty box, the wheel, PgUp, PgDn | Go through the chat. End goes to its end |
 | Ctrl+↑, Ctrl+↓ | What you wrote before |
 | Ctrl+X | Copy the last reply |
@@ -167,9 +168,48 @@ Ctrl+N, or `/columns`, shows the main chat with its threads at the right, on a s
 
 **Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
 
-**Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes both columns: hide the threads first (→ and `w`).
+**Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes every column: hide the others first (→ and `w`, ← and `w`).
 
 A window with less than 100 columns shows only the chat, with the count of the threads at the top, and → brings them.
+
+#### The projects at the left
+
+With several projects, the view has them at the left by itself:
+
+```
+ ◆ pib              5 projects │ Web  ● free, you can keep asking          $0.10 of $20 │ Threads
+                               │                                                        │
+ + New project               n │ ❯ did we overwrite anything from before?         03:44 │ NEEDS YOU
+ / Search                    / │ ╰─? messaging  asks something                          │ ? messaging
+                               │                                                        │ │ Merge PR 2023?
+ Web                   ? 1 ● 1 │ messaging has that part open, so it looks.             │ ╰─y yes · n no
+ │ ~/work/web · main           │                                                        │
+ │ +48 −12 · $0.10 of $20      │ ❯ can you make the front page load faster?       03:44 │ WORKING
+ ├─Main chat               now │ ╰─● hero  new thread · Run sleep 40                 2s │ ● hero
+ ├─Launch texts             2d │                                                        │ │ Run sleep 40
+ ╰─Old footer               6d │ hero measures it and changes the page.                 │ ╰─+2 -1 · 1 file
+                               │                                                        │
+ Node                      ● 2 │                                                        │
+ ╰─~/work/node · sync          │ ▌ Ask Web for anything…                                │
+                               │ ▌ to Web, it chooses the thread    demo/strong  medium │
+```
+
+Opening one puts its main chat in the middle and its threads at the right. The one you leave goes on working, and its marks tell you about it from any other: `?` and how many questions wait for you, `●` how many are at work, `■` paused by a [limit](#spending-limit), `✗` failed, `✓` ready to read. Under the chosen one are its folder and branch, the lines that differ from the last commit, what it has spent and its latest chats.
+
+| Key, after ← | What it does |
+|---|---|
+| ↑ ↓, Enter | Choose a project and open it |
+| Tab | Choose one of its chats. An older one opens next to the main one, and both can work |
+| `/` | Search by name, folder, branch or repository |
+| `n`, `e`, `x` | Make a project with [the form](#projects), change this one, take it off the list |
+| `w` | Hide the column, or bring it back |
+| → or Esc | Back to the chat |
+
+A chat that is open in a folder that is no project is there too, at the end: `e` makes it a project and `x` closes it. The order doesn't change while the view is open.
+
+The columns are 31, 72 and 47 wide in a window of 150. Below 136 the projects go away and below 100 the threads too, and ← and → bring each one, the projects in the place of the threads. While the projects are away, a line under the box says how the chats that are open are doing, as in [the usual screen](#several-leaders).
+
+**How fresh it is.** Marks change as things happen. Branch and changes are counted again every 5 seconds where something works and for the project you have chosen with ←, and every minute for the rest; a folder where git is slow is asked less often. When you go to another window nothing is counted, and it catches up as soon as you come back. If your terminal doesn't tell pib about that, it stops after five minutes without a key and with nothing at work.
 
 ### Side questions
 
@@ -188,7 +228,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 
 With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, `■` when a [spending limit](#spending-limit) paused it, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
-Left in an empty box, or `/leaders`, shows a card for each one:
+Left in an empty box, or `/leaders`, shows a card for each one (in [the view with columns](#the-view-with-columns) Left goes to the projects):
 
 ![Four leaders as cards: what each was asked, what it does now, its context, threads, cost and folder](assets/leaders.svg)
 
@@ -233,7 +273,7 @@ The form asks for four things:
 - **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
 - **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit). When it is used up they pause, and Enter adds the same amount again.
 
-Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project.
+Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project. [The view with columns](#the-projects-at-the-left) keeps the list at the left of the chat.
 
 The list is `projects.json` in the configuration directory, which only you can read. Several pibs can use it at once, and if it is damaged pib says so and writes nothing to it. To count the changes pib runs `git` apart, so a slow one never holds up the keys. It runs no program that a repository's configuration names, so with filters of its own, such as a local Git LFS setup, a repository shows no count.
 

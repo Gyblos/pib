@@ -67,7 +67,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), and `tests/e2e_review.py`, what a review of the code found.
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), and `tests/e2e_review.py`, what a review of the code found.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
@@ -103,7 +103,7 @@ interface or -p --threads
 | `src/board.blood`, `src/pulse.blood` | The board of threads, and what each one did and when |
 | `src/projects.blood`, `src/project_facts.blood`, `src/project_open.blood` | The list of projects on disk, what is known of each one, and opening them |
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
-| `src/columns.blood`, `src/columns_threads.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, and leaving the terminal as it was even if pib is killed |
+| `src/columns.blood`, `src/columns_threads.blood`, `src/columns_projects.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, the projects, and leaving the terminal as it was even if pib is killed |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
 | `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
