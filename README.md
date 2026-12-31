@@ -16,6 +16,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 ## Why pib
 
 - **Threads.** Up to four sessions work at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
+- **Several projects in one terminal.** Up to nine [main sessions](docs/usage.md#several-leaders) side by side. A line of tabs says who is working, who is done and who has a question for you.
 - **Light.** One 3 MB binary. Eight sessions at once take 20 MB, against 940 MB for pi ([measurements](docs/performance.md)).
 - **Your choice of model.** Claude, GPT, Gemini, and over a thousand more from [40 providers](docs/providers.md), or your own server.
 - **Careful with your money.** `--max-cost 2` stops everything, threads included, once a run has spent about 2 dollars.
