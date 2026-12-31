@@ -4,7 +4,7 @@ Thanks for taking a look. pib is a young prototype, so small things count: a bug
 
 ## Setup
 
-Follow the [quick start](README.md#quick-start) to install Blood and build pib. The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
+[Build pib from source](README.md#build-it-from-source). The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
 
 ```sh
 blood check                             # type-check, almost instant
@@ -42,6 +42,7 @@ It answers `noted:` and your message, unless the message carries a script with t
 blood test                              # unit tests, next to the code they test
 python3 tests/e2e.py                    # the real binary against the mock model
 python3 tests/e2e.py threads tui_chat   # only some of them
+python3 tests/install.py                # install.sh, against a stand-in for the releases
 ```
 
 `tests/e2e.py` tests `bin/pib`, so build first. A test that fails leaves its folder behind and prints where it is.
@@ -70,6 +71,19 @@ No test calls a real model. If you try your change with one, set `--max-cost`.
 `tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py`, [plugins](docs/plugins.md), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
+
+## Releases
+
+1. Change `VERSION` in `src/cli.blood`, the only place that has it, and merge that.
+2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+
+The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
+
+`tools/release.sh` does the building and also works on your machine. The same source gives the same bytes. To try the archives in the systems they are for, with Docker:
+
+```sh
+python3 tests/install.py --dist dist --images ubuntu:22.04 debian:12 fedora:latest
+```
 
 ## Finding your way around
 
@@ -108,7 +122,9 @@ interface or -p --threads
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
 | `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
+| `src/welcome.blood` | What a new person sees, until there is an account |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
+| `install.sh`, `tools/release.sh` | Installing pib, and building what a release has |
 | `bench/` | Benchmarks against pi: [weight of the program, many agents, builds and tasks solved](docs/performance.md), and `compare.py`, which compares two builds of pib |
 | `bench/mock-llm.mjs`, `tests/` | Mock model and tests |
 
