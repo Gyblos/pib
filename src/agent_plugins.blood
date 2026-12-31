@@ -486,6 +486,7 @@ fn PluginWatch.add_groups(w: PluginWatch, mut groups: Vec<u64>) {
 
 /// Tells the plugins that the session has started, and why.
 pub fn Agent.starts(mut a: Agent, reason: str) {
+    a.watch.leaving = false
     a.watch.tell_from(a.plugins, Question { event: "session_start", name: reason.clone() }, 0, a.plugins.list.len())
 }
 

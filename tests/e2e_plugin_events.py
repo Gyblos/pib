@@ -207,6 +207,13 @@ n=$((n+1)); echo "{\\"say\\":\\"$n\\",\\"note\\":\\"$n\\"}\""""))
         c.ask("prompt", message=scn(say("ok")))
         c.until(type="agent_settled")
         assert "pib-plugin" not in json.dumps(box.mock.body()), "the model was told"
+        # The last thing that it keeps, as the session closes, is there when the same one goes on.
+        allow(box, script(box, "bye", hears("session_shutdown") + [{"kind": "command", "name": "seen"}], """case $q in *session_shutdown*) echo '{"note":"kept late"}';; *late*) echo '{"say":"it is there"}';; *) echo '{"say":"nothing"}';; esac"""))
+        for kind in ("get_commands", "reload"):
+            c.ask(kind)
+            c.until(command=kind)
+        c.ask("prompt", message="/seen")
+        assert c.until(method="notify")["message"] == "it is there"
         c.close()
 
 

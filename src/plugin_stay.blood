@@ -16,7 +16,7 @@ priv const GUARD: str = r#"while read -r what group; do
   if [ "$what" = + ]; then set -- "$@" "$group"; continue; fi
   left=; for g; do [ "$g" = "$group" ] || left="$left $g"; done; set -- $left
 done
-for g; do kill -9 -- "-$g"; done 2>/dev/null"#
+for g; do kill -9 "-$g"; done 2>/dev/null"#
 
 /// A question that waits for its answer.
 priv struct Unanswered {

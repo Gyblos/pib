@@ -393,10 +393,13 @@ priv fn reload(mut r: Rpc, mut agent: Agent) -> str needs { Sys } {
     let id: str = agent.model.id.clone()
     let level: str = agent.thinking.clone()
     let before: Config = std.mem.replace(mut r.config, fresh)
+    // Now, because they may keep a note.
+    agent.part_from_plugins()
     let session: Session = agent.session.clone()
     let why: str = switch_to(mut r, mut agent, move session, "reload")
     if why.len() > 0 {
         r.config = before
+        agent.starts("reload")
         return why
     }
     for m in r.config.models {
