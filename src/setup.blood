@@ -353,6 +353,29 @@ priv fn text_or_file(value: str, cwd: str, home: str) -> str needs { std.sys.Fs 
     read_text_file(path) ?? value.clone()
 }
 
+/// Makes the paths among the options say where they are from anywhere: leaders, threads and resumed
+/// sessions may work in another folder, with files of the same names.
+fn keep_places(mut o: Options, home: str, cwd: str) needs { std.sys.Fs } {
+    o.system_prompt = kept_place(o.system_prompt, cwd, home)
+    let added: Vec<str> = []
+    for a in o.append_system_prompt { added.push(kept_place(a, cwd, home)) }
+    o.append_system_prompt = added
+    let skills: Vec<str> = []
+    for path in o.skills { skills.push(resolve_tool_path(path, cwd, home)) }
+    o.skills = skills
+    let templates: Vec<str> = []
+    for path in o.prompt_templates { templates.push(resolve_tool_path(path, cwd, home)) }
+    o.prompt_templates = templates
+    if o.session_dir.len() > 0 { o.session_dir = resolve_tool_path(o.session_dir, cwd, home) }
+}
+
+/// The full path of the file that `value` names, or `value` when it is a text.
+priv fn kept_place(value: str, cwd: str, home: str) -> str needs { std.sys.Fs } {
+    if value.len() == 0 || value.len() > 4096 || value.contains("\n") { return value.clone() }
+    let path: str = resolve_tool_path(value, cwd, home)
+    if read_text_file(path) is .Some(_) { path } else { value.clone() }
+}
+
 priv fn first_file(paths: Vec<str>) -> str needs { std.sys.Fs } {
     for p in paths {
         if read_text_file(p) is .Some(text) { return text }

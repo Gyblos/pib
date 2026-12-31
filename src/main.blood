@@ -60,6 +60,7 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     }
     if o.export.len() > 0 { return export_file(o.export, if o.messages.len() > 0 { o.messages[0].clone() } else { "" }, cwd) }
     let config: Config = load_config()
+    keep_places(mut o, config.home, cwd)
     // A session goes on where it was, whose settings and files count then.
     let place: str = session_home(o, config, cwd)
     if place != cwd {
