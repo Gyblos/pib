@@ -157,10 +157,16 @@ class Sandbox:
         return self.terms[-1]
 
     def close(self, ok):
+        below = [d for t in self.terms if t.status is None for d in descendants(t.pid)]
         for t in self.terms:
             if t.status is None:
                 t.close(0)
         self.mock.stop()
+        # A thread notices a moment later that its parent is gone, and writes in its session that it
+        # stopped. That would make the folder again.
+        until = time.time() + 5
+        while time.time() < until and (any(map(alive, below)) or pids(re.escape(self.root))):
+            time.sleep(0.02)
         if ok:
             shutil.rmtree(self.root, ignore_errors=True)
 
