@@ -1769,6 +1769,15 @@ def test_tui_chat(box):
     assert t.close() == 0, t.status
 
 
+def test_tui_exit(box):
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("/exi")
+    assert t.wait_for(r"/exit +leave pib", 5), t.screen.text()
+    t.send("t\r")
+    assert t.close() == 0, t.status
+
+
 def test_tui_prompt_template(box):
     template(box)
     t = box.term()
