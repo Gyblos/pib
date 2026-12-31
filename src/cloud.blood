@@ -255,7 +255,7 @@ priv fn signed_claim(account: std.json.Value) -> Option<str> needs { std.sys.Pro
 priv const GOOGLE_TOKENS: str = "https://oauth2.googleapis.com/token"
 priv const SIGN_COMMAND: str = r#"printf '%s\n' "$KEY" | { exec 3<&0; printf '%s' "$CLAIM" | openssl dgst -sha256 -sign /dev/fd/3 | openssl base64 -A; }"#
 
-priv fn form(pairs: Vec<(str, str)>) -> str {
+fn form(pairs: Vec<(str, str)>) -> str {
     let out: str = ""
     for p in pairs {
         if out.len() > 0 { out.push("&") }
@@ -303,6 +303,7 @@ priv fn find_google_token(mut keys: CloudKeys, m: Model, home: str) -> str needs
 /// Completes a request to a provider that takes no plain key. Returns what went wrong, if
 /// anything did.
 pub fn authorize_request(mut keys: CloudKeys, m: Model, home: str, mut r: LlmRequest) -> str needs { Sys } {
+    if m.signed.len() > 0 { return sign_with_plan(m, keys.proxy, mut r) }
     if m.api_key.len() > 0 { return "" }
     let aws: bool = m.api == "bedrock-converse-stream"
     if !aws && (m.api != "google-vertex" || !has_google_credentials(m, home)) { return "" }

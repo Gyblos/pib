@@ -1,0 +1,86 @@
+/// Plans that are used with a key: a fixed price, whatever the use, within the plan's limits.
+namespace pib;
+
+/// Per line: provider, the start of the keys that belong to the plan ("" when they all do), its
+/// name, and the page where its keys are.
+priv const KEY_PLANS: str = r#"kimi-coding||Kimi Code|https://www.kimi.com/code/console
+opencode-go||OpenCode Go|https://opencode.ai/auth
+qwen-token-plan||Qwen Token Plan|https://home.qwencloud.com/api-keys
+qwen-token-plan-individual||Qwen Token Plan|https://home.qwencloud.com/api-keys
+qwen-token-plan-cn||Qwen Token Plan|https://platform.qianwenai.com/home/api-keys
+qwen-token-plan-individual-cn||Qwen Token Plan|https://platform.qianwenai.com/home/api-keys
+xiaomi-token-plan-cn||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+xiaomi-token-plan-ams||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+xiaomi-token-plan-sgp||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+minimax|sk-cp-|MiniMax plan|https://platform.minimax.io/console/plan
+minimax-cn|sk-cp-|MiniMax plan|https://platform.minimax.cn/console/plan
+fireworks|fpk_|Fire Pass|https://app.fireworks.ai/api-keys"#
+
+/// The routes that Fire Pass covers now (https://docs.fireworks.ai/firepass). Its keys are refused
+/// for any other model.
+priv const FIRE_PASS_MODELS: [str; 1] = ["accounts/fireworks/routers/kimi-fast-latest"]
+
+pub struct KeyPlan {
+    pub provider: str
+    pub mark: str
+    pub name: str
+    pub page: str
+}
+
+pub fn key_plans() -> Vec<KeyPlan> {
+    let out: Vec<KeyPlan> = []
+    for line in std.text.split(KEY_PLANS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push(KeyPlan { provider: f[0].clone(), mark: f[1].clone(), name: f[2].clone(), page: f[3].clone() })
+    }
+    out
+}
+
+/// The plan that `key` belongs to, or "" when its use is charged. Z.AI is not here: the keys of
+/// its plan look like the others, so its prices are shown.
+fn key_plan(provider: str, key: str) -> str {
+    if key.len() == 0 { return "" }
+    for p in key_plans() {
+        if p.provider == provider && key.starts_with(p.mark) { return p.name.clone() }
+    }
+    ""
+}
+
+/// Whether this account can use `m`, a model of the catalog: a plan may have only some of them.
+fn Account.covers(a: Account, m: Model) -> bool {
+    if a.signed.len() > 0 { return a.offered.len() == 0 || a.offered.contains(m.id) }
+    m.provider != "fireworks" || key_plan(m.provider, a.key) == "" || FIRE_PASS_MODELS.any({ id => id == m.id })
+}
+
+/// Uses `key` for this run, whatever account the model had.
+fn Model.give_key(mut m: Model, key: str) {
+    m.api_key = key.clone()
+    m.signed = ""
+    m.plan = key_plan(m.provider, key).len() > 0
+}
+
+test "a plan is known by its provider or by its key" {
+    assert key_plan("kimi-coding", "sk-kimi-1") == "Kimi Code" && key_plan("kimi-coding", "") == ""
+    assert key_plan("minimax", "sk-cp-1").len() > 0 && key_plan("minimax", "sk-api-1") == ""
+    assert key_plan("fireworks", "fpk_1") == "Fire Pass" && key_plan("fireworks", "fw_1") == ""
+    assert key_plan("zai", "k") == "" && key_plan("openai", "sk-1") == ""
+    for p in key_plans() { assert known_provider(p.provider) is .Some(_) && p.page.starts_with("https://") }
+}
+
+test "a Fire Pass key leaves only the models that it opens" {
+    provide { std.sys.Host } {
+        let left: Vec<str> = []
+        let pass: Account = Account { key: "fpk_1" }
+        for m in catalog_models("fireworks") {
+            let model: Model = m.clone_model()
+            if pass.covers(m) {
+                assert connect_model(mut model, pass, "/nowhere") && model.plan && model.priced
+                left.push(model.id.clone())
+            }
+        }
+        assert std.text.join(left, " ") == "accounts/fireworks/routers/kimi-fast-latest"
+        let usual: Model = catalog_models("fireworks")[0].clone_model()
+        assert Account { key: "fw_1" }.covers(usual) && connect_model(mut usual, Account { key: "fw_1" }, "/nowhere") && !usual.plan
+        assert !(Account { signed: "/a", offered: ["x"] }).covers(usual) && (Account { signed: "/a" }).covers(usual)
+    }
+}

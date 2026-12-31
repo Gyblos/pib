@@ -165,13 +165,15 @@ pub fn Config.use_key(mut c: Config, o: Options, used: str) needs { std.sys.Env,
     let present: bool = false
     for m in mut c.models {
         if m.provider != owner { continue }
-        m.api_key = key.clone()
+        m.give_key(key)
         present = true
     }
+    let given: Account = Account { key: key.clone() }
+    if present && key_plan(owner, key).len() > 0 { c.models.retain({ m => m.provider != owner || given.covers(m) }) }
     if present { return }
     for m in catalog_models(owner) {
         let model: Model = m.clone_model()
-        if connect_model(mut model, Account { key: key.clone() }, c.home) { c.models.push(model) }
+        if given.covers(m) && connect_model(mut model, given, c.home) { c.models.push(model) }
     }
 }
 
@@ -248,7 +250,7 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
         .Ambiguous { .. } | .Missing => fail SetupError { message: missing_model(config, provider, pattern) },
     }
     let key: str = given_key(o)
-    if key.len() > 0 { model.api_key = key }
+    if key.len() > 0 { model.give_key(key) }
     if !speaks(model.api) { fail SetupError { message: "${model.provider}/${model.id} uses an API that pib does not speak: ${model.api}" } }
     model
 }

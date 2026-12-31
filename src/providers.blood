@@ -164,6 +164,9 @@ pub struct Account {
     pub bearer: bool = false
     /// Settings stored with the key, such as the account number.
     pub env: Vec<(str, str)> = []
+    /// The `auth.json` with a ChatGPT sign-in, and the models that its plan offers.
+    pub signed: str = ""
+    pub offered: Vec<str> = []
 }
 
 /// Takes the provider's key from the environment when `a` has none.
@@ -178,7 +181,12 @@ pub fn Account.look_up(mut a: Account, p: Provider) needs { std.sys.Env } {
 /// Fills in what depends on the account: the key and the address. Returns whether the model can
 /// then be used.
 pub fn connect_model(mut m: Model, a: Account, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if a.signed.len() > 0 {
+        use_plan(mut m, a.signed)
+        return true
+    }
     if a.key.len() > 0 { m.api_key = a.key.clone() }
+    m.plan = key_plan(m.provider, a.key).len() > 0
     if a.bearer { m.auth_header = true }
     for pair in a.env { m.env.push(pair.clone()) }
     if m.base_url.contains("{CLOUDFLARE_") {

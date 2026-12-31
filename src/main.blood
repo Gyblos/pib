@@ -21,7 +21,7 @@ priv fn list_models(config: Config, search: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn column(text: str, width: u64) -> str {
+fn column(text: str, width: u64) -> str {
     let out: str = text.clone()
     while out.len() < width { out.push(" ") }
     if out.len() == text.len() { out.push(" ") }
@@ -29,6 +29,8 @@ priv fn column(text: str, width: u64) -> str {
 }
 
 priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    let words: Vec<str> = std.os.args()
+    if words.len() > 0 && words[0] == "auth" { return run_auth(words.slice(1, words.len())) }
     let o: Options = try {
         parse_args(std.os.args())?
     } catch {

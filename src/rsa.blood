@@ -1,0 +1,121 @@
+/// Checks the signature of an identity token (RS256). Blood's library has no RSA; checking needs
+/// only public numbers, so this can be short and doesn't have to hide how long it takes.
+namespace pib;
+
+/// What goes before a SHA-256 sum in a PKCS #1 v1.5 signature.
+priv const SHA256_MARK: [u8; 19] = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+
+/// A big number as 32-bit parts, the lowest first.
+priv fn limbs_of(bytes: [u8], count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..count { out.push(0) }
+    let n: u64 = bytes.len()
+    for i in 0..n {
+        let at: u64 = n - 1 - i
+        if i / 4 < count { out[i / 4] = out[i / 4] | (bytes[at].to_u64() << ((i % 4) * 8)) }
+    }
+    out
+}
+
+priv fn below(a: Vec<u64>, b: Vec<u64>) -> bool {
+    let i: u64 = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+/// `r = 2r + a`, less `n` as often as it takes to be below it. `r` and `a` are below `n`, and `n`
+/// leaves its highest part free.
+priv fn step_up(mut r: Vec<u64>, a: Vec<u64>, add: bool, n: Vec<u64>) {
+    let carry: u64 = 0
+    for i in 0..r.len() {
+        let sum: u64 = r[i] * 2 + (if add { a[i] } else { 0 }) + carry
+        r[i] = sum & 0xFFFFFFFF
+        carry = sum >> 32
+    }
+    while !below(r, n) {
+        let borrow: u64 = 0
+        for i in 0..r.len() {
+            let take: u64 = n[i] + borrow
+            if r[i] >= take {
+                r[i] = r[i] - take
+                borrow = 0
+            } else {
+                r[i] = r[i] + 0x100000000 - take
+                borrow = 1
+            }
+        }
+    }
+}
+
+priv fn times(a: Vec<u64>, b: Vec<u64>, n: Vec<u64>) -> Vec<u64> {
+    let r: Vec<u64> = []
+    for _ in 0..n.len() { r.push(0) }
+    let i: u64 = b.len() * 32
+    while i > 0 {
+        i -= 1
+        step_up(mut r, a, (b[i / 32] >> (i % 32)) & 1 == 1, n)
+    }
+    r
+}
+
+/// Whether `signature` is that of `text` by the key with modulus `modulus` and exponent `exponent`,
+/// all as big-endian bytes.
+pub fn rs256_holds(text: str, signature: [u8], modulus: [u8], exponent: [u8]) -> bool {
+    let size: u64 = signature.len()
+    // OpenAI's keys have 2048 bits; more than 8192 would only waste time.
+    if modulus.len() != size || size < 256 || size > 1024 || modulus[0] == 0 || exponent.len() == 0 || exponent.len() > 4 { return false }
+    let count: u64 = size / 4 + 2
+    let n: Vec<u64> = limbs_of(modulus, count)
+    let base: Vec<u64> = limbs_of(signature, count)
+    if !below(base, n) { return false }
+    let e: u64 = 0
+    for b in exponent { e = (e << 8) | b.to_u64() }
+    if e < 3 || e % 2 == 0 { return false }
+    let result: Vec<u64> = limbs_of([1u8], count)
+    let bit: u64 = 32
+    while bit > 0 {
+        bit -= 1
+        result = times(result, result, n)
+        if (e >> bit) & 1 == 1 { result = times(result, base, n) }
+    }
+    // The whole block is known beforehand, so it is built and compared instead of taken apart.
+    let block: Vec<u8> = [0, 1]
+    while block.len() < size - 52 { block.push(0xFF) }
+    block.push(0)
+    for b in SHA256_MARK { block.push(b) }
+    for b in std.crypto.sha256(text) { block.push(b) }
+    let wanted: Vec<u64> = limbs_of(block, count)
+    for i in 0..count {
+        if wanted[i] != result[i] { return false }
+    }
+    true
+}
+
+/// Runs `openssl` with a key and gives what it prints, in hexadecimal.
+priv fn openssl_hex(script: str, key: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    for arg in ["-c", script.clone()] { std.sys.arg(mut cmd, arg.clone()) }
+    cmd.env = .Some(["PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "KEY=$key"])
+    std.sys.Process.run(cmd)?.stdout.trim()
+}
+
+test "a signature made by openssl holds, and nothing else does" {
+    provide { std.sys.Host } {
+        for bits in ["2048", "3072"] {
+            let key: str = openssl_hex("openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:$bits 2>/dev/null", "")?
+            let signature: Vec<u8> = std.enc.hex_decode_vec(openssl_hex("printf '%s\\n' \"$$KEY\" | { exec 3<&0; printf 'a.b' | openssl dgst -sha256 -sign /dev/fd/3 | od -An -v -tx1 | tr -d ' \\n'; }", key)?)?
+            let shown: str = openssl_hex("printf '%s\\n' \"$$KEY\" | openssl rsa -noout -modulus 2>/dev/null | sed 's/.*=//'", key)?
+            let modulus: Vec<u8> = std.enc.hex_decode_vec(std.text.lower(shown))?
+            assert rs256_holds("a.b", signature, modulus, [1u8, 0, 1])
+            assert !rs256_holds("a.c", signature, modulus, [1u8, 0, 1])
+            assert !rs256_holds("a.b", signature, modulus, [3u8])
+            signature[9] = signature[9] ^ 1
+            assert !rs256_holds("a.b", signature, modulus, [1u8, 0, 1])
+            assert !rs256_holds("a.b", modulus, modulus, [1u8, 0, 1])
+            assert !rs256_holds("a.b", signature[1..], modulus, [1u8, 0, 1])
+        }
+    }
+}
