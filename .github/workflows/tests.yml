@@ -74,6 +74,8 @@ jobs:
           echo "PI=$RUNNER_TEMP/pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
 
       - name: End-to-end tests
+        env:
+          JOBS: ${{ runner.os == 'macOS' && 2 || 4 }} # these Macs have three slow cores
         run: python3 tests/e2e.py
 
       - name: Same tool results as pi

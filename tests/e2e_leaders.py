@@ -57,7 +57,8 @@ def test_leaders_ask_and_fail(box):
     t.send("\x1b1")
     assert t.wait_for(r"2 asks \? 1", 10), t.screen.text(4)
     do(t, "/leaders\r", r"Leaders[\s\S]*1 asking you[\s\S]*Dollars or euros\?")
-    do(t, "2", r"Dollars or euros\?[\s\S]*▌")
+    # The list has the question too: Ctrl+D would only close it.
+    do(t, "2", r"^(?![\s\S]*1 asking you)[\s\S]*Dollars or euros\?[\s\S]*▌")
     end(t)
 
 
