@@ -59,6 +59,7 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     h.threads[i].wakes = 0
+    if h.threads[i].paused && h.threads[i].inbox.len() > 0 { h.threads[i].overdue = true }
     h.threads[i].paused = false
     let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
@@ -169,17 +170,11 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
         .Some(p) => p,
         .None => return,
     }
+    // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
     let id: str = h.threads[i].id.clone()
-    let awaited: bool = match h.threads[p].wait {
-        .Some(w) => listed(w.ids, id),
-        .None => false,
-    }
-    if awaited {
-        check_wait(mut h, p, false)
-    } else {
-        let note: Note = Note { from: id, text: report_text(h, i) }
-        h.threads[p].inbox.push(note)
-    }
+    let note: Note = Note { from: id.clone(), text: report_text(h, i) }
+    h.threads[p].inbox.push(note)
+    if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
 }
 
 /// Answers a tool call of session `i`; one without an id was made by the hub itself.
@@ -301,7 +296,8 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
         let status: ThreadStatus = h.threads[p].status
         if status != .Done && status != .Waiting { continue }
         if h.threads[p].wait is .Some(_) { continue }
-        if busy_children(h, h.threads[p].id) { continue }
+        if h.threads[p].inbox.len() == 0 { h.threads[p].overdue = false }
+        if busy_children(h, h.threads[p].id) && !h.threads[p].overdue { continue }
         if h.threads[p].inbox.len() == 0 {
             if status == .Waiting { finish(mut h, p, .Done) }
             continue
@@ -313,6 +309,7 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
             if status == .Waiting { finish(mut h, p, .Done) }
             continue
         }
+        h.threads[p].overdue = false
         let notes: Vec<Note> = std.mem.replace(mut h.threads[p].inbox, [])
         let texts: Vec<str> = []
         for n in notes { texts.push(n.text.clone()) }

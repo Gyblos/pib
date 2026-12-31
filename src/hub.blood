@@ -116,6 +116,8 @@ pub struct Thread {
     priv wakes: u64 = 0
     /// Set by an abort: reports wait for the user's next message.
     priv paused: bool = false
+    /// Reports that an abort held back go with what the user says next, even if other threads go on.
+    priv overdue: bool = false
     /// The descriptors its process writes to, while they are watched.
     priv watched: Vec<i32> = []
     /// Its worktree is being made; it can't start before.

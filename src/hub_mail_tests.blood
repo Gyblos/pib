@@ -557,6 +557,84 @@ test "after an abort in thread_wait, the reports of what is still at work wait f
     }
 }
 
+/// Two threads that session 0 waits for: t1 has finished, and t2 goes on when the user presses Esc.
+priv fn abort_a_wait(mut h: Hub, t1: u64) needs { Sys } {
+    reply(mut h, t1, "finished before the abort", 0.0)
+    finish_turn(mut h, t1)
+    assert h.threads[0].wait is .Some(_)
+    h.abort("main")
+    let _ = sent(mut h, 0)
+    session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+    // Nobody wakes the session, and what goes on is not stopped.
+    let _ = h.step(0)
+    assert prompts(sent(mut h, 0)).len() == 0
+    assert h.threads[0].status == .Done
+    assert h.threads[t1 + 1].status == .Running
+
+    // The report comes with the user's next message, without waiting for the other thread.
+    let none: Vec<Block> = []
+    assert h.prompt("main", "what is there so far?", none, "steer")
+    finish_turn(mut h, 0)
+    flush_inboxes(mut h)
+    let lines: Vec<str> = prompts(sent(mut h, 0))
+    assert lines.len() == 2
+    assert said(lines[0], "message").starts_with("what is there so far?")
+    assert said(lines[1], "message").contains("finished before the abort")
+
+    // The other one reports when it finishes, and nothing is said twice.
+    finish_turn(mut h, 0)
+    flush_inboxes(mut h)
+    assert sent(mut h, 0).len() == 0
+    reply(mut h, t1 + 1, "finished after it", 0.0)
+    finish_turn(mut h, t1 + 1)
+    flush_inboxes(mut h)
+    let rest: Vec<str> = prompts(sent(mut h, 0))
+    assert rest.len() == 1
+    assert said(rest[0], "message").contains("finished after it")
+    assert !said(rest[0], "message").contains("finished before the abort")
+}
+
+test "an abort in thread_wait keeps the reports of the threads that had finished" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let _ = add_thread(mut h, "t2", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        abort_a_wait(mut h, t1)
+        close_test_hub(move h)
+    }
+}
+
+test "an abort in thread_swarm keeps the reports of the agents that had finished" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        h.order = .Some(SwarmOrder { way: .Swarm, least: 2, most: 2, each: 0.0 })
+        tool_request(mut h, 0, "s", "thread_swarm", r#"{"agents":[{"task":"one"},{"task":"two"}]}"#)
+        assert statuses(h) == "running running"
+        abort_a_wait(mut h, 1)
+        close_test_hub(move h)
+    }
+}
+
+test "an agent of a swarm whose worktree can't be made reports it, even after an abort" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        h.order = .Some(SwarmOrder { way: .Swarm, least: 2, most: 2, each: 0.0 })
+        // The folder of these tests is not in a repository.
+        tool_request(mut h, 0, "s", "thread_swarm", r#"{"agents":[{"task":"one","worktree":true},{"task":"two"}]}"#)
+        h.abort("main")
+        let until: u64 = mono_ms() + 20000
+        while h.jobs.len() > 0 && mono_ms() < until { step_jobs(mut h) }
+        assert statuses(h) == "failed running"
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].inbox[0].text.contains("Error: Cannot create a worktree")
+        close_test_hub(move h)
+    }
+}
+
 test "thread_send to main, and to a session in thread_wait, goes in at once" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()

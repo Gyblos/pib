@@ -31,7 +31,7 @@ The model gets these tools:
 | `thread_wait` | Waits and returns the final reports (600 s by default) |
 | `thread_stop` | Stops a thread and the ones under it |
 
-- If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc, and there is a limit of 20 wake-ups.
+- If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups.
 - Limits: 4 threads at once (`--max-threads`; the agents of a swarm don't count), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot.
 - With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.**
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.

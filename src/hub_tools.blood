@@ -230,7 +230,14 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].worktree = ""
         h.threads[k].branch = ""
         h.threads[k].error = "Cannot create a worktree: $why"
-        if h.threads[k].status == .Queued { h.threads[k].status = .Failed }
+        if h.threads[k].status == .Queued {
+            if call_id.len() == 0 {
+                // Of a swarm: no call of its own is answered, so it reports like any other that fails.
+                finish(mut h, k, .Failed)
+                continue
+            }
+            h.threads[k].status = .Failed
+        }
         let problem: str = h.threads[k].error.clone()
         answer(mut h, i, call_id, problem, true)
         check_wait(mut h, i, false)
