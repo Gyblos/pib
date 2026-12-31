@@ -476,10 +476,10 @@ def test_tui_change(box):
 
 def test_tui_colors(box):
     """The colors suit the terminal: its background, how many it has, or none at all."""
-    def drawn(answer="", **env):
+    def drawn(answer="", cols=100, **env):
         saved = dict(box.env)
         box.env.update(env)
-        t = box.term("--no-threads")
+        t = box.term("--no-threads", cols=cols)
         if answer:
             while b"]11;?" not in t.raw and t.pump(0.01):
                 pass
@@ -500,13 +500,13 @@ def test_tui_colors(box):
     assert "38;5;" in drawn() and "38;2;" not in drawn()
     assert "38;" not in drawn(NO_COLOR="1")
     plain = drawn(TERM="linux")
-    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain
+    assert "38;" not in plain and "typed" in plain and "\u258c" not in plain and "\u2500" not in plain and "delusional" not in plain
     settings(box, theme="light")
     assert light in drawn(COLORTERM="truecolor")
-    # The drawings of the font only for whoever has it.
-    assert "\U000f2b0e" not in drawn()
+    # The drawings of the font only for whoever has it. Where the logo fits, it takes the place of the drop.
+    assert "\U000f2b0e" not in drawn(cols=60)
     settings(box, icons=True)
-    assert "\U000f2b0e" in drawn() and "\U000f2b0e" not in drawn(TERM="linux")
+    assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
 def test_tui_shine(box):
@@ -612,6 +612,18 @@ def test_tui_board_models(box):
         assert ("think-one" in t.screen.text()) == (cols > 60), t.screen.text()
         t.send(TAB + "\x1b", 0.3)
         t.send("\x03\x04")
+        assert t.close() == 0, t.status
+
+
+def test_tui_logo(box):
+    """The logo at the start, and one line instead in a window without room for it."""
+    for cols, rows, logo in ((100, 30, True), (60, 30, False), (100, 12, False)):
+        t = box.term(cols=cols, rows=rows)
+        assert t.wait_for(r"/help lists", 10), t.screen.text()
+        text = t.screen.text()
+        assert ("███▀██▄  pib " in text and "██▄▄▄█▀  The coding agent for delusional engineers" in text) == logo, text
+        assert ("◆ pib " in text) != logo, text
+        t.send("\x04")
         assert t.close() == 0, t.status
 
 
