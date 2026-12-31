@@ -147,3 +147,20 @@ test "the arguments of pib plugins are not taken for a message" {
     assert plugin_arguments(["plugins"]) && plugin_arguments(["plugins", "check", "x"])
     assert !plugin_arguments(["plugins are great"]) && !plugin_arguments(["plugins", "are", "great"]) && !plugin_arguments(["-p", "plugins"]) && !plugin_arguments([])
 }
+
+test "what the command of a plugin says is the report of its session, and pi's own notices are not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let notice: str = r#"{"type":"extension_ui_request","id":"n1","method":"notify","message":"2 left","notifyType":"info"}"#
+        session_line(mut h, 0, notice)
+        assert h.threads[0].report == "2 left" && h.events.len() > 0 && h.events[h.events.len() - 1].kind == "said"
+        assert sent(mut h, 0).len() == 0
+        session_line(mut h, 0, notice.replace("info", "error").replace("2 left", "it broke"))
+        assert h.threads[0].report == "2 left" && h.threads[0].error == "it broke"
+        h.options.engine = "pi"
+        session_line(mut h, 0, notice.replace("2 left", "from pi"))
+        assert h.threads[0].report == "2 left"
+        close_test_hub(move h)
+    }
+}

@@ -4,7 +4,7 @@ namespace pib;
 fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
     let call_id: str = j_str_or(doc, "id", "")
     let title: str = j_str_or(doc, "title", "")
-    if j_str_or(doc, "method", "") == "notify" {
+    if j_str_or(doc, "method", "") == "notify" && !runs_pi(h.options) {
         // What the command of a plugin says. It waits for no answer.
         let text: str = j_str_or(doc, "message", "")
         if j_str_or(doc, "notifyType", "") != "error" { h.threads[i].report = text.clone() } else { h.threads[i].error = text.clone() }

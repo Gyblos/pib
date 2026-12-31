@@ -99,9 +99,9 @@ pub struct Agent {
     /// Those programs may not be downloaded.
     pub offline: bool = false
     pub aborted: bool = false
-    /// The plugins, and which of the tools are not theirs.
+    /// The plugins that the user allowed, for this session.
     pub plugins: PluginSet = PluginSet {}
-    /// What they are being asked, and whether it is if the calls may run.
+    /// The questions they are at, and whether those are about if the calls may run.
     priv asks: Vec<PluginJob> = []
     priv checking: bool = false
     /// Ends a run after this many model replies (0 means no limit).
@@ -627,7 +627,7 @@ priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sy
 }
 
 /// Runs the calls that nothing has refused, in order.
-fn execute_all(mut a: Agent) needs { Sys } {
+priv fn execute_all(mut a: Agent) needs { Sys } {
     for i in 0..a.slots.len() {
         if a.slots[i].result is .None { execute(mut a, i) }
     }
