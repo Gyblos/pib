@@ -9,6 +9,8 @@ stop|<id or name>|stop a thread and the ones under it
 leader|[name or folder]|start another main session beside this one
 leaders||every leader of this terminal, as cards
 close||close this leader
+projects|[search]|your projects: what each one does, its changes and its chats
+project|[new, edit, remove or a name]|make a project, change it, take it off the list or open it
 model|[search]|choose the model
 scoped-models||choose the models to switch among
 thinking|[level]|choose how much it thinks
@@ -64,7 +66,7 @@ priv fn offered_commands(ui: Ui) -> Vec<(str, str)> {
 }
 
 /// What can follow a command.
-priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
+priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
     if command == "/model" {
         for m in h.config.models { out.push(("${m.provider}/${m.id}", m.name.clone())) }
@@ -77,6 +79,8 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
     } else if command == "/go" || command == "/stop" {
         if command == "/stop" && h.grinding() { out.push((GRIND_ID, "all its tries")) }
         for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
+    } else if command == "/project" {
+        for offer in offered_projects(h.config.dir) { out.push(offer.clone()) }
     } else if command == "/trust" {
         out.push(("yes", ""))
         out.push(("no", ""))
@@ -290,6 +294,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         open_lobby(mut ui)
     } else if command == "/leader" {
         ui.wish = "new $rest"
+    } else if command == "/projects" {
+        open_shelf(mut ui, rest)
+    } else if command == "/project" {
+        project_command(mut ui, h, rest)
     } else if command == "/close" {
         ui.wish = "close ${ui.leader}"
     } else if command == "/threads" {
@@ -407,7 +415,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     if h.capped.len() > 0 {
-        ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui_say(mut ui, WARN, "", "${h.capped}. ${h.capped_advice()}")
         ui.editor.set(text)
         return
     }
@@ -595,6 +603,10 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     }
     if ui.lobby is .Some(_) {
         lobby_key(mut ui, key)
+        return
+    }
+    if ui.shelf is .Some(_) {
+        shelf_key(mut ui, h, key)
         return
     }
     if ui.board is .Some(_) {

@@ -1,0 +1,157 @@
+/// What is known of a project, and how its row is drawn.
+namespace pib;
+
+test "what git says of a folder" {
+    let f: FolderFacts = FolderFacts { folder: "/shop" }
+    learn_folder(mut f, "branch main\nurl https://user:secret@github.com/acme/shop.git\n 3 files changed, 48 insertions(+), 12 deletions(-)\nunknown       2\n")
+    assert f.branch == "main" && f.repo == "github.com/acme/shop"
+    assert f.counted && f.added == 48 && f.removed == 12 && f.unknown == 2
+    // It could not be counted: nothing old stays, and nothing is made up.
+    learn_folder(mut f, "branch main\nurl \n")
+    assert !f.counted && f.added == 0 && f.unknown == 0 && f.repo == ""
+    learn_folder(mut f, "branch \nurl \n 1 file changed, 1 deletion(-)\nunknown 0\n")
+    assert f.counted && f.added == 0 && f.removed == 1 && f.branch == ""
+    learn_folder(mut f, "gone\n")
+    assert f.gone && !f.counted
+}
+
+test "the title of a chat" {
+    provide { std.sys.Host } {
+        let path = "/tmp/pib-test-${random_hex(6)}.jsonl"
+        let head = "{\"type\":\"session\",\"cwd\":\"/shop\"}\n"
+        let asked = "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Fix the\\ncart, \\\"session_info\\\" too\"}]}}\n"
+        std.sys.write_text(path, head)?
+        assert chat_title(path) == ""
+        std.sys.write_text(path, "$head$asked")?
+        assert chat_title(path).starts_with("Fix the cart")
+        let named = "$head{\"type\":\"session_info\",\"name\":\"first\"}\n$asked{\"type\":\"session_info\",\"name\":\"second\"}\n$asked"
+        std.sys.write_text(path, named)?
+        assert chat_title(path) == "second"
+        std.sys.Fs.remove(path)?
+        assert chat_title(path) == ""
+    }
+}
+
+priv fn watched_shop() -> ProjectWatch {
+    let w: ProjectWatch = ProjectWatch { dir: "/config" }
+    w.list = ProjectList { all: [Project { id: "a", name: "Shop", folder: "/shop", limit: .Some(5.0) }, Project { id: "b", name: "Web", folder: "/web" }] }
+    w.facts.push(FolderFacts { folder: "/shop", branch: "main", counted: true, added: 3, chats: [ProjectChat { path: "/s/2", used: 90 }, ProjectChat { path: "/s/1", used: 50 }], chats_in_all: 7 })
+    w.titles.insert("/s/2", (90, "Move the API"))
+    w
+}
+
+test "a project has what its leaders do" {
+    provide { std.sys.Host } {
+        let w = watched_shop()
+        let cards: Vec<LeaderCard> = [
+            LeaderCard { name: "one", folder: "/shop", file: "/s/1", busy: true, working: 3 },
+            LeaderCard { name: "two", folder: "/shop", busy: true },
+            LeaderCard { name: "three", folder: "/shop", news: "asks" },
+            LeaderCard { name: "four", folder: "/shop", news: "done" },
+            LeaderCard { name: "five", folder: "/else", news: "failed" },
+        ]
+        let states = project_states(w, cards, 3)
+        w.close()
+        let s = states[0].clone()
+        assert states.len() == 2 && s.leaders.len() == 4 && s.here
+        assert s.working == 4 && s.asking == 1 && s.ready == 1 && s.failed == 0
+        assert s.chats[0].title == "Move the API" && s.chats[0].leader is .None && s.chats[1].leader is .Some(0)
+        assert s.used == 90 && s.chats_in_all == 7
+        assert !states[1].here && states[1].leaders.len() == 0 && states[1].used == 0
+    }
+}
+
+test "how a project is, in words" {
+    let day: u64 = 86400000
+    let of: fn(ProjectState) -> str = { s => without_codes(project_mood(s, 100 * 86400000, 40), "") }
+    let s = ProjectState { id: "a", name: "Shop", folder: "/shop" }
+    assert of(s) == "no chats yet"
+    s.used = 97 * day
+    assert of(s) == "quiet 3d"
+    s.here = true
+    assert of(s) == "you are here"
+    s.ready = 1
+    assert of(s) == "$ICON_GOOD ready"
+    s.ready = 0
+    s.failed = 2
+    s.working = 3
+    s.asking = 1
+    assert of(s) == "? needs you  ● 3 working  $ICON_BAD 2 failed"
+    s.gone = true
+    assert of(s).starts_with("$ICON_BAD no folder")
+}
+
+test "a row of the list fits every width" {
+    let s = ProjectState { id: "a", name: "A project with quite a long name", folder: "/home/me/work/clients/acme/the shop", branch: "feat/payments-with-a-long-name", counted: true, added: 12345, removed: 999, unknown: 40, asking: 1, working: 12, failed: 1, ready: 3 }
+    s.chats = [ProjectChat { path: "/s/2", used: 90, title: std.text.repeat("word ", 60), leader: .Some(1) }]
+    s.chats_in_all = 9
+    s.repo = "github.com/a-company-with-a-name/a-repository-with-a-name"
+    s.model = "provider/model:high"
+    s.limit = .Some(20.0)
+    let quiet = ProjectState { id: "b", name: "Web", folder: "/web", branch: "main", counted: true, removed: 2 }
+    for width in [40u64, 44, 60, 80, 110, 124] {
+        for many in [false, true] {
+            let all: Vec<ProjectState> = [quiet.clone()]
+            if many { all.push(s.clone()) }
+            let c = shelf_columns(all, width, 1000)
+            for one in all {
+                assert shown_width(project_row(one, c, true, "/home/me", 1000)) == width
+                for line in project_details(one, c, 1, "/home/me", 1000) { assert shown_width(line) <= width }
+            }
+        }
+    }
+    // What the row leaves out is said below it.
+    let c = shelf_columns([quiet.clone()], 40, 1000)
+    let below = without_codes(std.text.join(project_details(quiet, c, 0, "/home/me", 1000), "\n"), "")
+    assert c.changes == 0 && below.contains("+0 −2")
+}
+
+priv fn model_there(given: Options, root: str) -> str needs { std.sys.Fs } {
+    let o: Options = given.clone()
+    use_project_model(mut o, "$root/config", "$root/shop")
+    o.model
+}
+
+test "a project's own model is for new chats, unless another was asked for" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all("$root/shop")?
+        assert save_project("$root/config", Project { id: "a", name: "Shop", folder: "$root/shop", model: "x/y:high" }) == ""
+        assert model_there(Options {}, root) == "x/y:high"
+        assert model_there(Options { model: "a/b" }, root) == "a/b" && model_there(Options { thinking: "low" }, root) == ""
+        assert model_there(Options { session: "/s/1" }, root) == "" && model_there(Options { continue_last: true }, root) == ""
+        let o = Options {}
+        use_project_model(mut o, "$root/config", root)
+        assert o.model == ""
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a field shows the part with the cursor" {
+    let e = Editor {}
+    e.set("0123456789abcdefghij")
+    assert field_part(e, true, 10) == ("abcdefghij", 10)
+    assert field_part(e, false, 10) == ("0123456789", 10)
+    e.cursor = 3
+    assert field_part(e, true, 10) == ("0123456789", 3)
+    e.set("")
+    assert field_part(e, true, 10) == ("", 0)
+}
+
+test "the answers about a folder" {
+    provide { std.sys.Host } {
+        let root = "${std.sys.Fs.resolve("/tmp")?}/pib-test-${random_hex(6)}"
+        std.sys.Fs.make_dir_all("$root/work/shop")?
+        let config = Config { dir: "$root/config", home: "$root/home", settings: load_settings("$root/config"), models: [] }
+        std.sys.Fs.make_dir_all(config.dir)?
+        std.sys.Fs.make_dir_all(config.home)?
+        let folder = "$root/work/shop"
+        std.sys.write_text("$folder/AGENTS.md", "hi")?
+        assert trust_answers(config, folder).len() == 5 && trust_question(Options {}, config, folder).contains("AGENTS.md")
+        assert settle_trust(config, folder, 2) == ("yes", "") && settle_trust(config, folder, 4) == ("no", "")
+        assert find_trust(Options {}, config, folder) == "ask"
+        assert settle_trust(config, folder, 3) == ("no", "") && find_trust(Options {}, config, folder) == "no"
+        assert settle_trust(config, folder, 1) == ("yes", "") && find_trust(Options {}, config, folder) == "yes"
+        std.sys.Fs.remove_tree(root)?
+    }
+}

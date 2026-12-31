@@ -1,0 +1,469 @@
+/// The screen of projects: the list with what each one does, and the questions about them. What it
+/// shows comes whole from `ProjectState`.
+namespace pib;
+
+struct Shelf {
+    /// The search, and the projects that fit it.
+    list: Picker
+    /// The chosen chat of the chosen project, from 1; 0 is the project itself.
+    chat: u64 = 0
+    form: Option<ProjectForm> = .None
+    /// Opened for one question alone: after it comes the chat, not the list.
+    alone: bool = false
+    /// A question about the project `about`: `trust`, `forget`, or "" for none.
+    asking: str = ""
+    about: str = ""
+    question: str = ""
+    answers: Vec<str> = []
+    answer: u64 = 0
+    /// The chat to open after the answer.
+    then: str = ""
+    warning: str = ""
+    /// Whether it shows the list as it is on disk.
+    known: bool = false
+}
+
+fn open_shelf(mut ui: Ui, search: str) needs { std.sys.Stdio } {
+    ui.menu = .None
+    let s: Shelf = Shelf { list: new_picker("projects", "", [], "") }
+    s.list.look_for(search)
+    ui.shelf = .Some(s)
+    full_screen(true)
+    ui.dirty = true
+}
+
+fn close_shelf(mut ui: Ui) needs { std.sys.Stdio } {
+    ui.shelf = .None
+    full_screen(false)
+    ui.dirty = true
+}
+
+/// The project that is chosen, or "".
+fn shelf_choice(ui: Ui) -> str {
+    match ui.shelf {
+        .Some(s) => s.list.selected_id(),
+        .None => "",
+    }
+}
+
+priv fn state_of(ui: Ui, id: str) -> Option<ProjectState> {
+    for s in ui.projects {
+        if s.id == id { return .Some(s.clone()) }
+    }
+    .None
+}
+
+/// All that is drawn of the projects, to know when it changes.
+priv fn states_text(all: Vec<ProjectState>, now: u64) -> str {
+    let out: str = ""
+    for s in all {
+        out.push("${s.id}|${s.name}|${s.folder}|${s.model}|${money(s.limit ?? 0.0)}|${money(s.spent)}|${s.gone}|${s.branch}|${s.repo}|${s.counted}|${s.added}|${s.removed}|${s.unknown}|${s.asking}|${s.working}|${s.ready}|${s.failed}|${s.here}|${s.leaders.len()}|${s.chats_in_all}|${age_text(s.used, now)}\n")
+        for c in s.chats { out.push("${c.title}|${age_text(c.used, now)}|${c.leader ?? 99}\n") }
+    }
+    out
+}
+
+/// Takes what is known now of the projects.
+fn shelf_news(mut ui: Ui, states: Vec<ProjectState>, problem: str) needs { std.sys.Clock } {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    let now: u64 = now_ms()
+    if !s.known || states_text(states, now) != states_text(ui.projects, now) { ui.dirty = true }
+    let list: Vec<Choice> = []
+    for p in states { list.push(Choice { id: p.id.clone(), text: p.name.clone(), note: short_path(p.folder, ui.home), extra: "${p.branch} ${p.repo}" }) }
+    let chosen: str = s.list.selected_id()
+    s.list.offer(list, chosen)
+    if s.list.selected_id() != chosen { s.chat = 0 }
+    s.known = true
+    if problem.len() > 0 { s.warning = problem.clone() }
+    ui.projects = states.clone()
+    ui.shelf = .Some(s)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The list
+
+/// How a project is, in a word or two; for the quiet ones, since when. In `room` columns goes what
+/// matters most.
+priv fn project_mood(s: ProjectState, now: u64, room: u64) -> str {
+    let parts: Vec<str> = []
+    if s.gone { parts.push("$BAD$ICON_BAD no folder$PLAIN") }
+    if s.asking > 0 { parts.push("$WARN$BOLD?$SOFT$WARN${if s.asking > 1 { " ${s.asking}" } else { "" }} needs you$PLAIN") }
+    if s.working > 0 { parts.push("$GLOW● ${s.working} working$PLAIN") }
+    if s.failed > 0 { parts.push("$BAD$ICON_BAD${if s.failed > 1 { " ${s.failed}" } else { "" }} failed$PLAIN") }
+    if s.ready > 0 { parts.push("$GOOD$ICON_GOOD${if s.ready > 1 { " ${s.ready}" } else { "" }} ready$PLAIN") }
+    if parts.len() > 0 {
+        let out: str = ""
+        for part in parts {
+            let next: str = if out.len() == 0 { part.clone() } else { "$out  $part" }
+            if shown_width(next) <= room { out = next }
+        }
+        return out
+    }
+    if s.here { return "${DIM}you are here$PLAIN" }
+    if s.used == 0 { return if s.leaders.len() > 0 { "${FAINT}quiet$PLAIN" } else { "${FAINT}no chats yet$PLAIN" } }
+    let age: str = age_text(s.used, now)
+    "${FAINT}quiet${if age == "now" { "" } else { " $age" }}$PLAIN"
+}
+
+/// `+48 −12`, with the files that git doesn't know after it; "" when nothing changed.
+priv fn project_changes(s: ProjectState) -> str {
+    if !s.counted { return "" }
+    let out: Vec<str> = []
+    if s.added > 0 || s.removed > 0 { out.push("$GOOD+${s.added}$PLAIN $BAD−${s.removed}$PLAIN") }
+    if s.unknown > 0 { out.push("$DIM${if s.unknown >= 999 { "many" } else { "${s.unknown}" }} new$PLAIN") }
+    std.text.join(out, " ")
+}
+
+priv fn shown_width(text: str) -> u64 { text_width(without_codes(text, "")) }
+
+priv fn filled_left(text: str, width: u64) -> str {
+    let used: u64 = shown_width(text)
+    "${std.text.repeat(" ", if width > used { width - used } else { 0 })}$text"
+}
+
+/// Where a project is, in at most `width` columns: whole, or the end of it, or nothing.
+priv fn project_place(s: ProjectState, home: str, width: u64) -> str {
+    let path: str = short_path(s.folder, home)
+    let brief: str = "…/${last_part(s.folder)}"
+    let branch: str = if s.branch.len() > 0 { " $FAINT$ICON_BRANCH$PLAIN$DIM ${s.branch}" } else { "" }
+    for text in ["$path$branch", "$brief$branch", path, brief] {
+        if shown_width(text) <= width { return "$DIM$text$PLAIN" }
+    }
+    ""
+}
+
+/// The columns of the list for a width: the name, what changed and how it is. The place has the rest.
+priv struct ShelfColumns {
+    width: u64
+    name: u64
+    changes: u64
+    mood: u64
+}
+
+priv fn shelf_columns(all: Vec<ProjectState>, width: u64, now: u64) -> ShelfColumns {
+    let c: ShelfColumns = ShelfColumns { width, name: 6, changes: 0, mood: 8 }
+    for s in all { c.name = std.num.max(c.name, text_width(s.name)) }
+    c.name = std.num.min(c.name, if width >= 90 { 28 } else { 18 })
+    let most: u64 = std.num.min(if width > c.name + 13 { width - c.name - 5 } else { 8 }, 40)
+    for s in all {
+        c.changes = std.num.max(c.changes, shown_width(project_changes(s)))
+        c.mood = std.num.max(c.mood, shown_width(project_mood(s, now, most)))
+    }
+    // The changes go first, and then the place.
+    if width < c.name + c.mood + c.changes + 28 { c.changes = 0 }
+    c
+}
+
+priv fn project_row(s: ProjectState, c: ShelfColumns, chosen: bool, home: str, now: u64) -> str {
+    let look: str = if s.gone { DIM.clone() } else if chosen { BOLD.clone() } else { "" }
+    let line: str = "${if chosen { "$ACCENT❯$PLAIN" } else { " " }} $look${padded(s.name, c.name)}$PLAIN  "
+    let right: str = "${if c.changes > 0 { "${filled_left(project_changes(s), c.changes)}   " } else { "" }}${filled_left(project_mood(s, now, c.mood), c.mood)}"
+    let used: u64 = shown_width(line) + shown_width(right)
+    let room: u64 = if c.width > used + 3 { c.width - used - 2 } else { 0 }
+    let place: str = if room > 8 { project_place(s, home, room) } else { "" }
+    let gap: u64 = shown_width(line) + shown_width(place) + shown_width(right)
+    "$line$place${std.text.repeat(" ", if c.width > gap { c.width - gap } else { 1 })}$right"
+}
+
+/// What there is to say of the chosen project: where it is, what it has of its own, and its chats.
+priv fn project_details(s: ProjectState, c: ShelfColumns, chat: u64, home: str, now: u64) -> Vec<str> {
+    let inner: u64 = if c.width > 8 { c.width - 6 } else { 2 }
+    let facts: Vec<str> = []
+    if c.changes == 0 {
+        // What the row had no room for.
+        let changes: str = project_changes(s)
+        if changes.len() > 0 { facts.push(changes) }
+    }
+    if s.repo.len() > 0 { facts.push("$DIM${s.repo}$PLAIN") }
+    if s.model.len() > 0 { facts.push("$DIM${last_part(s.model)}$PLAIN") }
+    if s.limit is .Some(most) { facts.push("$DIM$$${money(s.spent)} of $$${money_limit(most)}$PLAIN") } else if s.spent >= 0.0005 { facts.push("$DIM$$${money(s.spent)}$PLAIN") }
+    let out: Vec<str> = []
+    if c.changes == 0 {
+        let place: str = project_place(s, home, inner)
+        if place.len() > 0 { out.push("  $FAINT$ICON_TRUNK$PLAIN $place") }
+    }
+    let line: str = ""
+    for fact in facts {
+        let next: str = if line.len() == 0 { fact.clone() } else { "$line$FAINT · $PLAIN$fact" }
+        if shown_width(next) > inner { break }
+        line = next
+    }
+    if line.len() > 0 { out.push("  $FAINT$ICON_TRUNK$PLAIN $line") }
+    let more: u64 = if s.chats_in_all > s.chats.len() { s.chats_in_all - s.chats.len() } else { 0 }
+    for k in 0..s.chats.len() {
+        let one: view ProjectChat = s.chats[k]
+        let last: bool = k + 1 == s.chats.len() && more == 0
+        let here: bool = chat == k + 1
+        let side: str = "${if one.leader is .Some(n) { "${leader_ink(n)}leader ${n + 1}$PLAIN  " } else { "" }}$DIM${filled_left(age_text(one.used, now), 3)}$PLAIN"
+        let room: u64 = if c.width > shown_width(side) + 10 { c.width - shown_width(side) - 8 } else { 2 }
+        let title: str = cut_text(if one.title.len() > 0 { one.title.clone() } else { "(no messages)" }, room)
+        let row: str = "${if here { "$ACCENT❯$PLAIN " } else { "  " }}$FAINT${if last { ICON_BEND } else { ICON_FORK }}$ICON_REACH$PLAIN ${if here { BOLD } else if k > 0 { DIM } else { "" }}$title$PLAIN"
+        out.push("$row${std.text.repeat(" ", if c.width > shown_width(row) + shown_width(side) { c.width - shown_width(row) - shown_width(side) } else { 1 })}$side")
+    }
+    if more > 0 { out.push("  $FAINT$ICON_BEND$ICON_REACH$PLAIN$DIM ${cut_text("$more more: /resume there shows them all", inner)}$PLAIN") }
+    out
+}
+
+/// A line that is chosen, painted up to `width`: what follows it on the screen is wiped.
+priv fn banded(line: str, width: u64) -> str {
+    let used: u64 = shown_width(line)
+    "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}${std.text.repeat(" ", if width > used { width - used } else { 0 })}$PLAIN"
+}
+
+/// The whole screen, and where the cursor goes.
+fn shelf_lines(ui: Ui, s: Shelf) -> (Vec<str>, u64, u64) needs { std.sys.Clock } {
+    // On a wide screen the two ends of a row would be too far from each other.
+    let width: u64 = std.num.min(ui_room(ui), 124)
+    let height: u64 = if ui.height > 10 { ui.height } else { 10 }
+    if s.asking.len() > 0 { return question_lines(ui, s, width, height) }
+    if s.form is .Some(f) { return form_lines(ui, f, width, height) }
+    let now: u64 = now_ms()
+    let (working, asking): (u64, u64) = (0, 0)
+    for p in ui.projects {
+        working += p.working
+        asking += p.asking
+    }
+    let sum: Vec<str> = []
+    if asking > 0 { sum.push("$WARN$asking need${if asking == 1 { "s" } else { "" }} you$PLAIN") }
+    if working > 0 { sum.push("$GLOW$working working$PLAIN") }
+    let lines: Vec<str> = [" $ROSE$ICON_HOME$PLAIN ${BOLD}Projects$PLAIN$DIM  ${if ui.projects.len() > 0 { "${ui.projects.len()}" } else { "" }}$PLAIN   ${std.text.join(sum, "$FAINT · $PLAIN")}"]
+    let (typed, column) = field_part(s.list.search, true, if width > 12 { width - 5 } else { 8 })
+    lines.push(" $ACCENT❯$PLAIN ${if s.list.search.text.len() == 0 { "${FAINT}type to search$PLAIN" } else { typed }}")
+    lines.push("")
+    let cursor: u64 = std.num.min(column + 3, width - 1)
+    let rows: Vec<str> = []
+    // From the row of the chosen project to the last one about it.
+    let (from, to): (u64, u64) = (0, 0)
+    let c: ShelfColumns = shelf_columns(ui.projects, width - 2, now)
+    for k in 0..s.list.shown.len() {
+        let p: ProjectState = state_of(ui, s.list.choices[s.list.shown[k]].id) ?? continue
+        let chosen: bool = k == s.list.at
+        let row: str = " ${project_row(p, c, chosen && s.chat == 0, ui.home, now)}"
+        if !chosen {
+            rows.push(row)
+            continue
+        }
+        from = rows.len()
+        rows.push(if s.chat == 0 { banded(row, width - 1) } else { row })
+        let about: Vec<str> = project_details(p, c, s.chat, ui.home, now)
+        let first: u64 = about.len() - p.chats.len() - (if p.chats_in_all > p.chats.len() { 1 } else { 0 })
+        for n in 0..about.len() { rows.push(if s.chat > 0 && n + 1 == first + s.chat { banded(" ${about[n]}", width - 1) } else { " ${about[n]}" }) }
+        to = rows.len()
+    }
+    let keys: view Bindings = ui.bindings
+    let enter: str = keys.shown("tui.select.confirm")
+    if ui.projects.len() == 0 && s.known {
+        for text in ["A project is a name for a folder and the chats you have in it.", "There are none yet. $enter makes the first one, and nothing becomes a project by itself."] {
+            for part in wrap_text(text, width - 4) { rows.push("  $DIM$part$PLAIN") }
+        }
+    } else if s.list.shown.len() == 0 && s.known {
+        rows.push("  ${DIM}No project fits. ${keys.shown("app.project.new")} makes a new one$PLAIN")
+    }
+    let feet: Vec<str> = []
+    if s.warning.len() > 0 {
+        for part in wrap_text(s.warning, width - 4) { feet.push(" $WARN$ICON_WARNING$PLAIN $part") }
+    }
+    let help: str = if s.chat > 0 { "$enter opens this chat · up and down choose · left goes back" } else { "$enter opens · right for its chats · ${keys.shown("app.project.new")} new · ${keys.shown("app.project.edit")} change · ${keys.shown("app.project.remove")} remove · ${keys.shown("tui.select.cancel")} back" }
+    if ui.projects.len() == 0 { help = "$enter makes a project · ${keys.shown("tui.select.cancel")} back" }
+    for part in wrap_text(help, width - 2) { feet.push(" $DIM$part$PLAIN") }
+    // The chosen one stays in sight with all of its own, when that fits.
+    let room: u64 = if height > feet.len() + 4 { height - feet.len() - 4 } else { 3 }
+    let start: u64 = 0
+    if rows.len() > room {
+        if to > room { start = to - room }
+        if from < start { start = from }
+        // The chosen chat matters more than the first line.
+        let line: u64 = from + (if s.chat > 0 { to - from - 1 } else { 0 })
+        if line >= start + room { start = line + 1 - room }
+    }
+    for k in start..std.num.min(start + room, rows.len()) { lines.push(rows[k].clone()) }
+    while lines.len() + feet.len() < height { lines.push("") }
+    for foot in feet { lines.push(foot.clone()) }
+    (lines, 1, cursor)
+}
+
+priv fn question_lines(ui: Ui, s: Shelf, width: u64, height: u64) -> (Vec<str>, u64, u64) {
+    let lines: Vec<str> = [""]
+    let texts: Vec<str> = std.text.split(s.question, "\n")
+    for k in 0..texts.len() {
+        for part in wrap_text(texts[k], width - 4) { lines.push("  ${if k == 0 { BOLD } else { "" }}$part$PLAIN") }
+    }
+    if lines[lines.len() - 1].trim() != "$PLAIN" { lines.push("") }
+    let feet: Vec<str> = wrap_text("${ui.bindings.shown("tui.select.confirm")} or its number answers · ${ui.bindings.shown("tui.select.cancel")} goes back", width - 2)
+    // On a low screen the answers matter more than all of the text.
+    let taken: u64 = s.answers.len() + feet.len() + 1
+    let most: u64 = if height > taken + 2 { height - taken } else { 2 }
+    if lines.len() > most {
+        let kept: Vec<str> = []
+        for k in 0..most - 1 { kept.push(lines[k].clone()) }
+        kept.push("  $DIM…$PLAIN")
+        lines = kept
+    }
+    for k in 0..s.answers.len() {
+        let row: str = " ${if k == s.answer { "$ACCENT❯$PLAIN $BOLD" } else { "  " }}${k + 1}  ${cut_text(s.answers[k], width - 8)}$PLAIN"
+        lines.push(if k == s.answer { banded(row, width - 1) } else { row })
+    }
+    while lines.len() + feet.len() < height { lines.push("") }
+    for foot in feet { lines.push(" $DIM$foot$PLAIN") }
+    (lines, 0, 0)
+}
+
+/// Asks whether to trust the folder of project `id`, to open `chat` afterwards.
+fn ask_on_shelf(mut ui: Ui, id: str, chat: str, question: str, answers: Vec<str>) needs { std.sys.Stdio } {
+    let alone: bool = ui.shelf is .None
+    if alone { open_shelf(mut ui, "") }
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    if alone { s.alone = true }
+    s.asking = "trust"
+    s.about = id.clone()
+    s.then = chat.clone()
+    s.question = question.trim().clone()
+    s.answers = answers.clone()
+    s.answer = 0
+    s.form = .None
+    ui.shelf = .Some(s)
+    ui.dirty = true
+}
+
+/// Asks before a project leaves the list.
+fn ask_to_forget(mut ui: Ui, p: Project, alone: bool) {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    s.asking = "forget"
+    s.about = p.id.clone()
+    s.question = "Take ${p.name} off the list?\n\nOnly its name goes from pib, with its model and limit. The folder ${short_path(p.folder, ui.home)} and its chats stay as they are, and /project new brings it back."
+    s.answers = ["Take it off the list", "Keep it"]
+    s.answer = 1
+    s.alone = alone
+    ui.shelf = .Some(s)
+    ui.dirty = true
+}
+
+/// Goes back to the list, or to the chat if there was only a question.
+priv fn leave_question(mut ui: Ui, move s: Shelf) needs { std.sys.Stdio } {
+    s.asking = ""
+    s.form = .None
+    let alone: bool = s.alone
+    ui.shelf = .Some(s)
+    if alone { close_shelf(mut ui) }
+}
+
+priv fn answer_question(mut ui: Ui, h: Hub, move s: Shelf, choice: u64) needs { Sys } {
+    if s.asking == "forget" {
+        let name: str = ""
+        for p in read_projects(h.config.dir).all {
+            if p.id == s.about { name = p.name.clone() }
+        }
+        let alone: bool = s.alone
+        if choice != 0 {
+            leave_question(mut ui, move s)
+            return
+        }
+        let why: str = forget_project(h.config.dir, s.about)
+        s.warning = why.clone()
+        s.known = false
+        leave_question(mut ui, move s)
+        if alone { ui_say(mut ui, if why.len() > 0 { BAD } else { DIM }, "  ", if why.len() > 0 { why } else { "$name is off the list. Its folder and its chats are where they were." }) }
+        return
+    }
+    let folder: str = ""
+    for p in read_projects(h.config.dir).all {
+        if p.id == s.about { folder = p.folder.clone() }
+    }
+    let (trust, problem) = settle_trust(h.config, folder, choice + 1)
+    if problem.len() > 0 { ui_say(mut ui, BAD, "", "Your answer was not saved. $problem") }
+    ui.wish = "project ${s.about} $trust${if s.then.len() > 0 { " ${s.then}" } else { "" }}"
+    s.asking = ""
+    ui.shelf = .Some(s)
+}
+
+priv fn question_key(mut ui: Ui, h: Hub, move s: Shelf, key: Press) needs { Sys } {
+    let b: view Bindings = ui.bindings
+    let n: u64 = s.answers.len()
+    if b.has("tui.select.cancel", key.key) {
+        leave_question(mut ui, move s)
+        return
+    }
+    if b.has("tui.select.confirm", key.key) {
+        let choice: u64 = s.answer
+        answer_question(mut ui, h, move s, choice)
+        return
+    }
+    if b.has("tui.select.up", key.key) { s.answer = if s.answer == 0 { n - 1 } else { s.answer - 1 } }
+    if b.has("tui.select.down", key.key) { s.answer = if s.answer + 1 >= n { 0 } else { s.answer + 1 } }
+    let number: u64 = if key.text.len() == 1 && !key.pasted { std.text.parse_u64(key.text) ?? 0 } else { 0 }
+    if number >= 1 && number <= n {
+        answer_question(mut ui, h, move s, number - 1)
+        return
+    }
+    ui.shelf = .Some(s)
+}
+
+/// A key on the screen of projects.
+fn shelf_key(mut ui: Ui, h: Hub, key: Press) needs { Sys } {
+    let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
+    s.warning = ""
+    if s.asking.len() > 0 {
+        question_key(mut ui, h, move s, key)
+        return
+    }
+    if s.form is .Some(_) {
+        ui.shelf = .Some(s)
+        form_key(mut ui, h, key)
+        return
+    }
+    let b: view Bindings = ui.bindings
+    let id: str = s.list.selected_id()
+    let chosen: Option<ProjectState> = state_of(ui, id)
+    let chats: u64 = match chosen {
+        .Some(p) => p.chats.len(),
+        .None => 0,
+    }
+    if b.has("tui.select.cancel", key.key) && (s.chat > 0 || s.list.search.text.len() > 0) {
+        // The first time, only the last thing goes.
+        if s.chat > 0 { s.chat = 0 } else { s.list.look_for("") }
+        ui.shelf = .Some(s)
+        return
+    }
+    if b.has("tui.select.cancel", key.key) {
+        ui.shelf = .Some(s)
+        close_shelf(mut ui)
+        return
+    }
+    if !key.pasted && (b.has("app.project.new", key.key) || ui.projects.len() == 0 && s.known && b.has("tui.select.confirm", key.key)) {
+        let name: str = s.list.search.text.trim().clone()
+        ui.shelf = .Some(s)
+        show_form(mut ui, h, new_form(ui, h, read_projects(h.config.dir), name, ""), false)
+        return
+    }
+    if !key.pasted && id.len() > 0 && (b.has("app.project.edit", key.key) || b.has("app.project.remove", key.key)) {
+        let edits: bool = b.has("app.project.edit", key.key)
+        ui.shelf = .Some(s)
+        for p in read_projects(h.config.dir).all {
+            if p.id != id { continue }
+            if edits { show_form(mut ui, h, edit_form(ui, h, p), false) } else { ask_to_forget(mut ui, p, false) }
+            break
+        }
+        return
+    }
+    if b.has("tui.select.confirm", key.key) {
+        let chat: str = ""
+        if s.chat > 0 && chosen is .Some(p) && s.chat <= p.chats.len() { chat = p.chats[s.chat - 1].path.clone() }
+        if id.len() > 0 { ui.wish = "project $id -${if chat.len() > 0 { " $chat" } else { "" }}" }
+        ui.shelf = .Some(s)
+        return
+    }
+    let inside: bool = s.list.search.cursor < s.list.search.text.len()
+    if s.chat == 0 && chats > 0 && (b.has("tui.input.tab", key.key) || b.has("tui.editor.cursorRight", key.key) && !inside) {
+        s.chat = 1
+    } else if s.chat > 0 && (b.has("tui.input.tab", key.key) || b.has("tui.editor.cursorLeft", key.key)) {
+        s.chat = 0
+    } else if s.chat > 0 && b.has("tui.select.up", key.key) {
+        s.chat -= 1
+    } else if s.chat > 0 && s.chat < chats && b.has("tui.select.down", key.key) {
+        s.chat += 1
+    } else {
+        let _ = s.list.press(b, key)
+        s.chat = 0
+    }
+    ui.shelf = .Some(s)
+}
