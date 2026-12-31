@@ -62,6 +62,8 @@ pub struct Options {
     /// Set by the interface, not by an option: without any account the session starts all the same,
     /// and waits for `/login`.
     pub awaits_account: bool = false
+    /// Set by the interface too: it shows what each thread changes, so they count it.
+    pub counts_changes: bool = false
 }
 
 pub struct UsageError {

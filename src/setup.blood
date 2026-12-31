@@ -554,6 +554,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     agent.offline = o.offline
     agent.programs = std.path.join(config.dir, "bin")
     if under_hub { agent.external = thread_tool_names() }
+    agent.counter.on = under_hub && env_get(COUNTS_CHANGES) is .Some(_)
     agent.kept = kept
     agent.hear_past()
     agent

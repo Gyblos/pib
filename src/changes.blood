@@ -1,0 +1,653 @@
+/// What the tools of a thread change on disk, for the count that the interface shows. A command says
+/// nothing of it, so git is asked before it runs and once it is over, and what differs is what it
+/// changed: also when it commits, or when it undoes something. `crew_ledger` says whose it is.
+///
+/// Nothing is written: not to the repository, nor anywhere else. The repository may come from anyone,
+/// and its configuration can name programs: none of them is run, and nothing is fetched.
+namespace pib;
+
+/// Tells the hub what a tool changed, in a line of its own: neither the model nor the session gets it.
+pub const CHANGES_EVENT: str = "file_changes"
+/// Tells a thread to count what its tools change.
+pub const COUNTS_CHANGES: str = "PIB_COUNTS_CHANGES"
+/// Asks the main session to do so too, once there are threads.
+pub const COUNT_COMMAND: str = "count_changes"
+
+/// A look at the project that takes longer than this isn't worth it: after some of those in a row
+/// there are no more. One that takes even longer is cut short.
+priv const SLOW_LOOK_MS: u64 = 500
+priv const LONGEST_LOOK_MS: u64 = 1000
+priv const SLOW_LOOKS: u64 = 3
+/// What there is to compare, at most. Of a bigger file only its size and its date are looked at.
+priv const MOST_FILES: u64 = 2000
+priv const BIGGEST_FILE: u64 = 4000000
+priv const MOST_BYTES: u64 = 32000000
+/// How many differences are followed to find the fewest lines, before taking a file as rewritten.
+priv const MOST_STEPS: u64 = 8000
+/// The clock of a file may be this far behind the one of the system.
+priv const FILE_CLOCK_NS: i64 = 20000000
+
+/// What there is at a path.
+struct Held {
+    /// "" when there is nothing. Two with the same one are equal.
+    id: str = ""
+    bytes: Vec<u8> = []
+    /// Whether `bytes` is all of it, rather than it being too big or not here.
+    whole: bool = true
+}
+
+/// What a tool did to a file.
+struct FileChange {
+    path: str
+    /// The `Held.id` before and after.
+    was: str
+    now: str
+    added: u64 = 0
+    removed: u64 = 0
+    /// Whether those can be told: not for a picture, nor for a file that is too big.
+    lines: bool = false
+    /// The changes of this thread to the file with nobody else's between them are a row: whether this
+    /// is the first one, what was there before the row, and what it adds up to.
+    first: bool = false
+    base: str = ""
+    row_added: u64 = 0
+    row_removed: u64 = 0
+    row_lines: bool = false
+}
+
+/// What the hub is told of a call.
+struct ChangeReport {
+    /// "" when it is about the commands that still run.
+    call: str = ""
+    /// It is of `edit` or `write`, not of a command.
+    sure: bool = false
+    /// The folder of the repository, by its real name and as the paths here have it; "" outside one.
+    root: str = ""
+    shown: str = ""
+    /// When what it changed was looked for, by the clock that all the processes share. Without an end
+    /// a command has started, and nobody knows yet what it does.
+    began: u64
+    ended: Option<u64> = .None
+    /// Whether commands of the thread still run.
+    open: bool = false
+    /// Whether it could be told.
+    known: bool = true
+    files: Vec<FileChange> = []
+}
+
+/// The state of a repository's work tree: only what isn't as in its last commit, and the files that
+/// git doesn't know.
+struct TreeLook {
+    began: u64
+    began_ns: i64
+    head: str
+    held: Map<str, Held>
+    /// What the last commit has at the paths that aren't like it: the object, "" when there is nothing.
+    heads: Map<str, str>
+}
+
+priv struct ChangeRow {
+    base: Held
+    now: str
+}
+
+/// Counts what the tools of this process change.
+pub struct ChangeCounter {
+    pub on: bool = false
+    cwd: str = ""
+    root: str = ""
+    shown: str = ""
+    git: str = ""
+    /// The configuration that was looked at, and whether git can be asked with it.
+    config: str = ""
+    safe: bool = false
+    slow: u64 = 0
+    /// Commands that run now, and what the project was like when it was last looked at.
+    running: u64 = 0
+    began: u64 = 0
+    last: Option<TreeLook> = .None
+    rows: Map<str, ChangeRow> = Map.new()
+    kept: u64 = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lines
+
+/// A number for each line, with its line break.
+priv fn line_marks(b: Vec<u8>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let mark: u64 = 14695981039346656037
+    let open: bool = false
+    for c in b {
+        mark = (mark ^ c.to_u64()).wrapping_mul(1099511628211)
+        open = c != '\n'
+        if !open {
+            out.push(mark)
+            mark = 14695981039346656037
+        }
+    }
+    if open { out.push(mark) }
+    out
+}
+
+/// How many lines go from `old` to `new`, both out and in, or `.None` past `most`. Myers' algorithm.
+priv fn line_distance(old: Vec<u64>, new: Vec<u64>, most: u64) -> Option<u64> {
+    let (n, m): (i64, i64) = (old.len().to_i64(), new.len().to_i64())
+    let all: i64 = n + m
+    let deepest: i64 = if all < most.to_i64() { all } else { most.to_i64() }
+    let mid: i64 = deepest + 1
+    let far: Vec<i64> = Vec.filled((mid * 2 + 1).to_u64(), 0)
+    let d: i64 = 0
+    while d <= deepest {
+        let k: i64 = 0 - d
+        while k <= d {
+            let (below, above): (i64, i64) = (far[(mid + k - 1).to_u64()], far[(mid + k + 1).to_u64()])
+            let x: i64 = if k == 0 - d || k != d && below < above { above } else { below + 1 }
+            let y: i64 = x - k
+            while x < n && y < m && old[x.to_u64()] == new[y.to_u64()] {
+                x += 1
+                y += 1
+            }
+            far[(mid + k).to_u64()] = x
+            if x >= n && y >= m { return .Some(d.to_u64()) }
+            k += 2
+        }
+        d += 1
+    }
+    .None
+}
+
+/// The lines added and removed from one content to another, or `.None` when one isn't text.
+fn changed_lines(was: Vec<u8>, now: Vec<u8>) -> Option<(u64, u64)> {
+    for b in [was.view_of(), now.view_of()] {
+        // As git tells them apart.
+        for k in 0..(if b.len() < 8000 { b.len() } else { 8000 }) {
+            if b[k] == 0 { return .None }
+        }
+    }
+    let (old, new): (Vec<u64>, Vec<u64>) = (line_marks(was), line_marks(now))
+    let start: u64 = 0
+    while start < old.len() && start < new.len() && old[start] == new[start] { start += 1 }
+    let end: u64 = 0
+    while start + end < old.len() && start + end < new.len() && old[old.len() - 1 - end] == new[new.len() - 1 - end] { end += 1 }
+    // A line that the other side has nowhere is one of them for sure.
+    let there: Set<u64> = Set.new()
+    for k in start..old.len() - end { let _ = there.insert(old[k]) }
+    let (added, removed): (u64, u64) = (0, 0)
+    let right: Vec<u64> = []
+    let both: Set<u64> = Set.new()
+    for k in start..new.len() - end {
+        if there.contains(new[k]) {
+            right.push(new[k])
+            let _ = both.insert(new[k])
+        } else { added += 1 }
+    }
+    let left: Vec<u64> = []
+    for k in start..old.len() - end {
+        if both.contains(old[k]) { left.push(old[k]) } else { removed += 1 }
+    }
+    let same: u64 = match line_distance(left, right, MOST_STEPS) {
+        .Some(d) => (left.len() + right.len() - d) / 2,
+        .None => 0,
+    }
+    .Some((added + right.len() - same, removed + left.len() - same))
+}
+
+// ---------------------------------------------------------------------------------------------
+// What there is
+
+priv fn held(kind: str, move bytes: Vec<u8>) -> Held { Held { id: "$kind${sha_of(bytes.view_of())[0..24]}", bytes: move bytes } }
+
+/// What is at `path` on disk. A folder counts as nothing: its files have paths of their own.
+fn held_at(path: str) -> Held needs { std.sys.Fs } {
+    try {
+        let s: std.sys.Stat = std.sys.Fs.lstat(path)?
+        if s.kind == .Symlink { return held("l", std.bytes.of_str(std.sys.Fs.read_link(path)?)) }
+        if s.kind != .File { return Held {} }
+        let kind: str = if s.mode & 64 != 0 { "x" } else { "f" }
+        if s.len > BIGGEST_FILE { return Held { id: "$kind:${s.len}:${s.modified.ns}", whole: false } }
+        held(kind, std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound || kind is .NotDir { Held {} } else { Held { id: "?", whole: false } },
+    }
+}
+
+/// `b` with the line breaks of Windows.
+priv fn with_returns(b: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in b {
+        if c == '\n' { out.push(13u8) }
+        out.push(c)
+    }
+    out
+}
+
+priv fn has_returns(b: Vec<u8>) -> bool {
+    for k in 1..b.len() {
+        if b[k] == '\n' && b[k - 1] == 13u8 { return true }
+    }
+    false
+}
+
+/// What a commit has, as it was on disk: git may write files there with other line breaks.
+priv fn as_on_disk(was: Held, now: Held) -> Held {
+    if !was.whole || !now.whole || now.bytes.len() == 0 || has_returns(was.bytes) || !has_returns(now.bytes) { return was.clone() }
+    let other: Held = held(was.id[0..1].clone(), with_returns(was.bytes))
+    // The line breaks are all that has changed.
+    if other.id == now.id { was.clone() } else { other }
+}
+
+/// Files that git keeps elsewhere have a note in their place.
+priv fn is_pointer(h: Held) -> bool { h.bytes.len() < 1024 && std.text.from_utf8_lossy(h.bytes.view_of()).starts_with("version https://git-lfs.github.com/spec/") }
+
+// ---------------------------------------------------------------------------------------------
+// Asking git
+
+priv fn git_env(hidden: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = ["LC_ALL=C", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "GIT_TERMINAL_PROMPT=0"]
+    let mine: Vec<str> = ["LC_ALL", "GIT_OPTIONAL_LOCKS", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_EXTERNAL_DIFF"]
+    for (name, value) in std.sys.Env.vars() {
+        if !mine.contains(name) && !hidden.contains(name) && !hub_variable(name) && !name.starts_with("GIT_TRACE") { env.push("$name=$value") }
+    }
+    env
+}
+
+/// What a command writes, or `.None` if it fails, takes too long or writes too much.
+priv fn answer_of(program: str, args: Vec<str>, cwd: str, hidden: Vec<str>, fine: u8) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Env } {
+    let cmd: std.sys.Command = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(git_env(hidden))
+    cmd.timeout_ns = LONGEST_LOOK_MS * 1000000
+    try {
+        let out: std.sys.BytesOutput = std.sys.run_bytes(cmd, MOST_BYTES)?
+        let good: bool = match out.status {
+            .Code { code } => code == 0 || code == fine,
+            _ => false,
+        }
+        if good && !out.truncated { .Some(out.stdout) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn ask_git(args: Vec<str>, cwd: str, hidden: Vec<str>, fine: u8) -> Option<Vec<u8>> needs { std.sys.Process, std.sys.Env } {
+    // No program that watches the files, no hooks and no pager.
+    let all: Vec<str> = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+    for a in args { all.push(a.clone()) }
+    answer_of("git", all, cwd, hidden, fine)
+}
+
+/// The parts of `b` that end in a zero.
+priv fn zero_parts(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for k in 0..b.len() {
+        if b[k] != 0 { continue }
+        out.push(std.text.from_utf8_lossy(b.view_of()[from..k]))
+        from = k + 1
+    }
+    out
+}
+
+/// `text` after its first `n` spaces.
+priv fn after_spaces(text: str, n: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..n { at = (find_at(text, " ", at) ?? return "") + 1 }
+    text[at..].clone()
+}
+
+priv fn no_object(oid: str) -> bool {
+    for k in 0..oid.len() {
+        if oid.byte(k) != '0' { return false }
+    }
+    true
+}
+
+/// The folder at or above `cwd` that has what `git_folder` found, or "".
+priv fn tree_above(cwd: str) -> str needs { std.sys.Fs } {
+    let folder: str = cwd.clone()
+    loop {
+        let git: str = std.path.join(folder, ".git")
+        if stamp_of(git).len() > 0 && (read_text_file(std.path.join(git, "HEAD")) is .Some(_) || (read_text_file(git) ?? "").starts_with("gitdir: ")) { return folder }
+        let up: u64 = std.text.rfind(folder, "/") ?? 0
+        if up == 0 { return "" }
+        folder = folder[0..up].clone()
+    }
+}
+
+/// Finds the repository of `cwd`. Outside one no process is started.
+priv fn ChangeCounter.locate(mut c: ChangeCounter, cwd: str) needs { std.sys.Fs } {
+    if c.cwd == cwd && c.root.len() > 0 && stamp_of(std.path.join(c.shown, ".git")).len() > 0 { return }
+    c.cwd = cwd.clone()
+    c.shown = tree_above(cwd)
+    if c.shown.len() == 0 { c.shown = tree_above(real_path(cwd)) }
+    c.root = if c.shown.len() > 0 { real_path(c.shown) } else { "" }
+    c.git = if c.shown.len() > 0 { git_folder(c.shown) } else { "" }
+    c.config = ""
+    c.safe = false
+}
+
+/// Whether git can be asked about the repository: not when its own configuration names programs that
+/// git would run to compare its files, nor when the files are elsewhere.
+priv fn ChangeCounter.trusted(mut c: ChangeCounter, home: str, hidden: Vec<str>) -> bool needs { Sys } {
+    // A home that is a repository has a lot more in it than a project.
+    if c.root.len() == 0 || c.root == real_path(home) { return false }
+    let shared: str = c.git.clone()
+    if read_text_file(std.path.join(c.git, "commondir")) is .Some(to) { shared = if to.starts_with("/") { to.trim().clone() } else { std.path.join(c.git, to.trim()) } }
+    let config: str = "${stamp_of(std.path.join(shared, "config"))} ${stamp_of(std.path.join(c.git, "config.worktree"))}"
+    if c.config == config { return c.safe }
+    c.config = config
+    c.safe = false
+    // 1 is that there is nothing like that.
+    let said: Vec<u8> = ask_git(["config", "--show-scope", "--name-only", "--get-regexp", r#"^(filter\..*\.(clean|process)|core\.worktree)$"#], c.root, hidden, 1) ?? return false
+    for line in std.text.split(std.text.from_utf8_lossy(said.view_of()), "\n") {
+        if !line.starts_with("local") && !line.starts_with("worktree") { continue }
+        if !line.contains("core.worktree") { return false }
+        // Submodules have it, and it leads to where they are.
+        let top: Vec<u8> = ask_git(["rev-parse", "--show-toplevel"], c.root, hidden, 0) ?? return false
+        if std.text.from_utf8_lossy(top.view_of()).trim() != c.root { return false }
+    }
+    c.safe = true
+    true
+}
+
+/// Looks at the work tree, unless that takes too long or there is too much.
+priv fn look_at(root: str, hidden: Vec<str>) -> Option<TreeLook> needs { Sys } {
+    let look: TreeLook = TreeLook { began: mono_ms(), began_ns: std.sys.Clock.wall().ns, head: "", held: Map.new(), heads: Map.new() }
+    let said: Vec<u8> = ask_git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"], root, hidden, 0) ?? return .None
+    let parts: Vec<str> = zero_parts(said)
+    if parts.len() > MOST_FILES + 8 { return .None }
+    let bytes: u64 = 0
+    for part in parts {
+        if part.starts_with("# branch.oid ") {
+            look.head = part[13..].clone()
+            if look.head == "(initial)" { look.head = "" }
+        }
+        let path: str = ""
+        if part.starts_with("? ") { path = part[2..].clone() } else if part.starts_with("1 ") {
+            path = after_spaces(part, 8)
+            let head: str = part[0..part.len() - path.len()].clone()
+            let words: Vec<str> = std.text.split(head, " ")
+            look.heads.insert(path.clone(), if no_object(words[6]) { "" } else { "${words[3]} ${words[6]}" })
+        } else if part.starts_with("u ") {
+            // In a conflict: what there was is not what the last commit has.
+            path = after_spaces(part, 10)
+            look.heads.insert(path.clone(), "?")
+        }
+        // Another repository inside this one ends in a slash, and a name that isn't text can't be opened.
+        if path.len() == 0 || path.ends_with("/") || path.contains("\u{FFFD}") || look.held.contains(path) { continue }
+        let there: Held = held_at(std.path.join(root, path))
+        bytes += there.bytes.len()
+        if bytes > MOST_BYTES { return .None }
+        look.held.insert(path, there)
+    }
+    .Some(look)
+}
+
+/// What the commits have at the `mode oid` in `wanted`.
+priv fn objects(wanted: Vec<str>, root: str, hidden: Vec<str>) -> Option<Map<str, Held>> needs { Sys } {
+    let out: Map<str, Held> = Map.new()
+    if wanted.len() == 0 { return .Some(out) }
+    let args: Vec<str> = ["-c", "printf '%s\\n' \"$@\" | git --no-pager -c core.fsmonitor=false cat-file --batch", "pib"]
+    for w in wanted { args.push(after_spaces(w, 1)) }
+    let said: Vec<u8> = answer_of("/bin/sh", args, root, hidden, 0) ?? return .None
+    let at: u64 = 0
+    for w in wanted {
+        let end: u64 = at
+        while end < said.len() && said[end] != '\n' { end += 1 }
+        let words: Vec<str> = std.text.split(std.text.from_utf8_lossy(said.view_of()[at..end]), " ")
+        at = end + 1
+        // It isn't here: the repository was cloned without everything.
+        if words.len() != 3 {
+            out.insert(w.clone(), Held { id: "o:$w", whole: false })
+            continue
+        }
+        let size: u64 = std.text.parse_u64(words[2]) ?? return .None
+        if at + size > said.len() { return .None }
+        let kind: str = if w.starts_with("120") { "l" } else if w.starts_with("100755") { "x" } else { "f" }
+        out.insert(w.clone(), if size > BIGGEST_FILE || words[1] != "blob" { Held { id: "o:$w", whole: false } } else { held(kind, said.slice(at, at + size)) })
+        at += size + 1
+    }
+    .Some(out)
+}
+
+/// The files that differ between two commits, each with the `mode oid` of the first; "" for none.
+priv fn commits_apart(old: str, new: str, root: str, hidden: Vec<str>) -> Option<Vec<(str, str)>> needs { Sys } {
+    let empty: str = if old.len() + new.len() > 40 && (old.len() == 64 || new.len() == 64) { "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" }
+    let said: Vec<u8> = ask_git(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", if old.len() > 0 { old.clone() } else { empty.clone() }, if new.len() > 0 { new.clone() } else { empty.clone() }], root, hidden, 0) ?? return .None
+    let parts: Vec<str> = zero_parts(said)
+    if parts.len() > MOST_FILES * 2 { return .None }
+    let out: Vec<(str, str)> = []
+    let k: u64 = 0
+    while k + 1 < parts.len() {
+        let words: Vec<str> = std.text.split(parts[k], " ")
+        if words.len() < 5 || !words[0].starts_with(":") { return .None }
+        if !words[0].starts_with(":16") && !words[1].starts_with("16") { out.push((parts[k + 1].clone(), if no_object(words[2]) { "" } else { "${words[0][1..]} ${words[2]}" })) }
+        k += 2
+    }
+    .Some(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// What has changed
+
+priv fn lines_between(a: Held, b: Held) -> Option<(u64, u64)> { if a.whole && b.whole && !is_pointer(a) && !is_pointer(b) { changed_lines(a.bytes, b.bytes) } else { .None } }
+
+/// Notes that a tool of this thread changed the file, and says how.
+priv fn ChangeCounter.note(mut c: ChangeCounter, path: str, was: Held, now: Held) -> FileChange {
+    if c.kept > MOST_BYTES {
+        c.rows = Map.new()
+        c.kept = 0
+    }
+    let first: bool = match c.rows.get_view(path) {
+        .Some(r) => r.now != was.id,
+        .None => true,
+    }
+    if first {
+        c.kept += was.bytes.len()
+        c.rows.insert(path.clone(), ChangeRow { base: was.clone(), now: "" })
+    }
+    let row: ChangeRow = c.rows.lookup(path) ?? ChangeRow { base: was.clone(), now: "" }
+    let own: Option<(u64, u64)> = lines_between(was, now)
+    let sum: Option<(u64, u64)> = if first { own } else { lines_between(row.base, now) }
+    let (added, removed) = own ?? (0, 0)
+    let (row_added, row_removed) = sum ?? (0, 0)
+    let change: FileChange = FileChange {
+        path: path.clone(), was: was.id.clone(), now: now.id.clone(), added, removed, lines: own is .Some(_),
+        first, base: row.base.id.clone(), row_added, row_removed, row_lines: sum is .Some(_),
+    }
+    row.now = now.id.clone()
+    c.rows.insert(path.clone(), row)
+    change
+}
+
+/// What differs between two looks, or `.None` if it can't be told.
+priv fn ChangeCounter.compare(mut c: ChangeCounter, before: TreeLook, after: TreeLook, hidden: Vec<str>) -> Option<Vec<FileChange>> needs { Sys } {
+    let paths: Vec<str> = []
+    for p in before.held.keys_view() { paths.push(p.clone()) }
+    for p in after.held.keys_view() {
+        if !before.held.contains(p) { paths.push(p.clone()) }
+    }
+    // What the last commit had at the paths that were like it.
+    let heads: Map<str, str> = Map.new()
+    if before.head != after.head {
+        for (path, object) in commits_apart(before.head, after.head, c.root, hidden)? {
+            if !before.held.contains(path) && !after.held.contains(path) { paths.push(path.clone()) }
+            heads.insert(path.clone(), object.clone())
+        }
+    }
+    let wanted: Vec<str> = []
+    for p in paths {
+        if before.held.contains(p) { continue }
+        let object: str = heads.lookup(p) ?? after.heads.lookup(p) ?? ""
+        heads.insert(p.clone(), object.clone())
+        if object.contains(" ") && !wanted.contains(object) { wanted.push(object) }
+    }
+    let stored: Map<str, Held> = objects(wanted, c.root, hidden)?
+    let out: Vec<FileChange> = []
+    for p in paths {
+        let file: str = std.path.join(c.root, p)
+        let now: Held = after.held.lookup(p) ?? held_at(file)
+        let was: Held = Held {}
+        if before.held.lookup(p) is .Some(h) { was = h } else {
+            let object: str = heads.lookup(p) ?? ""
+            if object == "?" { was = Held { id: "?", whole: false } } else if object.len() > 0 { was = as_on_disk(stored.lookup(object) ?? Held { id: "o:$object", whole: false }, now) } else if stood_before(file, before.began_ns) {
+                // It was there, and git was told not to look at it until now.
+                continue
+            }
+        }
+        if was.id != now.id { out.push(c.note(std.path.join(c.shown, p), was, now)) }
+    }
+    .Some(out)
+}
+
+/// Whether nothing has happened to a file since `ns`.
+priv fn stood_before(path: str, ns: i64) -> bool needs { std.sys.Fs } {
+    try {
+        let changed: i64 = std.sys.Fs.lstat(path)?.changed.ns
+        changed > 0 && changed + FILE_CLOCK_NS < ns
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Looks at the project, and gives up on it when that takes too long again and again.
+priv fn ChangeCounter.look(mut c: ChangeCounter, home: str, hidden: Vec<str>) -> Option<TreeLook> needs { Sys } {
+    if c.slow >= SLOW_LOOKS || !c.trusted(home, hidden) { return .None }
+    let began: u64 = mono_ms()
+    let look: Option<TreeLook> = look_at(c.root, hidden)
+    c.slow = if look is .None || mono_ms() - began > SLOW_LOOK_MS { c.slow + 1 } else { 0 }
+    look
+}
+
+/// A command is about to start. What to tell the hub, if it is the only one.
+fn ChangeCounter.starts(mut c: ChangeCounter, cwd: str, home: str, hidden: Vec<str>) -> Option<ChangeReport> needs { Sys } {
+    if !c.on { return .None }
+    c.running += 1
+    if c.running > 1 { return .None }
+    c.locate(cwd)
+    if c.root.len() == 0 { return .None }
+    c.began = mono_ms()
+    c.last = c.look(home, hidden)
+    .Some(ChangeReport { root: c.root.clone(), shown: c.shown.clone(), began: c.began, open: true })
+}
+
+/// A command is over. What several at once change is told as each one ends: it is of the same thread.
+fn ChangeCounter.ends(mut c: ChangeCounter, call: str, home: str, hidden: Vec<str>) -> Option<ChangeReport> needs { Sys } {
+    if !c.on || c.running == 0 { return .None }
+    c.running -= 1
+    let r: ChangeReport = ChangeReport { call: call.clone(), root: c.root.clone(), shown: c.shown.clone(), began: c.began, open: c.running > 0 }
+    if c.root.len() > 0 {
+        let next: u64 = mono_ms()
+        let after: Option<TreeLook> = c.look(home, hidden)
+        r.known = false
+        if std.mem.replace(mut c.last, .None) is .Some(before) && after is .Some(now) {
+            match c.compare(before, now, hidden) {
+                .Some(files) => {
+                    r.files = files
+                    r.known = true
+                },
+                // Reading what there was is what takes too long.
+                .None => c.slow += 1,
+            }
+        }
+        if c.running > 0 { c.last = after }
+        c.began = next
+    }
+    r.ended = .Some(mono_ms())
+    .Some(r)
+}
+
+/// Counting starts while `running` commands run already: what those do can't be told.
+fn ChangeCounter.turn_on(mut c: ChangeCounter, cwd: str, running: u64) -> Option<ChangeReport> needs { Sys } {
+    if c.on { return .None }
+    c.on = true
+    c.running = running
+    if running == 0 { return .None }
+    c.locate(cwd)
+    if c.root.len() == 0 { return .None }
+    .Some(ChangeReport { root: c.root.clone(), shown: c.shown.clone(), began: 0, open: true })
+}
+
+/// The file that `edit` or `write` is about to change, as it is now.
+fn ChangeCounter.before_edit(c: ChangeCounter, path: str) -> Option<(str, Held, u64)> needs { Sys } {
+    if !c.on || path.len() == 0 { return .None }
+    let began: u64 = mono_ms()
+    let file: str = real_path(path)
+    let there: Held = held_at(file)
+    .Some((file, there, began))
+}
+
+/// What `edit` or `write` did to that file.
+fn ChangeCounter.after_edit(mut c: ChangeCounter, call: str, path: str, cwd: str, seen: (str, Held, u64)) -> ChangeReport needs { Sys } {
+    let (file, was, began) = seen
+    c.locate(cwd)
+    let now: Held = held_at(file)
+    let inside: bool = c.root.len() > 0 && file.starts_with("${c.root}/")
+    let files: Vec<FileChange> = []
+    if was.id != now.id {
+        let inner: str = if inside { file[c.root.len() + 1..].clone() } else { "" }
+        files.push(c.note(if inside { std.path.join(c.shown, inner) } else { std.path.normalize(path) }, was, now))
+        // A command that runs at the same time didn't do it.
+        if inside {
+            if std.mem.replace(mut c.last, .None) is .Some(look) {
+                look.held.insert(inner, now)
+                c.last = .Some(look)
+            }
+        }
+    }
+    ChangeReport { call: call.clone(), sure: true, root: if inside { c.root.clone() } else { "" }, shown: if inside { c.shown.clone() } else { "" }, began, ended: .Some(mono_ms()), open: c.running > 0, files }
+}
+
+// ---------------------------------------------------------------------------------------------
+// On the way to the hub
+
+fn write_changes(mut w: std.json.Writer, r: ChangeReport) {
+    w.field_str("type", CHANGES_EVENT)
+    if r.call.len() > 0 { w.field_str("toolCallId", r.call) }
+    w.field_bool("sure", r.sure)
+    w.field_str("root", r.root)
+    w.field_str("shown", r.shown)
+    w.field_u64("began", r.began)
+    if r.ended is .Some(at) { w.field_u64("ended", at) }
+    w.field_bool("open", r.open)
+    w.field_bool("known", r.known)
+    w.key("files")
+    w.begin_array()
+    for f in r.files {
+        w.begin_object()
+        w.field_str("path", f.path)
+        w.field_str("was", f.was)
+        w.field_str("now", f.now)
+        w.field_u64("added", f.added)
+        w.field_u64("removed", f.removed)
+        w.field_bool("lines", f.lines)
+        w.field_bool("first", f.first)
+        w.field_str("base", f.base)
+        w.field_u64("rowAdded", f.row_added)
+        w.field_u64("rowRemoved", f.row_removed)
+        w.field_bool("rowLines", f.row_lines)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+fn read_changes(data: std.json.Value) -> ChangeReport {
+    let r: ChangeReport = ChangeReport {
+        call: j_str_or(data, "toolCallId", ""), sure: j_bool_or(data, "sure", false), root: j_str_or(data, "root", ""), shown: j_str_or(data, "shown", ""),
+        began: j_u64_or(data, "began", 0), ended: j_u64(data, "ended"), open: j_bool_or(data, "open", false), known: j_bool_or(data, "known", false),
+    }
+    if data.get_view("files") is .Some(list) {
+        for k in 0..list.len() {
+            let f: view std.json.Value = list.at_view(k) ?? continue
+            r.files.push(FileChange {
+                path: j_str_or(f, "path", ""), was: j_str_or(f, "was", ""), now: j_str_or(f, "now", ""),
+                added: j_u64_or(f, "added", 0), removed: j_u64_or(f, "removed", 0), lines: j_bool_or(f, "lines", false),
+                first: j_bool_or(f, "first", false), base: j_str_or(f, "base", ""),
+                row_added: j_u64_or(f, "rowAdded", 0), row_removed: j_u64_or(f, "rowRemoved", 0), row_lines: j_bool_or(f, "rowLines", false),
+            })
+        }
+    }
+    r
+}

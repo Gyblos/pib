@@ -1,0 +1,171 @@
+/// What a command changes, as git and the disk tell it.
+namespace pib;
+
+/// Runs `script` as a command of a thread in `cwd` and says what it was told to have changed: a line
+/// for each file, with its lines and the sum of those of its row.
+priv fn told(mut c: ChangeCounter, cwd: str, script: str) -> str needs { Sys, std.test.Asserts } {
+    let _ = c.starts(cwd, "/nowhere", [])
+    ran_in(cwd, script)
+    let r: ChangeReport = c.ends("c1", "/nowhere", []) ?? return "off"
+    if !r.known { return "unknown" }
+    let out: Vec<str> = []
+    for f in r.files { out.push(said_of(f, r.shown)) }
+    out.sort_by { a, b => a.cmp(b) }
+    std.text.join(out, " | ")
+}
+
+priv fn said_of(f: FileChange, shown: str) -> str {
+    let own: str = if f.lines { "+${f.added} -${f.removed}" } else { "?" }
+    let sum: str = if f.base == f.now { "as before" } else if f.row_lines { "+${f.row_added} -${f.row_removed}" } else { "?" }
+    "${f.path[shown.len() + 1..]} $own${if f.first { "" } else { " = $sum" }}"
+}
+
+priv fn ran_in(cwd: str, script: str) needs { Sys, std.test.Asserts } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    for a in ["-c", "set -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid\n$script"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = cwd.clone()
+    cmd.stderr = std.sys.Stream.Capture
+    let status: str = try {
+        let out: std.sys.Output = std.sys.Process.run_status(cmd)?
+        if out.status is .Code { code } && code == 0 { "" } else { out.stderr }
+    } catch {
+        std.sys.IoError { kind, .. } => "$kind",
+    }
+    same_text(status, "")
+}
+
+/// Fails with both texts to read.
+priv fn same_text(got: str, want: str) needs { std.test.Asserts } {
+    if got != want { std.test.assert_eq("\n$got\n", "\n$want\n", "text") }
+}
+
+/// A repository with a file of three lines, and a counter for it.
+/// The folder is of this test, and goes when it ends.
+priv fn some_repo(name: str) -> (str, str, ChangeCounter) needs { Sys, std.test.Asserts } {
+    let dir: str = "${real_path(env_get("TMPDIR") ?? "/tmp")}/$name"
+    let at: str = "$dir/work"
+    ran_in("/", "mkdir '$dir' && cd '$dir' && mkdir work && cd work && git init -q && printf 'one\\ntwo\\nthree\\n' > a.txt && git add . && git commit -qm first")
+    (dir, at, ChangeCounter { on: true })
+}
+
+test "the lines that differ are the fewest that there can be" {
+    for (old, new, want) in [
+        ("", "a\nb\n", (2u64, 0u64)), ("a\nb\n", "", (0u64, 2u64)), ("a\nb\nc\n", "a\nx\nc\n", (1u64, 1u64)), ("a\nb\nc\n", "c\na\nb\n", (1u64, 1u64)), ("a\nb", "a\nb\n", (1u64, 1u64)),
+        ("a\nb\na\nb\na\n", "b\na\nb\na\nb\n", (1u64, 1u64)), ("x\na\nb\nc\ny\n", "a\nq\nb\nr\nc\n", (2u64, 2u64)), ("a\n", "a\n", (0u64, 0u64)),
+    ] {
+        assert changed_lines(std.bytes.of_str(old), std.bytes.of_str(new)) == .Some(want)
+    }
+    assert changed_lines([1u8, 0, 2], std.bytes.of_str("a")) is .None
+}
+
+test "what a command does to the files of a repository" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("files")
+        same_text(told(mut c, at, "true"), "")
+        same_text(told(mut c, at, "printf 'one\\n2\\nthree\\n' > a.txt; printf 'x\\ny\\n' > 'with space.txt'; mkdir -p ñandú; echo z > ñandú/é.txt"), "a.txt +1 -1 | with space.txt +2 -0 | ñandú/é.txt +1 -0")
+        // What was so before is not of the next one, nor is a file that is only touched.
+        same_text(told(mut c, at, "touch a.txt; cat a.txt"), "")
+        same_text(told(mut c, at, "printf 'x\\ny\\nz\\n' > 'with space.txt'; rm -r ñandú"), "with space.txt +1 -0 = +3 -0 | ñandú/é.txt +0 -1 = as before")
+        // Undone, by git or by hand.
+        same_text(told(mut c, at, "git checkout -q a.txt"), "a.txt +1 -1 = as before")
+        same_text(told(mut c, at, "git rm -q a.txt"), "a.txt +0 -3 = +0 -3")
+        // It is untracked now, and still like it was.
+        same_text(told(mut c, at, "git reset -q; git checkout -q a.txt; git rm -q --cached a.txt"), "a.txt +3 -0 = as before")
+        same_text(told(mut c, at, "git reset -q"), "")
+        // Committed by the command itself, and only committed.
+        same_text(told(mut c, at, "echo four >> a.txt; git add a.txt; git commit -qm second"), "a.txt +1 -0 = +1 -0")
+        same_text(told(mut c, at, "git add .; git commit -qm third"), "")
+        same_text(told(mut c, at, "git reset -q --hard HEAD~2"), "a.txt +0 -1 = as before | with space.txt +0 -3 = as before")
+        // Moved, not text, and other rights.
+        same_text(told(mut c, at, "git mv a.txt b.txt"), "a.txt +0 -3 = +0 -3 | b.txt +3 -0")
+        same_text(told(mut c, at, "head -c 3000 /dev/zero > pic.bin; chmod +x b.txt; ln -s b.txt link"), "b.txt +0 -0 = +3 -0 | link +1 -0 | pic.bin ?")
+    }
+}
+
+test "what git ignores is not counted, and the rest of a repository is" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("ignored")
+        ran_in(at, "echo out > .gitignore; mkdir out sub; echo a > out/a; echo s > sub/s; git init -q nested; echo n > nested/n; sleep 0.1")
+        let below: str = "$at/sub"
+        same_text(told(mut c, below, "echo b > ../out/b; echo t >> s; echo top >> ../a.txt; echo n >> ../nested/n; sleep 0.1"), "a.txt +1 -0 | sub/s +1 -0")
+        // It was there before, only nobody was told.
+        same_text(told(mut c, below, "echo other > ../.gitignore"), ".gitignore +1 -1")
+    }
+}
+
+test "a repository without commits, a work tree of its own and no repository" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("kinds")
+        ran_in(dir, "git init -q fresh; echo a > fresh/a; git -C work worktree add -q ../apart -b apart; mkdir plain")
+        let fresh: str = "$dir/fresh"
+        same_text(told(mut c, fresh, "echo b >> a; git add a; git commit -qm first; echo c > c"), "a +1 -0 | c +1 -0")
+        let apart: str = "$dir/apart"
+        same_text(told(mut c, apart, "echo b >> a.txt; echo n > ../work/n"), "a.txt +1 -0")
+        let other: ChangeCounter = ChangeCounter { on: true }
+        assert other.starts("$dir/plain", "/nowhere", []) is .None
+        let r: ChangeReport = other.ends("c1", "/nowhere", []) ?? ChangeReport { began: 0 }
+        assert r.root == "" && r.files.len() == 0
+        // Not even in a home that is a repository.
+        let _ = other.starts(at, at, [])
+        assert !(other.ends("c2", at, []) ?? ChangeReport { began: 0 }).known
+    }
+}
+
+test "looking writes nothing in the repository and runs no program of its configuration" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("quiet")
+        let trap: str = "$dir/trap"
+        ran_in(at, "printf '#!/bin/sh\\necho $$0 >> %s.ran\\ncat\\n' '$trap' > '$trap'; chmod +x '$trap'; mkdir -p .git/hooks; for h in post-index-change pre-commit post-checkout; do cp '$trap' .git/hooks/$$h; done; git config core.fsmonitor '$trap'; git config core.pager '$trap'; git config pager.status '$trap'; git config diff.external '$trap'; git config diff.t.textconv '$trap'; echo '*.txt diff=t' > .gitattributes; touch a.txt")
+        let index: str = stamp_of("$at/.git/index")
+        same_text(told(mut c, at, "echo x >> a.txt; echo n > n"), "a.txt +1 -0 | n +1 -0")
+        assert stamp_of("$at/.git/index") == index
+        assert !holds("$at/.git/index.lock") && !holds("$trap.ran")
+        // A filter would have to run for git to tell.
+        ran_in(at, "git config filter.f.clean '$trap'; echo '*.txt filter=f' > .gitattributes")
+        same_text(told(mut c, at, "echo y >> a.txt"), "unknown")
+        assert !holds("$trap.ran")
+    }
+}
+
+priv fn holds(path: str) -> bool needs { std.sys.Fs } { stamp_of(path).len() > 0 }
+
+test "an edit is not of the command that runs at the same time" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("edits")
+        let _ = c.starts(at, "/nowhere", [])
+        let file: str = "$at/a.txt"
+        let seen = c.before_edit(file) ?? ("", Held {}, 0)
+        ran_in(at, "echo four >> a.txt")
+        let e: ChangeReport = c.after_edit("e1", file, at, seen)
+        assert e.sure && e.open && said_of(e.files[0], at) == "a.txt +1 -0"
+        // A second command: each one tells what is new since the last look.
+        assert c.starts(at, "/nowhere", []) is .None
+        ran_in(at, "echo five >> a.txt")
+        let one: ChangeReport = c.ends("c1", "/nowhere", []) ?? ChangeReport { began: 0 }
+        assert one.open && said_of(one.files[0], at) == "a.txt +1 -0 = +2 -0"
+        let two: ChangeReport = c.ends("c2", "/nowhere", []) ?? ChangeReport { began: 0 }
+        assert !two.open && two.known && two.files.len() == 0
+        // Written over with less, and as the hub reads it.
+        let again = c.before_edit(file) ?? ("", Held {}, 0)
+        ran_in(at, "echo one > a.txt")
+        let r: ChangeReport = c.after_edit("e2", file, at, again)
+        assert said_of(r.files[0], at) == "a.txt +0 -4 = +0 -2"
+        let w: std.json.Writer = std.json.Writer.new()
+        w.begin_object()
+        write_changes(mut w, r)
+        w.end_object()
+        let back: ChangeReport = read_changes(j_parse(w.finish()) ?? .Null)
+        assert back.sure && back.call == "e2" && back.root == real_path(at) && back.shown == at && back.ended == r.ended && said_of(back.files[0], at) == said_of(r.files[0], at)
+    }
+}
+
+test "a project that takes too long is left alone" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, at, c) = some_repo("slow")
+        ran_in(at, "i=0; while [ $$i -lt 2100 ]; do : > f$$i; i=$$((i + 1)); done")
+        same_text(told(mut c, at, "echo x >> a.txt"), "unknown")
+        // For good: not even when there is less.
+        same_text(told(mut c, at, "rm f*"), "unknown")
+        same_text(told(mut c, at, "echo x >> a.txt"), "unknown")
+    }
+}

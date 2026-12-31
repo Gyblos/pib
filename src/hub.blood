@@ -442,7 +442,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false), j_str_or(data, "added", "")) }
         return
     }
-    if id == "h-cost" { return }
+    if id == "h-cost" || id == "h-count" { return }
     if id == HALT_QUEUE_ID {
         keep_queue(mut h, i, doc)
         return

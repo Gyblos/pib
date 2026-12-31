@@ -607,6 +607,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     let config: Config = load_config()
     let trust: str = if n.trust.len() > 0 { n.trust.clone() } else { find_trust(mine, config, cwd) }
     mine.awaits_account = true
+    mine.counts_changes = true
     use_project_model(mut mine, config.dir, cwd)
     let undecided: bool = trust == "ask"
     config.use_project(cwd, if undecided { "no" } else { trust })

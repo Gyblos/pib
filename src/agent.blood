@@ -13,6 +13,8 @@ pub enum Event {
     MessageEnd { message: Message },
     ToolStart { id: str, name: str, args: str },
     ToolUpdate { id: str, name: str, args: str, partial: str },
+    /// What a tool changed on disk, for the hub.
+    Changes { report: ChangeReport },
     ToolEnd { id: str, name: str, content: Vec<Block>, details: str, is_error: bool, duration_ms: Option<u64> },
     TurnEnd { message: Message, results: Vec<Message> },
     /// An entry that the session got besides the messages, as it is stored.
@@ -64,6 +66,8 @@ priv struct Running {
     args: str
     shown_bytes: u64 = 0
     shown_at_ms: u64 = 0
+    /// It is a command, and may change files.
+    command: bool = false
 }
 
 priv struct Pending {
@@ -111,6 +115,8 @@ pub struct Agent {
     /// Those programs may not be downloaded.
     pub offline: bool = false
     pub aborted: bool = false
+    /// Counts what the tools change, for the threads of the interface.
+    pub counter: ChangeCounter = ChangeCounter {}
     /// The plugins that the user allowed, for this session.
     pub plugins: PluginSet = PluginSet {}
     /// The questions they are at, and whether those are about if the calls may run.
@@ -715,8 +721,10 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
     }
     if call.name == "bash" {
         run_command(mut a, i, args)
-    } else if call.name == "read" || call.name == "write" || call.name == "edit" {
+    } else if call.name == "read" {
         finish_call(mut a, i, file_tool(call.name, args, a.cwd, a.home))
+    } else if call.name == "write" || call.name == "edit" {
+        change_file(mut a, i, args)
     } else if call.name == "ls" {
         finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
     } else if call.name == "grep" || call.name == "find" {
@@ -740,6 +748,29 @@ priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolO
     }
 }
 
+/// Runs `edit` or `write`, and says what it changed.
+priv fn change_file(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? ""
+    if path.len() > 0 { path = if call.name == "edit" { existing_variant(resolve_tool_path(path, a.cwd, a.home)) } else { resolve_tool_path(path, a.cwd, a.home) } }
+    let seen: Option<(str, Held, u64)> = a.counter.before_edit(path)
+    let output: ToolOutput = file_tool(call.name, args, a.cwd, a.home)
+    if seen is .Some(before) {
+        let report: ChangeReport = a.counter.after_edit(call.id, path, a.cwd, before)
+        a.events.push(.Changes { report })
+    }
+    finish_call(mut a, i, output)
+}
+
+/// Counts from now on what the tools change.
+pub fn Agent.count_changes(mut a: Agent) needs { Sys } {
+    let running: u64 = 0
+    for r in a.jobs {
+        if r.command { running += 1 }
+    }
+    if a.counter.turn_on(a.cwd, running) is .Some(report) { a.events.push(.Changes { report }) }
+}
+
 priv fn session_env(a: Agent) -> Vec<(str, str)> {
     [
         ("PI_SESSION_ID", a.session.id.clone()),
@@ -754,8 +785,9 @@ priv fn run_command(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
     let command: str = j_str(args, "command") ?? return finish_call(mut a, i, missing_argument("bash", "command"))
     let timeout: f64 = j_f64(args, "timeout") ?? 0.0
     let id: str = a.slots[i].call.id.clone()
+    if a.counter.starts(a.cwd, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
     let job: BashJob = start_bash(id, a.settings.shell_script(command), a.cwd, timeout, session_env(a), a.settings.hidden_env, expand_home(a.settings.shell_path, a.home))
-    a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
+    a.jobs.push(Running { job, args: a.slots[i].call.text.clone(), command: true })
 }
 
 priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
@@ -855,9 +887,10 @@ priv fn reap(mut a: Agent) needs { Sys } {
             a.jobs.push(r)
             continue
         }
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command } = move r
         let id: str = job.call_id.clone()
         let output: ToolOutput = job.into_result()
+        if command && a.counter.ends(id, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
         if slot_of(a, id) is .Some(i) { finish_call(mut a, i, output) }
     }
 }
@@ -1244,11 +1277,11 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     owned.stayers.finish()
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r
         let _ = job.into_result()
     }
     let Agent {
-        session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
+        session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _, counter: _,
         plugins: _, asks, checking: _, has_user: _, questions: _, stayers, watch, opening: _, added: _, sifting, sifted: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
@@ -1268,7 +1301,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     drop_stayers(move stayers)
     drop_watch(move watch)
     for r in move rest {
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r
         let _ = job.into_result()
     }
     session

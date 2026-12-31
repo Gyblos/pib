@@ -9,6 +9,9 @@ struct ToolCall {
     since: u64 = 0
     /// The last thing it has written.
     line: str = ""
+    /// Whether the session has said what it changed, and when it ended by the clock of that.
+    counted: bool = false
+    ended: u64 = 0
 }
 
 /// How a finished tool went.

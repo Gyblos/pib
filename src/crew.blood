@@ -18,7 +18,11 @@ struct CrewMember {
     before: f64 = 0.0
     /// Paths, lines added and lines removed.
     files: Vec<(str, u64, u64)> = []
+    /// Those of a session that doesn't count its changes, as far as its calls say.
+    plain: Vec<(str, u64, u64)> = []
     tests: TestRun = .Not
+    /// How its last tests went and when they ended, by the clock of the changes.
+    tried: Option<(TestRun, u64)> = .None
     /// When it last gave a sign of life, and when it ended.
     heard: u64
     ended: u64 = 0
@@ -36,6 +40,8 @@ struct Crew {
     past: Vec<CrewMember> = []
     /// How many of the last batch did what they had to.
     ready: u64 = 0
+    /// What each session says that it changed.
+    ledger: Ledger = Ledger {}
     /// After how long without news a thread is said to be quiet.
     quiet_ms: u64 = 120000
 }
@@ -58,7 +64,10 @@ fn Crew.known(c: Crew, id: str) -> Option<CrewMember> {
 
 /// Takes a thread into the batch, and starts one if there is none.
 fn Crew.join(mut c: Crew, t: Thread, now: u64) {
-    if c.members.len() == 0 { c.since = now }
+    if c.members.len() == 0 {
+        c.since = now
+        c.ledger.forget()
+    }
     match c.at(t.id) {
         .Some(k) => {
             if c.members[k].over {
@@ -92,26 +101,35 @@ fn change_of(call: ToolCall, o: ToolOutcome) -> (u64, u64) {
     (added, removed)
 }
 
-/// Takes in what a tool of a thread that works in `cwd` did.
+/// Takes in what a tool of a thread that works in `cwd` did, when all there is to go by is the call.
 fn CrewMember.did(mut m: CrewMember, call: ToolCall, o: ToolOutcome, cwd: str, home: str) {
     let args: std.json.Value = j_parse(call.args) ?? .Null
     if call.name == "bash" {
         let run: TestRun = test_run(j_str_or(args, "command", ""), o.failed, o.text)
-        if run != .Not { m.tests = run }
+        if run == .Not { return }
+        m.tests = run
+        m.tried = .Some((run, call.ended))
         return
     }
-    if (call.name != "edit" && call.name != "write") || o.failed { return }
+    if (call.name != "edit" && call.name != "write") || o.failed || call.counted { return }
     // What the tests said was about other code.
     m.tests = .Not
+    m.tried = .None
     let path: str = resolve_tool_path(j_str_or(args, "path", ""), cwd, home)
     let (added, removed) = change_of(call, o)
-    for k in 0..m.files.len() {
-        if m.files[k].0 == path {
-            m.files[k] = (path, m.files[k].1 + added, m.files[k].2 + removed)
+    add_lines(mut m.plain, path, added, removed)
+    add_lines(mut m.files, path, added, removed)
+}
+
+/// Adds the lines of a change to those of its file.
+fn add_lines(mut files: Vec<(str, u64, u64)>, path: str, added: u64, removed: u64) {
+    for k in 0..files.len() {
+        if files[k].0 == path {
+            files[k] = (path.clone(), files[k].1 + added, files[k].2 + removed)
             return
         }
     }
-    m.files.push((path, added, removed))
+    files.push((path.clone(), added, removed))
 }
 
 fn CrewMember.lines(m: CrewMember) -> (u64, u64) {
@@ -127,6 +145,22 @@ fn CrewMember.lines(m: CrewMember) -> (u64, u64) {
 fn crew_event(mut c: Crew, t: Thread, kind: str, data: std.json.Value, home: str, now: u64) {
     // These come from the hub, not from the thread.
     if kind == "status" || kind == "notice" || kind == "response" { return }
+    if kind == CHANGES_EVENT {
+        let report: ChangeReport = read_changes(data)
+        if c.members.len() == 0 { report.files = [] }
+        if c.at(t.id) is .Some(k) {
+            for n in 0..c.members[k].calls.len() {
+                if report.call.len() == 0 || c.members[k].calls[n].id != report.call { continue }
+                c.members[k].calls[n].counted = true
+                c.members[k].calls[n].ended = report.ended ?? 0
+            }
+        }
+        c.ledger.take(t.id, report)
+        crew_count(mut c)
+        return
+    }
+    // The main session isn't one of them, but what it changes tells what is not theirs.
+    if (kind == "agent_start" || kind == "agent_settled") && c.ledger.leave(t.id, now) { crew_count(mut c) }
     let k: u64 = c.at(t.id) ?? return
     c.members[k].heard = now
     let id: str = j_str_or(data, "toolCallId", "")
@@ -146,6 +180,8 @@ fn crew_event(mut c: Crew, t: Thread, kind: str, data: std.json.Value, home: str
                 if r.get_view("details") is .Some(d) { o.details = d.encode() }
             }
             c.members[k].did(call, o, t.cwd, home)
+            // Its tests may have been about code that has changed since.
+            if call.name == "bash" && call.counted { crew_count(mut c) }
             return
         }
     } else if kind == "agent_settled" {
@@ -270,6 +306,7 @@ fn CrewSum.paid(s: CrewSum) -> Paid { paid_by(s.cost, s.on_plan) }
 priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
     let s: CrewSum = CrewSum {}
     let paths: Vec<str> = []
+    let who: Vec<str> = []
     for i in some {
         let t: view Thread = h.threads[i]
         let m: view CrewMember = c.members[c.at(t.id) ?? continue]
@@ -286,6 +323,7 @@ priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
         for (path, _, _) in m.files {
             if !paths.contains(path) { paths.push(path.clone()) }
         }
+        who.push(t.id.clone())
         if m.files.len() > 0 || m.tests != .Not { s.tested += 1 }
         if m.tests == .Pass { s.pass += 1 }
         if t.cost > m.before {
@@ -294,6 +332,17 @@ priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
             // A thread seldom goes from one to the other.
             if t.on_plan > 0.0 { s.on_plan += if t.on_plan < cost { t.on_plan } else { cost } }
         }
+    }
+    // What several of them may have done is of none of them, and of all together.
+    for d in c.ledger.shared {
+        let ours: bool = false
+        for id in d.who {
+            if who.contains(id) { ours = true }
+        }
+        if !ours { continue }
+        s.added += d.added
+        s.removed += d.removed
+        if !paths.contains(d.path) { paths.push(d.path.clone()) }
     }
     s.files = paths.len()
     s
@@ -679,6 +728,7 @@ fn Crew.end(mut c: Crew, t: Thread, now: u64) {
     let k: u64 = c.at(t.id) ?? return
     c.members[k].over = true
     c.members[k].ended = now
+    if c.ledger.leave(t.id, now) { crew_count(mut c) }
 }
 
 /// The threads of the batch once none of them is at work, nor paused: then it goes on as the same one.

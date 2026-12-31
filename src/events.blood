@@ -88,6 +88,7 @@ pub fn event_json(e: Event) -> str {
             let content: Vec<Block> = [text_block(partial)]
             write_result(mut w, content, "")
         },
+        .Changes { report } => write_changes(mut w, report),
         .ToolEnd { id, name, content, details, is_error, duration_ms } => {
             w.field_str("type", "tool_execution_end")
             w.field_str("toolCallId", id)

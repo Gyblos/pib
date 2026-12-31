@@ -230,7 +230,7 @@ fn ui_pulse(mut ui: Ui, h: Hub, i: u64, doing: Doing) needs { std.sys.Clock } {
 priv fn ui_follow(mut ui: Ui, h: Hub, i: u64, kind: str, data: std.json.Value) needs { std.sys.Clock } {
     if i > 0 && h.threads[i].of_grind {
         crew_event(mut ui.tries, h.threads[i], kind, data, ui.home, mono_ms())
-    } else if i > 0 {
+    } else {
         crew_event(mut ui.crew, h.threads[i], kind, data, ui.home, mono_ms())
     }
     if i == 0 && kind == "message_start" && data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" && !from_thread(parse_message(m).text()) {
@@ -1147,6 +1147,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let start: Options = o.clone()
         start.resume = false
         start.awaits_account = true
+        start.counts_changes = true
         use_project_model(mut start, config.dir, cwd)
         start_hub(start, config, cwd)?
     } catch {

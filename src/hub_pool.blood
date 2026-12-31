@@ -207,6 +207,8 @@ fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     if i == 0 && h.options.awaits_account { env.push("$AWAITS_ACCOUNT=1") }
     // Nor can a thread leave the plugins of the project behind by working in another folder.
     if h.threads[0].trust == "yes" { env.push("$PLUGIN_HOME=${real_path(h.threads[0].cwd)}") }
+    // The main session does so once it has threads: what it changes tells what is not theirs.
+    if i > 0 && h.options.counts_changes && !runs_pi(h.options) { env.push("$COUNTS_CHANGES=1") }
     if i > 0 {
         env.push("PIB_THREAD_ID=${h.threads[i].id}")
         env.push("PIB_THREAD_NAME=${h.threads[i].name}")
@@ -270,6 +272,7 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
         }
     }
     let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
+    if h.options.counts_changes && h.threads.len() > 1 && !runs_pi(h.options) { let _ = tell(mut h, 0, "{\"id\":\"h-count\",\"type\":\"$COUNT_COMMAND\"}") }
     if h.threads[i].status == .Queued || h.threads[i].on_hold() { return true }
     let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
     for line in held { let _ = tell(mut h, i, line) }

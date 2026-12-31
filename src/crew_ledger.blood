@@ -1,0 +1,276 @@
+/// Whose the changes are, when several threads work in the same folder. Each session says what its
+/// calls changed and when it looked; an `edit` is of whoever made it, and what a command changed is of
+/// its thread only if no other one can have done it.
+namespace pib;
+
+/// What a call of a session changed in a file.
+struct Claim {
+    who: str
+    root: str
+    /// It was `edit` or `write`, which change that file and no other.
+    sure: bool
+    began: u64
+    ended: u64
+    /// Which row of changes of the session to the file this is part of.
+    row: u64
+    file: FileChange
+}
+
+/// A time when a session ran commands without knowing, or without having said yet, what they did.
+struct Blind {
+    who: str
+    root: str
+    began: u64
+    ended: Option<u64>
+}
+
+/// What nobody can say who did.
+struct SharedChange {
+    path: str
+    who: Vec<str>
+    added: u64 = 0
+    removed: u64 = 0
+}
+
+struct Ledger {
+    claims: Vec<Claim> = []
+    blinds: Vec<Blind> = []
+    shared: Vec<SharedChange> = []
+    /// The folders of the repositories, by their real names and as they were first called: two threads
+    /// may get to the same one by different names.
+    names: Vec<(str, str)> = []
+    rows: u64 = 0
+}
+
+/// Starts again. What still runs goes on.
+fn Ledger.forget(mut l: Ledger) {
+    l.claims = []
+    l.shared = []
+    l.blinds.retain({ b => b.ended is .None })
+}
+
+/// The commands of a session are over, whether it has said so or not. Returns if that was news.
+fn Ledger.leave(mut l: Ledger, who: str, now: u64) -> bool {
+    let news: bool = false
+    for b in mut l.blinds {
+        if b.who != who || b.ended is .Some(_) { continue }
+        b.ended = .Some(now)
+        news = true
+    }
+    news
+}
+
+/// Takes in what session `who` says of a call.
+fn Ledger.take(mut l: Ledger, who: str, r: ChangeReport) {
+    let shown: str = r.shown.clone()
+    if r.root.len() > 0 {
+        let known: bool = false
+        for (root, name) in l.names {
+            if root == r.root {
+                shown = name.clone()
+                known = true
+            }
+        }
+        if !known { l.names.push((r.root.clone(), r.shown.clone())) }
+    }
+    let sure: bool = r.sure
+    if !sure && r.root.len() > 0 {
+        // Whatever was open is what this is about.
+        l.blinds.retain({ b => b.who != who || b.ended is .Some(_) })
+        if !r.known && r.ended is .Some(_) { l.blinds.push(Blind { who: who.clone(), root: r.root.clone(), began: r.began, ended: r.ended }) }
+        if r.open { l.blinds.push(Blind { who: who.clone(), root: r.root.clone(), began: r.ended ?? r.began, ended: .None }) }
+    }
+    for f in r.files {
+        let file: FileChange = f.clone()
+        if shown != r.shown && file.path.starts_with("${r.shown}/") { file.path = "$shown${file.path[r.shown.len()..]}" }
+        // One that goes on with a row that isn't here is of a row that has no beginning.
+        l.rows += 1
+        let row: u64 = l.rows
+        if !file.first {
+            for c in l.claims {
+                if c.who == who && c.file.path == file.path { row = c.row }
+            }
+        }
+        l.claims.push(Claim { who: who.clone(), root: r.root.clone(), sure, began: r.began, ended: r.ended ?? r.began, row, file })
+    }
+}
+
+/// Whose a change is.
+@derive(std.Eq, Copy)
+priv enum Fate {
+    Own,
+    /// Another thread did it, with a tool that says so.
+    Other,
+    Unknown,
+}
+
+/// Whose the change of claim `k` is, among those of the same file in `all`.
+priv fn Ledger.fate(l: Ledger, k: u64, all: Vec<u64>) -> Fate {
+    let c: view Claim = l.claims[k]
+    if c.sure { return .Own }
+    let unknown: bool = false
+    for j in all {
+        let o: view Claim = l.claims[j]
+        if o.who == c.who || o.began > c.ended || o.ended < c.began { continue }
+        if o.sure { return .Other }
+        unknown = true
+    }
+    for b in l.blinds {
+        if b.who != c.who && b.root == c.root && b.began <= c.ended && (b.ended ?? c.ended) >= c.began { unknown = true }
+    }
+    if unknown { .Unknown } else { .Own }
+}
+
+/// What a session did to a file: its lines, and what was there before and is now when nobody else has
+/// touched it meanwhile. `.None` when that is the same.
+priv struct FileSum {
+    path: str
+    added: u64 = 0
+    removed: u64 = 0
+    ends: Option<(str, str)> = .None
+}
+
+/// Adds up the claims `own` that session `who` keeps of the ones in `all`, which are of one file.
+priv fn Ledger.sum_of(l: Ledger, path: str, who: str, all: Vec<u64>, own: Vec<u64>) -> Option<FileSum> {
+    let rows: Vec<u64> = []
+    for k in own {
+        if l.claims[k].who == who && !rows.contains(l.claims[k].row) { rows.push(l.claims[k].row) }
+    }
+    if rows.len() == 0 { return .None }
+    let out: FileSum = FileSum { path: path.clone() }
+    let any: bool = false
+    for row in rows {
+        // All of the row has to be here and be its own for what it adds up to to count.
+        let (first, whole): (bool, bool) = (false, true)
+        let last: u64 = 0
+        for k in all {
+            if l.claims[k].who != who || l.claims[k].row != row { continue }
+            if l.claims[k].file.first { first = true }
+            if !own.contains(k) { whole = false }
+            last = k
+        }
+        if first && whole {
+            let f: view FileChange = l.claims[last].file
+            if f.base == f.now { continue }
+            any = true
+            out.added += f.row_added
+            out.removed += f.row_removed
+            if rows.len() == 1 { out.ends = .Some((f.base.clone(), f.now.clone())) }
+            continue
+        }
+        any = true
+        for k in own {
+            if l.claims[k].who != who || l.claims[k].row != row { continue }
+            out.added += l.claims[k].file.added
+            out.removed += l.claims[k].file.removed
+        }
+    }
+    if any { .Some(out) } else { .None }
+}
+
+/// Notes the changes in `some`, claims of one file that nobody can tell whose they are. Those that
+/// overlap have seen the same ones, so they count once.
+priv fn Ledger.share(mut l: Ledger, path: str, some: Vec<u64>) {
+    let left: Vec<u64> = some.clone()
+    left.sort_by { a, b => l.claims[a].began.cmp(l.claims[b].began) }
+    let at: u64 = 0
+    while at < left.len() {
+        let (first, last): (u64, u64) = (left[at], left[at])
+        let who: Vec<str> = []
+        let from: u64 = at
+        while at < left.len() && (at == from || l.claims[left[at]].began <= l.claims[last].ended) {
+            if l.claims[left[at]].ended > l.claims[last].ended { last = left[at] }
+            if !who.contains(l.claims[left[at]].who) { who.push(l.claims[left[at]].who.clone()) }
+            at += 1
+        }
+        let (was, now): (str, str) = (l.claims[first].file.was.clone(), l.claims[last].file.now.clone())
+        if was == now { continue }
+        let d: SharedChange = SharedChange { path: path.clone(), who }
+        // One that saw it all knows the lines. Without one, it is a file and nothing more is known.
+        for k in from..at {
+            let f: view FileChange = l.claims[left[k]].file
+            if f.was == was && f.now == now {
+                d.added = f.added
+                d.removed = f.removed
+            }
+        }
+        l.shared.push(d)
+    }
+}
+
+/// Works out again what each thread of the batch did: something that has just been said may tell whose
+/// an earlier change was.
+fn crew_count(mut c: Crew) {
+    let at: Map<str, u64> = Map.new()
+    let files: Vec<(str, Vec<u64>)> = []
+    for k in 0..c.ledger.claims.len() {
+        let path: str = c.ledger.claims[k].file.path.clone()
+        match at.lookup(path) {
+            .Some(n) => files[n].1.push(k),
+            .None => {
+                at.insert(path.clone(), files.len())
+                files.push((path, [k]))
+            },
+        }
+    }
+    c.ledger.shared = []
+    let did: Vec<Vec<FileSum>> = []
+    // When each one last changed something, or may have.
+    let touched: Vec<u64> = []
+    for _ in c.members {
+        did.push([])
+        touched.push(0)
+    }
+    for (path, all) in files {
+        let own: Vec<u64> = []
+        let unknown: Vec<u64> = []
+        for k in all {
+            let fate: Fate = c.ledger.fate(k, all)
+            if fate == .Own { own.push(k) } else if fate == .Unknown { unknown.push(k) }
+            if fate != .Other && c.at(c.ledger.claims[k].who) is .Some(m) && c.ledger.claims[k].ended > touched[m] { touched[m] = c.ledger.claims[k].ended }
+        }
+        for m in 0..c.members.len() {
+            if c.ledger.sum_of(path, c.members[m].id, all, own) is .Some(d) { did[m].push(d) }
+        }
+        if unknown.len() > 0 { c.ledger.share(path, unknown) }
+    }
+    for m in 0..c.members.len() {
+        c.members[m].files = c.members[m].plain.clone()
+        for d in moved_once(did[m]) { add_lines(mut c.members[m].files, d.path, d.added, d.removed) }
+        // What the tests said was about other code, unless the command that ran them made it.
+        if c.members[m].tried is .Some(t) { c.members[m].tests = if t.1 >= touched[m] { t.0 } else { .Not } } else if touched[m] > 0 { c.members[m].tests = .Not }
+    }
+}
+
+/// The end of the `Held.id` of an empty file.
+priv const NO_BYTES: str = "e3b0c44298fc1c149afbf4c8"
+
+/// A file that went elsewhere as it was is one file, and no lines.
+priv fn moved_once(all: Vec<FileSum>) -> Vec<FileSum> {
+    let gone: Vec<(str, u64)> = []
+    for k in 0..all.len() {
+        // Empty files are all the same one.
+        if all[k].ends is .Some(e) && e.1.len() == 0 && !e.0.ends_with(NO_BYTES) { gone.push((e.0.clone(), k)) }
+    }
+    if gone.len() == 0 { return all.clone() }
+    let skip: Vec<u64> = []
+    let out: Vec<FileSum> = []
+    for d in all {
+        let one: FileSum = d.clone()
+        if d.ends is .Some(e) && e.0.len() == 0 {
+            for (what, k) in gone {
+                if what != e.1 || skip.contains(k) { continue }
+                skip.push(k)
+                one.added = 0
+                one.removed = 0
+                break
+            }
+        }
+        out.push(one)
+    }
+    let rest: Vec<FileSum> = []
+    for k in 0..out.len() {
+        if !skip.contains(k) { rest.push(out[k].clone()) }
+    }
+    rest
+}

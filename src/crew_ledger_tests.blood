@@ -1,0 +1,159 @@
+/// Whose the changes are when several threads work in the same folder.
+namespace pib;
+
+/// A command that ran from `began` to `ended` and left these files.
+priv fn shell_did(began: u64, ended: u64, files: Vec<FileChange>) -> ChangeReport { ChangeReport { call: "c1", root: "/p", shown: "/p", began, ended: .Some(ended), files: files.clone() } }
+
+priv fn edit_did(at: u64, file: FileChange) -> ChangeReport { ChangeReport { call: "e1", sure: true, root: "/p", shown: "/p", began: at, ended: .Some(at), files: [file.clone()] } }
+
+/// A change that is the first one of its row.
+priv fn moves(path: str, was: str, now: str, added: u64, removed: u64) -> FileChange {
+    FileChange { path: "/p/$path", was: was.clone(), now: now.clone(), added, removed, lines: true, first: true, base: was.clone(), row_added: added, row_removed: removed, row_lines: true }
+}
+
+/// One that goes on from the change before, with what the row adds up to.
+priv fn after_it(f: FileChange, base: str, added: u64, removed: u64) -> FileChange {
+    let out: FileChange = f.clone()
+    out.first = false
+    out.base = base.clone()
+    out.row_added = added
+    out.row_removed = removed
+    out
+}
+
+/// What the threads `t1` and `t2` changed, each one by itself and both together, once the main session
+/// and they have said this.
+priv fn sums(said: Vec<(str, ChangeReport)>) -> str needs { Sys } {
+    let h: Hub = test_hub()
+    let ui: Ui = new_ui(Options {}, h.config.clone(), h.config.dir, move new_theme(true, .None, false))
+    let some: Vec<u64> = []
+    for id in ["t1", "t2"] {
+        let i: u64 = add_thread(mut h, id, "main", .Running)
+        ui.crew.join(h.threads[i], 1000)
+        some.push(i)
+    }
+    for (who, r) in said { say_changes(mut ui.crew, h, who, r) }
+    let out: str = ""
+    for m in ui.crew.members {
+        let (added, removed) = m.lines()
+        out.push(if m.files.len() > 0 { "+$added -$removed in ${m.files.len()}, " } else { "nothing, " })
+    }
+    let s: CrewSum = sum_crew(ui.crew, h, some, 9000)
+    close_test_hub(move h)
+    "${out}all +${s.added} -${s.removed} in ${s.files}"
+}
+
+/// As it comes from the session.
+priv fn say_changes(mut c: Crew, h: Hub, who: str, r: ChangeReport) {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    write_changes(mut w, r)
+    w.end_object()
+    crew_event(mut c, h.threads[h.find(who) ?? 0], CHANGES_EVENT, j_parse(w.finish()) ?? .Null, "/home/me", 5000)
+}
+
+priv fn same_sums(said: Vec<(str, ChangeReport)>, want: str) needs { Sys, std.test.Asserts } {
+    let got: str = sums(said)
+    if got != want { std.test.assert_eq("\n$got\n", "\n$want\n", "tally") }
+}
+
+test "a change is of the only thread that can have made it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let a: FileChange = moves("a", "0", "1", 3, 1)
+        let b: FileChange = moves("b", "", "2", 5, 0)
+        // One after the other, and at the same time on files of their own.
+        same_sums([("t1", shell_did(10, 20, [a.clone()])), ("t2", shell_did(30, 40, [b.clone()]))], "+3 -1 in 1, +5 -0 in 1, all +8 -1 in 2")
+        same_sums([("t1", shell_did(10, 40, [a.clone()])), ("t2", shell_did(20, 50, [b.clone()]))], "+3 -1 in 1, +5 -0 in 1, all +8 -1 in 2")
+        // Both commands saw the same one: it is of nobody, and counts once.
+        same_sums([("t1", shell_did(10, 40, [a.clone()])), ("t2", shell_did(20, 50, [a.clone(), b.clone()]))], "nothing, +5 -0 in 1, all +8 -1 in 2")
+        same_sums([("main", shell_did(10, 40, [a.clone()])), ("t2", shell_did(20, 50, [a.clone(), b.clone()]))], "nothing, +5 -0 in 1, all +8 -1 in 2")
+        // What the main session does alone is not of the batch.
+        same_sums([("main", shell_did(10, 20, [a.clone()])), ("t2", shell_did(20 + 1, 50, [b.clone()]))], "nothing, +5 -0 in 1, all +5 -0 in 1")
+        // They saw parts of it: that it changed is all that is known.
+        same_sums([("t1", shell_did(10, 40, [moves("a", "0", "2", 3, 1)])), ("t2", shell_did(20, 50, [moves("a", "1", "3", 4, 0)]))], "nothing, nothing, all +0 -0 in 1")
+        same_sums([("t1", shell_did(10, 40, [a.clone()])), ("t2", shell_did(20, 50, [moves("a", "1", "0", 1, 3)]))], "nothing, nothing, all +0 -0 in 0")
+    }
+}
+
+test "an edit is of whoever made it, whatever a command saw" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let a: FileChange = moves("a", "0", "1", 1, 1)
+        same_sums([("t1", edit_did(20, a)), ("t2", shell_did(10, 40, [a.clone()]))], "+1 -1 in 1, nothing, all +1 -1 in 1")
+        same_sums([("t2", shell_did(10, 40, [a.clone()])), ("t1", edit_did(20, a))], "+1 -1 in 1, nothing, all +1 -1 in 1")
+        same_sums([("main", edit_did(20, a)), ("t2", shell_did(10, 40, [a.clone()]))], "nothing, nothing, all +0 -0 in 0")
+        // Before the command, it is another change.
+        same_sums([("t1", edit_did(5, a)), ("t2", shell_did(10, 40, [moves("a", "1", "2", 4, 0)]))], "+1 -1 in 1, +4 -0 in 1, all +5 -1 in 1")
+    }
+}
+
+test "nothing is said while another command may have done it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let a: FileChange = moves("a", "0", "1", 3, 1)
+        let starts: ChangeReport = ChangeReport { root: "/p", shown: "/p", began: 15, open: true }
+        let blind: ChangeReport = shell_did(15, 60, [])
+        blind.known = false
+        same_sums([("t2", starts.clone()), ("t1", shell_did(10, 20, [a.clone()]))], "nothing, nothing, all +3 -1 in 1")
+        same_sums([("t2", starts.clone()), ("t1", shell_did(10, 20, [a.clone()])), ("t2", shell_did(15, 60, []))], "+3 -1 in 1, nothing, all +3 -1 in 1")
+        same_sums([("t2", starts.clone()), ("t1", shell_did(10, 20, [a.clone()])), ("t2", blind.clone())], "nothing, nothing, all +3 -1 in 1")
+        same_sums([("t2", blind.clone()), ("t1", shell_did(70, 80, [a.clone()]))], "+3 -1 in 1, nothing, all +3 -1 in 1")
+        // In another folder it can't.
+        starts.root = "/q"
+        same_sums([("t2", starts.clone()), ("t1", shell_did(10, 20, [a.clone()]))], "+3 -1 in 1, nothing, all +3 -1 in 1")
+    }
+}
+
+test "what a thread does to a file again adds up to what is left of it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let a: FileChange = moves("a", "0", "1", 3, 1)
+        same_sums([("t1", edit_did(5, a)), ("t1", shell_did(10, 20, [after_it(moves("a", "1", "2", 1, 1), "0", 3, 1)]))], "+3 -1 in 1, nothing, all +3 -1 in 1")
+        same_sums([("t1", edit_did(5, a)), ("t1", shell_did(10, 20, [after_it(moves("a", "1", "0", 1, 3), "0", 0, 0)]))], "nothing, nothing, all +0 -0 in 0")
+        // When one in the middle may be of another, only its own ones are added.
+        same_sums([("t1", edit_did(5, a)), ("t2", shell_did(9, 21, [moves("a", "1", "2", 1, 1)])), ("t1", shell_did(10, 20, [after_it(moves("a", "1", "2", 1, 1), "0", 3, 1)])), ("t1", edit_did(30, after_it(moves("a", "2", "3", 2, 0), "0", 5, 1)))], "+5 -1 in 1, nothing, all +6 -2 in 1")
+        // Started again after it was undone by another, as a session that was closed and opened does.
+        same_sums([("t1", edit_did(5, a)), ("t1", edit_did(9, moves("a", "5", "6", 2, 0)))], "+5 -1 in 1, nothing, all +5 -1 in 1")
+        same_sums([("t1", edit_did(5, after_it(a, "9", 7, 7)))], "+3 -1 in 1, nothing, all +3 -1 in 1")
+        // Moved as it was, and not text.
+        same_sums([("t1", shell_did(10, 20, [moves("a", "0", "", 0, 9), moves("b", "", "0", 9, 0)]))], "+0 -0 in 1, nothing, all +0 -0 in 1")
+        same_sums([("t1", shell_did(10, 20, [moves("a", "0", "", 0, 9), moves("b", "", "1", 9, 0)]))], "+9 -9 in 2, nothing, all +9 -9 in 2")
+        // The same folder by another name.
+        let other: ChangeReport = shell_did(30, 40, [FileChange { path: "/link/a", was: "1", now: "2", added: 1, lines: true, first: true, base: "1", row_added: 1, row_lines: true }])
+        other.shown = "/link"
+        same_sums([("t1", shell_did(10, 20, [a.clone()])), ("t2", other)], "+3 -1 in 1, +1 -0 in 1, all +4 -1 in 1")
+    }
+}
+
+/// A `bash` of thread `id` from its start to its end.
+priv fn whole_call(mut c: Crew, h: Hub, id: str, command: str, output: str, r: ChangeReport) {
+    let i: u64 = h.find(id) ?? 0
+    crew_event(mut c, h.threads[i], "tool_execution_start", j_parse("{\"toolCallId\":\"c1\",\"toolName\":\"bash\",\"args\":{\"command\":${j_quote(command)}}}") ?? .Null, "/home/me", 9000)
+    say_changes(mut c, h, id, r)
+    crew_event(mut c, h.threads[i], "tool_execution_end", j_parse("{\"toolCallId\":\"c1\",\"isError\":false,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${j_quote(output)}}]}}") ?? .Null, "/home/me", 9000)
+}
+
+test "tests count until a command changes something after them" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let c: Crew = Crew {}
+        for id in ["t1", "t2"] { c.join(h.threads[add_thread(mut h, id, "main", .Running)], 1000) }
+        let a: FileChange = moves("a", "0", "1", 3, 1)
+        // The command that ran them made the change.
+        whole_call(mut c, h, "t1", "sed -i s/a/b/ a && npm test", "3 passed", shell_did(10, 20, [a.clone()]))
+        assert c.members[0].tests == .Pass && c.members[0].files.len() == 1
+        whole_call(mut c, h, "t1", "ls", "a", shell_did(30, 40, []))
+        assert c.members[0].tests == .Pass
+        // Another thread's changes are not its own.
+        whole_call(mut c, h, "t2", "echo > b", "", shell_did(45, 46, [moves("b", "", "2", 1, 0)]))
+        assert c.members[0].tests == .Pass
+        whole_call(mut c, h, "t1", "echo >> a", "", shell_did(50, 60, [after_it(moves("a", "1", "2", 1, 0), "0", 4, 1)]))
+        assert c.members[0].tests == .Not
+        whole_call(mut c, h, "t1", "npm test", "3 passed", shell_did(70, 80, []))
+        assert c.members[0].tests == .Pass
+        // A session that dies says no more: from then on nothing of it is waited for.
+        say_changes(mut c, h, "t2", ChangeReport { root: "/p", shown: "/p", began: 100, open: true })
+        c.end(h.threads[2], 200)
+        say_changes(mut c, h, "t1", shell_did(300, 310, [moves("c", "", "9", 2, 0)]))
+        let (added, removed) = c.members[0].lines()
+        assert added == 6 && removed == 1
+        close_test_hub(move h)
+    }
+}
