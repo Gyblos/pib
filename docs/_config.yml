@@ -1,0 +1,20 @@
+# The site at https://gyblos.github.io/pib/, which GitHub builds from this folder.
+title: pib
+description: The coding agent for delusional engineers. Swarms of agents in your terminal, rewritten from pi in Blood.
+url: https://gyblos.github.io
+baseurl: /pib
+theme: null
+plugins: [jekyll-relative-links, jekyll-optional-front-matter, jekyll-titles-from-headings]
+relative_links: { enabled: true, collections: false }
+titles_from_headings: { enabled: true, strip_title: false }
+markdown: kramdown
+kramdown: { input: GFM, hard_wrap: false, syntax_highlighter: rouge }
+nav:
+  - { title: Start, url: / }
+  - { title: Using pib, url: /usage.html }
+  - { title: Threads and swarms, url: /threads.html }
+  - { title: Models and accounts, url: /providers.html }
+  - { title: Plugins, url: /plugins.html }
+  - { title: Compared with pi, url: /performance.html }
+  - { title: What it shares with pi, url: /pi-compatibility.html }
+  - { title: Architecture, url: /architecture.html }

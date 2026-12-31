@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if page.url == "/" %}{% assign heading = "pib, the coding agent for delusional engineers" %}{% else %}{% assign heading = page.title | append: " · pib" %}{% endif %}
+<title>{{ heading | escape }}</title>
+<meta name="description" content="{{ site.description | escape }}">
+<meta property="og:title" content="{{ heading | escape }}">
+<meta property="og:description" content="{{ site.description | escape }}">
+<meta name="theme-color" content="#12070c">
+<link rel="icon" href="{{ '/assets/logo.svg' | relative_url }}">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="{{ '/assets/fonts/PibMono-Regular.woff2' | relative_url }}">
+<link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+</head>
+<body>
+<a class="skip" href="#content">Skip to the text</a>
+<header>
+<a class="home" href="{{ '/' | relative_url }}"><img src="{{ '/assets/logo.svg' | relative_url }}" alt="" width="26" height="26">pib</a>
+<a href="https://github.com/Gyblos/pib">GitHub</a>
+</header>
+<div class="page">
+<nav aria-label="Pages">
+<details open>
+<summary>Pages</summary>
+<ul>
+{% for item in site.nav %}<li><a href="{{ item.url | relative_url }}"{% if item.url == page.url %} aria-current="page"{% endif %}>{{ item.title }}</a></li>
+{% endfor %}<li><a href="https://github.com/Gyblos/pib/blob/main/CONTRIBUTING.md">Contributing</a></li>
+</ul>
+</details>
+</nav>
+<main id="content"{% if page.url == "/" %} class="start"{% endif %}>
+{{ content | replace: 'href="../', 'href="https://github.com/Gyblos/pib/blob/main/' | replace: '\|', '|' }}
+<footer>{% if page.url != "/" %}<a href="https://github.com/Gyblos/pib/edit/main/docs/{{ page.path }}">Improve this page</a>{% endif %}<a href="{{ '/llms.txt' | relative_url }}">For language models</a></footer>
+</main>
+<aside aria-label="On this page"></aside>
+</div>
+<script src="{{ '/assets/site.js' | relative_url }}" defer></script>
+</body>
+</html>

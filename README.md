@@ -5,7 +5,7 @@
 One line. As many agents as you want. One small program for the terminal,<br>
 [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://github.com/anomalyco/blood).
 
-[Quick start](#quick-start) · [What to say](#what-to-say) · [Threads](#threads) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
+[Quick start](#quick-start) · [What to say](#what-to-say) · [Threads](#threads) · [Documentation](https://gyblos.github.io/pib/) · [Contributing](CONTRIBUTING.md)
 
 <img src="docs/assets/swarm.gif" alt="Someone types &quot;Make this shop feel instant, swarm it 12&quot; and presses Enter: twelve agents start at once, each on its own line, and end with their changes, their tests and one question" width="100%">
 
