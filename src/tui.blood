@@ -877,7 +877,6 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
 priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
-    let mode: str = ""
     let guard: Option<std.sys.IoChild> = .None
     let guarded: bool = false
     loop {
@@ -929,8 +928,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         // While the view is open there is somebody to leave it if pib dies.
         if all[at].ui.columns is .Some(_) && !guarded {
             guarded = true
-            if mode.len() == 0 { mode = usual_mode(term, saved) }
-            end_guard(move std.mem.replace(mut guard, move start_guard(mode)))
+            end_guard(move std.mem.replace(mut guard, move start_guard()))
         } else if all[at].ui.columns is .None && guarded {
             guarded = false
             end_guard(move std.mem.replace(mut guard, .None))
@@ -939,18 +937,6 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let _ = close_columns(mut all[at].ui, mut all[at].hub)
     end_guard(move guard)
     at
-}
-
-/// How `stty` calls the way the terminal was before pib.
-priv fn usual_mode(term: std.os.Fd, saved: std.sys.TtyMode) -> str needs { Sys, std.sys.Tty } {
-    try {
-        std.sys.Tty.restore(term, saved)?
-        let mode: str = terminal_mode()
-        let _ = std.sys.Tty.raw_mode(term)?
-        mode
-    } catch {
-        std.sys.IoError { .. } => "",
-    }
 }
 
 /// Asks the terminal what its background is and waits a moment for the answer. All terminals answer

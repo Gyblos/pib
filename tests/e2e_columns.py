@@ -44,7 +44,7 @@ def test_columns_view(box):
     # Where it went, right under it, and what the thread does beside.
     text = see(r"╰─● hero  new thread · Run sleep 3 +\ds[\s\S]*It is on its way\.")
     assert re.search(r"│ WORKING *\n.*│ ● hero +\S+ +\ds *\n.*│ │ Run sleep 3 *\n.*│ ╰─\+2 -1 · 1 file", text), text
-    text = see(r"╰─✓ hero  answered in \ds[\s\S]*◆ hero  [\s\S]*The hero is ready\.")
+    text = see(r"╰─✓ hero  answered in [\d.]+s[\s\S]*◆ hero  [\s\S]*The hero is ready\.")
     assert re.search(r"│ READY TO READ *\n.*│ ✓ hero ", text), text
     # Its report goes to the main session, whose words are told apart from the thread's.
     see(r"◆ work *│.*\n noted: Report from thread")
@@ -253,6 +253,18 @@ def test_columns_crash(box):
     text = t.screen.text()
     assert "before" in text and "noted: hello" in text and "Threads" not in text and "ended 137\nabc\ngot <abc>" in text, text
     assert t.close() == 0
+
+
+def test_columns_typing(box):
+    """What is typed while the view opens gets there: the terminal never stops giving keys as they come."""
+    for k in range(12):
+        t, see = start(box, **WIDE)
+        t.send(COLUMNS, pause=0.01 + k * 0.004)
+        t.send("typed", pause=0.1)
+        see("▌ typed")
+        t.send(ENTER)
+        see("noted: typed", 4)
+        end(t)
 
 
 def test_columns_places(box):
