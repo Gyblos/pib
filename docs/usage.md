@@ -68,6 +68,16 @@ The keys are pi's; `/hotkeys` lists them all.
 
 `●` is the start and each try that was kept, `·` one that was measured and not kept, and `✗` one that failed before that. Esc or `/stop grind` ends it, and what was kept stays on its branch.
 
+### Delusional
+
+`delusional:` at the start of a message brings many wild ideas for a whole app, builds a few and tries to break them: see [Delusional](threads.md#delusional). Meanwhile you see how far it is:
+
+```
+  30 ideas › 6 picked › prototypes 2/6 › doubters › grind it   $1.84 of $12
+```
+
+Esc or `/stop delusional` ends it with what was found so far.
+
 ### The box
 
 The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.

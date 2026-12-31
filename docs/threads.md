@@ -13,6 +13,7 @@ Say one of these words anywhere in your message:
 | `zerg it` | As many as your [spending limit](usage.md#spending-limit) allows. Models with a price need one |
 | `megacook` | 3 agents that do the same task, each in its own way and with all the thinking the model has. The main session picks the best |
 | `grind it` | One try after another at improving one number: see [Grinding](#grinding) |
+| `delusional:` | Many wild ideas for a whole app, a few prototypes, and agents that try to break them: see [Delusional](#delusional). Only at the start of a line and with the colon |
 
 While you type, the line under your message says how many agents will start and about how much they will cost. The estimate comes from what threads usually use, or from this run once three of them have finished. If they don't fit in 80% of what is left of the limit, the message stays in the box and pib says what to change.
 
@@ -58,6 +59,62 @@ Each grind leaves a file next to the threads of the session, `<session>.grind-<i
 
 `number` is `null` for a try that was not measured, for example because the check failed.
 
+## Delusional
+
+`delusional:` is for a goal that sounds impossible, about a whole app and not one number.
+
+```
+delusional: this app should feel instant everywhere
+```
+
+It is a funnel, and pib runs it. The models have the ideas, and what works is decided by running it.
+
+1. **Ideas.** The main session looks at the project and says what must keep passing. pib runs that check on the last commit; if it fails, nothing starts. Then 6 agents bring 5 ideas each, every one from another angle: delete it, precompute it, do it later, another algorithm, question the requirement, steal from another field. Each idea says what it would gain and how to measure it.
+2. **The choice.** The main session puts the repeated ones together and picks the 6 best, and says why. At least a third of them have to sound impossible. pib measures each one in the project as it is, and builds nothing until all the measurements work.
+3. **Prototypes.** One agent for each, in its own worktree. When all have finished and nothing else is at work, pib takes each change to a clean checkout, runs the check and measures again. It stays only if the check passes and its number got better by more than the noise.
+4. **Doubters.** Another agent tries to break each prototype that works. A doubt counts only with a proof: a script that passes without the change and fails with it. pib runs it both ways.
+5. **Grinding.** While there is money left, [`grind it`](#grinding) goes on from the survivors that have a number, up to 3 of them, the best one first.
+6. **The end.** What survived, with before and after and its branch, `pib/delusional-...`; what was discarded and why; and the cost. Nothing is merged. If nothing survived, it says so.
+
+"It can't be done" counts only with a measurement. An idea that was dismissed without one goes on as one that sounds impossible, and an agent that gives up has to bring a command that shows why, which pib runs.
+
+It needs a [spending limit](usage.md#spending-limit) if the model has a price. The money is divided before it starts, and the line under your message shows the plan:
+
+```
+delusional · 30 ideas, 6 prototypes, 6 doubters, about $10.20, then grind it · Enter starts it
+```
+
+With less money there are fewer of each, down to 10 ideas and 2 prototypes. Every agent has its share and is stopped when it is used up; what is not used goes to `grind it`. A fifth of the limit is for the main session. `delusional 3:` asks for 3 prototypes, from 2 to 12. You can also say in the message how many ideas you want, or give a lower limit for it.
+
+Esc or `/stop delusional` ends it at any point, with what was found so far. A prototype that worked and was not doubted yet keeps its branch, and pib says so.
+
+Good to know:
+
+- "a delusional idea" or "delusional engineers" starts nothing.
+- It needs a git repository with a commit, and works from that commit, like `grind it`. The checkouts are cleaned each time, also of what git ignores, so the commands have to install or build what they need.
+- Numbers come from pib. What an agent says about its own work is shown as what it says.
+- An idea without a number can survive too, with the check and a doubter. pib says that its gain was not measured.
+- What `grind it` adds to a survivor is checked and measured, but not doubted again.
+- A doubter can miss things. Read the change before you merge it.
+- A stage ends with its last agent. `/stop <id>` stops one that takes too long, and the rest goes on without it.
+- The agents can't start threads. They can be read later, but not continued.
+
+### The record of each run
+
+It leaves `<session>.delusional-<id>.jsonl` next to the threads of the session, that only you can read. There is none with `--no-session`. Lines are only added:
+
+| `type` | What it has |
+|---|---|
+| `delusional_start` | `goal`, `check`, `files`, `commit`, `ideas`, `agents`, `tries`, and the money: `maxCost`, `forIdeas`, `forPrototypes`, `forDoubts`, `forGrind` |
+| `delusional_idea` | `idea` (its number), `angle`, `text`, `gain`, `measure`, `impossible`, `cannot` and `measured` (why it leads nowhere, with what was measured), `brushedOff` (dismissed without measuring), `cost`, and who had it |
+| `delusional_ideas` | How many `ideas`, how many `impossible`, and the `cost` until then |
+| `delusional_pick` | `pick` (its number), `ideas`, `name`, `why`, `build`, `givesUp`, `measure`, `better`, `unit`, `files`, and the start: `number`, `spread`, `runs` |
+| `delusional_prototype` | `pick`, `claim`, `works`, `reason` (why not), `number`, `spread`, `runs`, `before`, `branch`, `commit`, `cost`, `ms`, and who built it |
+| `delusional_doubt` | `pick`, `verdict` (`stands`, `broken`, `unproven` or `unknown`), `doubt`, `proof`, `cost`, and who doubted |
+| `delusional_grind` | `pick`, `tries`, `kept`, `number`, `reason`, `branch`, `commit`, `cost`, and `record`, the file of that [grind](#its-record) |
+| `delusional_fate` | For every idea: `fate` (`survived`, `broken`, `did not work` or `not picked`), `reason`, `pick`, and `cost` with its part of the prototype and the doubter |
+| `delusional_end` | `reason`, `complete`, `ideas`, `picks`, `survived`, `branches`, `cost`, `ms` |
+
 ## The tools
 
 The model gets these tools:
@@ -67,6 +124,7 @@ The model gets these tools:
 | `thread_spawn` | Starts a thread on a task. Accepts `name`, `model`, `cwd`, `context` (`fresh`, or `fork` to copy the conversation) and `worktree` |
 | `thread_swarm` | Starts all the agents of a swarm and returns their reports. It only works when you [ask for one](#starting-a-swarm) |
 | `thread_grind` | Starts a [grind](#grinding) and returns how it went. It only works when you ask for it |
+| `thread_delusional`, `thread_pick` | Get the ideas of [`delusional:`](#delusional), and choose which to build. They only work when you ask for it |
 | `thread_send` | Writes to a thread or to the parent (`parent`): `steer` (after the current tool calls) or `follow_up` (when it would stop) |
 | `thread_list` | Status, activity and task of each thread |
 | `thread_read` | Latest messages and tool calls of a thread |

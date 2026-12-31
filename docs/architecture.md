@@ -33,7 +33,7 @@ flowchart LR
 | Part | Does | Files in `src/` |
 |---|---|---|
 | Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
-| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `swarm` `grind*` `thread_tools` `pi_engine` |
+| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `swarm` `grind*` `delusional*` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` |
