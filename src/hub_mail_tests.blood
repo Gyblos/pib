@@ -925,3 +925,48 @@ test "a report collected with thread_wait after an abort does not make later one
         close_test_hub(move h)
     }
 }
+
+test "a thread without the worktree it asked for gets no messages" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let cwd: str = h.threads[0].cwd.clone()
+        // It could not be made, as this version writes it down, and as older ones did.
+        let t1: u64 = add_thread(mut h, "t1", "main", .Failed)
+        h.threads[t1].no_worktree = true
+        let t2: u64 = add_thread(mut h, "t2", "main", .Failed)
+        h.threads[t2].error = "Cannot create a worktree: no git"
+        // It was stopped before it was made.
+        let t3: u64 = add_thread(mut h, "t3", "main", .Stopped)
+        h.threads[t3].worktree = "$cwd/worktrees/t3"
+        // It has one.
+        let t4: u64 = add_thread(mut h, "t4", "main", .Done)
+        h.threads[t4].worktree = "$cwd/worktrees/t4"
+        h.threads[t4].cwd = "$cwd/worktrees/t4/inner"
+        for i in [t1, t2, t3, t4] { hub_record(mut h, i) }
+
+        let next: Hub = test_hub()
+        next.folder = h.folder.clone()
+        ready(mut next, "s1")
+        attach(mut next, 0)
+        assert next.homeless(t1) && next.homeless(t2) && next.homeless(t3) && !next.homeless(t4)
+        for id in ["t1", "t2", "t3"] {
+            let (text, is_error) = call_tool(mut next, 0, "thread_send", "{\"to\":\"$id\",\"message\":\"go on\"}")
+            assert is_error && text.contains("has no folder to work in")
+            let none: Vec<Block> = []
+            assert next.prompt(id, "go on", none, "steer")
+        }
+        assert statuses(next) == "failed failed stopped done"
+        assert notices(next) == 3
+        for i in [t1, t2, t3] { assert next.workers[i] is .None }
+        close_test_hub(move next)
+
+        // While it is being made, messages wait for it.
+        h.threads[t3].preparing = true
+        h.threads[t3].status = .Queued
+        assert !h.homeless(t3)
+        close_test_hub(move h)
+    }
+}

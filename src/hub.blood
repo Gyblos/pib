@@ -122,6 +122,8 @@ pub struct Thread {
     priv watched: Vec<i32> = []
     /// Its worktree is being made; it can't start before.
     priv preparing: bool = false
+    /// It asked for a worktree that could not be made.
+    no_worktree: bool = false
     /// It belongs to a swarm: it starts with the others, without waiting for its turn.
     priv rush: bool = false
     /// It is a try of `grind it`: the hub judges it, and its report goes to nobody else.

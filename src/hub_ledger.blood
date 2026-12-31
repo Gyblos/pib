@@ -137,6 +137,7 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("sessionFile", t.session_file)
     w.field_str("worktree", t.worktree)
     w.field_str("branch", t.branch)
+    if t.no_worktree { w.field_bool("noWorktree", true) }
     w.field_str("report", t.report)
     w.field_str("error", t.error)
     w.field_u64("turns", t.turns)
@@ -215,6 +216,8 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             context_tokens: j_u64_or(doc, "contextTokens", 0),
             cost: j_f64(doc, "cost") ?? 0.0,
         }
+        // Older versions only say so in the error.
+        thread.no_worktree = j_bool_or(doc, "noWorktree", false) || thread.error.starts_with(NO_WORKTREE)
         thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)
         try {
             let number: u64 = std.text.parse_u64(id[1..])?

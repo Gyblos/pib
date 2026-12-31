@@ -59,6 +59,10 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     if h.tried(i) { return false }
+    if h.homeless(i) {
+        warn(mut h, i, "Your message was not sent: $HOMELESS")
+        return true
+    }
     h.threads[i].wakes = 0
     if h.threads[i].paused {
         // What was held back for this message is due with it, whatever is still at work.

@@ -92,6 +92,13 @@ fn Hub.grinding(h: Hub) -> bool {
 /// Whether thread `i` was a try that is over: its folder is gone.
 fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 }
 
+/// Whether thread `i` asked for a worktree and has none. It has no folder to work in then: the one it
+/// was asked from belongs to others.
+fn Hub.homeless(h: Hub, i: u64) -> bool {
+    let t: view Thread = h.threads[i]
+    t.no_worktree || t.worktree.len() > 0 && !within(t.cwd, t.worktree) && !(t.preparing && t.status == .Queued)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Git. None of this touches the user's files, index or branches.
 
