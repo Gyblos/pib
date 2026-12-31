@@ -490,7 +490,7 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
         }
     }
     let limit: str = match h.limit {
-        .Some(v) => "of a limit of $$${money(v)}",
+        .Some(v) => "of a limit of $$${money_limit(v)}",
         .None => "with no limit",
     }
     ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit")

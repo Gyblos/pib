@@ -1166,7 +1166,7 @@ STEP = call("bash", command="true")
 def test_max_cost(box):
     p = box.pib("-p", "--max-cost", "0.25", scn(*[STEP] * 6, say("unreached")), check=1)
     assert len(box.mock.requests()) == 3, len(box.mock.requests())
-    assert "Spending limit reached: $0.300 of $0.250" in p.stderr and p.stdout == "", p
+    assert "Spending limit reached: $0.30 of $0.25" in p.stderr and p.stdout == "", p
     # The limit is for one run; what the session cost before does not count.
     p = box.pib("-p", "-c", "--max-cost", "0.2", scn(STEP, say("just enough")))
     assert p.stdout == "just enough\n", "an answer that uses up the limit is still an answer"
@@ -1245,9 +1245,9 @@ def test_max_cost_shared_by_running_threads(box):
 
 def test_max_cost_in_the_ui(box):
     t = box.term("--max-cost", "0.15")
-    assert t.wait_for(r"\$0\.000 of \$0\.150", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.00 of \$0\.15", 10), t.screen.text()
     t.send(scn(STEP, STEP, STEP, say("never said")) + "\r")
-    assert t.wait_for(r"Spending limit reached: \$0\.200 of \$0\.150", 10), t.screen.text()
+    assert t.wait_for(r"Spending limit reached: \$0\.20 of \$0\.15", 10), t.screen.text()
     t.pump(0.3)
     count = len(box.mock.requests())
     t.send(scn(say("carried on")) + "\r")
@@ -1256,14 +1256,14 @@ def test_max_cost_in_the_ui(box):
     assert len(box.mock.requests()) == count == 2, "a message went out over the limit"
     t.send("\x03")
     t.send("/max-cost 1\r")
-    assert t.wait_for(r"has spent \$0\.200, of a limit of \$1\.000", 10), t.screen.text()
+    assert t.wait_for(r"has spent \$0\.20, of a limit of \$1\b", 10), t.screen.text()
     t.send(scn(STEP, say("carried on")) + "\r")
     assert t.wait_for(r"carried on\s*\n", 10), t.screen.text()
-    assert t.wait_for(r"\$0\.400 of \$1\.000", 10), t.screen.text()
+    assert t.wait_for(r"\$0\.40 of \$1\b", 10), t.screen.text()
     t.send("/new\r")
     assert t.wait_for(r"New session", 10), t.screen.text()
     t.pump(0.3)
-    assert "$0.400 of $1.000" in t.screen.text(), "a new session reset what the run has spent"
+    assert "$0.40 of $1 " in t.screen.text(), "a new session reset what the run has spent"
     t.send("\x04")
     assert t.close() == 0, t.status
 

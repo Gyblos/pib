@@ -262,7 +262,7 @@ fn sleep_ns(ns: u64) needs { std.sys.Clock } {
 
 /// `Spending limit reached: $1.02 of $1.00`.
 pub fn spending_text(spent: f64, limit: f64) -> str {
-    "Spending limit reached: $$${money(spent)} of $$${money(limit)}"
+    "Spending limit reached: $$${money(spent)} of $$${money_limit(limit)}"
 }
 
 /// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.

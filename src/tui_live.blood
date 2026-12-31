@@ -6,11 +6,25 @@ priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 
 fn spinner(at: u64) -> str { "$GLOW${SPINNER[at % 10]}$PLAIN" }
 
+/// Dollars and cents. Three decimals would look like thousands to whoever writes them with a dot, so
+/// only what is under a cent has them.
 fn money(cost: f64) -> str {
     let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
-    let rest: u64 = mills % 1000
-    let pad: str = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
-    "${mills / 1000}.$pad$rest"
+    if mills > 0 && mills < 10 { return "0.00$mills" }
+    let all: u64 = (cost * 100.0 + 0.5).to_u64()
+    "${all / 100}.${if all % 100 < 10 { "0" } else { "" }}${all % 100}"
+}
+
+/// A limit: `50`, or `2.50` when it is not whole.
+fn money_limit(limit: f64) -> str {
+    let text: str = money(limit)
+    if text.ends_with(".00") { text[0..text.len() - 3].clone() } else { text }
+}
+
+test "money is not taken for thousands" {
+    assert money(7.58) == "7.58" && money(0.05) == "0.05" && money(0.0) == "0.00" && money(1234.5) == "1234.50"
+    assert money(0.003) == "0.003" && money(0.0099) == "0.01" && money(0.996) == "1.00"
+    assert money_limit(50.0) == "50" && money_limit(2.5) == "2.50"
 }
 
 /// A number of tokens in a few letters: `850`, `2.4k`, `124k`, `1M`.
@@ -219,7 +233,7 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
     }
     let cost: f64 = 0.0
     for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money_limit(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.

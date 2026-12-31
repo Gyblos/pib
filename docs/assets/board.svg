@@ -6,13 +6,13 @@
 <g font-family="'Roboto Mono','JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" xml:space="preserve">
 <text x="30.4" y="67" fill="#ff93ae" textLength="8.4">◆</text>
 <text x="47.2" y="67" fill="#f2e9ea" font-weight="700" textLength="58.8">Threads</text>
-<text x="131.2" y="67" fill="#f3cf7c" textLength="75.6">4 working</text>
+<text x="131.2" y="67" fill="#f3cf7c" textLength="75.6">5 working</text>
 <text x="215.2" y="67" fill="#6e5a64" textLength="8.4">·</text>
 <text x="232.0" y="67" fill="#ab959f" textLength="75.6">2 waiting</text>
 <text x="316.0" y="67" fill="#6e5a64" textLength="8.4">·</text>
-<text x="332.8" y="67" fill="#8fe0c0" textLength="50.4">4 done</text>
-<text x="920.8" y="67" fill="#ab959f" textLength="50.4">$0.150</text>
-<text x="988.0" y="67" fill="#ab959f" textLength="33.6">5.1s</text>
+<text x="332.8" y="67" fill="#8fe0c0" textLength="50.4">3 done</text>
+<text x="845.2" y="67" fill="#ab959f" textLength="42.0">$0.14</text>
+<text x="904.0" y="67" fill="#ab959f" textLength="33.6">5.2s</text>
 <path d="M32.5 87.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
 <text x="47.2" y="87" fill="#ab959f" textLength="67.2">thinking</text>
 <path d="M141.7 79.5h4.4M141.7 83.5h4.4" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
@@ -27,18 +27,19 @@
 <text x="559.6" y="87" fill="#ab959f" textLength="58.8">waiting</text>
 <text x="173.2" y="127" fill="#6e5a64" textLength="42.0">model</text>
 <text x="341.2" y="127" fill="#6e5a64" textLength="8.4">0</text>
-<text x="752.8" y="127" fill="#6e5a64" textLength="58.8">context</text>
-<text x="828.4" y="127" fill="#6e5a64" textLength="42.0">tools</text>
-<text x="904.0" y="127" fill="#6e5a64" textLength="33.6">time</text>
-<text x="971.2" y="127" fill="#6e5a64" textLength="33.6">cost</text>
+<text x="668.8" y="127" fill="#6e5a64" textLength="58.8">context</text>
+<text x="744.4" y="127" fill="#6e5a64" textLength="42.0">tools</text>
+<text x="820.0" y="127" fill="#6e5a64" textLength="33.6">time</text>
+<text x="887.2" y="127" fill="#6e5a64" textLength="33.6">cost</text>
 <text x="47.2" y="147" fill="#ff4258" textLength="50.4">◆ main</text>
 <text x="173.2" y="147" fill="#ab959f" textLength="67.2">opus-5-6</text>
 <text x="265.6" y="147" fill="#dc5269" textLength="50.4">medium</text>
-<text x="341.2" y="147" fill="#6e5a64" textLength="142.8">·················</text>
-<text x="492.4" y="147" fill="#ab959f" textLength="176.4">waiting for 2 threads</text>
-<text x="794.8" y="147" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="147" fill="#ab959f" textLength="8.4">4</text>
-<text x="954.4" y="147" fill="#ab959f" textLength="50.4">$0.019</text>
+<path d="M334.9 147.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="341.2" y="147" fill="#6e5a64" textLength="92.4">···········</text>
+<text x="442.0" y="147" fill="#ab959f" textLength="176.4">waiting for 3 threads</text>
+<text x="710.8" y="147" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="147" fill="#ab959f" textLength="8.4">4</text>
+<text x="878.8" y="147" fill="#ab959f" textLength="42.0">$0.02</text>
 <path d="M51.4 152v20M51.4 156.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="55.6" y="162" width="8.4" height="1" fill="#6e5a64"/>
 <text x="64.0" y="167" fill="#ff93ae" textLength="84.0">◆ checkout</text>
@@ -46,27 +47,37 @@
 <text x="265.6" y="167" fill="#dc5269" textLength="50.4">medium</text>
 <path d="M343.3 163.5h4.4M343.3 167.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
 <path d="M351.7 167.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="358.0" y="167" fill="#6e5a64" textLength="126.0">···············</text>
-<text x="492.4" y="167" fill="#ab959f" textLength="176.4">waiting for 3 threads</text>
-<text x="794.8" y="167" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="167" fill="#ab959f" textLength="8.4">5</text>
-<text x="904.0" y="167" fill="#ab959f" textLength="33.6">5.1s</text>
-<text x="954.4" y="167" fill="#ab959f" textLength="50.4">$0.030</text>
+<text x="358.0" y="167" fill="#6e5a64" textLength="75.6">·········</text>
+<text x="442.0" y="167" fill="#ab959f" textLength="176.4">waiting for 3 threads</text>
+<text x="710.8" y="167" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="167" fill="#ab959f" textLength="8.4">5</text>
+<text x="820.0" y="167" fill="#ab959f" textLength="33.6">5.2s</text>
+<text x="878.8" y="167" fill="#ab959f" textLength="42.0">$0.03</text>
 <path d="M51.4 172v20" stroke="#6e5a64" fill="none"/>
 <path d="M68.2 172v20M68.2 176.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="182" width="8.4" height="1" fill="#6e5a64"/>
 <text x="80.8" y="187" fill="#d9a273" textLength="42.0">◆ api</text>
 <text x="173.2" y="187" fill="#ab959f" textLength="67.2">opus-5-6</text>
 <text x="265.6" y="187" fill="#dc5269" textLength="50.4">medium</text>
+<path d="M351.7 183.5h4.4M351.7 187.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
 <path d="M360.1 187.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 183.5h4.4M368.5 187.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M376.9 187.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M385.3 175.5h96.8M385.3 179.5h96.8M385.3 183.5h96.8M385.3 187.5h96.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="187" fill="#9b828d" textLength="176.4">Run sh check.sh api 2</text>
-<text x="794.8" y="187" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="187" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="187" fill="#ab959f" textLength="33.6">4.6s</text>
-<text x="954.4" y="187" fill="#ab959f" textLength="50.4">$0.024</text>
+<path d="M368.5 175.5h63.2M368.5 179.5h63.2M368.5 183.5h63.2M368.5 187.5h63.2" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="187" fill="#9b828d" textLength="42.0">Run s</text>
+<text x="484.0" y="187" fill="#af7a88" textLength="8.4">h</text>
+<text x="500.8" y="187" fill="#d76c80" textLength="8.4">c</text>
+<text x="509.2" y="187" fill="#eb657c" textLength="8.4">h</text>
+<text x="517.6" y="187" fill="#ff5e78" textLength="8.4">e</text>
+<text x="526.0" y="187" fill="#ffa8b2" textLength="8.4">c</text>
+<text x="534.4" y="187" fill="#ffd5d4" textLength="8.4">k</text>
+<text x="542.8" y="187" fill="#fff3ec" textLength="25.2">.sh</text>
+<text x="576.4" y="187" fill="#ffa8b2" textLength="8.4">a</text>
+<text x="584.8" y="187" fill="#ff5e78" textLength="8.4">p</text>
+<text x="593.2" y="187" fill="#eb657c" textLength="8.4">i</text>
+<text x="610.0" y="187" fill="#c37384" textLength="8.4">2</text>
+<text x="710.8" y="187" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="187" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="187" fill="#ab959f" textLength="33.6">4.6s</text>
+<text x="878.8" y="187" fill="#ab959f" textLength="42.0">$0.02</text>
 <rect x="22.0" y="192" width="8.4" height="20" fill="#4b1a26"/>
 <rect x="30.4" y="192" width="8.4" height="20" fill="#4b1a26"/>
 <rect x="38.8" y="192" width="8.4" height="20" fill="#4b1a26"/>
@@ -75,18 +86,30 @@
 <rect x="164.8" y="192" width="8.4" height="20" fill="#4b1a26"/>
 <rect x="173.2" y="192" width="92.4" height="20" fill="#4b1a26"/>
 <rect x="265.6" y="192" width="50.4" height="20" fill="#4b1a26"/>
-<rect x="316.0" y="192" width="33.6" height="20" fill="#4b1a26"/>
-<rect x="349.6" y="192" width="16.8" height="20" fill="#4b1a26"/>
-<rect x="366.4" y="192" width="8.4" height="20" fill="#4b1a26"/>
-<rect x="374.8" y="192" width="92.4" height="20" fill="#4b1a26"/>
-<rect x="467.2" y="192" width="16.8" height="20" fill="#4b1a26"/>
-<rect x="484.0" y="192" width="8.4" height="20" fill="#4b1a26"/>
-<rect x="492.4" y="192" width="8.4" height="20" fill="#4b1a26"/>
-<rect x="500.8" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="316.0" y="192" width="25.2" height="20" fill="#4b1a26"/>
+<rect x="341.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="349.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="358.0" y="192" width="67.2" height="20" fill="#4b1a26"/>
+<rect x="425.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="433.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="442.0" y="192" width="67.2" height="20" fill="#4b1a26"/>
 <rect x="509.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
-<rect x="517.6" y="192" width="218.4" height="20" fill="#4b1a26"/>
-<rect x="736.0" y="192" width="58.8" height="20" fill="#4b1a26"/>
-<rect x="794.8" y="192" width="210.0" height="20" fill="#4b1a26"/>
+<rect x="517.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="526.0" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="534.4" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="542.8" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="551.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="559.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="568.0" y="192" width="25.2" height="20" fill="#4b1a26"/>
+<rect x="593.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="601.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="610.0" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="618.4" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="626.8" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="635.2" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="643.6" y="192" width="8.4" height="20" fill="#4b1a26"/>
+<rect x="652.0" y="192" width="58.8" height="20" fill="#4b1a26"/>
+<rect x="710.8" y="192" width="210.0" height="20" fill="#4b1a26"/>
 <text x="30.4" y="207" fill="#ff4258" textLength="8.4">❯</text>
 <path d="M51.4 192v20" stroke="#6e5a64" fill="none"/>
 <path d="M68.2 192v20M68.2 196.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
@@ -94,72 +117,76 @@
 <text x="80.8" y="207" fill="#ff93ae" textLength="58.8">◆ forms</text>
 <text x="173.2" y="207" fill="#ab959f" textLength="84.0">sonnet-5-6</text>
 <text x="265.6" y="207" fill="#f4475f" textLength="33.6">high</text>
-<path d="M351.7 207.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 203.5h4.4M368.5 207.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M376.9 195.5h88.4M376.9 199.5h88.4M376.9 203.5h88.4M376.9 207.5h88.4" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M469.3 199.5h12.8M469.3 203.5h12.8M469.3 207.5h12.8" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="207" fill="#d76c80" textLength="8.4">w</text>
-<text x="500.8" y="207" fill="#c37384" textLength="8.4">r</text>
-<text x="509.2" y="207" fill="#af7a88" textLength="8.4">i</text>
-<text x="517.6" y="207" fill="#9b828d" textLength="109.2">ting a change</text>
-<text x="794.8" y="207" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="207" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="207" fill="#ab959f" textLength="33.6">4.7s</text>
-<text x="954.4" y="207" fill="#ab959f" textLength="50.4">$0.006</text>
+<path d="M343.3 207.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 203.5h4.4M351.7 207.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M360.1 195.5h63.2M360.1 199.5h63.2M360.1 203.5h63.2M360.1 207.5h63.2" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M427.3 199.5h4.4M427.3 203.5h4.4M427.3 207.5h4.4" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="207" fill="#9b828d" textLength="58.8">writing</text>
+<text x="509.2" y="207" fill="#af7a88" textLength="8.4">a</text>
+<text x="526.0" y="207" fill="#d76c80" textLength="8.4">c</text>
+<text x="534.4" y="207" fill="#eb657c" textLength="8.4">h</text>
+<text x="542.8" y="207" fill="#ff5e78" textLength="8.4">a</text>
+<text x="551.2" y="207" fill="#ffa8b2" textLength="8.4">n</text>
+<text x="559.6" y="207" fill="#ffd5d4" textLength="8.4">g</text>
+<text x="568.0" y="207" fill="#fff3ec" textLength="8.4">e</text>
+<text x="710.8" y="207" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="207" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="207" fill="#ab959f" textLength="33.6">4.7s</text>
+<text x="870.4" y="207" fill="#ab959f" textLength="50.4">$0.006</text>
 <path d="M51.4 212v20" stroke="#6e5a64" fill="none"/>
 <path d="M68.2 212V216.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="222" width="8.4" height="1" fill="#6e5a64"/>
 <text x="80.8" y="227" fill="#f3cf7c" textLength="67.2">◆ review</text>
 <text x="173.2" y="227" fill="#ab959f" textLength="67.2">opus-5-6</text>
 <text x="265.6" y="227" fill="#dc5269" textLength="50.4">medium</text>
-<path d="M351.7 227.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 223.5h4.4M368.5 227.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M376.9 227.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M385.3 215.5h96.8M385.3 219.5h96.8M385.3 223.5h96.8M385.3 227.5h96.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="227" fill="#ffa8b2" textLength="8.4">R</text>
-<text x="500.8" y="227" fill="#ff5e78" textLength="8.4">u</text>
-<text x="509.2" y="227" fill="#eb657c" textLength="8.4">n</text>
-<text x="526.0" y="227" fill="#c37384" textLength="8.4">s</text>
-<text x="534.4" y="227" fill="#af7a88" textLength="8.4">h</text>
-<text x="551.2" y="227" fill="#9b828d" textLength="142.8">check.sh review 4</text>
-<text x="794.8" y="227" fill="#ab959f" textLength="16.8">0%</text>
-<text x="862.0" y="227" fill="#ab959f" textLength="8.4">2</text>
-<text x="904.0" y="227" fill="#ab959f" textLength="33.6">4.7s</text>
-<text x="954.4" y="227" fill="#ab959f" textLength="50.4">$0.015</text>
+<path d="M343.3 227.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 223.5h4.4M351.7 227.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M360.1 227.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M368.5 215.5h63.2M368.5 219.5h63.2M368.5 223.5h63.2M368.5 227.5h63.2" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="227" fill="#9b828d" textLength="92.4">Run sh chec</text>
+<text x="534.4" y="227" fill="#af7a88" textLength="8.4">k</text>
+<text x="542.8" y="227" fill="#c37384" textLength="8.4">.</text>
+<text x="551.2" y="227" fill="#d76c80" textLength="8.4">s</text>
+<text x="559.6" y="227" fill="#eb657c" textLength="8.4">h</text>
+<text x="576.4" y="227" fill="#ffa8b2" textLength="8.4">r</text>
+<text x="584.8" y="227" fill="#ffd5d4" textLength="8.4">e</text>
+<text x="593.2" y="227" fill="#fff3ec" textLength="25.2">vie</text>
+<text x="618.4" y="227" fill="#ffd5d4" textLength="8.4">w</text>
+<text x="635.2" y="227" fill="#ff5e78" textLength="8.4">4</text>
+<text x="710.8" y="227" fill="#ab959f" textLength="16.8">0%</text>
+<text x="778.0" y="227" fill="#ab959f" textLength="8.4">2</text>
+<text x="820.0" y="227" fill="#ab959f" textLength="33.6">4.7s</text>
+<text x="878.8" y="227" fill="#ab959f" textLength="42.0">$0.01</text>
 <path d="M51.4 232v20M51.4 236.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="55.6" y="242" width="8.4" height="1" fill="#6e5a64"/>
 <text x="64.0" y="247" fill="#f3cf7c" textLength="67.2">◆ search</text>
 <text x="173.2" y="247" fill="#ab959f" textLength="67.2">opus-5-6</text>
 <text x="265.6" y="247" fill="#dc5269" textLength="50.4">medium</text>
-<path d="M343.3 247.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="358.0" y="247" fill="#6e5a64" textLength="126.0">···············</text>
-<text x="492.4" y="247" fill="#ab959f" textLength="168.0">waiting for 1 thread</text>
-<text x="794.8" y="247" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="247" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="247" fill="#ab959f" textLength="33.6">5.1s</text>
-<text x="954.4" y="247" fill="#ab959f" textLength="50.4">$0.019</text>
+<path d="M343.3 247.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="349.6" y="247" fill="#6e5a64" textLength="84.0">··········</text>
+<text x="442.0" y="247" fill="#ab959f" textLength="168.0">waiting for 1 thread</text>
+<text x="710.8" y="247" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="247" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="247" fill="#ab959f" textLength="33.6">5.2s</text>
+<text x="878.8" y="247" fill="#ab959f" textLength="42.0">$0.02</text>
 <path d="M51.4 252v20" stroke="#6e5a64" fill="none"/>
 <path d="M68.2 252v20M68.2 256.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="262" width="8.4" height="1" fill="#6e5a64"/>
 <text x="80.8" y="267" fill="#ff8a70" textLength="58.8">◆ index</text>
 <text x="173.2" y="267" fill="#ab959f" textLength="84.0">sonnet-5-6</text>
 <text x="265.6" y="267" fill="#f4475f" textLength="33.6">high</text>
-<path d="M351.7 267.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M360.1 255.5h122.0M360.1 259.5h122.0M360.1 263.5h122.0M360.1 267.5h122.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="267" fill="#ffa8b2" textLength="8.4">R</text>
-<text x="500.8" y="267" fill="#ffd5d4" textLength="8.4">u</text>
-<text x="509.2" y="267" fill="#fff3ec" textLength="25.2">n s</text>
-<text x="534.4" y="267" fill="#ffd5d4" textLength="8.4">h</text>
-<text x="551.2" y="267" fill="#ff5e78" textLength="8.4">c</text>
-<text x="559.6" y="267" fill="#eb657c" textLength="8.4">h</text>
-<text x="568.0" y="267" fill="#d76c80" textLength="8.4">e</text>
-<text x="576.4" y="267" fill="#c37384" textLength="8.4">c</text>
-<text x="584.8" y="267" fill="#af7a88" textLength="8.4">k</text>
-<text x="593.2" y="267" fill="#9b828d" textLength="92.4">.sh index 2</text>
-<text x="794.8" y="267" fill="#ab959f" textLength="16.8">0%</text>
-<text x="862.0" y="267" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="267" fill="#ab959f" textLength="33.6">4.9s</text>
-<text x="954.4" y="267" fill="#ab959f" textLength="50.4">$0.006</text>
+<path d="M343.3 267.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 255.5h80.0M351.7 259.5h80.0M351.7 263.5h80.0M351.7 267.5h80.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="267" fill="#9b828d" textLength="142.8">Run sh check.sh i</text>
+<text x="584.8" y="267" fill="#af7a88" textLength="8.4">n</text>
+<text x="593.2" y="267" fill="#c37384" textLength="8.4">d</text>
+<text x="601.6" y="267" fill="#d76c80" textLength="8.4">e</text>
+<text x="610.0" y="267" fill="#eb657c" textLength="8.4">x</text>
+<text x="626.8" y="267" fill="#ffa8b2" textLength="8.4">2</text>
+<text x="710.8" y="267" fill="#ab959f" textLength="16.8">0%</text>
+<text x="778.0" y="267" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="267" fill="#ab959f" textLength="33.6">4.9s</text>
+<text x="870.4" y="267" fill="#ab959f" textLength="50.4">$0.006</text>
 <path d="M51.4 272v20" stroke="#6e5a64" fill="none"/>
 <path d="M68.2 272V276.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="282" width="8.4" height="1" fill="#6e5a64"/>
@@ -167,63 +194,63 @@
 <text x="97.6" y="287" fill="#d3b3e0" textLength="58.8">ranking</text>
 <text x="173.2" y="287" fill="#ab959f" textLength="75.6">haiku-5-5</text>
 <text x="265.6" y="287" fill="#bd5f76" textLength="25.2">low</text>
-<path d="M351.7 287.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 283.5h4.4M368.5 287.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M376.9 287.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M385.3 275.5h21.2M385.3 279.5h21.2M385.3 283.5h21.2M385.3 287.5h21.2" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M410.5 279.5h38.0M410.5 283.5h38.0M410.5 287.5h38.0" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M452.5 279.5h4.4M452.5 283.5h4.4" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="287" fill="#ab959f" textLength="33.6">done</text>
-<text x="794.8" y="287" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="287" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="287" fill="#ab959f" textLength="33.6">4.0s</text>
-<text x="954.4" y="287" fill="#ab959f" textLength="50.4">$0.001</text>
+<path d="M343.3 287.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 283.5h4.4M351.7 287.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M360.1 287.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M368.5 275.5h12.8M368.5 279.5h12.8M368.5 283.5h12.8M368.5 287.5h12.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M385.3 279.5h21.2M385.3 283.5h21.2M385.3 287.5h21.2" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M410.5 279.5h4.4M410.5 283.5h4.4" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="287" fill="#ab959f" textLength="33.6">done</text>
+<text x="710.8" y="287" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="287" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="287" fill="#ab959f" textLength="33.6">4.0s</text>
+<text x="870.4" y="287" fill="#ab959f" textLength="50.4">$0.001</text>
 <path d="M51.4 292V296.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="55.6" y="302" width="8.4" height="1" fill="#6e5a64"/>
-<text x="64.0" y="307" fill="#8fe0c0" textLength="50.4">✓ docs</text>
+<text x="64.0" y="307" fill="#8fe0c0" textLength="50.4">◆ docs</text>
 <text x="173.2" y="307" fill="#ab959f" textLength="67.2">opus-5-6</text>
 <text x="265.6" y="307" fill="#dc5269" textLength="50.4">medium</text>
-<path d="M343.3 307.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="358.0" y="307" fill="#6e5a64" textLength="126.0">···············</text>
-<text x="492.4" y="307" fill="#ab959f" textLength="33.6">done</text>
-<text x="794.8" y="307" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="307" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="307" fill="#ab959f" textLength="33.6">5.1s</text>
-<text x="954.4" y="307" fill="#ab959f" textLength="50.4">$0.030</text>
+<path d="M343.3 307.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="349.6" y="307" fill="#6e5a64" textLength="84.0">··········</text>
+<text x="442.0" y="307" fill="#9b828d" textLength="58.8">writing</text>
+<text x="710.8" y="307" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="307" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="307" fill="#ab959f" textLength="33.6">5.2s</text>
+<text x="878.8" y="307" fill="#ab959f" textLength="42.0">$0.02</text>
 <path d="M68.2 312v20M68.2 316.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="322" width="8.4" height="1" fill="#6e5a64"/>
 <text x="80.8" y="327" fill="#8fe0c0" textLength="8.4">✓</text>
 <text x="97.6" y="327" fill="#fbdcc8" textLength="42.0">guide</text>
 <text x="173.2" y="327" fill="#ab959f" textLength="75.6">haiku-5-5</text>
 <text x="265.6" y="327" fill="#bd5f76" textLength="25.2">low</text>
-<path d="M351.7 327.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 323.5h4.4M368.5 327.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M376.9 327.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M385.3 315.5h38.0M385.3 319.5h38.0M385.3 323.5h38.0M385.3 327.5h38.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M427.3 319.5h38.0M427.3 323.5h38.0M427.3 327.5h38.0" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M469.3 319.5h12.8M469.3 323.5h12.8" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="327" fill="#ab959f" textLength="33.6">done</text>
-<text x="794.8" y="327" fill="#ab959f" textLength="16.8">1%</text>
-<text x="862.0" y="327" fill="#ab959f" textLength="8.4">3</text>
-<text x="904.0" y="327" fill="#ab959f" textLength="33.6">4.8s</text>
-<text x="954.4" y="327" fill="#ab959f" textLength="50.4">$0.001</text>
+<path d="M343.3 327.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 323.5h4.4M351.7 327.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M360.1 327.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M368.5 315.5h29.6M368.5 319.5h29.6M368.5 323.5h29.6M368.5 327.5h29.6" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M402.1 319.5h21.2M402.1 323.5h21.2M402.1 327.5h21.2" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M427.3 319.5h4.4M427.3 323.5h4.4" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="327" fill="#ab959f" textLength="33.6">done</text>
+<text x="710.8" y="327" fill="#ab959f" textLength="16.8">1%</text>
+<text x="778.0" y="327" fill="#ab959f" textLength="8.4">3</text>
+<text x="820.0" y="327" fill="#ab959f" textLength="33.6">4.8s</text>
+<text x="870.4" y="327" fill="#ab959f" textLength="50.4">$0.001</text>
 <path d="M68.2 332V336.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="72.4" y="342" width="8.4" height="1" fill="#6e5a64"/>
 <text x="80.8" y="347" fill="#8fe0c0" textLength="8.4">✓</text>
 <text x="97.6" y="347" fill="#ff5e90" textLength="67.2">examples</text>
 <text x="173.2" y="347" fill="#ab959f" textLength="75.6">haiku-5-5</text>
 <text x="265.6" y="347" fill="#bd5f76" textLength="25.2">low</text>
-<path d="M351.7 347.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M360.1 343.5h4.4M360.1 347.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M368.5 335.5h80.0M368.5 339.5h80.0M368.5 343.5h80.0M368.5 347.5h80.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="492.4" y="347" fill="#ab959f" textLength="33.6">done</text>
-<text x="794.8" y="347" fill="#ab959f" textLength="16.8">0%</text>
-<text x="862.0" y="347" fill="#ab959f" textLength="8.4">2</text>
-<text x="904.0" y="347" fill="#ab959f" textLength="33.6">3.7s</text>
-<text x="954.4" y="347" fill="#ab959f" textLength="50.4">$0.001</text>
+<path d="M343.3 347.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M351.7 335.5h54.8M351.7 339.5h54.8M351.7 343.5h54.8M351.7 347.5h54.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M410.5 339.5h4.4M410.5 343.5h4.4" stroke="#fff3ec" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="442.0" y="347" fill="#ab959f" textLength="33.6">done</text>
+<text x="710.8" y="347" fill="#ab959f" textLength="16.8">0%</text>
+<text x="778.0" y="347" fill="#ab959f" textLength="8.4">2</text>
+<text x="820.0" y="347" fill="#ab959f" textLength="33.6">3.7s</text>
+<text x="870.4" y="347" fill="#ab959f" textLength="50.4">$0.001</text>
 <rect x="22.0" y="382" width="16.8" height="1" fill="#ff93ae"/>
 <text x="47.2" y="387" fill="#ff93ae" font-weight="700" textLength="42.0">forms</text>
-<rect x="97.6" y="382" width="924.0" height="1" fill="#ff93ae"/>
+<rect x="97.6" y="382" width="840.0" height="1" fill="#ff93ae"/>
 <text x="30.4" y="407" fill="#f2e9ea" textLength="210.0">Work on forms of checkout</text>
 <text x="30.4" y="427" fill="#ab959f" textLength="142.8">claude-sonnet-5-6</text>
 <text x="190.0" y="427" fill="#f4475f" textLength="33.6">high</text>

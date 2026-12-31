@@ -256,7 +256,7 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
         let left: f64 = if limit > h.spent_in_all() { limit - h.spent_in_all() } else { 0.0 }
         let enough: u64 = whole(h.spent_in_all() + each * wanted.to_f64() / SHARE) + 1
         let fewer: str = if room >= 2 { ", or ask for $room" } else { "" }
-        return .Err("$wanted agents would cost about $$${cents(each * wanted.to_f64())} and $$${cents(left)} are left of your limit. Raise it with /max-cost $enough$fewer.")
+        return .Err("$wanted agents would cost about $$${money(each * wanted.to_f64())} and $$${money(left)} are left of your limit. Raise it with /max-cost $enough$fewer.")
     }
     .Ok(SwarmOrder { way: w.way, least, most, each, level })
 }
@@ -272,16 +272,10 @@ fn Hub.swarm_problem(h: Hub, word: Option<SwarmWord>) -> str {
     if word is .Some(w) && h.plan_swarm(w) is .Err(why) { why } else { "" }
 }
 
-/// Dollars and cents, for what is only an estimate.
-priv fn cents(cost: f64) -> str {
-    let c: u64 = (cost * 100.0 + 0.5).to_u64()
-    "${c / 100}.${if c % 100 < 10 { "0" } else { "" }}${c % 100}"
-}
-
 /// `6 agents, about $2.70`.
 fn SwarmOrder.summary(o: SwarmOrder) -> str {
     let count: str = if o.least == o.most { "${o.most} agents" } else { "up to ${o.most} agents" }
-    if o.each > 0.0 { "$count, about $$${cents(o.each * o.most.to_f64())}" } else { count }
+    if o.each > 0.0 { "$count, about $$${money(o.each * o.most.to_f64())}" } else { count }
 }
 
 /// Takes the user's message for the main session: what to send, and what it now has to start.
