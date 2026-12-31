@@ -1,6 +1,6 @@
 name: Release
 
-# A tag such as v0.1.0 builds, tests and publishes that version. By hand it does all but publish.
+# A tag such as v0.1.0-alpha builds, tests and publishes that version. By hand it does all but publish.
 on:
   push:
     tags: ["v*"]
@@ -138,17 +138,26 @@ jobs:
         with:
           subject-path: dist/pib-*.tar.gz
 
-      # It is a draft until every file is there, so nobody finds half a release.
+      # It is a draft until every file is there, so nobody finds half a release. An alpha is not marked
+      # as a prerelease: releases/latest, where install.sh looks, leaves those out, and with no other
+      # release the one-line install would end in a 404. The title and the notes say it instead.
       - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cat > notes.md <<'END'
+          case "$GITHUB_REF_NAME" in
+            *-*) cat > notes.md <<'END' ;;
+          **This is an alpha.** Things will change and break. pib runs the commands that the model asks for with your permissions, without a sandbox. Tell us what goes wrong in [issues](https://github.com/Gyblos/pib/issues).
+
+          END
+            *) : > notes.md ;;
+          esac
+          cat >> notes.md <<'END'
           Install or update pib on macOS 15 or newer, or on Linux with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora...):
 
           ```sh
           curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
           ```
           END
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "pib ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --latest --title "pib ${GITHUB_REF_NAME#v}" --notes-file notes.md

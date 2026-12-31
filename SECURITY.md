@@ -8,7 +8,7 @@ Use **[Report a vulnerability](https://github.com/Gyblos/pib/security/advisories
 
 Tell us how to reproduce it, what an attacker would gain, and the version or commit. Leave out real API keys and private session files.
 
-pib is a prototype maintained in spare time, so there is no guaranteed response time. Only the latest `main` gets fixes.
+pib is an alpha maintained in spare time, so there is no guaranteed response time. Only the latest `main` gets fixes.
 
 ## What counts
 

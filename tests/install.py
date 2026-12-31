@@ -194,7 +194,7 @@ def test_update(github, new):
     with Person(github) as p:
         assert "pib 0.0.1 is in" in p.install("--version", "0.0.1") and p.version() == "0.0.1"
         assert f"pib {new} is in {p.pib} (it was 0.0.1)" in p.install() and p.version() == new
-        p.install()
+        assert f"/download/v{new}/" in p.install("--version", new) and p.version() == new
         # Also while one is running, which goes on.
         busy = subprocess.Popen([p.pib, "--mode", "rpc", "--no-session"], env={**p.env, "OPENAI_API_KEY": "k"}, cwd=p.home, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         p.install("--version", "v0.0.1")

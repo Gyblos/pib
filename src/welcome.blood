@@ -19,7 +19,7 @@ fn lacks_account(h: Hub) -> bool { h.config.models.len() == 0 && !runs_pi(h.opti
 
 /// What a new person reads.
 fn ui_welcome(mut ui: Ui) {
-    ui_line(mut ui, "  ${BOLD}Type /login to start$PLAIN$DIM: with your ChatGPT plan, OpenRouter or a key$PLAIN")
+    ui_say(mut ui, BOLD, "  ", "Type /login to start: with your ChatGPT plan, OpenRouter or a key")
     ui_say(mut ui, DIM, "  ", "Or set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY... and start pib again")
     ui_say(mut ui, DIM, "  ", "No account? pib can use a model that runs on your computer, for example with Ollama:")
     ui_say(mut ui, DIM, "  ", "$DOCS/providers.md")

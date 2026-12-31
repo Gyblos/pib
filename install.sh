@@ -2,7 +2,7 @@
 # Installs pib, or updates it:
 #
 #   curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh -s -- --version 0.1.0
+#   curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh -s -- --version 0.1.0-alpha
 #
 # It downloads one program from the releases on GitHub, checks its SHA-256 and puts it in
 # ~/.local/bin, or in PIB_INSTALL_DIR. It uses no sudo and changes nothing else.
@@ -84,7 +84,7 @@ main() {
   version=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --version) [ $# -ge 2 ] || die "--version needs a number, such as 0.1.0"; version=${2#v}; shift 2 ;;
+      --version) [ $# -ge 2 ] || die "--version needs a number, such as 0.1.0-alpha"; version=${2#v}; shift 2 ;;
       *) die "unknown option $1 (there is only --version <number>)" ;;
     esac
   done

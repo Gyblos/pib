@@ -68,7 +68,7 @@ pib --max-cost 5
 The first time, type `/login`: it signs in with your ChatGPT plan or OpenRouter, or saves a key ([how](docs/providers.md#connecting-an-account)). Those two sign-ins are new, and nobody has tried them with a real account yet. If you have `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or [another one](docs/providers.md) set, pib uses it. Without an account, it can work with [a model on your own computer](docs/providers.md#your-own-servers-and-models).
 
 > [!WARNING]
-> **pib is a prototype, and we improve it in the open.** It has passed short trials with real Claude models; long sessions, large projects and most other providers are little tested. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
+> **pib is an alpha: things will change and break, and we improve it in the open.** It has passed short trials with real Claude models; long sessions, large projects and most other providers are little tested. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
 
 ### Build it from source
 

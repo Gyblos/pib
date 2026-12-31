@@ -1,6 +1,6 @@
 # Contributing to pib
 
-Thanks for taking a look. pib is a young prototype, so small things count: a bug report, a test on a machine we don't have, a clearer sentence in the docs.
+Thanks for taking a look. pib is a young alpha, so small things count: a bug report, a test on a machine we don't have, a clearer sentence in the docs.
 
 ## Setup
 
@@ -75,9 +75,11 @@ GitHub runs all of this on Linux for every pull request that touches the code, a
 ## Releases
 
 1. Change `VERSION` in `src/cli.blood`, the only place that has it, and merge that.
-2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+2. Tag that commit and push the tag: `git tag v0.1.0-alpha && git push origin v0.1.0-alpha`.
 
 The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
+
+A version such as `0.1.0-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
 `tools/release.sh` does the building and also works on your machine. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
 

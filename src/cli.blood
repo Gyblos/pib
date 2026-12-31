@@ -2,7 +2,7 @@
 namespace pib;
 
 /// The only place that has it: `tools/release.sh` and the release workflow read this line.
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.0-alpha"
 
 /// Where the documentation is, for whoever has only the program.
 pub const DOCS: str = "https://github.com/Gyblos/pib/blob/main/docs"

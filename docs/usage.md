@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
 | To | Do |
 |---|---|
 | Update | Run the same line again. pib never looks for new versions by itself |
-| Install a version | `curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh \| sh -s -- --version 0.1.0` |
+| Install a version | `curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh \| sh -s -- --version 0.1.0-alpha` |
 | Choose the folder | `curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh \| PIB_INSTALL_DIR=~/bin sh` |
 | Uninstall | `rm ~/.local/bin/pib`, and `rm -r ~/.pib` to also delete your sessions, settings and keys |
 
