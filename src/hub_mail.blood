@@ -67,6 +67,10 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     if h.tried(i) { return false }
+    if h.homeless(i) {
+        warn(mut h, i, "Your message was not sent: $HOMELESS")
+        return true
+    }
     if h.capped.len() > 0 {
         hold_prompt(mut h, i, said, behavior, images)
         return true
@@ -295,12 +299,28 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     finish(mut h, i, if aborted { .Stopped } else { .Done })
 }
 
+/// Gives thread `i`, which waits for its turn, a process for what somebody wants to know about it.
+/// Its messages stay where they are.
+priv fn ask_again(mut h: Hub, i: u64) needs { Sys } {
+    let (messages, questions): (Vec<str>, Vec<str>) = ([], [])
+    for line in h.threads[i].held {
+        if j_str_or(j_parse(line) ?? .Null, "type", "") == "prompt" { messages.push(line.clone()) } else { questions.push(line.clone()) }
+    }
+    if questions.len() == 0 || !launch(mut h, i) { return }
+    h.threads[i].held = messages
+    for line in questions {
+        h.threads[i].unanswered += 1
+        let _ = tell(mut h, i, line)
+    }
+}
+
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     if halt_lost(mut h, i) { return }
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.
         h.threads[i].closing = false
+        if h.threads[i].status == .Queued { ask_again(mut h, i) }
         if h.threads[i].status == .Queued || h.threads[i].held.len() == 0 || launch(mut h, i) { return }
     }
     // One that waits for its turn gets another process when it comes.

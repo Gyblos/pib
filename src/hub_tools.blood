@@ -190,6 +190,9 @@ said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || { printf '%s' "
 printf 'made:%s' "$inner"
 "#
 
+const NO_WORKTREE: str = "Cannot create a worktree: "
+const HOMELESS: str = "the worktree this thread asked for is not there, so it has no folder to work in. Start another thread."
+
 fn keep_making(mut h: Hub, move job: BashJob) needs { std.sys.Process } {
     match move std.mem.replace(mut h.making, .Some(move job)) {
         .Some(old) => { let _ = old.into_result() },
@@ -246,7 +249,8 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         let why: str = if find_at(said, "\n\nCommand ", 0) is .Some(at) { said[0..at].clone() } else { said }
         h.threads[k].worktree = ""
         h.threads[k].branch = ""
-        h.threads[k].error = "Cannot create a worktree: $why"
+        h.threads[k].no_worktree = true
+        h.threads[k].error = "$NO_WORKTREE$why"
         if h.threads[k].on_hold() {
             h.threads[k].halt = .Not
             h.threads[k].held = []
@@ -435,6 +439,10 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     }
     if h.tried(t) {
         answer(mut h, i, call_id, "That try is over and its folder is gone. thread_read tells what it did.", true)
+        return
+    }
+    if h.homeless(t) {
+        answer(mut h, i, call_id, "Not sent: $HOMELESS", true)
         return
     }
     let sender: str = if h.threads[t].id == h.threads[i].parent {

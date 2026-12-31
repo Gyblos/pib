@@ -14,6 +14,8 @@ pub struct OutputLog {
     /// Where the full output is saved, or "".
     pub file: str = ""
     pub file_error: str = ""
+    /// pib has made the file, so it is there unless something removed it.
+    made: bool = false
     /// The tail was trimmed and its first line is partial.
     pub cut_mid_line: bool = false
 }
@@ -34,9 +36,16 @@ fn spill_path() -> str needs { std.sys.Env, std.sys.Random, std.sys.Clock } {
 fn append_file(mut log: OutputLog, bytes: [u8]) needs { std.sys.Fs } {
     if log.file.len() == 0 || log.file_error.len() > 0 { return }
     try {
-        let fd: std.os.Fd = open_private(log.file)?
+        let fd: std.os.Fd = open_own(log.file, !log.made)?
         defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, bytes)?
+        log.made = true
+        let at: u64 = std.sys.Fs.size(fd)?
+        let done: u64 = 0
+        while done < bytes.len() {
+            let n: u64 = std.sys.Fs.write_at(fd, at + done, bytes[done..])?
+            if n == 0 { fail std.sys.IoError { kind: .Other { code: 0 }, path: log.file.clone() } }
+            done += n
+        }
     } catch {
         std.sys.IoError { .. } => log.file_error = "write failed",
     }
