@@ -39,6 +39,7 @@ Good to know:
 
 - It needs a git repository with a commit. It works from the last commit: what you have not committed is left out, except the files of the measurement, which are taken as they are.
 - The checkouts don't have what git ignores, such as `node_modules`, so the commands have to install or build what they need.
+- What a try costs is known after the first one. That one may use up to 80% of the money, and is cut short there.
 - Only the files that the main session names are guarded. The line that says where it starts lists them: if one is missing, stop it and say so.
 - "Accept nothing under 2x" does not throw smaller wins away, because they may add up. If the end falls short, pib says so.
 - One try at a time, or up to 4 if you ask for it. Measurements never overlap, but tries at work can slow each other's measurements down. [Leaders](usage.md#several-leaders) don't know of each other: two that grind at once can measure at the same time.
