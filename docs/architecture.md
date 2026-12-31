@@ -25,6 +25,7 @@ flowchart LR
 - **Sessions never talk to each other.** A thread tool, such as `thread_spawn`, is a request to the hub, which answers it. The hub never calls a model.
 - **The protocol is pi's RPC**, so the hub can also run pi itself (`--engine pi`).
 - **The hub waits for all of them at once**, and wakes up when there is something to read. `git` runs apart, so a slow one holds up nobody.
+- **With nothing at work, pib sleeps** until a key, a line or the end of a session, a signal or another size of the window, and so does each session. What changes only because time passes, such as a hint that goes away, is in `rest_until`: anything new of that kind has to be there too, or it shows late.
 - **Each leader has a hub of its own.** With [several in one terminal](usage.md#several-leaders), one loop serves them all: the hub on screen also listens for the others, and only the spending is shared.
 - **A [project](usage.md#projects) is only a name for a folder.** `projects` keeps the list, `project_facts` finds out the rest from git, the session files and the leaders, and returns it all as a `ProjectState`; `projects_view` draws that. Another view, such as a column, needs only `project_states`.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
@@ -33,10 +34,10 @@ flowchart LR
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `project*` `board` `crew` `testing` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
-| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `watch` `swarm` `grind*` `delusional*` `thread_tools` `pi_engine` |
-| Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
-| Plugins | [What the user adds](plugins.md): what is allowed, compiling it, and one program for each question | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
+| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `board` `crew` `columns*` `terminal_guard` `testing` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` |
+| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` |
+| Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` `aside` |
+| Plugins | [What the user adds](plugins.md): what is allowed, compiling it, one program for each question, and those that stay | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` `accounts` `plans` `signin` `chatgpt` `rsa` |
 

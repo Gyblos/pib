@@ -24,7 +24,7 @@ priv fn reply_to(event: str, script: str, wait: u64 = 8000) -> PluginReply needs
     } catch {
         std.sys.IoError { .. } => false,
     }
-    let reply: PluginReply = if written { ask_plugin_now("p", program, Question { event: event.clone(), name: "bash", args: "{}", cwd: folder.clone() }, wait, []) } else { .Failed { why: "no program" } }
+    let reply: PluginReply = if written { ask_plugin_now("p", program, PluginQuestion { event: event.clone(), name: "bash", args: "{}", cwd: folder.clone() }, wait, []).0 } else { .Failed { why: "no program" } }
     drop_folder(folder)
     reply
 }
@@ -34,7 +34,7 @@ priv fn why_failed(r: PluginReply) -> str {
 }
 
 test "offers are read, and what is wrong with them is said" {
-    match read_offers(j_parse(r#"{"offers": [{"kind": "before", "name": "*"}, {"kind": "tool", "name": "t", "about": "A", "seconds": 9000}, {"kind": "command", "name": "c", "seconds": 2}]}"#) ?? .Null) {
+    match read_offers(j_parse(r#"{"offers": [{"kind": "tool_call", "name": "*"}, {"kind": "tool", "name": "t", "about": "A", "seconds": 9000}, {"kind": "command", "name": "c", "seconds": 2}]}"#) ?? .Null) {
         .Ok(list) => {
             assert list.len() == 3 && list[0].limit_ms == 5000 && list[1].limit_ms == 600000 && list[2].limit_ms == 2000
             assert list[1].schema == r#"{"type":"object","properties":{}}"#
@@ -44,7 +44,7 @@ test "offers are read, and what is wrong with them is said" {
     assert offers_error("{}").contains("has to answer")
     assert offers_error(r#"{"offers": {}}"#).contains("has to be a list")
     assert offers_error(r#"{"offers": []}"#) == "It offers nothing"
-    assert offers_error(r#"{"offers": [{"kind": "after", "name": "bash"}]}"#).contains("only knows before, tool and command")
+    assert offers_error(r#"{"offers": [{"kind": "after", "name": "bash"}]}"#).contains("only knows tool, command, tool_call")
     assert offers_error(r#"{"offers": [{"kind": "tool", "name": "*"}]}"#).contains("can't be a name")
     assert offers_error(r#"{"offers": [{"kind": "command", "name": "../x"}]}"#).contains("can't be a name")
     assert offers_error(r#"{"offers": [{"kind": "tool", "name": "t", "schema": []}]}"#).contains("has to be an object")
@@ -52,26 +52,26 @@ test "offers are read, and what is wrong with them is said" {
 
 test "only the clear answers of a plugin count" {
     provide { std.sys.Host } {
-        assert reply_to("before", "echo '{}'") is .Allow
-        assert reply_to("before", r#"echo '{"block":""}'"#) is .Block { .. }
-        assert reply_to("before", r#"echo '{"ask":"Sure?"}'"#) is .Ask { .. }
+        assert reply_to("tool_call", "echo '{}'") is .Allow
+        assert reply_to("tool_call", r#"echo '{"block":""}'"#) is .Block { .. }
+        assert reply_to("tool_call", r#"echo '{"ask":"Sure?"}'"#) is .Ask { .. }
         // Whatever else it says, a no is a no.
-        assert reply_to("before", r#"echo '{"ask":"Sure?","block":"no"}'"#) is .Block { .. }
-        match reply_to("before", r#"echo '{"args":{"command":"ls"}}'"#) {
+        assert reply_to("tool_call", r#"echo '{"ask":"Sure?","block":"no"}'"#) is .Block { .. }
+        match reply_to("tool_call", r#"echo '{"args":{"command":"ls"}}'"#) {
             .Change { args } => assert args == r#"{"command":"ls"}"#,
             _ => assert false,
         }
         assert reply_to("tool", r#"echo '{"text":"a","isError":true}'"#) is .Result { is_error: true, .. }
         assert reply_to("command", "echo '{}'") is .Say { .. }
         assert reply_to("command", r#"echo '{"prompt":"go"}'"#) is .Prompt { .. }
-        for (event, said) in [("before", r#"{"allow":true}"#), ("before", r#"{"args":"ls"}"#), ("before", r#"{"text":"fine"}"#), ("before", r#"{"ask":" "}"#), ("tool", r#"{"ask":"Sure?"}"#), ("tool", "{}"), ("command", r#"{"text":"x"}"#)] {
+        for (event, said) in [("tool_call", r#"{"allow":true}"#), ("tool_call", r#"{"args":"ls"}"#), ("tool_call", r#"{"text":"fine"}"#), ("tool_call", r#"{"ask":" "}"#), ("tool", r#"{"ask":"Sure?"}"#), ("tool", "{}"), ("command", r#"{"text":"x"}"#)] {
             assert why_failed(reply_to(event, "echo '$said'")).contains("does not understand its answer")
         }
-        assert why_failed(reply_to("before", "echo '{}'; exit 7")).starts_with("it ended with code 7")
-        assert why_failed(reply_to("before", "echo broken >&2; kill -9 $$$$")) == "it crashed with signal 9: broken"
-        assert why_failed(reply_to("before", "sleep 9", 1000)) == "it did not answer in 1 seconds"
+        assert why_failed(reply_to("tool_call", "echo '{}'; exit 7")).starts_with("it ended with code 7")
+        assert why_failed(reply_to("tool_call", "echo broken >&2; kill -9 $$$$")) == "it crashed with signal 9: broken"
+        assert why_failed(reply_to("tool_call", "sleep 9", 1000)) == "it did not answer in 1 seconds"
         // What it leaves running with its output open doesn't hold the answer back.
-        assert reply_to("before", "sleep 20 & echo '{}'") is .Allow
+        assert reply_to("tool_call", "sleep 20 & echo '{}'") is .Allow
     }
 }
 
@@ -84,14 +84,14 @@ test "the plugins of a project count in its folder and below it, and only for it
             std.sys.Fs.make_dir_all(std.path.join(app, "sub"))?
             let c: Config = Config { dir: dir.clone(), home: root.clone(), settings: Settings {}, models: [] }
             assert plugins_for(c, app).list.len() == 0 && plugins_for(c, app).problem == ""
-            assert save_plugins(dir, [some_plugin("mine", "", [offer("before", "*")]), some_plugin("its", app, [offer("before", "bash"), offer("tool", "t"), offer("command", "go")])]) == ""
+            assert save_plugins(dir, [some_plugin("mine", "", [offer("tool_call", "*")]), some_plugin("its", app, [offer("tool_call", "bash"), offer("tool", "t"), offer("command", "go")])]) == ""
             assert plugins_for(c, app).list.len() == 1
             c.trust = "yes"
             assert plugins_for(c, std.path.join(app, "sub")).list.len() == 2 && plugins_for(c, "${app}2").list.len() == 1
             let set: PluginSet = plugins_for(c, app)
             assert set.list[1].reach == "tell the time" && set.list[1].offers[1].limit_ms == 1000
             // One after the other, and only those that look at that tool.
-            assert (set.before("bash", 0) ?? (9, 9)).0 == 0 && (set.before("bash", 1) ?? (9, 9)).0 == 1 && set.before("read", 1) is .None
+            assert (set.hears("tool_call", "bash", 0) ?? (9, 9)).0 == 0 && (set.hears("tool_call", "bash", 1) ?? (9, 9)).0 == 1 && set.hears("tool_call", "read", 1) is .None
             assert set.tools().len() == 1 && set.commands().len() == 1
             assert (set.called("/go  far away ") ?? ("", "")) == ("go", "far away")
             assert set.called("/goes") is .None && set.called("go") is .None && set.called("/its") is .None
@@ -125,7 +125,7 @@ test "a file of a folder of plugins is new, on or changed, and texts are not plu
             assert plugin_files(theirs).len() == 1 && plugin_states(c, app)[0].state == "new"
             assert plugin_notice(c, app).contains("have not allowed, and don't run: gate")
             assert project_resources(app, root, dir, false).contains(".pib/plugins/gate.blood")
-            assert save_plugins(dir, [some_plugin("gate", app, [offer("before", "*")])]) == ""
+            assert save_plugins(dir, [some_plugin("gate", app, [offer("tool_call", "*")])]) == ""
             assert plugin_states(c, app)[0].state == "on" && plugin_notice(c, app) == ""
             std.sys.write_text(std.path.join(theirs, "gate.blood"), "other")?
             assert plugin_states(c, app)[0].state == "changed" && plugin_notice(c, app).contains("run as they were: gate")
@@ -178,12 +178,12 @@ test "a question of a plugin waits for the user, and goes with its session" {
         // Nobody is there.
         session_line(mut h, t1, asks)
         let back: Vec<str> = sent(mut h, t1)
-        assert h.question() is .None && back.len() == 1 && back[0].contains(r#""id":"q1","cancelled":true"#)
+        assert h.plugin_question() is .None && back.len() == 1 && back[0].contains(r#""id":"q1","cancelled":true"#)
         h.has_user = true
         session_line(mut h, t1, asks)
         session_line(mut h, 0, asks.replace("q1", "q2"))
         assert h.needs_user("t1") && h.needs_user("main") && sent(mut h, t1).len() == 0
-        match h.question() {
+        match h.plugin_question() {
             .Some(q) => assert q.id == "q1" && q.thread == "t1" && q.text == "Sure?",
             .None => assert false,
         }
@@ -194,7 +194,7 @@ test "a question of a plugin waits for the user, and goes with its session" {
         h.answer_question("q1", false)
         assert sent(mut h, t1).len() == 0
         session_settled(mut h, 0, true)
-        assert h.question() is .None
+        assert h.plugin_question() is .None
         close_test_hub(move h)
     }
 }

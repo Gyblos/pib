@@ -52,10 +52,11 @@ test "an effect is seen once, and ends in time even if nothing is at work any mo
 test "there is no effect behind another screen, with few colors, or when it is off" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
-        for (case, depth) in [("board", Depth.All), ("focus", .All), ("away", .All), ("off", .All), ("word", .All), ("colors", .Few), ("none", .None)] {
+        for (case, depth) in [("board", Depth.All), ("columns", .All), ("focus", .All), ("away", .All), ("off", .All), ("word", .All), ("colors", .Few), ("none", .None)] {
             let ui: Ui = effects_ui(h, depth)
             begin_swarm(mut ui, mut h, .Zerg, 1000)
             if case == "board" { ui.board = .Some(Board { chosen: "main", answer: Editor {} }) }
+            if case == "columns" { ui.columns = .Some(Columns { left: new_side(false), wide: 150 }) }
             if case == "focus" { ui.focus = "t1" }
             if case == "off" { ui.settings.effects = false }
             if case == "word" { ui.settings.zerg_effect = "off" }
@@ -63,6 +64,7 @@ test "there is no effect behind another screen, with few colors, or when it is o
             assert ui.show.since == 0
             // Nor later, when the user comes back.
             ui.board = .None
+            ui.columns = .None
             ui.focus = "main"
             effects_tick(mut ui, h, true, 2100)
             assert ui.show.since == 0

@@ -1,0 +1,366 @@
+/// The plugins that asked to stay: each is started once in a session and gets its questions one after
+/// another. It is the same program with the same answers as one that is started each time; its answer
+/// brings the number of the question, and a line without one is something that it says by itself.
+///
+/// Each session has its own, so a thread shares none with the others. They end with their session. If
+/// that is killed, whoever watches over them (`GUARD`) sees it and ends them.
+namespace pib;
+
+/// After dying so many times in a session it isn't started again there, and one that only looks on is
+/// told nothing more after failing as often.
+const MOST_DEATHS: u64 = 3
+
+/// Learns which process groups there are, and ends them when nobody holds its input any more: that is
+/// what is left of a pib that was killed. A pib that ends well ends this first.
+priv const GUARD: str = r#"while read -r what group; do
+  if [ "$what" = + ]; then set -- "$@" "$group"; continue; fi
+  left=; for g; do [ "$g" = "$group" ] || left="$left $g"; done; set -- $left
+done
+for g; do kill -9 "-$g"; done 2>/dev/null"#
+
+/// A question that waits for its answer.
+priv struct Unanswered {
+    ticket: u64
+    deadline_ms: u64
+    limit_ms: u64
+}
+
+/// An answer that nobody has taken yet, or why there is none.
+priv struct Answered {
+    ticket: u64
+    text: str
+    failed: bool
+}
+
+priv struct Stayer {
+    name: str
+    sha: str
+    child: Option<std.sys.IoChild> = .None
+    input: std.bytes.Bytes
+    out: std.bytes.Bytes
+    seen: u64 = 0
+    errors: std.bytes.Bytes
+    waiting: Vec<Unanswered> = []
+    deaths: u64 = 0
+    /// Where its output and its errors come from, or nothing when that is not known.
+    outlets: Vec<i32> = []
+}
+
+/// Those of a session.
+pub struct Stayers {
+    priv all: Vec<Stayer> = []
+    priv guard: Option<std.sys.IoChild> = .None
+    priv asked: u64 = 0
+    /// How many have been started.
+    priv started: u64 = 0
+    priv answers: Vec<Answered> = []
+    /// What they said by themselves, and what went wrong while nobody was waiting for them.
+    priv said: Vec<(str, str)> = []
+    priv troubles: Vec<(str, str)> = []
+}
+
+priv fn put_stayer(mut s: Stayer, move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.mem.replace(mut s.child, .Some(move child)) {
+        .Some(old) => old.abort(),
+        .None => {},
+    }
+}
+
+/// Tells the guard of a group that starts (`+`) or that has ended (`-`).
+priv fn Stayers.tell_guard(mut c: Stayers, what: str, group: u64) needs { std.sys.Process } {
+    let guard: Option<std.sys.IoChild> = match move std.mem.replace(mut c.guard, .None) {
+        .Some(g) => .Some(move g),
+        .None => start_stay_guard(),
+    }
+    match move guard {
+        .Some(g) => {
+            let there: std.sys.IoChild = g
+            let line: std.bytes.Bytes = std.bytes.Bytes.new()
+            line.push_str("$what $group\n")
+            feed(mut there, mut line)
+            match move std.mem.replace(mut c.guard, .Some(move there)) {
+                .Some(old) => old.abort(),
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn start_stay_guard() -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, GUARD)
+    cmd.env = .Some([])
+    cmd.cwd = "/"
+    try {
+        Option.Some(spawn_plugin(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn Stayers.place_of(mut c: Stayers, p: Plugin) -> u64 {
+    for k in 0..c.all.len() {
+        if c.all[k].name == p.name && c.all[k].sha == p.sha { return k }
+    }
+    c.all.push(Stayer { name: p.name.clone(), sha: p.sha.clone(), input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() })
+    c.all.len() - 1
+}
+
+/// Starts `p`, unless it is running. Returns why it can't, or "".
+pub fn Stayers.start(mut c: Stayers, p: Plugin, program: str, cwd: str, secrets: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.os.Libc } {
+    let k: u64 = c.place_of(p)
+    if c.all[k].child is .Some(_) { return "" }
+    if c.all[k].deaths >= MOST_DEATHS { return "it ended $MOST_DEATHS times, so this session does not start it again. /reload does" }
+    let cmd: std.sys.Command = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some(plugin_env(secrets))
+    let before: Vec<i32> = reading_ends()
+    try {
+        let child: std.sys.IoChild = spawn_plugin(cmd)?
+        let group: u64 = child.pid().to_u64()
+        put_stayer(mut c.all[k], move child)
+        c.started += 1
+        c.all[k].outlets = []
+        for fd in reading_ends() {
+            if !before.contains(fd) { c.all[k].outlets.push(fd) }
+        }
+        c.tell_guard("+", group)
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            c.all[k].deaths += 1
+            "it could not start (${kind.message()}). /plugins allow ${p.name} builds it again"
+        },
+    }
+}
+
+/// Asks `p`, which is started if it has to be. `settle` has the answer when it comes.
+pub fn Stayers.ask(mut c: Stayers, p: Plugin, program: str, index: u64, about: str, q: PluginQuestion, limit_ms: u64, secrets: Vec<str>) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc } {
+    let job: PluginJob = plugin_job(p.name, index, about, q, limit_ms)
+    let why: str = c.start(p, program, q.cwd, secrets)
+    if why.len() > 0 {
+        job.reply = .Some(.Failed { why })
+        return job
+    }
+    c.asked += 1
+    job.ticket = c.asked
+    let k: u64 = c.place_of(p)
+    c.all[k].input.push_str(PluginQuestion { id: c.asked, ..q.clone() }.line_of())
+    c.all[k].waiting.push(Unanswered { ticket: c.asked, deadline_ms: mono_ms() + limit_ms, limit_ms })
+    c.go_on(k, 0)
+    job
+}
+
+/// Ends the process of number `k`. `why` is what went wrong, or "" when pib wants it to end.
+priv fn Stayers.end(mut c: Stayers, k: u64, why: str) needs { std.sys.Process } {
+    match move std.mem.replace(mut c.all[k].child, .None) {
+        .Some(child) => {
+            let group: u64 = child.pid().to_u64()
+            child.abort()
+            c.tell_guard("-", group)
+        },
+        .None => {},
+    }
+    let name: str = c.all[k].name.clone()
+    let waiting: Vec<Unanswered> = std.mem.replace(mut c.all[k].waiting, [])
+    let full: str = why.clone()
+    if why.len() > 0 {
+        c.all[k].deaths += 1
+        if c.all[k].deaths >= MOST_DEATHS { full.push(". That was $MOST_DEATHS times, so this session does not start it again") }
+        if waiting.len() == 0 { c.troubles.push((name, full.clone())) }
+    } else { full = "it was stopped" }
+    for w in waiting { c.answers.push(Answered { ticket: w.ticket, text: full.clone(), failed: true }) }
+    c.all[k].input.clear()
+    c.all[k].out.clear()
+    c.all[k].seen = 0
+    c.all[k].errors.clear()
+}
+
+/// Reads what number `k` has to say, waiting at most `wait_ns`.
+priv fn Stayers.go_on(mut c: Stayers, k: u64, wait_ns: u64) needs { std.sys.Process, std.sys.Clock } {
+    let child: std.sys.IoChild = match move std.mem.replace(mut c.all[k].child, .None) {
+        .Some(one) => one,
+        .None => return,
+    }
+    if c.all[k].input.len() > 0 { feed(mut child, mut c.all[k].input) }
+    let eof: bool = drain_out(mut child, mut c.all[k].out, wait_ns)
+    read_errors(mut child, mut c.all[k].errors)
+    let exit: Option<std.sys.Exit> = try {
+        if eof { child.wait_within(1000000)? } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    put_stayer(mut c.all[k], move child)
+    loop {
+        match take_line_from(mut c.all[k].out, mut c.all[k].seen) {
+            .Some(line) => c.heard(k, line),
+            .None => break,
+        }
+    }
+    // What it complained of long ago says nothing of what comes.
+    if c.all[k].errors.len() > 8192 { c.all[k].errors.clear() }
+    let now: u64 = mono_ms()
+    let late: Option<u64> = .None
+    for w in c.all[k].waiting {
+        if now >= w.deadline_ms { late = .Some(w.limit_ms) }
+    }
+    if c.all[k].out.len() > ANSWER_LIMIT {
+        c.end(k, "it wrote more than ${format_size(ANSWER_LIMIT)}")
+    } else if eof {
+        let how: str = match exit {
+            .Some(.Signal(n)) => "it crashed with signal $n",
+            .Some(.Code(n)) => "it ended with code $n",
+            _ => "it ended",
+        }
+        c.end(k, "$how${complaint_of(c.all[k].errors)}")
+    } else if late is .Some(ms) {
+        c.end(k, "it did not answer in ${ms / 1000} seconds")
+    }
+}
+
+/// Takes a line that number `k` wrote.
+priv fn Stayers.heard(mut c: Stayers, k: u64, line: str) {
+    if line.trim().len() == 0 { return }
+    let id: u64 = j_u64_or(j_parse(line) ?? .Null, "id", 0)
+    if id == 0 {
+        c.said.push((c.all[k].name.clone(), line.clone()))
+        return
+    }
+    // An answer that comes twice, or to what was never asked, is for nobody.
+    for w in c.all[k].waiting {
+        if w.ticket == id { c.answers.push(Answered { ticket: id, text: line.clone(), failed: false }) }
+    }
+    c.all[k].waiting.retain({ w => w.ticket != id })
+}
+
+/// Goes on with all of them, waiting at most `wait_ns` in all for those that have a question.
+pub fn Stayers.step(mut c: Stayers, wait_ns: u64) needs { std.sys.Process, std.sys.Clock } {
+    let busy: u64 = 0
+    for s in c.all {
+        if s.waiting.len() > 0 { busy += 1 }
+    }
+    for k in 0..c.all.len() { c.go_on(k, if c.all[k].waiting.len() > 0 { wait_ns / busy } else { 0 }) }
+}
+
+/// Gives `job` its answer, if it has come.
+pub fn Stayers.settle(mut c: Stayers, mut job: PluginJob) {
+    for a in c.answers {
+        if a.ticket == job.ticket { job.reply = .Some(if a.failed { .Failed { why: a.text.clone() } } else { job.meant(a.text) }) }
+    }
+    c.answers.retain({ a => a.ticket != job.ticket })
+}
+
+/// The user does not want to wait for `job`. What it does can't be stopped without ending it, so it
+/// starts again when it is needed.
+pub fn Stayers.give_up(mut c: Stayers, job: PluginJob) needs { std.sys.Process } {
+    for k in 0..c.all.len() {
+        let its: bool = false
+        for w in c.all[k].waiting {
+            if w.ticket == job.ticket { its = true }
+        }
+        if its { c.end(k, "") }
+    }
+    c.answers.retain({ a => a.ticket != job.ticket })
+}
+
+/// Takes what they said by themselves: which one, and the line.
+pub fn Stayers.take_said(mut c: Stayers) -> Vec<(str, str)> { std.mem.replace(mut c.said, []) }
+
+pub fn Stayers.take_troubles(mut c: Stayers) -> Vec<(str, str)> { std.mem.replace(mut c.troubles, []) }
+
+/// Ends those that are not among `list`, which the user has changed. The others may start again.
+pub fn Stayers.keep(mut c: Stayers, list: Vec<Plugin>) needs { std.sys.Process } {
+    for k in 0..c.all.len() {
+        let there: bool = false
+        for p in list {
+            if p.name == c.all[k].name && p.sha == c.all[k].sha { there = true }
+        }
+        if !there { c.end(k, "") }
+        c.all[k].deaths = 0
+    }
+}
+
+/// Whether `p` is to be started when it is not at work: it isn't, and has not died too often.
+pub fn Stayers.lacks(c: Stayers, p: Plugin) -> bool {
+    for s in c.all {
+        if s.name == p.name && s.sha == p.sha { return s.child is .None && s.deaths < MOST_DEATHS }
+    }
+    true
+}
+
+/// Whether they can be left alone until one of them writes something.
+fn Stayers.rest(c: Stayers) -> bool {
+    for s in c.all {
+        if s.waiting.len() > 0 || s.input.len() > 0 || s.child is .Some(_) && s.outlets.len() != 2 { return false }
+    }
+    c.answers.len() == 0 && c.said.len() == 0 && c.troubles.len() == 0
+}
+
+/// What to watch to know that one of them has written something, and a number that changes with it.
+fn Stayers.outlets(c: Stayers) -> (Vec<i32>, u64) {
+    let out: Vec<i32> = []
+    for s in c.all {
+        if s.child is .None { continue }
+        for fd in s.outlets { out.push(fd) }
+    }
+    (out, c.started)
+}
+
+pub fn Stayers.none(c: Stayers) -> bool { c.all.len() == 0 }
+
+pub fn Stayers.add_groups(c: Stayers, mut groups: Vec<u64>) {
+    for s in c.all {
+        if s.child is .Some(one) { groups.push(one.pid().to_u64()) }
+    }
+}
+
+/// Ends all of them. Those that end by themselves once nothing more comes get a moment to do it.
+pub fn Stayers.finish(mut c: Stayers) needs { std.sys.Process, std.sys.Clock } {
+    let until: u64 = mono_ms() + 300
+    // First they are all told, and then waited for.
+    for last in [false, true] {
+        for k in 0..c.all.len() {
+            match move std.mem.replace(mut c.all[k].child, .None) {
+                .Some(s) => {
+                    let one: std.sys.IoChild = s
+                    if last { wait_until(mut one, until) } else { one.close_stdin() }
+                    put_stayer(mut c.all[k], move one)
+                },
+                .None => {},
+            }
+            if last { c.end(k, "") }
+        }
+    }
+    c.answers = []
+    match move std.mem.replace(mut c.guard, .None) {
+        .Some(g) => g.abort(),
+        .None => {},
+    }
+}
+
+priv fn wait_until(mut child: std.sys.IoChild, until: u64) needs { std.sys.Process, std.sys.Clock } {
+    let now: u64 = mono_ms()
+    try {
+        let _ = child.wait_within((if until > now { until - now } else { 0 }) * 1000000)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Lets go of what `finish` has ended.
+pub fn drop_stayers(move c: Stayers) needs { std.sys.Process } {
+    let Stayers { all, guard, asked: _, started: _, answers: _, said: _, troubles: _ } = move c
+    for s in move all {
+        let Stayer { name: _, sha: _, child, input: _, out: _, seen: _, errors: _, waiting: _, deaths: _, outlets: _ } = move s
+        match move child {
+            .Some(one) => one.abort(),
+            .None => {},
+        }
+    }
+    match move guard {
+        .Some(g) => g.abort(),
+        .None => {},
+    }
+}

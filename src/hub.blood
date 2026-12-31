@@ -154,6 +154,10 @@ pub struct Thread {
     priv recorded: bool = false
     /// It starts with the conversation of the session that asked for it.
     priv fork: bool = false
+    /// What the user told it without going through the main session since it last finished, and whether
+    /// it was at work on something else then.
+    priv direct: Vec<str> = []
+    priv owes: bool = false
 }
 
 struct Worker {
@@ -231,16 +235,21 @@ pub struct Hub {
     priv events: Vec<HubEvent> = []
     /// Whether a user is there, and what the plugins ask them.
     pub has_user: bool = false
-    priv questions: Vec<UserQuestion> = []
+    priv plugin_questions: Vec<UserQuestion> = []
     /// How long an agent that nobody may be looking at waits for an answer, and whether the last one got none.
     patience_ms: u64 = 120000
     priv away: bool = false
+    /// What the plugins of the main session show under the box.
+    priv statuses: Vec<(str, str)> = []
     priv spawned: u64 = 0
     priv requests: u64 = 0
     /// When the front end last asked a session for something.
     priv asked_at: u64 = 0
     /// Until when not to try to start another process, after one that could not be.
     priv full_until: u64 = 0
+    /// What tells about signals, for the hubs that come later.
+    alarms: Vec<i32> = []
+    priv wakes_up: bool = false
     priv watch: Watch
     /// How many times what it watches has changed.
     priv wired: u64 = 0
@@ -251,6 +260,17 @@ pub struct Hub {
     pub elsewhere: f64 = 0.0
     /// The session on screen, which keeps its process.
     pub shown: str = "main"
+    /// What the user said in the view with columns, what of it the main session has not answered, and
+    /// what it has read since it last wrote something.
+    questions: Vec<Question> = []
+    priv reading: Vec<str> = []
+    priv just_read: Vec<str> = []
+    /// Whether that view is on screen, where the user reads what each thread reports.
+    watched: bool = false
+    /// Whether the main session has written something since it last read.
+    priv answering: bool = false
+    /// What it has to know with its next message.
+    priv asides: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -381,6 +401,11 @@ priv fn note_skill(mut h: Hub, i: u64, name: str) {
 }
 
 fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
+    if i == 0 && m.role == "assistant" {
+        h.answering = true
+        // Text and nothing else to do: that is its answer to all it had read.
+        if m.stop_reason == "stop" { questions_over(mut h) }
+    }
     if m.role == "assistant" {
         let text: str = m.text()
         if text.trim().len() > 0 {
@@ -399,6 +424,7 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
         }
     } else if m.role == "user" {
         let text: str = m.text()
+        if i == 0 { question_read(mut h, text) }
         // What `/skill:name` turns into.
         if text.starts_with("<skill name=\"") && find_at(text, "\"", 13) is .Some(end) { note_skill(mut h, i, text[13..end].clone()) }
         hub_log(mut h, i, "user: ${brief(without_note(text), 200)}")
@@ -413,7 +439,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     if id.starts_with("h-prompt") {
         if h.threads[i].unacked > 0 { h.threads[i].unacked -= 1 }
         if !j_bool_or(doc, "success", true) { warn(mut h, i, "Message refused: ${j_str_or(doc, "error", "")}") }
-        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false)) }
+        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false), j_str_or(data, "added", "")) }
         return
     }
     if id == "h-cost" { return }
@@ -423,6 +449,10 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     }
     if id == HALT_DONE_ID {
         halted(mut h, i)
+        return
+    }
+    if id.starts_with("h-take-") {
+        if doc.get_view("data") is .Some(data) { question_out(mut h, id[7..].clone(), data) }
         return
     }
     if id == "h-state" {
@@ -442,6 +472,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         announce(mut h, i, "ready")
         return
     }
+    if j_str_or(doc, "command", "") == "aside" && doc.get_view("data") is .Some(data) { charge(mut h, i, j_f64(data, "cost") ?? 0.0, j_f64(data, "planCost") ?? 0.0) }
     let thread: str = h.threads[i].id.clone()
     h.events.push(HubEvent { thread, kind: "response", data: doc })
 }
@@ -626,11 +657,37 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     std.mem.replace(mut h.events, [])
 }
 
-/// Lets `step` return as soon as a key is pressed. False when the system can't do that. Whoever has a
-/// keyboard can also answer questions.
-pub fn Hub.watch_keyboard(mut h: Hub) -> bool needs { std.sys.Poll } {
+/// Lets `step` return as soon as a key is pressed. False when the system can't do that. `alarms` are
+/// the descriptors that tell about signals: without them `sleep` can't be used.
+/// Whoever has a keyboard can also answer questions.
+pub fn Hub.watch_user(mut h: Hub, alarms: Vec<i32>) -> bool needs { std.sys.Poll } {
     h.has_user = true
+    h.alarms = alarms.clone()
+    h.wakes_up = h.watch.add_alarms(alarms)
     h.watch.add_keyboard()
+}
+
+/// Until when nothing has to be done unless something comes from outside: a line of a session, its
+/// end, a key or a signal. Nothing when it can't be left alone at all.
+fn Hub.rests_until(h: Hub, now: u64) -> Option<u64> needs { std.sys.Clock } {
+    if !h.wakes_up || !h.idle() || h.listening() || h.events.len() > 0 || h.plugin_questions.len() > 0 { return .None }
+    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) { return .None }
+    let until: u64 = now + LONG_SLEEP_NS / 1000000
+    for i in 0..h.threads.len() {
+        if h.workers[i] is .None { continue }
+        let t: view Thread = h.threads[i]
+        if t.closing || t.due || t.watched.len() == 0 { return .None }
+        let end: u64 = t.used_at + LINGER_MS
+        if i > 0 && h.may_close(i) && end >= now && end < until { until = end }
+    }
+    .Some(until)
+}
+
+/// Waits until something comes from outside, at most `wait_ns`. The next `step` reads it.
+fn Hub.sleep(mut h: Hub, wait_ns: u64) needs { std.sys.Poll, std.sys.Clock } {
+    for i in h.watch.wait(wait_ns) {
+        if i < h.threads.len() { h.threads[i].due = true }
+    }
 }
 
 /// The descriptors it watches, for another hub that waits for both, and how often they have changed.

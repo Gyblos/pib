@@ -145,7 +145,7 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
 /// everything cost and where it works. What does not fit goes from the end.
 priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
     let width: u64 = room
-    let i: u64 = h.find(ui.focus) ?? 0
+    let i: u64 = h.find(recipient(ui, h)) ?? 0
     let t: view Thread = h.threads[i]
     let at: u64 = std.text.rfind(t.model, "/") ?? 0
     if ui.word is .Some(w) {
@@ -157,7 +157,13 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
     }
     // Who gets what is typed, when it could be another one: whole, only its name, or nothing.
     let to: str = ""
-    if ui.editor.text.starts_with("!") && width > 30 {
+    if ui.view && !ui.editor.text.starts_with("!") {
+        for words in view_recipient(ui, h) {
+            to = "$words   "
+            if text_width(without_codes(to, "")) + text_width(last_part(t.model)) <= width { break }
+            to = ""
+        }
+    } else if ui.editor.text.starts_with("!") && width > 30 {
         to = "$BOLD${GOOD}shell$PLAIN   "
     } else if h.threads.len() > 1 || ui.cards.len() > 1 {
         let hue: str = if i == 0 { leader_ink(ui.leader) } else { thread_ink(t.id) }
@@ -177,6 +183,8 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
     if tagged { left.push("  $GOOD$plan$PLAIN") }
     let used: u64 = text_width(without_codes(left, ""))
     let parts: Vec<str> = []
+    // The top of the view has the rest.
+    if ui.view { return "$to${std.text.repeat(" ", if width > used { width - used } else { 0 })}$left" }
     if t.context_tokens > 0 {
         let window: u64 = h.window_of(t.model)
         parts.push(if window > 0 { "${short_amount(t.context_tokens)} of ${short_amount(window)}" } else { "${short_amount(t.context_tokens)} tokens" })
@@ -209,10 +217,47 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
 
 /// What to say in an empty box.
 priv fn ui_whisper(ui: Ui, h: Hub, busy: bool) -> str {
+    if ui.view {
+        let to: str = recipient(ui, h)
+        if to == "new" { return "Ask a new thread for anything…" }
+        let i: u64 = h.find(to) ?? 0
+        return if i == 0 { "Ask ${chat_name(ui, h, 0)} for anything…" } else { "Write to ${chat_name(ui, h, i)}…" }
+    }
     if busy { return "Enter steers it · ${ui.bindings.shown("app.message.followUp")} waits for the end · ${ui.bindings.shown("app.interrupt")} stops it" }
     if ui.focus != "main" { return "Write to it · /main goes back · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     if h.threads.len() > 1 { return "Ask for anything · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     "Ask for anything · / commands · @ files · ! shell"
+}
+
+/// Who gets what is typed in the view, from the most words to the fewest.
+priv fn view_recipient(ui: Ui, h: Hub) -> Vec<str> {
+    let main: str = "$BOLD${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 24)}$PLAIN"
+    let to: str = recipient(ui, h)
+    if to == "new" { return ["${DIM}to $PLAIN$BOLD${ROSE}a new thread$PLAIN$DIM · it knows what was said here$PLAIN", "${DIM}to $PLAIN$BOLD${ROSE}a new thread$PLAIN"] }
+    let i: u64 = h.find(to) ?? 0
+    if i == 0 {
+        let picks: str = if h.can_swarm("thread_spawn") { "$DIM, it chooses the thread$PLAIN" } else { "" }
+        return ["${DIM}to $PLAIN$main$picks", "${DIM}to $PLAIN$main"]
+    }
+    let name: str = "$BOLD${thread_ink(to)}${cut_text(chat_name(ui, h, i), 24)}$PLAIN"
+    ["${DIM}to $PLAIN$name$DIM, directly · $PLAIN$main$DIM gets a note of what you agree here$PLAIN", "${DIM}to $PLAIN$name$DIM, directly · $PLAIN$main$DIM gets a note$PLAIN", "${DIM}to $PLAIN$name$DIM, directly$PLAIN", "${DIM}to $PLAIN$name"]
+}
+
+/// The keys of the view, under the box.
+priv fn view_keys(ui: Ui, h: Hub, busy: bool, width: u64) -> str {
+    let b: view Bindings = ui.bindings
+    let parts: Vec<str> = []
+    if ui.focus != "main" { parts.push("Esc back to ${cut_text(chat_name(ui, h, 0), 18)}") }
+    parts.push("${b.shown("tui.input.tab")} to whom")
+    parts.push("← projects · → threads")
+    if h.questions.len() > 0 && ui.focus == "main" { parts.push("${b.shown("app.columns.move")} to someone else") }
+    if busy { parts.push("${if ui.focus == "main" { "Esc" } else { b.shown("app.clear") }} stops it") }
+    parts.push("${b.shown("app.columns.toggle")} closes")
+    let out: str = parts[0].clone()
+    for k in 1..parts.len() {
+        if text_width(out) + text_width(parts[k]) + 3 <= width { out.push(" · ${parts[k]}") }
+    }
+    "$DIM${cut_text(out, width)}$PLAIN"
 }
 
 /// A line of the input box.
@@ -242,17 +287,18 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     if work.len() > 0 && !(lines.len() == 0 && (ui.spaced || ui.compact)) { lines.push("") }
     for line in work { lines.push(line.clone()) }
-    let crew: Vec<str> = crew_lines(ui, h, i, now, width)
+    // In the view they have a column of their own.
+    let crew: Vec<str> = if ui.view { [] } else { crew_lines(ui, h, i, now, width) }
     if i == 0 { crew = with_effect(ui, move crew, crew_heads(ui, h, i), now) }
     let state: Vec<str> = []
     let grinding: bool = i == 0 && (h.grinding() || h.dreaming())
     let stage: Vec<str> = if i == 0 { stage_lines(ui, h, now, width) } else { [] }
-    if status == .Waiting && (stage.len() > 0 || !grinding && crew_heads(ui, h, i)) {
+    if status == .Waiting && (stage.len() > 0 || !grinding && (ui.view || crew_heads(ui, h, i))) {
         // The first line of the block says all that this one would.
     } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
-    } else if crew.len() > 0 && !crew_heads(ui, h, i) {
+    } else if ui.view {} else if crew.len() > 0 && !crew_heads(ui, h, i) {
         state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(ui.crew, h) { "paused" } else { "at work" }}$PLAIN")
     }
     if grinding {
@@ -262,8 +308,9 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         if crew.len() > 0 { state.push("") }
     }
     for line in crew { state.push(line.clone()) }
+    for (_, question) in ui.asides { state.push("${spinner(ui.spinner)} $MAUVE${"by the way"}$PLAIN  $DIM${cut_text(one_line(question), if width > 20 { width - 16 } else { 4 })}$PLAIN") }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
-    for line in if i == 0 { asking_lines(ui, h, width) } else { [] } { state.push(line.clone()) }
+    for line in if i == 0 && !ui.view { asking_lines(ui, h, width) } else { [] } { state.push(line.clone()) }
     let queued: Vec<str> = queued_lines(ui, h, i, width)
     if queued.len() > 0 && state.len() > 0 { state.push("") }
     for line in queued { state.push(line.clone()) }
@@ -280,7 +327,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     // The input box: a band with a bar at its left, in the color of whoever gets what is typed.
     let shell: bool = ui.editor.text.starts_with("!")
-    let edge: str = if shell { GOOD.clone() } else if ui.focus == "main" { leader_ink(ui.leader) } else { thread_ink(ui.focus) }
+    let edge: str = if shell { GOOD.clone() } else if recipient(ui, h) == "new" { ROSE.clone() } else if recipient(ui, h) == "main" { leader_ink(ui.leader) } else { thread_ink(recipient(ui, h)) }
     let margin: str = std.text.repeat(" ", ui.settings.editor_padding)
     let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
     if ui.word is .Some(w) {
@@ -299,8 +346,11 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let sides: u64 = 3 + 2 * ui.settings.editor_padding
     lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
     lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
-    let tabs: str = leader_tabs(ui, width)
+    if h.plugin_line(width).len() > 0 { lines.push(h.plugin_line(width)) }
+    // The projects at the left say all of this.
+    let tabs: str = if projects_shown(ui) { "" } else { leader_tabs(ui, width) }
     if tabs.len() > 0 { lines.push(tabs) }
+    if ui.view { lines.push(view_keys(ui, h, status == .Running || grinding, width)) }
     if ui.menu is .Some(m) {
         for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
     }
@@ -330,9 +380,19 @@ priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
     ui.title = title
 }
 
-fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
-    ui.word = if ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
+fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
+    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if ui.columns is .Some(_) && ui.lobby is .None && ui.shelf is .None && ui.board is .None {
+        ui_title(mut ui, h, mut out)
+        let title: str = out.to_str() ?? ""
+        // The present screen is behind, and it is drawn whole when it comes back.
+        ui.drawn = Drawn {}
+        columns_draw(mut ui, h, title)
+        ui.dirty = false
+        ui.drawn_at = mono_ms()
+        return
+    }
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
     ui_title(mut ui, h, mut out)
     let whole: Option<(Vec<str>, u64, u64)> = match ui.lobby {
@@ -386,6 +446,11 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
     ui_write(out.to_str() ?? "")
     ui.dirty = false
     ui.drawn_at = mono_ms()
+}
+
+/// The same for a screen that may be on top of the view with columns, which has one already.
+fn whole_screen(mut ui: Ui, on: bool) needs { std.sys.Stdio } {
+    if ui.columns is .Some(_) { columns_again(mut ui) } else { full_screen(on) }
 }
 
 /// Goes to a screen apart from the chat, or back.

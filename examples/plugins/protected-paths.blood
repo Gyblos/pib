@@ -1,7 +1,7 @@
 /// Keeps `write` and `edit` away from secrets, from git's own files and from what npm installs.
 namespace plugin;
 
-pub fn offers() -> Vec<Offer> { [before("write"), before("edit")] }
+pub fn offers() -> Vec<Offer> { [on("tool_call").of("write"), on("tool_call").of("edit")] }
 
 pub fn answer(ask: Ask) -> Answer {
     let path: str = ask.path("path")

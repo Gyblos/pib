@@ -614,7 +614,14 @@ def test_tui_first_run(box):
     # A message too soon is not lost, and leads to the list.
     see(r"Connect a provider first\. Your message stays[\s\S]*Connect a provider ─", "hello there\r")
     see(r"▌ hello there", "\x1b")
-    assert not box.mock.requests()
+    # The view with columns says the same, and nothing goes past it there, not even a side question.
+    see(r"\bfree\b[\s\S]*Type /login to start[\s\S]*▌ hello there", "\x0e")
+    see(r"Connect a provider first\. Your message stays[\s\S]*Connect a provider ─", "\r")
+    see(r"▌ hello there", "\x1b")
+    see(r"Connect a provider ─[\s\S]*", "\x15/btw is it so?\r")
+    see(r"▌ /btw is it so\?", "\x1b")
+    see(r"▌ hello there", "\x15hello there\x0e")
+    assert not box.mock.requests() and " pib 0." in t.screen.text(), t.screen.text()
     see(r"❯ DeepSeek", "\rdeepseek")
     see(r"Key of DeepSeek", "\r")
     # From here on DeepSeek is the mock. Before, an address of one's own would count as a server that needs no key.

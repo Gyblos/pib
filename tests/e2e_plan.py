@@ -103,6 +103,19 @@ def test_plan_of_a_project(box):
     end(t)
 
 
+def test_plan_in_the_columns(box):
+    """The view with columns says that a plan pays too, and a question on the side counts as the plan's."""
+    on_plan(box, price=0.001)
+    t = start(box, "--max-cost", "5", cols=150, rows=44)
+    do(t, "\x0e", r"Ctrl\+N closes")
+    do(t, "/btw which port is it\r", r"by the way  which port is it[\s\S]*not in the conversation")
+    assert t.wait_for(r"keep asking +~\$0\.\d+ of \$5 plan │", 5), t.screen.text()
+    do(t, scn(call("thread_spawn", task=scn(say("The hero is ready.")), name="hero"), say("On its way.")) + "\r", r"│ ✓ hero .*\n.*│ ╰─~\$0\.\d+ plan")
+    assert not charged(t.screen.text()), charged(t.screen.text())
+    do(t, "/session\r", r"Cost: about \$0\.\d+ of your plan, not charged")
+    end(t)
+
+
 def swarm_on_chatgpt(box, *args):
     """A swarm of two that waits for the file `go`, on a ChatGPT plan."""
     server = connect(box)

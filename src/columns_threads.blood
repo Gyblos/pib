@@ -1,0 +1,511 @@
+/// The threads at the right of the view with columns, those that need something first, and what the
+/// keys do there.
+namespace pib;
+
+/// What a thread is for the user: it needs them, it works, the limit holds it,
+/// it has something to read, or nothing.
+@derive(Copy, Eq)
+enum ThreadGroup { Needs, Working, Paused, Ready, Idle }
+
+fn ThreadGroup.title(g: ThreadGroup) -> str {
+    match g {
+        .Needs => "NEEDS YOU",
+        .Working => "WORKING",
+        .Paused => "PAUSED",
+        .Ready => "READY TO READ",
+        .Idle => "IDLE",
+    }
+}
+
+/// Whether thread `i` asks something that only the user can answer: the session that started it has
+/// stopped, or is the main one and has not even been told, as it gets the reports of its threads together.
+priv fn wants_user(ui: Ui, h: Hub, i: u64) -> bool {
+    let t: view Thread = h.threads[i]
+    if t.ended_ms == 0 || thread_asks(t).len() == 0 || ui.left.contains(t.id) { return false }
+    let parent: u64 = h.find(t.parent) ?? 0
+    if parent > 0 { return !is_busy(h.threads[parent]) }
+    if h.threads[0].status != .Running { return true }
+    for n in h.threads[0].inbox {
+        if n.from == t.id { return true }
+    }
+    false
+}
+
+priv fn group_of(ui: Ui, h: Hub, i: u64) -> ThreadGroup {
+    let t: view Thread = h.threads[i]
+    if h.needs_user(t.id) { return .Needs }
+    if t.status.unfinished() { return .Working }
+    if t.on_hold() { return .Paused }
+    if wants_user(ui, h, i) { return .Needs }
+    // What a thread that works has started stays under it.
+    if h.find(t.parent) is .Some(p) && p > 0 && h.threads[p].status.unfinished() { return .Working }
+    if t.ended_ms > 0 && thread_asks(t).len() > 0 && !ui.left.contains(t.id) { return .Working }
+    if ui.unread.contains(t.id) { .Ready } else { .Idle }
+}
+
+/// The threads in the order of the column: group, thread and how deep it is in it.
+fn column_order(ui: Ui, h: Hub) -> Vec<(ThreadGroup, u64, u64)> {
+    let out: Vec<(ThreadGroup, u64, u64)> = []
+    for g in [ThreadGroup.Needs, .Working, .Paused, .Ready, .Idle] {
+        let some: Vec<u64> = []
+        for i in 1..h.threads.len() {
+            if !h.threads[i].of_grind && group_of(ui, h, i) == g { some.push(i) }
+        }
+        if g == .Working {
+            // Those that hang from one that isn't here hang from the main session.
+            let tops: Vec<u64> = []
+            for i in some {
+                let p: u64 = h.find(h.threads[i].parent) ?? 0
+                if !some.contains(p) { tops.push(i) }
+            }
+            for top in tops {
+                for (i, deep) in tree_order(h, top, some) { out.push((g, i, deep)) }
+            }
+            continue
+        }
+        // The last one to end goes first; who has waited longest, before the others.
+        while some.len() > 0 {
+            let best: u64 = 0
+            for k in 1..some.len() {
+                let (a, b): (u64, u64) = (h.threads[some[k]].ended_ms, h.threads[some[best]].ended_ms)
+                if if g == .Needs { a < b } else { a > b } { best = k }
+            }
+            out.push((g, some.remove(best) ?? 0, 0))
+        }
+    }
+    out
+}
+
+/// `40s`, `4m`, `3h` or `2d`.
+priv fn wait_text(ms: u64) -> str { if ms < 60000 { "${ms / 1000}s" } else { age_text(0, ms) } }
+
+/// What it has changed and cost: `+31 -12 · 2 files · $0.21`.
+priv fn thread_sum(ui: Ui, t: Thread) -> str {
+    let parts: Vec<str> = []
+    if ui.crew.known(t.id) is .Some(m) {
+        let (added, removed) = m.lines()
+        if m.files.len() > 0 {
+            parts.push("$GOOD+$added$PLAIN $BAD-$removed$PLAIN")
+            parts.push("$DIM${plural(m.files.len(), "file")}$PLAIN")
+        }
+        if m.tests == .Pass { parts.push("${DIM}tests pass$PLAIN") } else if m.tests == .Fail { parts.push("${BAD}tests fail$PLAIN") }
+    }
+    if t.cost >= 0.0005 { parts.push("$DIM${cost_text(t.cost, t.paid())}$PLAIN") }
+    std.text.join(parts, "$DIM · $PLAIN")
+}
+
+/// The mark of a thread in the column.
+priv fn column_mark(ui: Ui, t: Thread, g: ThreadGroup, now: u64) -> str {
+    if g == .Needs || !t.status.unfinished() && thread_asks(t).len() > 0 && g != .Idle && g != .Ready { return "$BOLD$WARN?" }
+    match t.status {
+        .Queued => "$FAINT$ICON_QUEUED",
+        .Waiting => "$DIM$ICON_QUEUED",
+        .Running => if quiet_for(ui.crew, t, now) > 0 { "$BAD$ICON_WARNING" } else { "${thread_ink(t.id)}●" },
+        .Failed => "$BAD$ICON_BAD",
+        .Stopped => if t.on_hold() { "$WARN$ICON_STOPPED" } else { "$DIM$ICON_STOPPED" },
+        .Done => if g == .Idle { "$FAINT·" } else { "$GOOD$ICON_GOOD" },
+    }
+}
+
+/// A thread: one line, and with `whole` what it does and what it has done under it.
+priv fn column_rows(ui: Ui, h: Hub, g: ThreadGroup, i: u64, lead: str, under: str, whole: bool, chosen: bool, now: u64, width: u64) -> Vec<str> {
+    let t: view Thread = h.threads[i]
+    let mark: str = column_mark(ui, t, g, now)
+    let quiet: u64 = quiet_for(ui.crew, t, now)
+    let ended: u64 = if t.ended_ms > 0 && now > t.ended_ms { now - t.ended_ms } else { 0 }
+    // A plugin asks about a call of it, or it has ended with a question.
+    let call: str = h.asks_user(t.id)
+    let asks: str = if call.len() > 0 { call.clone() } else if t.status == .Done { thread_asks(t) } else { "" }
+    let right: str = if g == .Needs && call.len() == 0 { "waits ${wait_text(ended)}" } else if t.status == .Queued { "" } else if t.status.unfinished() { whole_time(ran_for(t, now)) } else if t.ended_ms > 0 { wait_text(ended) } else { "" }
+    let names: u64 = 10
+    let long: u64 = text_width(one_line(t.name))
+    if long > names { names = if long > 18 { 18 } else { long } }
+    let head: str = "$FAINT$lead$PLAIN$mark $PLAIN${if g == .Idle { DIM.clone() } else { "$BOLD${thread_ink(t.id)}" }}${padded(one_line(t.name), names)}$PLAIN"
+    let words: str = if asks.len() > 0 { asks } else if quiet > 0 { "$BAD${"quiet for ${whole_time(quiet)}"}$DIM · ${thread_doing(ui, h, t)}$PLAIN" } else if t.status == .Failed { "$BAD${if t.error.len() > 0 { one_line(t.error) } else { "failed" }}$PLAIN" } else if t.status == .Done { "$DIM${gist(t.report)}$PLAIN" } else { "$DIM${thread_doing(ui, h, t)}$PLAIN" }
+    let band: str = if chosen { CHOSEN_BAND.clone() } else { "" }
+    let used: u64 = text_width(without_codes(head, "")) + text_width(right) + 2
+    let middle: str = ""
+    if g == .Working && t.status.unfinished() && lead.len() == 0 && whole {
+        if width >= used + 13 { middle = " ${crew_strip(ui, t, t.started_ms, now, 12)}" }
+    } else if g != .Idle && !(g == .Needs && whole) && width > used + 8 { middle = "  ${clip_line(words, width - used - 2)}" }
+    let line: str = both_ends("$head$middle", "$DIM$right$PLAIN", width)
+    if line.len() == 0 { line = clip_line(head, width) }
+    let out: Vec<str> = [if chosen { "$band${std.text.replace(line, PLAIN, "$PLAIN$band")}$FILL" } else { line }]
+    if !whole || lead.len() > 0 || g == .Idle { return out }
+    let sum: str = thread_sum(ui, t)
+    if g == .Working || g == .Needs {
+        let last: bool = sum.len() == 0 && g != .Needs
+        let room: u64 = if width > 4 { width - 2 } else { 2 }
+        let said: Vec<str> = if g == .Needs { wrap_text(without_codes(words, ""), room) } else { [clip_line(words, room)] }
+        for k in 0..(if said.len() > 3 { 3 } else { said.len() }) { out.push("$FAINT$under${if last { "$ICON_BEND$ICON_REACH" } else { "$ICON_TRUNK " }}$PLAIN${said[k]}$PLAIN") }
+        if g == .Needs { out.push("$FAINT$ICON_BEND$ICON_REACH$PLAIN$DIM${if takes_yes(t) { "y yes · n no · " } else { "" }}${if call.len() > 0 { "it goes on once you answer" } else { "Enter talk to it" }}$PLAIN") } else if !last { out.push("$FAINT$under$ICON_BEND$ICON_REACH$PLAIN$sum") }
+    } else if sum.len() > 0 { out.push("$FAINT$ICON_BEND$ICON_REACH$PLAIN$sum") }
+    out
+}
+
+/// Whether a question can be answered with yes or no: not one that gives to choose.
+priv fn takes_yes(t: Thread) -> bool {
+    let q: str = std.text.lower(thread_asks(t))
+    for start in ["which", "what", "how", "where", "when", "who", "why", "qué", "¿qué", "cuál", "¿cuál", "cómo", "¿cómo", "dónde", "¿dónde", "cuándo", "¿cuándo", "quién", "¿quién"] {
+        if q.starts_with("$start ") { return false }
+    }
+    q.len() > 0 && !q.contains(" or ") && !q.contains(" o ")
+}
+
+/// How many need the user, work, are paused and are ready to read.
+fn column_counts(order: Vec<(ThreadGroup, u64, u64)>) -> str {
+    let sums: [u64; 5] = [0; 5]
+    for (g, _, _) in order {
+        let at: u64 = match g {
+            .Needs => 0,
+            .Working => 1,
+            .Paused => 2,
+            .Ready => 3,
+            .Idle => 4,
+        }
+        sums[at] += 1
+    }
+    let counts: Vec<str> = []
+    if sums[0] > 0 { counts.push("$BOLD$WARN? ${sums[0]}$PLAIN") }
+    if sums[1] > 0 { counts.push("$ROSE● ${sums[1]}$PLAIN") }
+    if sums[2] > 0 { counts.push("$WARN$ICON_STOPPED ${sums[2]}$PLAIN") }
+    if sums[3] > 0 { counts.push("$GOOD$ICON_GOOD ${sums[3]}$PLAIN") }
+    std.text.join(counts, "  ")
+}
+
+/// The part of `body` that is `room` lines high and has line `at` and those that go with it, `tall` in
+/// all.
+fn window_on(body: Vec<str>, at: u64, tall: u64, room: u64) -> Vec<str> {
+    if body.len() <= room { return body.clone() }
+    let top: u64 = if at + tall >= room { std.num.min(at, at + tall + 1 - room) } else { 0 }
+    top = std.num.min(top, body.len() - room)
+    let out: Vec<str> = []
+    for k in top..top + room { out.push(if k + 1 == top + room && k + 1 < body.len() { "$DIM… ${body.len() - k} more$PLAIN" } else { body[k].clone() }) }
+    out
+}
+
+/// The whole column, `height` lines at most.
+fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> {
+    let (side, picked, asking, beside): (bool, str, str, bool) = match ui.columns {
+        .Some(c) => (c.side, c.chosen.clone(), c.asking.clone(), c.wide >= COLUMNS_ROOM),
+        .None => (false, "", "", false),
+    }
+    let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
+    let head: str = both_ends("$BOLD${if side { ACCENT.clone() } else { "" }}Threads$PLAIN", column_counts(order), width)
+    let out: Vec<str> = [if head.len() > 0 { head } else { "Threads" }]
+    let foot: Vec<str> = []
+    for line in clash_lines(ui, ui.crew, h, width) { foot.push(line.clone()) }
+    if side {
+        if foot.len() > 0 { foot.push("") }
+        if asking == "stop" { foot.push("${WARN}Stop it, and the threads under it? Enter yes · Esc no$PLAIN") } else {
+            for line in wrap_text("↑↓ choose · Enter opens it · s stops it · x leaves it for later${if beside { " · w hides this" } else { "" }} · Esc back", width) { foot.push("$DIM$line$PLAIN") }
+        }
+    }
+    // Those of a grind or of `delusional` have their own rows in the chat, under what they are for.
+    let apart: u64 = 0
+    for t in h.threads {
+        if t.of_grind && (t.status.unfinished() || t.on_hold()) { apart += 1 }
+    }
+    if apart > 0 {
+        out.push("")
+        for line in wrap_text("${plural(apart, "agent")} of ${if h.dreaming() { "delusional" } else { "the grind" }}: ${if apart == 1 { "it is" } else { "they are" }} in the main chat, with ${if apart == 1 { "its" } else { "their" }} stage.", width) { out.push("$DIM$line$PLAIN") }
+    } else if order.len() == 0 {
+        for line in ["", "$DIM  None yet. Ask for work, and$PLAIN", "$DIM  the main chat starts them.$PLAIN"] { out.push(line.clone()) }
+    }
+    let room: u64 = if height > foot.len() + out.len() + 1 { height - foot.len() - out.len() } else { 1 }
+    // First with all there is to say; if it doesn't fit, a line for each one.
+    let body: Vec<str> = []
+    let at: u64 = 0
+    for whole in [true, false] {
+        body = []
+        let last: Option<ThreadGroup> = .None
+        let depths: Vec<u64> = []
+        for (_, _, deep) in order { depths.push(deep) }
+        for n in 0..order.len() {
+            let (g, i, deep) = order[n]
+            let first: bool = if last is .Some(l) { l != g } else { true }
+            if first {
+                body.push("")
+                body.push("$DIM${g.title()}$PLAIN")
+            } else if whole && deep == 0 && g != .Idle { body.push("") }
+            last = .Some(g)
+            // A root counts up to where the next one starts.
+            let own: Vec<u64> = []
+            let k: u64 = n
+            while k > 0 && depths[k] > 0 { k -= 1 }
+            let here: u64 = n - k
+            while k < depths.len() && (own.len() == 0 || depths[k] > 0) {
+                own.push(depths[k])
+                k += 1
+            }
+            let lead: str = if deep > 0 { branch_lead(own, here) } else { "" }
+            let chosen: bool = side && h.threads[i].id == picked
+            if chosen { at = body.len() }
+            let parent: bool = here + 1 < own.len()
+            for line in column_rows(ui, h, g, i, lead, if parent { "" } else { "" }, whole && !(deep == 0 && parent), chosen, now, width) { body.push(line.clone()) }
+        }
+        if body.len() <= room { break }
+    }
+    for line in window_on(body, at, 3, room) { out.push(line.clone()) }
+    while out.len() + foot.len() < height { out.push("") }
+    for line in foot { out.push(line.clone()) }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys
+
+/// A key while the threads have the keys. False when it is for the box.
+priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+    let b: view Bindings = ui.bindings
+    let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
+    let at: u64 = 0
+    for k in 0..order.len() {
+        if h.threads[order[k].1].id == c.chosen { at = k }
+    }
+    let open: str = ""
+    let mine: bool = true
+    let i: u64 = if at < order.len() { order[at].1 } else { 0 }
+    if i > 0 { c.chosen = h.threads[i].id.clone() }
+    let id: str = c.chosen.clone()
+    if c.asking == "stop" {
+        c.asking = ""
+        if b.has("tui.select.confirm", key.key) && i > 0 { let _ = h.stop(id) }
+    } else if b.has("tui.select.up", key.key) || b.has("tui.select.down", key.key) {
+        if order.len() > 0 {
+            let to: u64 = if b.has("tui.select.down", key.key) { if at + 1 < order.len() { at + 1 } else { 0 } } else if at > 0 { at - 1 } else { order.len() - 1 }
+            c.chosen = h.threads[order[to].1].id.clone()
+        }
+    } else if b.has("tui.select.confirm", key.key) {
+        open = if i > 0 { id.clone() } else { "" }
+        c.side = false
+    } else if b.has("tui.select.cancel", key.key) || b.has("tui.editor.cursorLeft", key.key) || b.has("tui.input.tab", key.key) {
+        c.side = false
+    } else if key.text == "w" {
+        c.side = false
+        c.hidden = !c.hidden
+    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
+        c.asking = "stop"
+    } else if key.text == "x" && i > 0 && order[at].0 != .Working && order[at].0 != .Paused {
+        if thread_asks(h.threads[i]).len() > 0 && !ui.left.contains(id) { ui.left.push(id.clone()) }
+        forget_unread(mut ui, id)
+    } else if (key.text == "y" || key.text == "n") && i > 0 && order[at].0 == .Needs && !h.needs_user(id) && takes_yes(h.threads[i]) {
+        let _ = h.tell_directly(id, if key.text == "y" { "Yes." } else { "No." }, "steer")
+        forget_unread(mut ui, id)
+    } else {
+        mine = b.action("app.", key.key).len() == 0
+    }
+    ui.columns = .Some(c)
+    // Putting the threads away or bringing them back gives the chat another width.
+    fit_if_changed(mut ui, mut h)
+    if open.len() > 0 { columns_go(mut ui, mut h, open) }
+    mine
+}
+
+/// The next one to write to: the session of the chat, a new thread, and each thread in the order of
+/// the column.
+priv fn next_recipient(ui: Ui, h: Hub, c: Columns) -> str {
+    let all: Vec<str> = [""]
+    if h.can_swarm("thread_spawn") { all.push("new") }
+    if ui.focus != "main" { all.push("main") }
+    for (_, i, _) in column_order(ui, h) {
+        if h.threads[i].id != ui.focus { all.push(h.threads[i].id.clone()) }
+    }
+    for k in 0..all.len() {
+        if all[k] == c.to { return all[(k + 1) % all.len()].clone() }
+    }
+    ""
+}
+
+/// Whoever gets what is typed: `new`, or a session.
+fn recipient(ui: Ui, h: Hub) -> str {
+    if ui.columns is .Some(c) && ui.view && c.to.len() > 0 && (c.to == "new" || h.find(c.to) is .Some(_)) { return c.to.clone() }
+    ui.focus.clone()
+}
+
+/// A key while the view is open. False when it is for the interface as ever.
+fn columns_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
+    if key.pasted {
+        if ui.columns is .Some(c) && c.left.on && c.left.seeking { return projects_key(mut ui, mut h, key) }
+        return false
+    }
+    let side: bool = false
+    if ui.columns is .Some(c) { side = c.side }
+    let k: str = key.key.clone()
+    let b: view Bindings = ui.bindings
+    if b.has("app.columns.toggle", k) {
+        let _ = close_columns(mut ui, mut h)
+        return true
+    }
+    if side { return side_key(mut ui, mut h, key) }
+    if ui.columns is .Some(c) && c.left.on { return projects_key(mut ui, mut h, key) }
+    if ui.menu is .Some(_) { return false }
+    let empty: bool = ui.editor.text.len() == 0
+    if b.has("app.columns.move", k) {
+        open_move(mut ui, h)
+    } else if b.has("tui.input.tab", k) {
+        let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+        c.to = next_recipient(ui, h, c)
+        ui.columns = .Some(c)
+    } else if empty && b.has("tui.editor.cursorRight", k) {
+        let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+        c.side = true
+        let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
+        let there: bool = false
+        for (_, i, _) in order { there = there || h.threads[i].id == c.chosen }
+        if !there && order.len() > 0 { c.chosen = h.threads[order[0].1].id.clone() }
+        ui.columns = .Some(c)
+    } else if empty && b.has("tui.editor.cursorLeft", k) {
+        projects_take_keys(mut ui, mut h)
+    } else if b.has("tui.editor.pageUp", k) || b.has("tui.editor.pageDown", k) {
+        let rows: u64 = page_height(ui, h)
+        scroll_page(mut ui, h, if rows > 3 { rows - 2 } else { 1 }, b.has("tui.editor.pageUp", k))
+    } else if empty && (b.has("tui.editor.cursorUp", k) || b.has("tui.editor.cursorDown", k)) {
+        // The wheel comes as these.
+        scroll_page(mut ui, h, 1, b.has("tui.editor.cursorUp", k))
+    } else if k == "ctrl+up" || k == "ctrl+down" {
+        let _ = ui.editor.press(ui.bindings, Press { key: k[5..].clone() })
+    } else if empty && b.has("tui.editor.cursorLineEnd", k) {
+        ui.scroll = .None
+    } else if empty && b.has("tui.editor.cursorLineStart", k) {
+        ui.scroll = .Some(0)
+    } else if b.has("app.interrupt", k) && ui.focus != "main" {
+        columns_go(mut ui, mut h, "main")
+    } else if b.has("app.interrupt", k) && recipient(ui, h) != ui.focus {
+        let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+        c.to = ""
+        ui.columns = .Some(c)
+    } else if b.has("app.interrupt", k) && empty && h.threads[0].status == .Waiting && !h.grinding() {
+        // It waits for its threads, which each have their own key to stop.
+        return true
+    } else {
+        return false
+    }
+    true
+}
+
+/// Sends what was typed to whoever it is for. False when it goes as ever.
+fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, follow_up: bool) -> bool needs { Sys } {
+    let to: str = recipient(ui, h)
+    let main: bool = ui.focus == "main"
+    if to == "main" && (word is .Some(_) || !main) { return false }
+    let how: str = if follow_up { "followUp" } else { "steer" }
+    ui.scroll = .None
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+    c.to = ""
+    ui.columns = .Some(c)
+    if main {
+        // Whoever goes on asking has read what was there.
+        let rest: Vec<str> = []
+        for id in ui.unread {
+            if h.find(id) is .Some(i) && (h.threads[i].status == .Failed || h.threads[i].parent != "main") { rest.push(id.clone()) }
+        }
+        ui.unread = rest
+    }
+    if to == "main" {
+        let _ = h.ask_main(text, how)
+        return true
+    }
+    let id: str = ""
+    if to == "new" {
+        match h.open_thread(text) {
+            .Ok(made) => id = made,
+            .Err(why) => {
+                ui_say(mut ui, BAD, "", why)
+                ui.editor.set(text)
+                return true
+            },
+        }
+    } else if to == ui.focus {
+        if !h.tell_directly(to, text, how) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
+        return true
+    } else {
+        id = h.ask_thread(to, text, how)
+        if id.len() == 0 {
+            ui_say(mut ui, BAD, "", "That thread is gone")
+            return true
+        }
+        forget_unread(mut ui, to)
+    }
+    add_extra(mut ui, h, Extra { kind: "question", at: now_ms(), id, text: text.clone() })
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Giving a question to someone else
+
+/// Asks which question goes to someone else, or at once to whom when there is only one.
+priv fn open_move(mut ui: Ui, h: Hub) {
+    let some: Vec<Choice> = []
+    for k in 0..h.questions.len() {
+        let q: view Question = h.questions[h.questions.len() - 1 - k]
+        if q.read == 0 && !q.direct && !waits_in(ui, q.id) { continue }
+        some.push(Choice { id: q.id.clone(), text: cut_text(one_line(q.text), 60) })
+    }
+    if some.len() == 0 {
+        ui.hint = "There is no question to give to another thread"
+        ui.hint_until = 0
+        ui_say(mut ui, DIM, "  ", "Nothing has been asked in this view yet, so there is nothing to give to another thread")
+        return
+    }
+    if some.len() == 1 {
+        open_takers(mut ui, h, some[0].id)
+        return
+    }
+    let p: Picker = new_picker("question", "Which question should someone else take?", some, some[0].id)
+    ui.picker = .Some(p)
+}
+
+/// Whether question `id` waits for the main session to read it.
+priv fn waits_in(ui: Ui, id: str) -> bool {
+    for text in ui.queued {
+        if route_of(text) == id { return true }
+    }
+    for k in pages_of(ui, "main") {
+        if ui.columns is .Some(c) {
+            for text in c.away[k].queued {
+                if route_of(text) == id { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Asks who takes question `id`.
+fn open_takers(mut ui: Ui, h: Hub, id: str) {
+    let q: view Question = h.questions[h.question(id) ?? return]
+    let some: Vec<Choice> = [Choice { id: "$id main", text: chat_name(ui, h, 0), note: "it chooses" }, Choice { id: "$id new", text: "A new thread", note: "it knows what was said in the main chat" }]
+    for (_, i, _) in column_order(ui, h) {
+        let had: bool = false
+        for one in q.takers { had = had || one.thread == h.threads[i].id && one.over == 0 }
+        if !had { some.push(Choice { id: "$id ${h.threads[i].id}", text: one_line(h.threads[i].name), note: h.threads[i].status.text() }) }
+    }
+    let p: Picker = new_picker("taker", "Who takes \"${cut_text(one_line(q.text), 40)}\"?", some, "$id new")
+    ui.picker = .Some(p)
+}
+
+/// The user chose who takes a question.
+fn take_choice(mut ui: Ui, mut h: Hub, choice: str) needs { Sys } {
+    let at: u64 = find_at(choice, " ", 0) ?? return
+    let id: str = choice[0..at].clone()
+    let to: str = choice[at + 1..].clone()
+    let k: u64 = h.question(id) ?? return
+    let unread: bool = h.questions[k].read == 0 && !h.questions[k].direct
+    let text: str = h.questions[k].text.clone()
+    let why: str = h.move_question(id, to)
+    if why.len() > 0 { ui_say(mut ui, BAD, "", why) } else if unread && to != "main" {
+        // The main session never says it, so the chat has to.
+        add_extra(mut ui, h, Extra { kind: "question", at: now_ms(), id, text })
+    }
+}
+
+test "only what can be answered with yes offers it" {
+    let t: Thread = Thread { id: "t1", name: "a", cwd: "/", status: .Done, report: "All is ready. Merge it?" }
+    assert takes_yes(t)
+    t.report = "Up or down?"
+    assert !takes_yes(t)
+    t.report = "Which one?"
+    assert !takes_yes(t)
+    assert wait_text(40000) == "40s" && wait_text(240000) == "4m" && wait_text(7200000) == "2h" && wait_text(180000000) == "2d"
+}

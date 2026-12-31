@@ -3,6 +3,11 @@
 import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 
 
+CSI = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])")
+CSI_START = re.compile(r"\x1b\[[0-9;?<>]*\Z")
+OSC_END = re.compile(r"\x07|\x1b\\")
+
+
 class Screen:
     def __init__(self, rows, cols):
         self.rows, self.cols = rows, cols
@@ -87,15 +92,15 @@ class Screen:
         while i < len(s):
             ch = s[i]
             if ch == "\x1b":
-                m = re.match(r"\x1b\[([0-9;?<>]*)([@-~])", s[i:])
+                m = CSI.match(s, i)
                 if m:
-                    self.csi(m.group(1), m.group(2)); i += m.end(); continue
+                    self.csi(m.group(1), m.group(2)); i = m.end(); continue
                 if s[i:i + 2] == "\x1b]":
-                    end = re.search(r"\x07|\x1b\\", s[i + 2:])
+                    end = OSC_END.search(s, i + 2)
                     if not end:
                         break
-                    i += 2 + end.end(); continue
-                if len(s) - i < 2 or re.fullmatch(r"\x1b\[[0-9;?<>]*", s[i:]):
+                    i = end.end(); continue
+                if len(s) - i < 2 or CSI_START.match(s, i):
                     break  # incomplete
                 i += 2; continue
             if ch == "\r":
@@ -125,6 +130,8 @@ class Term:
         if pid == 0:
             if cwd:
                 os.chdir(cwd)
+            # Nor may it hold the terminals of the tests beside this one, which would not close then.
+            os.closerange(3, 1024)
             # `env` is the whole environment, so that what a test removed stays removed.
             os.execve(argv[0], argv, os.environ if env is None else env)
         self.pid, self.fd = pid, fd

@@ -4,9 +4,9 @@ namespace pib;
 
 const PLUGIN_GUIDE: str = r#"HOW TO MAKE A PLUGIN FOR PIB
 
-A plugin is one file. It can give the model a tool, give the user a /command, or look at the
-calls of the model before they run, to block or change them, or have the user decide. It can't draw on the screen, or keep
-anything in memory: it runs once for each question. What it has to remember goes in a file.
+A plugin is one file. It can give the model a tool, give the user a /command, have a say in what the
+model does and is told, or hear of what happens. It can't draw on the screen. It runs once for each question:
+what it has to remember goes in a file, or in a note of the session.
 
 1. WRITE it with the write tool, in a folder for temporary files: not in the folder of plugins, nor
 among the code of the project, whose build may take it for its own. The name of the file is that of the plugin: letters, digits, - and _.
@@ -17,7 +17,7 @@ namespace plugin;
 
 pub fn offers() -> Vec<Offer> {
     [
-        before("bash"),                                   // before("*") looks at every tool
+        on("tool_call").of("bash"),                       // without .of, any tool
         command("hello", "Greets you"),
         tool("count_words", "Counts the words of a text.", [
             text_arg("text", "The text"),
@@ -27,13 +27,13 @@ pub fn offers() -> Vec<Offer> {
 }
 
 pub fn answer(ask: Ask) -> Answer {
-    if ask.event == "before" {
-        if ask.text("command").contains("sudo") { return block("sudo is not allowed here") }
+    if ask.event == "tool_call" {
+        if ask.arg("command").contains("sudo") { return block("sudo is not allowed here") }
         return allow()
     }
-    if ask.event == "command" { return say("Hello, ${ask.line}") }
+    if ask.event == "command" { return say("Hello, ${ask.text}") }
     let by: str = if ask.flag("lines") { "\n" } else { " " }
-    result("${std.text.split(ask.text("text"), by).len()}")
+    result("${std.text.split(ask.arg("text"), by).len()}")
 }
 
   Blood is like Rust, without references or lifetimes. "$name" and "${...}" go in strings, and "$$" is
@@ -41,12 +41,24 @@ pub fn answer(ask: Ask) -> Answer {
   `s.starts_with(x)`, `s.trim()`, `s[a..b].clone()`, `std.text.split(s, x)`, `std.text.lower(s)`,
   `std.text.replace(s, a, b)`, `std.text.join(list, x)`. An Option is .Some(x) or .None; `x ?? y` is y when
   there is none. A value of a borrowed list needs `.clone()` to be kept.
-  Of the question: ask.event ("before", "tool" or "command"), ask.name, ask.text("arg"),
-  ask.number("arg") (an Option<f64>), ask.flag("arg"), ask.path("arg") (the whole path), ask.line (what follows
-  a command), ask.cwd, ask.session.
-  Answers: to before, allow(), block("why"), ask_user("Run it?") or change(ask, "arg", "new text"). ask_user has
-  the user decide, and blocks when nobody can answer. To a tool, result("text") or failure("why"). To a command, say("text"), or prompt("text") to have the model answer that text.
-  before has 5 seconds and the others 60; `tool(...).within(300)` gives more.
+  Of the question: ask.event, ask.name, ask.arg("name"), ask.number("name") (an Option<f64>), ask.flag("name"),
+  ask.path("name") (the whole path), ask.text, ask.cwd, ask.session, ask.note.
+  What to offer, and what to answer:
+    tool               result("text") or failure("why")
+    command            say("text"), or prompt("text") to have the model answer that. ask.text is what follows the command
+    on("tool_call")    before a tool runs: allow(), block("why"), ask_user("Run it?") or change(ask, "arg", "new text").
+                       ask_user has the user decide, and blocks when nobody can
+    on("tool_result")  after it: replace("text") has the model read that instead of ask.text. ask.failed says if it failed
+    on("input")        what the user wrote is ask.text: replace("text"), or block("why") to not send it
+    on("before_agent_start")   add("text") puts it in the instructions until the reply ends
+    on("session_start"), on("session_shutdown"), on("agent_start"), on("agent_settled") (the model is done: ask.name is
+    done, failed or aborted, and ask.seconds how long it took), on("turn_start"), on("turn_end"), on("message_end")
+    (ask.name is user, assistant or toolResult, and ask.text what was said), every(60) (seconds; ask.event is "tick")
+                       these only tell, and nobody waits: say, prompt, status, note, or allow() for nothing
+  allow() changes nothing, wherever it is. Any answer can have more: result("ok").with(say("done")).with(status("2 left")).
+  status("text") shows it under the box until the next one; note("text") keeps it in the session, and it is ask.note from then on.
+  An event has 5 seconds and the others 60; `tool(...).within(300)` gives more.
+  stay() among the offers keeps it running instead of starting it each time: for what is slow to start.
 
   A plugin reaches nothing that `answer` does not name, on its first line, and pib tells the user
   what it names. This one reads a file and can fail:
@@ -67,24 +79,29 @@ pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs } fails { std.sys.IoError, 
 import json, sys
 q = json.loads(sys.stdin.readline())
 if q["event"] == "offers":
-    a = {"offers": [{"kind": "before", "name": "bash"},
+    a = {"offers": [{"kind": "tool_call", "name": "bash"},   # any other event, {"kind": "tick", "seconds": 60}
                     {"kind": "command", "name": "hello", "about": "Greets you"},
                     {"kind": "tool", "name": "add", "about": "Adds two numbers.", "seconds": 60, "schema":
                      {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}}]}
-elif q["event"] == "before":   # {"event": "before", "name": "bash", "args": {"command": "ls"}, "cwd": ..., "session": ...}
+elif q["event"] == "tool_call":   # {"event": "tool_call", "name": "bash", "args": {"command": "ls"}, "cwd": ..., "session": ...}
     a = {"block": "sudo is not allowed here"} if "sudo" in q["args"]["command"] else {}   # or {"ask": "Run it?"}, {"args": {...}}
-elif q["event"] == "command":  # {"event": "command", "name": "hello", "line": "what follows", ...}
-    a = {"say": "Hello, " + q["line"]}                                                     # or {"prompt": ...}
+elif q["event"] == "command":  # {"event": "command", "name": "hello", "text": "what follows", ...}
+    a = {"say": "Hello, " + q["text"]}                                                     # or {"prompt": ...}
 else:                          # {"event": "tool", "name": "add", "args": {"a": 1, "b": 2}, ...}
     a = {"text": str(q["args"]["a"] + q["args"]["b"])}                                     # and "isError": true
 print(json.dumps(a))
 
-  If a plugin that looks at calls crashes, takes too long or answers anything else, the call is blocked.
+  The other answers are {"text": ...} for replace, {"add": ...}, {"status": ...} and {"note": ...}; {} changes nothing.
+  With "stay": true beside "offers" it is started once and gets a line for each question, whose "id" goes in the
+  answer. A line without "id" is something it says by itself: {"say": ...}, {"status": ...}, {"prompt": ...}. It ends when
+  its input does.
+
+  If a plugin that has a say crashes, takes too long or answers anything else, the call, the message or the reply is stopped.
 
 2. TRY it, as many times as it takes. PIB is the program that printed this:
 
   PIB plugins check name.blood
-  PIB plugins try name.blood '{"event": "before", "name": "bash", "args": {"command": "sudo ls"}}'
+  PIB plugins try name.blood '{"event": "tool_call", "name": "bash", "args": {"command": "sudo ls"}}'
 
   The second one shows its answer. Try what it has to do and what it has to leave alone. Both run it before
   anybody has allowed it: use them only on what you wrote, or when the user asks you to run it.
@@ -116,6 +133,7 @@ fn names_plugins(text: str) -> bool {
 }
 
 priv const TELL_START: str = "\n\n<pib-note>\n"
+priv const TELLING: str = "If this is about a plugin for pib, the program that you run in,"
 priv const TELL_END: str = "\n</pib-note>"
 
 /// Adds to a message of the user that names plugins how they are made. Returns whether it did.
@@ -124,15 +142,13 @@ fn tell_of_plugins(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
     for t in tools {
         if t.name == "bash" { can = true }
     }
-    if !can || m.content.len() == 0 || m.content[0].kind != "text" || without_note(m.content[0].text) != m.content[0].text || !names_plugins(m.content[0].text) { return false }
-    m.content[0].text.push("${TELL_START}If this is about a plugin for pib, the program that you run in, first run ${shell_word(pib)} plugins guide: it says how to write and try one. If it is about other plugins, this changes nothing.$TELL_END")
+    if !can || m.content.len() == 0 || m.content[0].kind != "text" { return false }
+    let said: str = without_note(m.content[0].text)
+    let rest: str = m.content[0].text[said.len()..].clone()
+    // What the hub added stays the last, where it looks for it when the message comes back.
+    if rest.contains(TELLING) || !names_plugins(said) { return false }
+    m.content[0].text = "$said$TELL_START$TELLING first run ${shell_word(pib)} plugins guide: it says how to write and try one. If it is about other plugins, this changes nothing.$TELL_END$rest"
     true
-}
-
-/// `text` without what `tell_of_plugins` added.
-fn without_telling(text: str) -> str {
-    if !text.ends_with(TELL_END) { return text.clone() }
-    text[0..std.text.rfind(text, TELL_START) ?? text.len()].clone()
 }
 
 priv fn shell_word(text: str) -> str { "'${std.text.replace(text, "'", "'\\''")}'" }
@@ -145,6 +161,10 @@ test "only a message about plugins brings where the guide is" {
     assert tell_of_plugins(mut m, [bash_spec()], "/x/my pib") && m.text().contains("run '/x/my pib' plugins guide")
     assert without_note(m.text()) == "make me a plugin"
     assert !tell_of_plugins(mut m, [bash_spec()], "/x/my pib")
+    let asked: str = "make me a plugin${route_note("ab12", true)}"
+    let routed: Message = user_message(asked, 1)
+    assert tell_of_plugins(mut routed, [bash_spec()], "/x/my pib") && routed.text().ends_with("</pib-route>")
+    assert route_of(routed.text()) == "ab12" && without_note(routed.text()) == "make me a plugin"
     let other: Message = user_message("fix the build", 1)
     assert !tell_of_plugins(mut other, [bash_spec()], "/x/my pib") && other.text() == "fix the build"
 }

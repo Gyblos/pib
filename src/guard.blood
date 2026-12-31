@@ -120,12 +120,37 @@ priv fn guarded(path: str) -> Option<Guarded> needs { std.sys.Fs } {
     }
 }
 
+/// The protected paths `names` of the directory `dir`: what `guarded` says of each one, having looked
+/// only once for the way to the directory. Nothing is kept for the next call, because a link may
+/// appear at any time.
+priv fn guarded_in(dir: str, names: Vec<str>) -> Vec<Guarded> needs { std.sys.Fs } {
+    let list: Vec<Guarded> = []
+    let (at, _) = trace_links(dir)
+    let folder: Option<std.sys.Stat> = identity(at)
+    for name in names {
+        let own: Option<std.sys.Stat> = identity(child(at, name))
+        let linked: bool = if own is .Some(s) { s.kind is .Symlink } else { false }
+        let there: Option<std.sys.Stat> = if own is .Some(_) { own } else { folder }
+        if there is .Some(s) && !linked {
+            list.push(Guarded { path: child(dir, name), dev: s.dev, inode: s.inode, inode_hi: s.inode_hi, rest: if own is .None { fold(name) } else { "" } })
+        } else if guarded(child(dir, name)) is .Some(g) {
+            // It is a link, or the directory is not there.
+            list.push(g)
+        }
+    }
+    list
+}
+
 /// The protected path that `path` is, or lies under, or "".
 priv fn covering(path: str, list: Vec<Guarded>) -> str needs { std.sys.Fs } {
     let at: str = path.clone()
     let rest: str = ""
     loop {
-        if identity(at) is .Some(s) {
+        let possible: bool = false
+        for g in list {
+            if g.rest.len() == 0 || within(rest, g.rest) { possible = true }
+        }
+        if possible && identity(at) is .Some(s) {
             for g in list {
                 if s.inode == g.inode && s.dev == g.dev && s.inode_hi == g.inode_hi && (g.rest.len() == 0 || within(rest, g.rest)) { return g.path.clone() }
             }
@@ -146,15 +171,13 @@ pub fn protected_config(path: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
 
 /// The same for the entries `names` alone.
 priv fn protected_among(path: str, dirs: Vec<str>, names: Vec<str>) -> str needs { std.sys.Fs } {
-    let here: str = real_path(".")
     let list: Vec<Guarded> = []
-    for dir in dirs {
-        let folder: str = if dir.starts_with("/") { dir.clone() } else { std.path.join(here, dir) }
-        for name in names {
-            if guarded(child(folder, name)) is .Some(g) { list.push(g) }
-        }
+    for k in 0..dirs.len() {
+        // The usual directory is most often the one in use.
+        if k > 0 && dirs[k] == dirs[k - 1] { continue }
+        for g in guarded_in(absolute_here(dirs[k]), names) { list.push(g.clone()) }
     }
-    let (target, links) = trace_links(if path.starts_with("/") { path.clone() } else { std.path.join(here, path) })
+    let (target, links) = trace_links(absolute_here(path))
     // A link kept in the configuration counts too, wherever it points.
     links.push(target)
     for way in links {
@@ -164,6 +187,31 @@ priv fn protected_among(path: str, dirs: Vec<str>, names: Vec<str>) -> str needs
     ""
 }
 
+/// Whether `path` is there and is surely not the file `name` of any of `dirs`, nor in a folder of that
+/// name. The system follows the links on the way to them; when one of them is a link itself, or `path`
+/// is not there, it takes a closer look.
+priv fn other_file(path: str, dirs: Vec<str>, name: str) -> bool needs { std.sys.Fs } {
+    let target: std.sys.Stat = identity(path) ?? return false
+    let missing: bool = false
+    for k in 0..dirs.len() {
+        if k > 0 && dirs[k] == dirs[k - 1] { continue }
+        let place: str = child(dirs[k], name)
+        if identity(place) is .Some(kept) {
+            if !(kept.kind is .File) || target.kind is .Symlink || kept.inode == target.inode && kept.dev == target.dev && kept.inode_hi == target.inode_hi { return false }
+        } else {
+            missing = true
+        }
+    }
+    if !missing { return true }
+    // What is not there has only its name.
+    let (at, links) = trace_links(absolute_here(path))
+    links.push(at)
+    for way in links {
+        if fold(way).contains(name) { return false }
+    }
+    true
+}
+
 priv fn config_dirs(home: str) -> Vec<str> needs { std.sys.Env } {
     [agent_dir(home), std.path.join(home, ".pib")]
 }
@@ -171,7 +219,7 @@ priv fn config_dirs(home: str) -> Vec<str> needs { std.sys.Env } {
 /// Why `read` and `grep` don't show `absolute` to the model, or "": what it reads goes to the
 /// provider and stays in the session, and keys and sign-ins have no business in either.
 pub fn refused_read(path: str, absolute: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    if protected_among(absolute, config_dirs(home), ["auth.json"]).len() == 0 { return "" }
+    if other_file(absolute, config_dirs(home), "auth.json") || protected_among(absolute, config_dirs(home), ["auth.json"]).len() == 0 { return "" }
     "Refusing to read $path: it has the keys and sign-ins that pib uses, which are not shown to the model."
 }
 

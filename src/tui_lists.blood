@@ -670,7 +670,7 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "theme" {
         if ui_saved(mut ui, h, "", "theme", quoted) {
             ui.settings.theme = next.clone()
-            ui.theme = ui_theme(ui.settings, wants_dark(next, .None), ui.theme.depth, ui.theme.simple)
+            ui.theme = ui_theme(ui.settings, wants_dark(next), ui.theme.depth, ui.theme.simple)
             // The answer comes as a key, when it does.
             if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
         }
@@ -713,7 +713,7 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "padding" {
         if ui_saved(mut ui, h, "", "editorPaddingX", next) {
             ui.settings.editor_padding = number
-            let (width, height) = (ui.width, ui.height)
+            let (width, height) = (screen_width(ui), ui.height)
             ui_measure(mut ui, width, height)
         }
     } else if id == "rows" {
@@ -827,8 +827,8 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
             ui_ask(mut h, "main", "u-reload", "reload", [])
         }
     } else if p.kind == "plugin" {
-        plugin_answered(mut ui, h, p.about, false)
-    } else if p.kind == "program" || p.kind == "question" {
+        plugin_answered(mut ui, mut h, p.about, false)
+    } else if p.kind == "program" || p.kind == "call" {
         plugin_choice(mut ui, mut h, p, false)
     } else if p.kind == "resume" {
         ui.listed = SessionList {}
@@ -879,11 +879,15 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
     } else if kind == "fork" {
         let focus: str = ui.focus.clone()
         ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
+    } else if kind == "question" {
+        open_takers(mut ui, h, id)
+    } else if kind == "taker" {
+        take_choice(mut ui, mut h, id)
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
     } else if kind == "plugin" {
-        plugin_answered(mut ui, h, p.about, id == "yes")
-    } else if kind == "program" || kind == "question" {
+        plugin_answered(mut ui, mut h, p.about, id == "yes")
+    } else if kind == "program" || kind == "call" {
         plugin_choice(mut ui, mut h, p, id == "yes")
     }
     false

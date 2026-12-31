@@ -178,7 +178,7 @@ fn effects_tick(mut ui: Ui, h: Hub, active: bool, now: u64) {
     match h.swarm {
         .Some(s) => if s.ids.len() > 0 && s.ids[0] != ui.show.seen && ui.crew.at(s.ids[0]) is .Some(_) {
             let name: str = effect_name(ui, s.way)
-            let here: bool = active && ui.focus == "main" && ui.picker is .None && ui.board is .None && ui.lobby is .None && ui.shelf is .None && !someone_asks(ui, h)
+            let here: bool = active && ui.focus == "main" && ui.picker is .None && ui.board is .None && ui.lobby is .None && ui.shelf is .None && ui.columns is .None && !someone_asks(ui, h)
             ui.show = Show { seen: s.ids[0].clone(), way: s.way, since: if here && name.len() > 0 { now } else { 0 }, name }
         },
         .None => { ui.show.seen = "" },

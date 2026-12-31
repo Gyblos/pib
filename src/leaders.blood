@@ -48,8 +48,10 @@ struct LeaderCard {
     /// Threads that asked something, and how many were ready when the last ones ended.
     asks: u64 = 0
     ready: u64 = 0
-    /// Calls that wait for the user to say yes.
+    /// Questions of plugins, which wait for the user.
     calls: u64 = 0
+    /// With the view open, the threads that only the user can answer.
+    needs: u64 = 0
     /// The session it has open, and its folder.
     file: str = ""
     folder: str = ""
@@ -217,13 +219,22 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
     if looking { all[at].news = "" }
     let open: bool = all[at].ui.lobby is .Some(_) || all[at].ui.shelf is .Some(_)
     let cards: Vec<LeaderCard> = []
-    if all.len() > 1 || open {
+    // The projects of the view count the only one too.
+    if all.len() > 1 || open || all[at].ui.columns is .Some(_) {
         for k in 0..all.len() {
             if open && now >= all[k].branch_at + 2000 {
                 all[k].ui.branch = branch_of(all[k].ui.cwd)
                 all[k].branch_at = now
             }
-            cards.push(leader_card(all[k], open, now))
+            let card: LeaderCard = leader_card(all[k], open, now)
+            if all[at].ui.columns is .Some(_) {
+                // In the view a question waits until it is answered or left, whatever else was said.
+                for i in 1..all[k].hub.threads.len() {
+                    if !all[k].hub.threads[i].of_grind && wants_user(all[k].ui, all[k].hub, i) { card.needs += 1 }
+                }
+                if card.asks < card.needs { card.asks = card.needs }
+            }
+            cards.push(card)
         }
     }
     let seen: str = ""
@@ -295,13 +306,13 @@ fn breadcrumb(ui: Ui, h: Hub, i: u64) -> str {
 fn open_lobby(mut ui: Ui) needs { std.sys.Stdio } {
     ui.menu = .None
     ui.lobby = .Some(Lobby { at: ui.leader, answer: Editor {} })
-    full_screen(true)
+    whole_screen(mut ui, true)
     ui.dirty = true
 }
 
 fn close_lobby(mut ui: Ui) needs { std.sys.Stdio } {
     ui.lobby = .None
-    full_screen(false)
+    whole_screen(mut ui, false)
     ui.dirty = true
 }
 
@@ -486,11 +497,16 @@ fn trim_unseen(mut ui: Ui) {
 }
 
 /// Puts leader `to` on the screen in the place of `from`.
-fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, std.sys.Clock } {
+fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { Sys } {
     if from == to { return }
     if all[from].ui.board is .Some(_) { close_board(mut all[from].ui) }
     if all[from].ui.lobby is .Some(_) { close_lobby(mut all[from].ui) }
     if all[from].ui.shelf is .Some(_) { close_shelf(mut all[from].ui) }
+    let away: PutAway = columns_away(all[from].ui)
+    // The terminal shows nothing of the change until the view is drawn again.
+    let view_open: bool = all[from].ui.columns is .Some(_)
+    if view_open { ui_write("\u{1b}[?2026h") }
+    let _ = close_columns(mut all[from].ui, mut all[from].hub)
     ui_clear_live(mut all[from].ui)
     // What was on the screen comes back with its leader; the lines above it stay where they are.
     ui_write("\u{1b}[H\u{1b}[J")
@@ -515,6 +531,12 @@ fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, 
     all[to].ui.title = ""
     all[to].ui.dirty = true
     all[to].news = ""
+    // The view stays for the other one too.
+    all[to].ui.many = all[from].ui.many
+    if view_open {
+        all[to].ui.projects = all[from].ui.projects.clone()
+        open_columns(mut all[to].ui, mut all[to].hub, "main", away)
+    }
 }
 
 /// The other leader that has the session at `path` open: two of them would write over each other.
@@ -602,7 +624,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     let _ = hub.set_limit(all[at].hub.limit)
     let ui: Ui = new_ui(mine, config, cwd, move all[at].ui.theme.clone())
     let to: u64 = all.len()
-    ui_measure(mut ui, all[at].ui.width, all[at].ui.height)
+    ui_measure(mut ui, screen_width(all[at].ui), all[at].ui.height)
     ui_line(mut ui, "${leader_ink(to)}$ICON_LEADER $BOLD${to + 1}${if name.len() > 0 { " ${one_line(name)}" } else { "" }}$PLAIN$DIM  ${short_path(cwd, home)}$PLAIN")
     ui_line(mut ui, "$DIM  ← in an empty box shows them all: the arrows choose, Enter goes in$PLAIN")
     for l in all {
@@ -621,7 +643,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
     hub.patience_ms = ui.crew.quiet_ms
-    let watched: bool = hub.watch_keyboard()
+    let watched: bool = hub.watch_user(all[at].hub.alarms)
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)
     to

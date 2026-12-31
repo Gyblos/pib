@@ -157,7 +157,7 @@ priv fn offers_problem(p: Plugin, config: Config, cwd: str) -> str needs { std.s
     for name in ["read", "bash", "edit", "write", "grep", "find", "ls"] { taken.push(name.clone()) }
     let others: PluginSet = plugins_for(config, cwd)
     for o in p.offers {
-        if o.kind == "before" { continue }
+        if is_event(o.kind) { continue }
         if o.kind == "tool" && taken.contains(o.name) { return "pib already has a tool ${o.name}" }
         if o.kind == "command" && own_command(o.name) { return "pib already has a command /${o.name}" }
         if others.owner(o.kind, o.name) is .Some(found) && others.list[found.0].name != p.name {
@@ -209,14 +209,16 @@ priv fn check_in(folder: str, found: PluginFound, view: [u8], config: Config, cw
         std.sys.IoError { kind, path } => return .Err("Cannot prepare the plugin: ${kind.message()} ($path)"),
     }
     // The first run of a new program takes longer on macOS, which looks at it: not later, but now.
-    let q: Question = Question { event: "offers", cwd: cwd.clone() }
-    let answer: str = match ask_plugin_now(name, program, q, 20000, config.settings.secret_env) {
+    let q: PluginQuestion = PluginQuestion { event: "offers", cwd: cwd.clone() }
+    let answer: str = match ask_plugin_now(name, program, q, 20000, config.settings.secret_env).0 {
         .Result { text, .. } => text,
         .Failed { why } => return .Err("Asked what it offers, $why"),
         _ => return .Err("Asked what it offers, it said something else"),
     }
     let p: Plugin = Plugin { name: name.clone(), file: file.clone(), project: project.clone(), sha: sha.clone(), reach }
-    match read_offers(j_parse(answer) ?? .Null) {
+    let doc: std.json.Value = j_parse(answer) ?? .Null
+    p.stays = j_bool_or(doc, "stay", false)
+    match read_offers(doc) {
         .Ok(offers) => p.offers = offers,
         .Err(why) => return .Err(why),
     }
@@ -271,14 +273,41 @@ pub fn allow_plugin(config: Config, check: PluginCheck) -> str needs { std.sys.F
     why
 }
 
+/// What it may do that is more than to look at what the agent does: to read all that is said, or to
+/// change what the model gets to read. "" when it is neither. The user is asked about it by name.
+pub fn Plugin.powers(p: Plugin) -> str {
+    let out: Vec<str> = []
+    if p.offers.any({ o => o.kind == "message_end" }) { out.push("read the whole conversation") }
+    if p.offers.any({ o => o.kind == "tool_result" || o.kind == "input" || o.kind == "before_agent_start" }) { out.push("change what the model is told") }
+    std.text.join(out, " and ")
+}
+
+/// The question of whether to allow it.
+pub fn PluginCheck.question(c: PluginCheck) -> str {
+    let powers: str = c.plugin.powers()
+    let more: str = if powers.len() > 0 { ", and $powers" } else { "" }
+    if c.replaces { "Let this version of ${c.plugin.name} run$more, instead of the one you allowed?" } else { "Let the plugin ${c.plugin.name} run$more?" }
+}
+
 /// What a plugin does, a line for each thing.
 pub fn Plugin.describe(p: Plugin) -> Vec<str> {
     let out: Vec<str> = []
+    let told: Vec<str> = []
     for o in p.offers {
-        if o.kind == "before" { out.push("looks at every call to ${if o.name == "*" { "any tool" } else { o.name.clone() }} before it runs, and can stop or change it") }
+        let tool: str = if o.name == "*" { "any tool" } else { o.name.clone() }
+        if o.kind == "tool_call" { out.push("looks at every call to $tool before it runs, and can stop or change it") }
+        if o.kind == "tool_result" { out.push("reads what $tool gives, and can change it before the model reads it") }
+        if o.kind == "input" { out.push("reads what you write, and can change it or stop it before it is sent") }
+        if o.kind == "before_agent_start" { out.push("reads what you write, and can add to the instructions of the model") }
+        if o.kind == "message_end" { out.push("reads every message of the conversation") }
+        if o.kind == "tick" { out.push("does something every ${o.every_ms / 1000} seconds") }
+        if is_event(o.kind) && !has_say(o.kind) && o.kind != "message_end" && o.kind != "tick" { told.push(std.text.replace(o.kind, "_", " ")) }
         if o.kind == "tool" { out.push("gives the model the tool ${o.name}: ${brief(plain_text(o.about), 100)}") }
         if o.kind == "command" { out.push("gives you /${o.name}: ${brief(plain_text(o.about), 100)}") }
     }
+    if told.len() > 0 { out.push("is told of: ${std.text.join(told, ", ")}") }
+    if p.stays { out.push("stays running while a session is open") }
+    if p.stays || told.len() > 0 || p.offers.any({ o => o.kind == "message_end" || o.kind == "tick" }) { out.push("can write to the model as if it were you") }
     out.push("can ${plain_text(p.reach)}")
     out
 }

@@ -59,9 +59,51 @@ pub fn prompts_of(o: Options, cwd: str, home: str) -> Vec<Message> needs { std.s
     out
 }
 
+/// Shows what happened. Returns false when nobody reads it any more.
+priv fn report(events: Vec<Event>, json: bool) -> bool needs { std.sys.Stdio } {
+    let open: bool = true
+    for e in events {
+        if json {
+            let line: str = event_json(e)
+            if line.len() > 0 && !out_line(line) { open = false }
+        } else {
+            notice(e)
+        }
+    }
+    open
+}
+
+/// Runs `text` when it is a command of a plugin, and waits for what comes of it. Nothing when it isn't.
+priv fn plugin_answer(mut a: Agent, text: str, watcher: std.sys.SignalWatcher) -> Option<PluginReply> needs { Sys, std.sys.Signals } {
+    a.refresh_plugins()
+    let (name, rest) = a.plugins.called(text) ?? return .None
+    let (index, limit) = a.plugins.owner("command", name) ?? return .None
+    let job: PluginJob = a.ask_plugin_at(index, name, PluginQuestion { event: "command", name: name.clone(), text: .Some(rest) }, limit)
+    while !job.done() {
+        a.step_job(mut job, 50000000)
+        if interrupted(watcher) {
+            a.drop_job(move job)
+            return .Some(.Failed { why: "Interrupted" })
+        }
+    }
+    let (plugin, reply, says) = (job.plugin.clone(), job.answer(), job.says.clone())
+    job.stop()
+    heed(mut a, plugin, says)
+    .Some(if reply is .Failed { why } { .Failed { why: "The plugin $plugin failed: $why" } } else { reply })
+}
+
+/// Waits until the plugins have seen the message.
+priv fn wait_sifted(mut a: Agent, watcher: std.sys.SignalWatcher) -> Result<str, str> needs { Sys, std.sys.Signals } {
+    loop {
+        if a.sifted(50000000) is .Some(seen) { return seen }
+        if interrupted(watcher) { return .Err("Interrupted") }
+    }
+}
+
 /// Progress that text mode shows on stderr.
 priv fn notice(e: Event) needs { std.sys.Stdio } {
     match e {
+        .PluginSaid { plugin, text, .. } => std.sys.Stdio.eprintln("$plugin: ${plain_text(text)}"),
         .RetryStart { attempt, max, delay_ms, error } => std.sys.Stdio.eprintln("Retrying ($attempt/$max) in ${delay_ms / 1000}s: $error"),
         .CompactionStart { reason } => std.sys.Stdio.eprintln("Compacting the conversation ($reason)..."),
         .CompactionEnd { error, .. } => if error.len() > 0 { std.sys.Stdio.eprintln(error) },
@@ -109,11 +151,24 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
     // What the last command of a plugin said, when no reply comes after it.
     let said: Option<str> = .None
     let told: bool = false
+    agent.starts(if o.continue_last || o.resume { "resume" } else { "startup" })
     for prompt in prompts {
         let message: Message = prompt.clone_message()
         said = .None
-        match run_plugin_command(agent.plugins, message.text(), cwd, agent.session.id, watcher) {
-            .None => if !told { told = tell_of_plugins(mut message, agent.tools, own_program()) },
+        match plugin_answer(mut agent, message.text(), watcher) {
+            .None => {
+                if agent.sift(message.text()) {
+                    match wait_sifted(mut agent, watcher) {
+                        .Ok(text) => message.content[0].text = text,
+                        .Err(why) => {
+                            std.sys.Stdio.eprintln(why)
+                            code = 1
+                            break
+                        },
+                    }
+                }
+                if !told { told = tell_of_plugins(mut message, agent.tools, own_program()) }
+            },
             .Some(.Prompt { text }) => message = user_message(text, now_ms()),
             .Some(.Say { text }) => {
                 if json {
@@ -134,14 +189,8 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
         let _ = agent.send(message, "follow_up")
         loop {
             let events: Vec<Event> = agent.step(50000000)
-            for e in events {
-                if json {
-                    let line: str = event_json(e)
-                    if line.len() > 0 && !out_line(line) { code = 1 }
-                } else {
-                    notice(e)
-                }
-            }
+            agent.tend_plugins(0)
+            if !report(events, json) { code = 1 }
             if !warned && agent.max_cost is .Some(limit) && is_near(agent.spent, limit) && !agent.over_limit() {
                 warned = true
                 std.sys.Stdio.eprintln("${nearly_text(agent.spent, limit, paid_by(agent.spent, agent.on_plan))} At the limit it stops")
@@ -149,19 +198,26 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
             if interrupted(watcher) {
                 agent.abort()
                 code = 130
-                if json {
-                    for e in agent.drain() {
-                        let line: str = event_json(e)
-                        if line.len() > 0 {
-                            let _ = out_line(line)
-                        }
-                    }
-                }
+                let _ = report(agent.drain(), json)
             }
             if code != 0 || !agent.busy() { break }
         }
         if code != 0 { break }
+        // What the plugins are told of this run may be what the user is waiting for, but not for long.
+        let until: u64 = mono_ms() + 5000
+        while agent.telling() && mono_ms() < until || agent.busy() {
+            if agent.busy() { until = mono_ms() + 5000 }
+            agent.tend_plugins(20000000)
+            if !report(agent.step(if agent.busy() { 20000000 } else { 0 }), json) { code = 1 }
+            if interrupted(watcher) {
+                agent.abort()
+                code = 130
+            }
+            if code != 0 { break }
+        }
     }
+    agent.part_from_plugins()
+    let _ = report(agent.drain(), json)
     let session: Session = agent.close()
     if !json && code == 0 && said is .Some(text) {
         if text.len() > 0 { let _ = out_line(text) }

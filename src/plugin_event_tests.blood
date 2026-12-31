@@ -1,0 +1,221 @@
+/// Tests of what plugins hear of, of what they say and of those that stay.
+namespace pib;
+
+priv fn hears_of(name: str, events: Vec<str>) -> Plugin {
+    let offers: Vec<PluginOffer> = []
+    for e in events { offers.push(PluginOffer { kind: e.clone(), name: "*", limit_ms: 1000, every_ms: if e == "tick" { 5000 } else { 0 } }) }
+    Plugin { name: name.clone(), file: "/p/$name", sha: sha_of(name), reach: "tell the time", offers }
+}
+
+priv fn meaning(event: str, text: str) -> (PluginReply, PluginSays) needs { std.sys.Clock, std.sys.Process } {
+    let job: PluginJob = plugin_job("p", 0, "", PluginQuestion { event: event.clone(), failed: true }, 1000)
+    let reply: PluginReply = job.meant(text)
+    let says: PluginSays = job.says.clone()
+    job.stop()
+    (reply, says)
+}
+
+priv fn not_understood(r: PluginReply) -> bool { if r is .Failed { why } { why.contains("does not understand its answer") } else { false } }
+
+test "the events of plugins are read, and one that stays may offer nothing else" {
+    match read_offers(j_parse(r#"{"offers": [{"kind": "tool_result"}, {"kind": "tool_call", "name": "bash"}, {"kind": "input", "name": "x"}, {"kind": "tick", "seconds": 9}, {"kind": "tick"}, {"kind": "agent_settled", "seconds": 20}]}"#) ?? .Null) {
+        .Ok(o) => {
+            assert o[0].name == "*" && o[1].name == "bash" && o[2].name == "*"
+            assert o[3].every_ms == 9000 && o[3].limit_ms == EVENT_MS && o[4].every_ms == 1000 && o[5].limit_ms == 20000 && o[5].every_ms == 0
+        },
+        .Err(_) => assert false,
+    }
+    assert read_offers(j_parse(r#"{"offers": [], "stay": true}"#) ?? .Null) is .Ok(_) && read_offers(j_parse(r#"{"offers": []}"#) ?? .Null) is .Err(_)
+    // What is kept is read as it was.
+    let p: Plugin = hears_of("clock", ["tick", "message_end"])
+    p.stays = true
+    match read_plugin(j_parse(PluginCheck { plugin: p, from: "" }.encode()) ?? .Null) {
+        .Ok(q) => assert q.stays && q.offers[0].every_ms == 5000 && q.offers[1].kind == "message_end",
+        .Err(_) => assert false,
+    }
+}
+
+test "a thread asks those with a say, and tells nothing to those that look on" {
+    let set: PluginSet = PluginSet { list: [hears_of("watch", ["turn_end", "agent_settled"]), hears_of("gate", ["tool_call", "input"])] }
+    assert (set.hears("turn_end", "", 0) ?? (9, 9)).0 == 0 && (set.hears("tool_call", "bash", 0) ?? (9, 9)).0 == 1 && set.hears("turn_start", "", 0) is .None
+    set.thread = "t1"
+    assert set.hears("turn_end", "", 0) is .None && (set.hears("input", "", 0) ?? (9, 9)).0 == 1
+    for e in ["tool_call", "tool_result", "input", "before_agent_start"] { assert has_say(e) && is_event(e) }
+    for e in ["session_start", "session_shutdown", "agent_start", "agent_settled", "turn_start", "turn_end", "message_end", "tick"] { assert !has_say(e) && is_event(e) }
+    assert !is_event("tool") && !is_event("before") && !is_event("")
+}
+
+test "each event has its answers, and any other is a failure" {
+    provide { std.sys.Host } {
+        assert meaning("tool_result", r#"{"text":"less"}"#).0 is .Result { is_error: true, .. } && meaning("tool_result", r#"{"text":"","isError":false}"#).0 is .Result { is_error: false, .. }
+        assert meaning("input", r#"{"block":"no","text":"x"}"#).0 is .Block { .. } && meaning("input", r#"{"text":"x"}"#).0 is .Text { .. }
+        assert meaning("before_agent_start", r#"{"add":"x"}"#).0 is .Text { .. }
+        for e in ["tool_result", "input", "before_agent_start", "turn_end", "session_start"] { assert meaning(e, "{}").0 is .Allow }
+        for (e, said) in [("tool_result", r#"{"block":"no"}"#), ("input", r#"{"text":" "}"#), ("input", r#"{"add":"x"}"#), ("before_agent_start", r#"{"text":"x"}"#), ("turn_end", r#"{"block":"no"}"#),
+            // Only when nothing waits for a decision can it write to the model.
+            ("tool_call", r#"{"prompt":"go"}"#), ("input", r#"{"prompt":"go"}"#), ("tool_result", r#"{"say":"x","stat":"y"}"#)] {
+            assert not_understood(meaning(e, said).0)
+        }
+        assert meaning("tool_call", r#"{"error":"no disk"}"#).0 is .Failed { why: "no disk" }
+        let (reply, says) = meaning("tool_call", r#"{"block":"no","say":"a","status":"","note":"n"}"#)
+        assert reply is .Block { .. } && says.say == "a" && (says.status ?? "x") == "" && (says.note ?? "") == "n" && says.prompt == ""
+        assert meaning("turn_end", r#"{"prompt":"go","status":"s"}"#).1.prompt == "go"
+        // Of a command, what the answer is made of is not said twice.
+        let (said, rest) = meaning("command", r#"{"say":"a","status":"s"}"#)
+        assert said is .Say { .. } && rest.say == "" && (rest.status ?? "") == "s"
+    }
+}
+
+test "a question has only what it needs, and a tick is asked as such" {
+    let bare: str = PluginQuestion { event: "turn_end" }.line_of()
+    assert bare == "{\"v\":1,\"event\":\"turn_end\"}\n"
+    let full: str = PluginQuestion { event: "tool_result", name: "bash", args: "{\"command\":\"ls\"}", text: .Some("a"), failed: true, id: 4, note: "n", thread: "t1" }.line_of()
+    assert full == "{\"v\":1,\"id\":4,\"event\":\"tool_result\",\"name\":\"bash\",\"args\":{\"command\":\"ls\"},\"text\":\"a\",\"isError\":true,\"thread\":\"t1\",\"note\":\"n\"}\n"
+}
+
+test "who reads all or changes what the model is told is named in the question" {
+    assert hears_of("a", ["tool_call", "agent_settled", "tick"]).powers() == ""
+    assert hears_of("a", ["message_end"]).powers() == "read the whole conversation"
+    for e in ["tool_result", "input", "before_agent_start"] { assert hears_of("a", [e.clone()]).powers() == "change what the model is told" }
+    let check: PluginCheck = PluginCheck { plugin: hears_of("a", ["message_end", "input"]), from: "" }
+    assert check.question() == "Let the plugin a run, and read the whole conversation and change what the model is told?"
+    check.replaces = true
+    assert check.question().ends_with("is told, instead of the one you allowed?")
+    let said: str = std.text.join(hears_of("a", ["turn_end", "session_start", "tick"]).describe(), "\n")
+    assert said == "does something every 5 seconds\nis told of: turn end, session start\ncan write to the model as if it were you\ncan tell the time"
+}
+
+test "the last note of a plugin on a branch is the one that counts" {
+    provide { std.sys.Host } {
+        let s: Session = new_session("", "/x")
+        assert s.plugin_note("a") == ""
+        s.append_plugin_note("a", "1")
+        let at: str = s.leaf.clone()
+        s.append_plugin_note("b", "other")
+        s.append_plugin_note("a", "2")
+        assert s.plugin_note("a") == "2" && s.plugin_note("b") == "other" && s.context().len() == 0
+        s.move_to(at)
+        assert s.plugin_note("a") == "1" && s.plugin_note("b") == ""
+    }
+}
+
+test "what plugins show is one line, in the order that they came, and only of the main session" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let shown: Vec<(u64, str, str)> = [(0, "a", "one"), (0, "b", "two"), (0, "a", "three"), (t1, "c", "four")]
+        for (i, key, text) in shown {
+            session_line(mut h, i, "{\"type\":\"extension_ui_request\",\"id\":\"x\",\"method\":\"setStatus\",\"statusKey\":\"$key\",\"statusText\":\"$text\"}")
+        }
+        assert without_codes(h.plugin_line(80), "") == "three · two" && without_codes(h.plugin_line(8), "") == "three ·…"
+        session_line(mut h, 0, r#"{"type":"extension_ui_request","id":"x","method":"setStatus","statusKey":"a"}"#)
+        assert without_codes(h.plugin_line(80), "") == "two"
+        // Nobody waits for an answer, and what one says by itself is not the report of the session.
+        session_line(mut h, 0, r#"{"type":"extension_ui_request","id":"x","method":"notify","message":"hey","notifyType":"error","plugin":"a"}"#)
+        assert h.threads[0].error == "" && h.threads[0].report == "" && h.events[h.events.len() - 1].text == "a: hey" && sent(mut h, 0).len() == 0
+        // The plugins see what the user writes, not what threads say.
+        hub_prompt(mut h, 0, "from a thread", "followUp", [])
+        let _ = h.prompt("main", "from the user", [], "followUp")
+        let lines: Vec<str> = sent(mut h, 0)
+        assert lines.len() == 2 && !lines[0].contains("source") && lines[1].starts_with("{\"source\":\"interactive\",\"id\":")
+        close_test_hub(move h)
+    }
+}
+
+/// Writes a plugin that stays, and returns its program.
+priv fn staying(folder: str, answer: str) -> str needs { std.sys.Fs } {
+    let program: str = std.path.join(folder, "program")
+    try {
+        write_program(program, "#!/bin/sh\nwhile read -r q; do id=$${q#*\\\"id\\\":}; id=$${id%%,*}\n$answer\ndone\n")?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    program
+}
+
+priv fn asked(mut c: Stayers, p: Plugin, program: str, name: str) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc } {
+    let job: PluginJob = c.ask(p, program, 0, "", PluginQuestion { event: "tool_call", name: name.clone(), args: "{}" }, 1000, [])
+    while !job.done() {
+        c.step(20000000)
+        c.settle(mut job)
+    }
+    let reply: PluginReply = job.answer()
+    job.stop()
+    reply
+}
+
+test "one that stays wakes up whoever sleeps when it says something, also after it has started again" {
+    provide { std.sys.Host, std.os.Libc } {
+        let folder: str = private_folder() ?? return
+        let p: Plugin = hears_of("stay", ["tool_call"])
+        let program: str = staying(folder, r#"case $q in *die*) exit 4;; esac; echo "{\"id\":$id}"; sleep 0.3; echo '{"status":"late"}'"#)
+        let c: Stayers = Stayers {}
+        assert c.rest() && c.outlets().0.len() == 0
+        for round in 1..3u64 {
+            assert asked(mut c, p, program, "one") is .Allow
+            assert c.rest()
+            let (ears, version) = c.outlets()
+            assert ears.len() == 2 && version == round
+            let w: Watch = open_watch()
+            for fd in ears { assert w.add(fd, ELSEWHERE) }
+            let from: u64 = mono_ms()
+            let _ = w.wait(5_000_000_000)
+            assert mono_ms() < from + 2500
+            c.step(100000000)
+            assert c.take_said().len() == 1
+            w.close()
+            let _ = asked(mut c, p, program, "die")
+            assert c.outlets().0.len() == 0
+        }
+        c.finish()
+        drop_stayers(move c)
+        drop_folder(folder)
+    }
+}
+
+test "one that stays answers by number, and starts again only so many times" {
+    provide { std.sys.Host, std.os.Libc } {
+        let folder: str = private_folder() ?? return
+        let p: Plugin = hears_of("stay", ["tool_call"])
+        let program: str = staying(folder, r#"case $q in *die*) exit 4;; *mute*) ;; *) echo "{\"say\":\"$$\"}"; echo '{"id":99}'; echo "{\"id\":$id,\"block\":\"$id\"}";; esac"#)
+        let c: Stayers = Stayers {}
+        assert c.none() && c.lacks(p)
+        assert asked(mut c, p, program, "one") is .Block { why: "1" } && asked(mut c, p, program, "two") is .Block { why: "2" }
+        assert !c.lacks(p) && !c.none()
+        // The same process both times.
+        let said: Vec<(str, str)> = c.take_said()
+        assert said.len() == 2 && said[0].1 == said[1].1 && said[0].0 == "stay" && c.take_said().len() == 0
+        let groups: Vec<u64> = []
+        c.add_groups(mut groups)
+        assert groups.len() == 1
+        match asked(mut c, p, program, "die") {
+            .Failed { why } => assert why == "it ended with code 4",
+            _ => assert false,
+        }
+        match asked(mut c, p, program, "mute") {
+            .Failed { why } => assert why == "it did not answer in 1 seconds",
+            _ => assert false,
+        }
+        assert c.lacks(p) && asked(mut c, p, program, "three") is .Block { .. }
+        let _ = asked(mut c, p, program, "die")
+        assert !c.lacks(p)
+        match asked(mut c, p, program, "four") {
+            .Failed { why } => assert why.contains("it ended 3 times"),
+            _ => assert false,
+        }
+        // Each failure had someone waiting for it, who has told of it.
+        assert c.take_troubles().len() == 0
+        // Once the user changes the plugins it may start again, if it is still there.
+        c.keep([p.clone()])
+        assert asked(mut c, p, program, "five") is .Block { .. }
+        c.keep([])
+        groups.clear()
+        c.add_groups(mut groups)
+        assert groups.len() == 0
+        c.finish()
+        drop_stayers(move c)
+        drop_folder(folder)
+    }
+}

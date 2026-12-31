@@ -27,7 +27,21 @@ fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str
 /// Gives session `i` a message: it starts on it, or queues it behind what it is doing.
 fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
-    let line: str = prompt_line(h.requests, text, behavior, images)
+    hand_over(mut h, i, prompt_line(h.requests, text, behavior, images))
+}
+
+/// The same with one that the user wrote, which its plugins may see before the model.
+priv fn user_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
+    h.requests += 1
+    hand_over(mut h, i, user_line(h.requests, text, 0, behavior, images))
+}
+
+/// Like `prompt_line`, for what the user wrote. The first `lead` bytes are pib's.
+fn user_line(number: u64, text: str, lead: u64, behavior: str, images: Vec<Block>) -> str {
+    "{\"source\":\"interactive\",${if lead > 0 { "\"lead\":$lead," } else { "" }}${prompt_line(number, text, behavior, images)[1..]}"
+}
+
+priv fn hand_over(mut h: Hub, i: u64, move line: str) needs { Sys } {
     if h.threads[i].on_hold() {
         // Whoever writes to it lets it go on, with what it had left.
         h.threads[i].halt = .Not
@@ -83,13 +97,13 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         h.threads[i].inbox = due
     }
     h.threads[i].paused = false
-    let text: str = if i == 0 { h.take_order(said, word) } else { said.clone() }
+    let text: str = if i == 0 { "${h.take_order(said, word)}${take_asides(mut h)}" } else { said.clone() }
     if h.threads[i].wait is .Some(_) {
         // Queued first, so it goes to the model together with the answer to the wait.
-        hub_prompt(mut h, i, text, "steer", images)
+        user_prompt(mut h, i, text, "steer", images)
         end_wait(mut h, i, "The user sent you a message; answer it first.")
     } else {
-        hub_prompt(mut h, i, text, behavior, images)
+        user_prompt(mut h, i, text, behavior, images)
     }
     true
 }
@@ -157,14 +171,18 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
     h.threads[i].wait = .None
     h.threads[i].unacked = 0
     h.threads[i].activity = ""
+    h.threads[i].direct = []
+    h.threads[i].owes = false
     if working {
         count += 1
         h.threads[i].status = .Stopped
         h.threads[i].ended_ms = mono_ms()
+        taker_over(mut h, i)
         hub_record(mut h, i)
         announce(mut h, i, "stopped")
     } else if paused {
         count += 1
+        taker_over(mut h, i)
         hub_record(mut h, i)
     }
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
@@ -202,8 +220,13 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
         .Some(p) => p,
         .None => return,
     }
-    // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
+    taker_over(mut h, i)
     let id: str = h.threads[i].id.clone()
+    if direct_over(mut h, i) {
+        if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
+        return
+    }
+    // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
     let note: Note = Note { from: id.clone(), text: report_text(h, i) }
     h.threads[p].inbox.push(note)
     if h.capped.len() > 0 { record_kept(mut h, p) }
@@ -296,6 +319,8 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     if h.threads[i].status == .Stopped { return }
     h.threads[i].wait = .None
     h.threads[i].activity = ""
+    // What the limit cut goes on later.
+    if i == 0 && !h.threads[0].on_hold() { questions_over(mut h) }
     if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
     if !aborted && h.capped.len() == 0 && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
@@ -399,7 +424,9 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
         for n in notes { texts.push(n.text.clone()) }
         h.threads[p].wakes += 1
         let none: Vec<Block> = []
-        hub_prompt(mut h, p, std.text.join(texts, "\n\n"), "followUp", none)
+        let news: str = if p == 0 { take_asides(mut h) } else { "" }
+        let seen: str = if p == 0 && h.watched { SEEN_NOTE } else { "" }
+        hub_prompt(mut h, p, "${std.text.join(texts, "\n\n")}$seen$news", "followUp", none)
     }
 }
 

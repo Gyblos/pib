@@ -33,13 +33,13 @@ fn Hub.greet(mut h: Hub) { h.away = false }
 /// Answers what the agents have asked for too long, which nobody answered: the call does not run. It
 /// is never a yes. Until the user is back the next ones don't wait, or each would hold up its stage.
 fn give_up_questions(mut h: Hub, now: u64) needs { Sys } {
-    if h.questions.len() == 0 { return }
+    if h.plugin_questions.len() == 0 { return }
     let late: Vec<UserQuestion> = []
-    for q in h.questions {
+    for q in h.plugin_questions {
         if q.until_ms > 0 && (now >= q.until_ms || h.away) { late.push(q.clone()) }
     }
     for q in late {
-        h.questions.retain({ one => one.id != q.id })
+        h.plugin_questions.retain({ one => one.id != q.id })
         let i: u64 = h.find(q.thread) ?? continue
         let _ = tell(mut h, i, "{\"type\":\"extension_ui_response\",\"id\":${j_quote(q.id)},\"cancelled\":true}")
         if h.away { continue }
@@ -54,6 +54,28 @@ fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool needs { std.s
     let method: str = j_str_or(doc, "method", "")
     let text: str = j_str_or(doc, "message", "")
     let thread: str = h.threads[i].id.clone()
+    if method == "setStatus" {
+        // A thread has no line of its own.
+        if i > 0 { return true }
+        let plugin: str = j_str_or(doc, "statusKey", "")
+        let shown: str = j_str_or(doc, "statusText", "")
+        let kept: Vec<(str, str)> = []
+        let found: bool = false
+        for s in h.statuses {
+            if s.0 == plugin { found = true }
+            // Each one keeps its place while it has something.
+            if s.0 != plugin { kept.push(s.clone()) } else if shown.len() > 0 { kept.push((plugin.clone(), shown.clone())) }
+        }
+        if !found && shown.len() > 0 { kept.push((plugin, shown)) }
+        h.statuses = kept
+        h.events.push(HubEvent { thread, kind: "plugin_status", data: doc.clone() })
+        return true
+    }
+    if method == "notify" && j_str(doc, "plugin") is .Some(plugin) {
+        // It says so by itself: it isn't what the session has to report.
+        h.events.push(HubEvent { thread, kind: "said", data: doc.clone(), text: "$plugin: $text" })
+        return true
+    }
     if method == "notify" {
         // What the command of a plugin says. It waits for no answer.
         if j_str_or(doc, "notifyType", "") != "error" { h.threads[i].report = text.clone() } else { h.threads[i].error = text.clone() }
@@ -61,21 +83,28 @@ fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool needs { std.s
         return true
     }
     if method != "confirm" || !h.has_user { return false }
-    h.questions.push(UserQuestion { id: j_str_or(doc, "id", ""), thread, title: j_str_or(doc, "title", ""), text, until_ms: if h.unattended(i) { mono_ms() + h.patience_ms } else { 0 } })
+    h.plugin_questions.push(UserQuestion { id: j_str_or(doc, "id", ""), thread, title: j_str_or(doc, "title", ""), text, until_ms: if h.unattended(i) { mono_ms() + h.patience_ms } else { 0 } })
     true
 }
 
+/// The line under the box, or "": what the plugins of the main session show, as far as it fits.
+fn Hub.plugin_line(h: Hub, width: u64) -> str {
+    let parts: Vec<str> = []
+    for s in h.statuses { parts.push(s.1.clone()) }
+    if parts.len() == 0 { "" } else { "$DIM${cut_text(std.text.join(parts, " · "), width)}$PLAIN" }
+}
+
 /// The question that has waited the longest.
-fn Hub.question(h: Hub) -> Option<UserQuestion> {
-    if h.questions.len() == 0 { .None } else { .Some(h.questions[0].clone()) }
+fn Hub.plugin_question(h: Hub) -> Option<UserQuestion> {
+    if h.plugin_questions.len() == 0 { .None } else { .Some(h.plugin_questions[0].clone()) }
 }
 
 /// How many questions wait for the user.
-fn Hub.asked(h: Hub) -> u64 { h.questions.len() }
+fn Hub.asked(h: Hub) -> u64 { h.plugin_questions.len() }
 
 /// What session `id` asks the user, or "".
 fn Hub.asks_user(h: Hub, id: str) -> str {
-    for q in h.questions {
+    for q in h.plugin_questions {
         if q.thread == id { return one_line(std.text.split(q.text, "\n")[0]) }
     }
     ""
@@ -83,7 +112,7 @@ fn Hub.asks_user(h: Hub, id: str) -> str {
 
 /// Whether session `id` waits for the user to answer.
 fn Hub.needs_user(h: Hub, id: str) -> bool {
-    for q in h.questions {
+    for q in h.plugin_questions {
         if q.thread == id { return true }
     }
     false
@@ -92,10 +121,10 @@ fn Hub.needs_user(h: Hub, id: str) -> bool {
 /// Takes the user's answer to question `id` to the session that waits for it.
 fn Hub.answer_question(mut h: Hub, id: str, yes: bool) needs { Sys } {
     let thread: str = ""
-    for q in h.questions {
+    for q in h.plugin_questions {
         if q.id == id { thread = q.thread.clone() }
     }
-    h.questions.retain({ q => q.id != id })
+    h.plugin_questions.retain({ q => q.id != id })
     let i: u64 = h.find(thread) ?? return
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -108,13 +137,19 @@ fn Hub.answer_question(mut h: Hub, id: str, yes: bool) needs { Sys } {
 
 /// Forgets what session `i` asked, once it has stopped.
 fn drop_questions(mut h: Hub, i: u64) {
-    if h.questions.len() == 0 { return }
+    if h.plugin_questions.len() == 0 { return }
     let thread: str = h.threads[i].id.clone()
-    h.questions.retain({ q => q.thread != thread })
+    h.plugin_questions.retain({ q => q.thread != thread })
 }
 
 /// A plugin took care of a message, so nothing else comes of it.
-fn plugin_settled(mut h: Hub, i: u64, busy: bool) needs { Sys } {
+/// `added` is what the hub had put after it.
+fn plugin_settled(mut h: Hub, i: u64, busy: bool, added: str) needs { Sys } {
+    if i == 0 && added.len() > 0 {
+        return_asides(mut h, added)
+        // Nobody will answer it, so it has no line that says who does.
+        if h.question(route_of(added)) is .Some(k) { let _ = h.questions.remove(k) ?? return }
+    }
     let thread: str = h.threads[i].id.clone()
     h.events.push(HubEvent { thread, kind: "handled" })
     if busy || h.threads[i].unacked > 0 { return }

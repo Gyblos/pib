@@ -11,22 +11,47 @@ pub struct Offer { pub kind: str, pub name: str, pub about: str = "", pub args: 
 /// An argument of a tool.
 pub struct Arg { pub name: str, pub kind: str, pub about: str, pub needed: bool = true }
 
-/// What pib asks. `event` is "before", "tool" or "command", and `name` that of the tool or command.
+/// What pib asks. `event` is "tool", "command" or one of those of `on`.
 pub struct Ask {
     pub event: str
+    /// The tool or the command, who speaks, or why a session started or a reply ended.
     pub name: str
     pub args: std.json.Value
-    /// What the user wrote after a command.
-    pub line: str = ""
-    /// The folder and the id of the session.
+    /// What the user wrote, what the tool gave or what was said.
+    pub text: str = ""
+    /// Whether the tool failed.
+    pub failed: bool = false
+    /// How long the model was at it.
+    pub seconds: u64 = 0
+    /// The folder and the id of the session, and the thread, if it is one.
     pub cwd: str = ""
     pub session: str = ""
+    pub thread: str = ""
+    /// The last `note` that the plugin kept in this session.
+    pub note: str = ""
 }
 
-pub struct Answer { pub kind: str, pub text: str = "", pub args: str = "" }
+pub struct Answer {
+    pub kind: str = ""
+    pub text: str = ""
+    pub args: str = ""
+    pub says: str = ""
+    pub prompt: str = ""
+    pub status: Option<str> = .None
+    pub note: Option<str> = .None
+}
 
-/// Looks at the calls to a tool before they run; "*" for those to any tool.
-pub fn before(tool: str) -> Offer { Offer { kind: "before", name: tool.clone() } }
+/// Hears of an event, such as "tool_call" or "agent_settled".
+pub fn on(event: str) -> Offer { Offer { kind: event.clone(), name: "" } }
+
+/// Only when it is about this tool.
+pub fn Offer.of(o: Offer, tool: str) -> Offer { Offer { name: tool.clone(), ..o.clone() } }
+
+/// Is asked "tick" every so many seconds.
+pub fn every(seconds: u64) -> Offer { Offer { kind: "tick", name: "", seconds } }
+
+/// Is kept running, instead of started for each question.
+pub fn stay() -> Offer { Offer { kind: "stay", name: "" } }
 
 /// A `/name` for the user.
 pub fn command(name: str, about: str) -> Offer { Offer { kind: "command", name: name.clone(), about: about.clone() } }
@@ -36,7 +61,7 @@ pub fn tool(name: str, about: str, args: Vec<Arg>) -> Offer {
     Offer { kind: "tool", name: name.clone(), about: about.clone(), args: args.clone() }
 }
 
-/// How long it may take, instead of 5 seconds for `before` and 60 for the others.
+/// How long it may take, instead of 5 seconds for an event and 60 for the others.
 pub fn Offer.within(o: Offer, seconds: u64) -> Offer { Offer { seconds, ..o.clone() } }
 
 pub fn text_arg(name: str, about: str) -> Arg { Arg { name: name.clone(), kind: "string", about: about.clone() } }
@@ -45,7 +70,7 @@ pub fn flag_arg(name: str, about: str) -> Arg { Arg { name: name.clone(), kind: 
 pub fn Arg.optional(a: Arg) -> Arg { Arg { needed: false, ..a.clone() } }
 
 /// An argument as text; "" when it is not there.
-pub fn Ask.text(a: Ask, name: str) -> str {
+pub fn Ask.arg(a: Ask, name: str) -> str {
     if a.args.get_view(name) is .Some(v) {
         if v.as_str() is .Some(s) { return s.clone() }
         if !v.is_null() { return v.encode() }
@@ -63,7 +88,7 @@ pub fn Ask.flag(a: Ask, name: str) -> bool {
 
 /// Where a path that the model gave leads: from the folder of the session, without `.` or `..`.
 pub fn Ask.path(a: Ask, name: str) -> str {
-    let given: str = a.text(name)
+    let given: str = a.arg(name)
     if given.len() == 0 { return "" }
     std.path.normalize(if given.starts_with("/") { given } else { std.path.join(a.cwd, given) })
 }
@@ -113,14 +138,36 @@ pub fn result(text: str) -> Answer { Answer { kind: "result", text: text.clone()
 /// The same, of a tool that could not do it.
 pub fn failure(why: str) -> Answer { Answer { kind: "failure", text: why.clone() } }
 
+/// Puts another text in the place of what the user wrote or a tool gave.
+pub fn replace(text: str) -> Answer { Answer { kind: "result", text: text.clone() } }
+
+/// Adds to the instructions of the model, until the end of its reply.
+pub fn add(text: str) -> Answer { Answer { kind: "add", text: text.clone() } }
+
 /// Shows the user something, without the model.
-pub fn say(text: str) -> Answer { Answer { kind: "say", text: text.clone() } }
+pub fn say(text: str) -> Answer { Answer { says: text.clone() } }
 
 /// Sends the model a message, as if the user had written it.
-pub fn prompt(text: str) -> Answer { Answer { kind: "prompt", text: text.clone() } }
+pub fn prompt(text: str) -> Answer { Answer { prompt: text.clone() } }
+
+/// Shows a few words under the box, until the next ones; "" takes them away.
+pub fn status(text: str) -> Answer { Answer { status: .Some(text.clone()) } }
+
+/// Keeps a text in the session, which comes with every question from then on.
+pub fn note(text: str) -> Answer { Answer { note: .Some(text.clone()) } }
+
+/// Says what `more` says too: `result("done").with(status("1 left"))`.
+pub fn Answer.with(a: Answer, more: Answer) -> Answer {
+    let out: Answer = a.clone()
+    if more.says.len() > 0 { out.says = more.says.clone() }
+    if more.prompt.len() > 0 { out.prompt = more.prompt.clone() }
+    if more.status is .Some(_) { out.status = more.status.clone() }
+    if more.note is .Some(_) { out.note = more.note.clone() }
+    out
+}
 "#
 
-/// The program: it reads one question, asks the plugin and writes its answer. `@CALL@` is the call to
+/// The program: it asks the plugin each question that comes and writes its answer. `@CALL@` is the call to
 /// the plugin, with the services that it asks for and no other.
 priv const HOST: str = r#"namespace pib_host;
 
@@ -128,12 +175,21 @@ priv fn field(doc: std.json.Value, name: str) -> str {
     if doc.get_view(name) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" }
 }
 
+priv fn number(doc: std.json.Value, name: str) -> u64 {
+    if doc.get_view(name) is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+}
+
 priv fn offers_json(offers: Vec<plugin.Offer>) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.key("offers")
     w.begin_array()
+    let stays: bool = false
     for o in offers {
+        if o.kind == "stay" {
+            stays = true
+            continue
+        }
         w.begin_object()
         w.field_str("kind", o.kind)
         w.field_str("name", o.name)
@@ -162,42 +218,70 @@ priv fn offers_json(offers: Vec<plugin.Offer>) -> str {
         w.end_object()
     }
     w.end_array()
+    if stays { w.field_bool("stay", true) }
     w.end_object()
     w.finish()
 }
 
-priv fn answer_json(a: plugin.Answer) -> str {
+priv fn answer_json(a: plugin.Answer, id: u64, problem: str) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
-    if a.kind == "block" || a.kind == "ask" { w.field_str(a.kind, a.text) }
+    if id > 0 { w.field_u64("id", id) }
+    if problem.len() > 0 { w.field_str("error", problem) }
+    if a.kind == "block" || a.kind == "ask" || a.kind == "add" { w.field_str(a.kind, a.text) }
     if a.kind == "change" {
         w.key("args")
         try { w.raw(a.args)? } catch { std.json.Bad { .. } => w.null() }
     }
     if a.kind == "result" || a.kind == "failure" { w.field_str("text", a.text) }
     if a.kind == "failure" { w.field_bool("isError", true) }
-    if a.kind == "say" || a.kind == "prompt" { w.field_str(a.kind, a.text) }
+    if a.says.len() > 0 { w.field_str("say", a.says) }
+    if a.prompt.len() > 0 { w.field_str("prompt", a.prompt) }
+    if a.status is .Some(text) { w.field_str("status", text) }
+    if a.note is .Some(text) { w.field_str("note", text) }
     w.end_object()
     w.finish()
 }
 
-priv fn write(text: str) -> u8 needs { std.sys.Stdio } {
-    try { std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?; 0 } catch { std.sys.IoError { .. } => 1 }
+priv fn ask_of(doc: std.json.Value) -> plugin.Ask {
+    plugin.Ask {
+        event: field(doc, "event"), name: field(doc, "name"), text: field(doc, "text"), cwd: field(doc, "cwd"), session: field(doc, "session"),
+        thread: field(doc, "thread"), note: field(doc, "note"), seconds: number(doc, "seconds"),
+        failed: if doc.get_view("isError") is .Some(v) { v.as_bool() ?? false } else { false },
+        args: if doc.get_view("args") is .Some(v) { v.to_owned() } else { .Null },
+    }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.SystemStdio } {
-        let doc: std.json.Value = try {
-            std.json.Value.parse(std.sys.Stdio.read_all_bytes(1000000000)?.to_str()?)?
+        let input: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+        let part: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+        let from: u64 = 0
+        try {
+            loop {
+                let seen: [u8] = input.view_of()
+                let end: u64 = from
+                while end < seen.len() && seen[end] != '\n' { end += 1 }
+                if end < seen.len() {
+                    let doc: std.json.Value = std.json.Value.parse(std.text.from_utf8_lossy(seen[0..end]))?
+                    let said: str = if field(doc, "event") == "offers" { offers_json(plugin.offers()) } else {
+                        let ask: plugin.Ask = ask_of(doc)
+                        // Only what the plugin uses can fail here.
+                        let problem: str = ""
+                        let answer: plugin.Answer = @CALL@
+                        answer_json(answer, number(doc, "id"), problem)
+                    }
+                    std.sys.Stdio.write_out(std.bytes.of_str("$said\n"))?
+                    input.consume(end + 1)
+                    from = 0
+                    continue
+                }
+                from = end
+                part.clear()
+                if std.sys.Stdio.read_in(mut part)? == 0 { return 0 }
+                input.push_bytes(part.view_of())
+            }
         } catch { _ => return 2 }
-        let event: str = field(doc, "event")
-        if event == "offers" { return write(offers_json(plugin.offers())) }
-        let ask: plugin.Ask = plugin.Ask {
-            event, name: field(doc, "name"), line: field(doc, "line"), cwd: field(doc, "cwd"), session: field(doc, "session"),
-            args: if doc.get_view("args") is .Some(v) { v.to_owned() } else { .Null },
-        }
-        let answer: plugin.Answer = @CALL@
-        write(answer_json(answer))
     }
 }
 "#
@@ -262,7 +346,7 @@ pub fn host_main(source: str) -> Result<(str, str), str> {
                 } else if kind == "std.sys.Nonzero" {
                     ("output", "a program failed: $${output.stderr.trim()}")
                 } else { ("..", kind.clone()) }
-                arms.push("$kind { $fields } => { std.sys.Stdio.eprintln(\"$said\"); return 1 }, ")
+                arms.push("$kind { $fields } => { problem = \"$said\"; plugin.allow() }, ")
             }
             "try { plugin.answer(ask)? } catch { $arms}"
         },
@@ -282,7 +366,7 @@ test "a plugin is given the services that it names, and the user is told" {
     }
     match host_main("pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {\n}") {
         .Ok((code, reach)) => {
-            assert code.contains("provide { std.sys.SystemFs, std.sys.Clock.Live } { try { plugin.answer(ask)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(\"$$path: $${kind.message()}\"); return 1 }, }")
+            assert code.contains("provide { std.sys.SystemFs, std.sys.Clock.Live } { try { plugin.answer(ask)? } catch { std.sys.IoError { kind, path } => { problem = \"$$path: $${kind.message()}\"; plugin.allow() }, }")
             assert reach == "read and write your files, also the ones with your keys and sign-ins; tell the time"
         },
         .Err(_) => assert false,

@@ -196,6 +196,8 @@ fn light_word(w: SwarmWord, text: str, spans: Vec<(u64, u64)>, at: u64) -> Vec<s
 // ---------------------------------------------------------------------------------------------
 // What is said to the model
 
+/// What tells a message with a note, also as the session files have it.
+const NOTE_MARK: str = "<pib-swarm>"
 priv const NOTE_START: str = "\n\n<pib-swarm>\n"
 priv const NOTE_END: str = "\n</pib-swarm>"
 
@@ -218,9 +220,30 @@ fn SwarmOrder.note(o: SwarmOrder) -> str {
 
 /// A message without what pib added to it.
 pub fn without_note(text: str) -> str {
-    if !text.ends_with(NOTE_END) { return without_telling(text) }
-    let at = std.text.rfind(text, NOTE_START) ?? return text.clone()
-    text[0..at].clone()
+    without_last(text, ["swarm", "route", "note"])
+}
+
+/// The note of a word that a message carries, or "". What pib adds of other kinds goes after it.
+fn note_of(text: str) -> str {
+    let said: str = without_last(text, ["route", "note"])
+    if !said.ends_with(NOTE_END) { return "" }
+    let at: u64 = std.text.rfind(said, NOTE_START) ?? return ""
+    said[at..].clone()
+}
+
+/// `text` without the notes of those kinds that it ends with.
+priv fn without_last(text: str, kinds: Vec<str>) -> str {
+    let out: str = text.clone()
+    for _ in 0..4 {
+        let before: str = out.clone()
+        for name in kinds {
+            if !out.ends_with("\n</pib-$name>") { continue }
+            let at: u64 = std.text.rfind(out, "\n\n<pib-$name") ?? continue
+            out = out[0..at].clone()
+        }
+        if out == before { break }
+    }
+    out
 }
 
 fn SwarmOrder.reminder(o: SwarmOrder) -> str {
@@ -418,6 +441,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     let ids: Vec<str> = []
     for job in jobs {
         let k: u64 = enlist_thread(mut h, i, job)
+        if i == 0 { question_taken(mut h, k, true, "") }
         h.threads[k].rush = true
         if level.len() > 0 { h.threads[k].thinking = level.clone() }
         ids.push(h.threads[k].id.clone())

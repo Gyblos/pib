@@ -1,6 +1,6 @@
 # Using pib
 
-[Installing](#installing) · [Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Installing](#installing) · [Commands](#commands-in-the-interface) · [The view with columns](#the-view-with-columns) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -32,6 +32,8 @@ You can also download the archive from [Releases](https://github.com/Gyblos/pib/
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/columns` | The chat and its threads [side by side](#the-view-with-columns), or back |
+| `/btw <question>` | A [side question](#side-questions): answered now, without tools, and it doesn't stay in the conversation |
 | `/login`, `/logout` | [Connect a provider](providers.md#connecting-an-account): ChatGPT, OpenRouter, a plan or a key; or disconnect it |
 | `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
 | `/scoped-models` | Choose the models that Ctrl+P goes through |
@@ -62,6 +64,7 @@ The keys are pi's; `/hotkeys` lists them all.
 | Shift+Enter, Ctrl+J, `\` and Enter | Add a line |
 | Tab, in an empty box | The [board of threads](#the-board-of-threads), once there are some |
 | Left, in an empty box | The screen of [leaders](#several-leaders) |
+| Ctrl+N | The [view with columns](#the-view-with-columns), or back |
 | Alt+1 to Alt+9 | Go to that leader |
 | Esc | Stop. What was waiting to be sent comes back to the box. Twice in an empty box: `/tree` |
 | Alt+Up | Take back what is waiting |
@@ -130,7 +133,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer |
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer. A line above the box repeats a question that has gone up out of the screen |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |
@@ -149,6 +152,94 @@ The cost comes with the one expected at the start, as in `$0.21 of about $0.60`,
 
 A thread that works alone leaves one line, with the start of its report.
 
+### The view with columns
+
+Ctrl+N, or `/columns`, shows the main chat in the middle, its threads at the right and your [projects](#projects) at the left, on a screen of its own. The same key goes back to the usual screen, which is as you left it plus what was said meanwhile. With one project, or none, there are two columns:
+
+```
+ Web  ● free, you can keep asking                   $0.21 │ Threads             ? 1  ● 1  ✓ 1
+                                                          │
+ ❯ did we overwrite anything from before?           02:29 │ NEEDS YOU
+ ╰─? messaging  asks something                            │ ? messaging              waits 1s
+                                                          │ │ Merge PR 2023?
+ I gave it to messaging, which has that part open.        │ ╰─y yes · n no · Enter talk to it
+                                                          │
+ ❯ can you make the front page load faster?         02:29 │ WORKING
+ ├─● hero  new thread · Run sleep 9                    3s │ ● hero     ⣶⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿       3s
+ ╰─✓ spanish  answered in 2.4s                            │ │ Run sleep 9
+                                                          │ ╰─+31 -12 · 1 file · $0.02
+ hero measures and changes the page, and spanish          │
+ translates it.                                           │ READY TO READ
+                                                          │ ✓ spanish  The 14 texts are…   0s
+ ▌ Ask Web for anything…                                  │ ╰─+14 -3 · 1 file · $0.03
+ ▌ to Web, it chooses the thread    demo/strong  medium   │
+```
+
+**You can keep asking.** Here the main session is told to stay free: it answers questions that take a look or two, and gives changes and long searches to a thread that has that part open or to a new one. It decides, and a question can go to several threads or to none. The lines under each question say where it went and how it is going, and the answer of a thread comes to the chat by itself.
+
+| Key | What it does |
+|---|---|
+| Enter | Send. The line under the box says to whom |
+| Tab | Change to whom: the main session, a new thread, or one of those there are. A new one knows what was said in the main chat |
+| Ctrl+R | Give a question to someone else. Whoever had it leaves it, and a thread that was only for it stops |
+| → in an empty box | Go to the threads: ↑ ↓ choose, Enter opens its chat, `y` and `n` answer a question, `s` stops it, `x` leaves it for later, `w` hides the column or brings it back, Esc comes back |
+| Esc, in the chat of a thread | Back to the main one |
+| ← in an empty box | Go to the [projects](#the-projects-at-the-left) |
+| ↑ ↓ in an empty box, the wheel, PgUp, PgDn | Go through the chat. End goes to its end |
+| Ctrl+↑, Ctrl+↓ | What you wrote before |
+| Ctrl+X | Copy the last reply |
+
+**Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. If you quit before, it gets it when the session goes on.
+
+**Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. So does one that waits because a [plugin](plugins.md) asks you about a call of it: the question opens under the chat. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
+
+**Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes every column: hide the others first (→ and `w`, ← and `w`).
+
+A window with less than 100 columns shows only the chat, with the count of the threads at the top, and → brings them.
+
+#### The projects at the left
+
+With several projects, the view has them at the left by itself:
+
+```
+ ◆ pib              5 projects │ Web  ● free, you can keep asking          $0.10 of $20 │ Threads
+                               │                                                        │
+ + New project               n │ ❯ did we overwrite anything from before?         03:44 │ NEEDS YOU
+ / Search                    / │ ╰─? messaging  asks something                          │ ? messaging
+                               │                                                        │ │ Merge PR 2023?
+ Web                   ? 1 ● 1 │ messaging has that part open, so it looks.             │ ╰─y yes · n no
+ │ ~/work/web · main           │                                                        │
+ │ +48 −12 · $0.10 of $20      │ ❯ can you make the front page load faster?       03:44 │ WORKING
+ ├─Main chat               now │ ╰─● hero  new thread · Run sleep 40                 2s │ ● hero
+ ├─Launch texts             2d │                                                        │ │ Run sleep 40
+ ╰─Old footer               6d │ hero measures it and changes the page.                 │ ╰─+2 -1 · 1 file
+                               │                                                        │
+ Node                      ● 2 │                                                        │
+ ╰─~/work/node · sync          │ ▌ Ask Web for anything…                                │
+                               │ ▌ to Web, it chooses the thread    demo/strong  medium │
+```
+
+Opening one puts its main chat in the middle and its threads at the right. The one you leave goes on working, and its marks tell you about it from any other: `?` and how many questions wait for you, `●` how many are at work, `■` paused by a [limit](#spending-limit), `✗` failed, `✓` ready to read. Under the chosen one are its folder and branch, the lines that differ from the last commit, what it has spent and its latest chats.
+
+| Key, after ← | What it does |
+|---|---|
+| ↑ ↓, Enter | Choose a project and open it |
+| Tab | Choose one of its chats. An older one opens next to the main one, and both can work |
+| `/` | Search by name, folder, branch or repository |
+| `n`, `e`, `x` | Make a project with [the form](#projects), change this one, take it off the list |
+| `w` | Hide the column, or bring it back |
+| → or Esc | Back to the chat |
+
+A chat that is open in a folder that is no project is there too, at the end: `e` makes it a project and `x` closes it. The order doesn't change while the view is open.
+
+The columns are 31, 72 and 47 wide in a window of 150. Below 136 the projects go away and below 100 the threads too, and ← and → bring each one, the projects in the place of the threads. While the projects are away, a line under the box says how the chats that are open are doing, as in [the usual screen](#several-leaders).
+
+**How fresh it is.** Marks change as things happen. Branch and changes are counted again every 5 seconds where something works and for the project you have chosen with ←, and every minute for the rest; a folder where git is slow is asked less often. When you go to another window nothing is counted, and it catches up as soon as you come back. If your terminal doesn't tell pib about that, it stops after five minutes without a key and with nothing at work.
+
+### Side questions
+
+`/btw which port does the server use?` asks the model on the side, also while it works. It answers from what the session already knows, without tools, and neither the question nor the answer stays in the conversation. It costs one request, which counts for the [spending limit](#spending-limit). It works in both screens and inside a thread, but not with `--engine pi`.
+
 ### Several leaders
 
 A leader is a main session, the kind you talk to. One terminal has room for nine, each with its own conversation, folder, model and threads. `/leader` starts another:
@@ -162,7 +253,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 
 With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, `■` when a [spending limit](#spending-limit) paused it, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
-Left in an empty box, or `/leaders`, shows a card for each one:
+Left in an empty box, or `/leaders`, shows a card for each one (in [the view with columns](#the-view-with-columns) Left goes to the projects):
 
 ![Four leaders as cards: what each was asked, what it does now, its context, threads, cost and folder](assets/leaders.svg)
 
@@ -207,7 +298,7 @@ The form asks for four things:
 - **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
 - **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit). When it is used up they pause, and Enter adds the same amount again.
 
-Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project.
+Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project. [The view with columns](#the-projects-at-the-left) keeps the list at the left of the chat.
 
 The list is `projects.json` in the configuration directory, which only you can read. Several pibs can use it at once, and if it is damaged pib says so and writes nothing to it. To count the changes pib runs `git` apart, so a slow one never holds up the keys. It runs no program that a repository's configuration names, so with filters of its own, such as a local Git LFS setup, a repository shows no count.
 
@@ -265,7 +356,7 @@ Blood flows in the branches of the threads that work, with a beat now and then; 
 | `megacookEffect` | `fire`: the agents are there when it goes out. `charge`: it gathers in the word and explodes |
 | `effects` | `on`, or `off` for none of this, blood included |
 
-Each of the first three can be `off` too. `/settings` has them all. There are none without at least 256 colors.
+Each of the first three can be `off` too. `/settings` has them all. There are none without at least 256 colors. [The view with columns](#the-view-with-columns) has none either: it writes only what changes, a few times a second.
 
 ## Without the interface
 
@@ -277,7 +368,7 @@ pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
 ```
 
-RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of. What the command of a [plugin](plugins.md) says arrives as pi sends it, in an `extension_ui_request` with `"method": "notify"`, and what one asks about a call, with `"method": "confirm"`: the call waits for your `extension_ui_response`, and does not run if it is `cancelled`. `plugin_check` (`plugin`) makes one ready and says what it offers. If it is not in Blood that runs it, so it also needs `agreed`, the SHA-256 of the file that the user said yes to.
+RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of. What the command of a [plugin](plugins.md) says arrives as pi sends it, in an `extension_ui_request` with `"method": "notify"`. When a plugin speaks by itself, `"plugin"` says which one. What it shows under the box comes with `"method": "setStatus"`. What one asks about a call comes with `"method": "confirm"`: the call waits for your `extension_ui_response`, and does not run if it is `cancelled`. `plugin_check` (`plugin`) makes one ready and says what it offers. If it is not in Blood that runs it, so it also needs `agreed`, the SHA-256 of the file that the user said yes to.
 
 Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 

@@ -65,14 +65,19 @@ fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } {
     }
 }
 
+/// Whether thread `i` has nothing left to do that needs its process.
+fn Hub.may_close(h: Hub, i: u64) -> bool {
+    let t: view Thread = h.threads[i]
+    if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { return false }
+    (t.inbox.len() == 0 || t.on_hold()) && t.id != h.shown && t.session_file.len() > 0
+}
+
 /// Ends the processes of threads that finished a while ago. A message brings one back from its
 /// session file, so without one the process stays.
 fn close_finished(mut h: Hub, now: u64) needs { Sys } {
     for i in 1..h.threads.len() {
-        let t: view Thread = h.threads[i]
-        if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { continue }
-        if t.inbox.len() > 0 && !t.on_hold() || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
-        if path_exists(t.session_file) { shut_down(mut h, i) }
+        if !h.may_close(i) || now < h.threads[i].used_at + LINGER_MS { continue }
+        if path_exists(h.threads[i].session_file) { shut_down(mut h, i) }
     }
 }
 

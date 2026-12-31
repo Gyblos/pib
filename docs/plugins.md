@@ -4,7 +4,8 @@ A plugin is one file that adds something to pib:
 
 - **A tool** for the model.
 - **A `/command`** for you, which says something or sends the model a message.
-- **A look at each call before it runs**, to let it run, block it with a reason, change it or ask you.
+- **A say in what happens**: before a tool runs, in what it gives, in what you write and in the instructions of the model.
+- **An ear for the rest**: when a session, a reply or a step starts and ends, what is said, or every so many seconds.
 
 They work the same in the main session, in every thread and with `-p`.
 
@@ -27,10 +28,10 @@ namespace plugin;
 
 const DANGEROUS: [str; 5] = ["rm -r", "rm -fr", "rm --recursive", "sudo ", " 777"]
 
-pub fn offers() -> Vec<Offer> { [before("bash")] }
+pub fn offers() -> Vec<Offer> { [on("tool_call").of("bash")] }
 
 pub fn answer(ask: Ask) -> Answer {
-    let words: Vec<str> = std.text.split(std.text.replace(std.text.lower(ask.text("command")), "\n", " "), " ")
+    let words: Vec<str> = std.text.split(std.text.replace(std.text.lower(ask.arg("command")), "\n", " "), " ")
     let command: str = ""
     for w in words {
         if w.len() > 0 { command.push("$w ") }
@@ -48,16 +49,54 @@ With it, pib asks you and shows the command. In a thread it is the same: the thr
 - A leader that is not on the screen shows `? 1` next to its name, and keeps the question until you go there.
 - The [spending limit](usage.md#spending-limit) takes the question away with everything it pauses. When you go on, the model is told that the call was cut, and if it makes it again you are asked again.
 
-`pib plugins guide` has the rest: tools, commands, files, and how to write one in Python or any other language. It is what the model reads. Two more examples are next to that one: [`protected-paths`](../examples/plugins/protected-paths.blood) and [`todo`](../examples/plugins/todo.blood).
+`pib plugins guide` has the rest: tools, commands, files, and how to write one in Python or any other language. It is what the model reads. Next to that one there are more:
+
+| | |
+|---|---|
+| [`protected-paths`](../examples/plugins/protected-paths.blood) | Keeps `write` and `edit` away from secrets |
+| [`folder-rules`](../examples/plugins/folder-rules.blood) | Adds the rules of the folder to the instructions |
+| [`branch`](../examples/plugins/branch.blood) | Shows the branch and how many files changed under the box, and stays running |
+| [`todo`](../examples/plugins/todo.blood) | A list for the model, and `/todos` for you |
 
 ```sh
 pib plugins check my.blood      # see what it offers and what it can reach
-pib plugins try my.blood '{"event": "before", "name": "bash", "args": {"command": "sudo ls"}}'
+pib plugins try my.blood '{"event": "tool_call", "name": "bash", "args": {"command": "sudo ls"}}'
 ```
 
 **Both run the file, because you ask for it.** Use them for what you wrote, not to look at what somebody sent you: a plugin that is not in Blood can do anything that you can.
 
 Plugins in Blood need its compiler. In other languages they need whatever runs them.
+
+## What it can hear of
+
+The names are pi's, but for `tick`. On the first four pib waits for the answer:
+
+| | When | What it can do |
+|---|---|---|
+| `tool_call` | Before a tool runs | Let it, block it, change its arguments, or ask you |
+| `tool_result` | After it | Give the model another text |
+| `input` | You send a message, or ask something with `/btw` | Send another text, or don't send it |
+| `before_agent_start` | Before the reply | Add to the instructions, until the reply ends |
+| `session_start` `session_shutdown` | A session opens or closes. The first says why: `startup`, `resume`, `new`, `fork` or `reload` | |
+| `agent_start` `agent_settled` | The model starts on what you asked, or is done with it. The second says how it went and how long it took | |
+| `turn_start` `turn_end` | Each step of that | |
+| `message_end` | Something was said: by you, by the model or by a tool | |
+| `tick` | Every so many seconds, as the plugin asked | |
+
+The others are only told, and nobody waits for them. In reply they can tell you something, show it under the box, keep a note in the session, or send the model a message. After ten of those in a row without one from you, pib sends no more. With `-p`, pib gives them up to 5 seconds after the reply.
+
+**A thread asks only those with a say.** Those that look on hear of the main session, so they run once however many threads there are, and don't hear what threads do.
+
+What a plugin adds to the instructions goes at their end. If it is the same each time, the provider's cache still works.
+
+## One that stays
+
+Most plugins are started for each question. One that offers `stay()` is started once and gets its questions one after another. That is for one that takes long to start, like a server, or that has to speak first: in any language but Blood it can write a line whenever it likes, and in Blood it can ask for a `tick`. In Blood, `answer` keeps no variables either way: use a file or a note.
+
+- **It ends with its session**, and so does all that it started, also when pib is killed with `kill -9`: a small shell process watches for that.
+- **If it dies or doesn't answer in time**, what waited for it fails, as with any other. It starts again when it is needed, and after three times not until you write `/reload`.
+- **Each session has its own.** The main session starts all of them when it opens; a thread, only those with a say, the first time that it needs them. So with eight threads, one that looks at commands is nine processes.
+- **Its memory** depends on what it is. One in Blood takes 1.2 MB, and the shell that watches as much again: 2.4 MB in each session, and 21 MB with eight threads.
 
 ## What keeps you safe
 
@@ -66,8 +105,10 @@ Plugins in Blood need its compiler. In other languages they need whatever runs t
 - **What runs is what you allowed.** pib keeps its own copy. If the file changes, pib tells you and goes on with the old one.
 - **The plugins of a project**, in `.pib/plugins/`, need two things: that you [trust the folder](usage.md#project-trust), and that you allow each one. Until you trust it, nothing runs or compiles them, `check` and `try` included. Then they also go with the threads that it starts, even in another folder.
 - **You see what it can reach.** One in Blood has to name the files, network or programs that it uses, or it does not compile. One in another language can do anything that you can.
+- **Reading the whole conversation, or changing what the model is told, is in the question itself**: "Let the plugin x run, and read the whole conversation?". The first is `message_end`; the second, `tool_result`, `input` and `before_agent_start`. When one in another language turns out to want that, pib asks you again.
 - **It gets no keys** of the model providers, nor your sign-ins, neither in its environment nor in what it is asked. But one that can use your files or run programs could read them in `auth.json`: pib says so before you allow it.
-- **If it fails, the call does not run.** That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds for a look at a call and 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Your own answer has no limit of time, except for those agents.
+- **If one with a say fails, what it had to decide on does not go on.** The call does not run, the model does not get what the tool gave, your message is not sent, or the reply does not start, and you are told why. That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds, or 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Only your own answer has no limit of time, except for [those agents](#write-one).
+- **If one that only looks on fails**, you are told and all goes on. After three times it is told nothing more in that session.
 
 **It sees the calls of the model, not what pib runs by itself.** Those include the tools for threads: a look at `thread_spawn` or at `*` sees them. But the check and the measurement of `grind it` and `delusional`, and the proof of a doubter, are commands that a model wrote and pib runs. Of these a plugin only sees what is in the calls to `thread_grind`, `thread_delusional` and `thread_pick`, and never a proof.
 
@@ -75,11 +116,22 @@ Plugins in Blood need its compiler. In other languages they need whatever runs t
 
 ## What it costs
 
-With no plugins, next to nothing: against pib without this feature, one question took 0.1 ms more (95% interval: 0.0 to 0.2) and eight threads 0.3 ms more (−0.2 to 0.7). The interface left alone took 14.0 MB instead of 13.8, and next to no CPU in both. The program grew 6%, 215 KB.
+With no plugins, next to nothing: against pib without this feature, one question took 0.1 ms more (95% interval: 0.0 to 0.2) and eight threads 0.3 ms more (−0.2 to 0.7). The interface left alone took 14.0 MB instead of 13.8, and next to no CPU in both. The program grew 9%, 298 KB, and what is sent to the model is the same.
 
-Each look at a call adds about 3 ms on macOS, and plugins that look at the same call go one after another: 30 commands took 106 ms without any, 187 ms with one and 503 ms with five. These are provisional numbers of a busy M1 Max; `python3 bench/plugins/cost.py` repeats them.
+Each question to a plugin takes about 3 ms on macOS, and plugins that look at the same call go one after another. One that stays takes a tenth of that:
 
-A tool also adds its description to every request, as pib's own do. A command or a look at calls adds nothing. A message of yours with the word "plugin" brings a line that says where the guide is, once for each session.
+| 30 commands | |
+|---|---|
+| Without plugins | 91 ms |
+| With one that looks at each | 170 ms |
+| With five | 444 ms |
+| With one that stays | 98 ms |
+
+`branch` left alone, which looks at git every five seconds, takes under 1 ms of CPU each second, without that of git.
+
+These are provisional numbers of a busy M1 Max; `python3 bench/plugins/cost.py` repeats them.
+
+A tool also adds its description to every request, as pib's own do. A command or an event adds nothing. A message of yours with the word "plugin" brings a line that says where the guide is, once for each session.
 
 On disk, all of it is in pib's configuration directory:
 
@@ -87,9 +139,9 @@ On disk, all of it is in pib's configuration directory:
 |---|---|
 | `plugins/` | Your plugins |
 | `plugins.json` | Those you allowed, and what each one offers |
-| `plugin-cache/` | A program for each one, of up to 1 MB if it is in Blood. The others are deleted |
+| `plugin-cache/` | A program for each one, of 1 to 6 MB if it is in Blood: it depends on the C compiler that Blood finds. The others are deleted |
 
-## Why a program for each call
+## Why a program for each question
 
 A plugin has to be safe to stop and cheap when it does nothing. We tried five ways with the same small plugin, which looks for `rm -rf` in a command:
 
@@ -103,7 +155,7 @@ A plugin has to be safe to stop and cheap when it does nothing. We tried five wa
 
 WebAssembly was measured on Linux in Docker, and the others on macOS. On Linux a program for each call takes 0.35 ms.
 
-- A program that stays is faster, but it takes over 1 MB in each session and thread even when nobody uses it, and somebody has to watch over it. Against a model that takes seconds, 3 ms don't show.
+- A program that stays is faster, but it takes over 1 MB in each session and thread even when nobody uses it, and somebody has to watch over it. Against a model that takes seconds, 3 ms don't show. So a plugin [stays](#one-that-stays) only if it asks to.
 - A shared library, or code compiled into pib, can do all that pib can, keys included. Compiling pib again takes 1.4 s and needs its source.
 - WebAssembly can reach nothing by itself, which is good. But it needs a linker that macOS does not bring, adds 200 KB, and pib would have to write each thing that a plugin may touch. It is the one to look at again if calls get too slow.
 
@@ -115,17 +167,31 @@ These are not pi's extensions, which are TypeScript and need a JavaScript engine
 
 | | | |
 |---|---|---|
-| **Possible now** | 10 | `bash-spawn-hook` `hello` `permission-gate` `protected-paths` `send-user-message` `subagent` `todo`* `tool-override` `truncated-tool` `with-deps` |
-| **With a bit more** | 34 | |
-| Other moments: the start and end of a session or a turn, your message, the prompt, a summary | 14 | `auto-commit-on-exit` `claude-rules` `confirm-destructive` `custom-compaction` `dirty-repo-guard` `git-checkpoint` `git-merge-and-resolve` `inline-bash` `input-transform` `input-transform-streaming` `notify` `pirate` `prompt-customizer` `trigger-compact` |
+| **Possible now** | 20 | `auto-commit-on-exit` `bash-spawn-hook` `claude-rules` `file-trigger` `git-merge-and-resolve` `hello` `inline-bash` `input-transform` `input-transform-streaming`* `notify`* `permission-gate` `pirate` `protected-paths` `send-user-message` `status-line` `subagent` `todo`* `tool-override` `truncated-tool` `with-deps` |
+| **With a bit more** | 26 | |
+| Other moments: before a session is left or shortened, a change of model, or all of the instructions | 8 | `confirm-destructive` `custom-compaction` `dirty-repo-guard` `git-checkpoint` `model-status` `prompt-customizer` `system-prompt-header` `trigger-compact` |
 | Questions for you from a tool or a command | 3 | `question` `questionnaire` `timed-confirm` |
-| Changing the session, or reading it | 13 | `bookmark` `commands` `handoff` `plan-mode` `preset` `qna` `reload-runtime` `session-name` `shutdown-command` `ssh` `structured-output` `summarize` `tools` |
-| A line of status, or skills that come with it | 4 | `dynamic-resources` `model-status` `status-line` `system-prompt-header` |
-| **Never** | 34 | |
+| Changing the session, or reading it | 12 | `bookmark` `commands` `handoff` `plan-mode` `preset` `qna` `reload-runtime` `session-name` `shutdown-command` `structured-output` `summarize` `tools` |
+| Doing the work of pib's own tools | 2 | `gondolin` `ssh` |
+| Skills that come with it | 1 | `dynamic-resources` |
+| **Never** | 32 | |
 | They draw on the screen or take the keys | 24 | `border-status-editor` `built-in-tool-renderer` `custom-footer` `custom-header` `doom-overlay` `entry-renderer` `github-issue-autocomplete` `hidden-thinking-label` `interactive-shell` `mac-system-theme` `message-renderer` `minimal-mode` `modal-editor` `overlay-qa-tests` `overlay-test` `rainbow-editor` `rpc-demo` `snake` `space-invaders` `tic-tac-toe` `titlebar-spinner` `widget-placement` `working-indicator` `working-message-test` |
 | They are model providers, or change what travels to them | 5 | `custom-provider-anthropic` `custom-provider-gitlab-duo` `debug-provider` `jev-router` `provider-payload` |
-| They need to stay running, to offer tools that you have not seen, or to decide what you trust | 5 | `dynamic-tools` `event-bus` `file-trigger` `gondolin` `project-trust` |
+| They offer tools that you have not seen, talk to other extensions, or decide what you trust | 3 | `dynamic-tools` `event-bus` `project-trust` |
 
-\* Not the same as pi's: `todo` keeps its list in `TODO.md` and not in the session.
+\* Not the same as pi's: `todo` keeps its list in `TODO.md` and not in the session, `notify` has to run a program because it has no terminal, and `input-transform-streaming` can't tell a message that interrupts.
 
-"Never" means while plugins stay this simple. We wrote three of the ten; the rest is from reading them.
+"Never" means while plugins stay this simple. We wrote four of the twenty (`folder-rules` is `claude-rules`); the rest is from reading them.
+
+## Could one bring MCP?
+
+On paper, yes; nobody has written it. It would be a plugin that stays, in Python or any other language. It starts the MCP server, answers `offers` with the server's tools, and passes each `tool` question on to it. Several questions can be open at once, and it may answer them in any order. A server has 20 seconds to say what it offers and up to 10 minutes for each call.
+
+What would be missing:
+
+- **A list of tools that changes.** They are the ones that you allowed: after a change you have to allow it again. And what you allow is the plugin's file, not the server that it starts.
+- **Images and files.** A tool of a plugin gives only text.
+- **Stopping one call.** Esc ends the whole server, which starts again when it is needed.
+- **One server for all.** Each thread that uses it would start its own.
+- **Finding tools when they are needed.** All of them go with every request, with what they cost.
+- **What a server asks of you or of the model.** For signing in, it can show you an address.
