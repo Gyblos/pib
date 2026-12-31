@@ -75,7 +75,7 @@ The model gets these tools:
 
 - If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups.
 - Limits: 4 threads at once (`--max-threads`; the agents of a swarm don't count), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot. A finished one that gets a message from another session waits for its turn too; when you write to it yourself, it starts at once.
-- With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.**
+- With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.** If it can't be made, the thread fails and takes no messages: it would work in the folder of the others.
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
 - `edit` and `write` lock the file, so two threads can change it at the same time without losing either change. Commands run with `bash` don't use the lock: for work on the same files, prefer worktrees.
 - Threads are saved next to the session and are still available when it is resumed.

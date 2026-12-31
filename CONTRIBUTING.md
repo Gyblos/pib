@@ -67,7 +67,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, and `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), and `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding).
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, and `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), and `tests/e2e_review.py`, what a review of the code found.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
