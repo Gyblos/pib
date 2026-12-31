@@ -8,7 +8,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 
 [Quick start](#quick-start) · [Threads](#threads) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
-![pib with several threads at work: one line for each, with a strip that shows what it has been doing](docs/assets/threads.svg)
+![pib with ten threads at work: how many are ready, the time and the cost, and a line for each with a strip that shows what it has been doing](docs/assets/threads.svg)
 
 <sub>The real interface, driven by a scripted model.</sub>
 
@@ -79,9 +79,9 @@ In the interface, `/help` lists the commands and Esc interrupts.
 
 Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch. To start a whole swarm at once, say `swarm it`, or `swarm it 14` for exactly fourteen agents ([more words](docs/threads.md#starting-a-swarm)).
 
-![A message that ends in "swarm it 6", the line under it with 6 agents and about what they cost, and then the six agents at work](docs/assets/swarm.svg)
+![A message that ends in "swarm it 6", the line under it with 6 agents and about what they cost, and then the six agents at work: how many are ready, and first the one that asks something](docs/assets/swarm.svg)
 
-<sub>Before and after Enter: how many agents start and about what they cost, then all six at work. More in [Swarms](docs/usage.md#swarms).</sub>
+<sub>Before and after Enter: how many agents start and about what they cost, then the six in one block, with whoever asks something first. More in [Swarms](docs/usage.md#swarms).</sub>
 
 | Command | What it does |
 |---|---|

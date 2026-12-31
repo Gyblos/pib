@@ -1,180 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 680" width="960" height="680" role="img" aria-label="pib running threads: one line for each, with a strip that shows what it has been doing">
-<rect width="960" height="680" rx="10" fill="#0a0a0a" stroke="#4b1a26"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-label="pib with ten threads at work: how many are ready, the time and the cost, and a line for each with a strip that shows what it has been doing">
+<rect width="960" height="340" rx="10" fill="#0a0a0a" stroke="#4b1a26"/>
 <circle cx="22" cy="22" r="6" fill="#dc1f3a"/>
 <circle cx="42" cy="22" r="6" fill="#ff5e90"/>
 <circle cx="62" cy="22" r="6" fill="#ffb8cc"/>
 <g font-family="'Roboto Mono','JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" xml:space="preserve">
 <rect x="22.0" y="52" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="52" width="907.2" height="20" fill="#2b1620"/>
+<rect x="30.4" y="52" width="865.2" height="20" fill="#2b1620"/>
+<rect x="895.6" y="52" width="42.0" height="20" fill="#2b1620"/>
 <text x="22.0" y="67" fill="#ff4258" textLength="8.4">❯</text>
 <text x="38.8" y="67" fill="#f2e9ea" textLength="520.8">Get the shop ready for the launch, with a swarm for each part.</text>
-<text x="22.0" y="107" fill="#ff93ae" textLength="8.4">◆</text>
-<text x="38.8" y="107" fill="#ff93ae" font-weight="700" textLength="67.2">checkout</text>
-<text x="139.6" y="107" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="107" fill="#f2e9ea" textLength="193.2">Lead the checkout swarm</text>
-<text x="22.0" y="127" fill="#f3cf7c" textLength="8.4">◆</text>
-<text x="38.8" y="127" fill="#f3cf7c" font-weight="700" textLength="50.4">search</text>
-<text x="139.6" y="127" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="127" fill="#f2e9ea" textLength="176.4">Lead the search swarm</text>
-<text x="22.0" y="147" fill="#8fe0c0" textLength="8.4">◆</text>
-<text x="38.8" y="147" fill="#8fe0c0" font-weight="700" textLength="33.6">docs</text>
-<text x="139.6" y="147" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="147" fill="#f2e9ea" textLength="159.6">Lead the docs swarm</text>
-<text x="22.0" y="167" fill="#f3cf7c" textLength="8.4">◆</text>
-<text x="38.8" y="167" fill="#f3cf7c" font-weight="700" textLength="50.4">search</text>
-<text x="106.0" y="167" fill="#ab959f" textLength="184.8">starts its own threads</text>
-<path d="M26.2 172v20M26.2 176.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="182" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="187" fill="#ff8a70" textLength="8.4">◆</text>
-<text x="55.6" y="187" fill="#ff8a70" font-weight="700" textLength="42.0">index</text>
-<text x="139.6" y="187" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="187" fill="#f2e9ea" textLength="193.2">Work on index of search</text>
-<text x="425.2" y="187" fill="#ab959f" textLength="142.8">claude-sonnet-5-6</text>
-<path d="M26.2 192V196.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<text x="895.6" y="67" fill="#6e5a64" textLength="42.0">01:35</text>
+<text x="22.0" y="107" fill="#ff4258" font-weight="700" textLength="84.0">10 threads</text>
+<text x="122.8" y="107" fill="#8fe0c0" textLength="50.4">██████</text>
+<text x="173.2" y="107" fill="#6e5a64" textLength="75.6">░░░░░░░░░</text>
+<text x="265.6" y="107" fill="#f2e9ea" textLength="58.8">4 of 10</text>
+<text x="836.8" y="107" fill="#ab959f" textLength="100.8">5.1s · $0.13</text>
+<path d="M26.2 112v20M26.2 116.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<rect x="30.4" y="122" width="8.4" height="1" fill="#6e5a64"/>
+<text x="38.8" y="127" fill="#ab959f" textLength="8.4">◌</text>
+<text x="55.6" y="127" fill="#ff93ae" textLength="67.2">checkout</text>
+<path d="M141.7 123.5h4.4M141.7 127.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M150.1 127.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="156.4" y="127" fill="#6e5a64" textLength="117.6">··············</text>
+<text x="290.8" y="127" fill="#ab959f" textLength="176.4">waiting for 3 threads</text>
+<text x="904.0" y="127" fill="#ab959f" textLength="33.6">5.1s</text>
+<path d="M26.2 132v20" stroke="#6e5a64" fill="none"/>
+<path d="M43.0 132v20M43.0 136.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<rect x="47.2" y="142" width="8.4" height="1" fill="#6e5a64"/>
+<text x="55.6" y="147" fill="#d9a273" textLength="42.0">● api</text>
+<path d="M150.1 147.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M158.5 143.5h4.4M158.5 147.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M166.9 147.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M175.3 135.5h96.8M175.3 139.5h96.8M175.3 143.5h96.8M175.3 147.5h96.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="290.8" y="147" fill="#fff3ec" textLength="25.2">Run</text>
+<text x="324.4" y="147" fill="#ffa8b2" textLength="8.4">s</text>
+<text x="332.8" y="147" fill="#ff5e78" textLength="8.4">h</text>
+<text x="349.6" y="147" fill="#d76c80" textLength="8.4">c</text>
+<text x="358.0" y="147" fill="#c37384" textLength="8.4">h</text>
+<text x="366.4" y="147" fill="#af7a88" textLength="8.4">e</text>
+<text x="374.8" y="147" fill="#9b828d" textLength="92.4">ck.sh api 2</text>
+<text x="904.0" y="147" fill="#ab959f" textLength="33.6">4.7s</text>
+<path d="M26.2 152v20" stroke="#6e5a64" fill="none"/>
+<path d="M43.0 152v20M43.0 156.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<rect x="47.2" y="162" width="8.4" height="1" fill="#6e5a64"/>
+<text x="55.6" y="167" fill="#ff93ae" textLength="58.8">● forms</text>
+<path d="M150.1 167.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M158.5 163.5h4.4M158.5 167.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M166.9 155.5h88.4M166.9 159.5h88.4M166.9 163.5h88.4M166.9 167.5h88.4" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M259.3 159.5h12.8M259.3 163.5h12.8M259.3 167.5h12.8" stroke="#f3cf7c" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="290.8" y="167" fill="#ff5e78" textLength="8.4">w</text>
+<text x="299.2" y="167" fill="#ffa8b2" textLength="8.4">r</text>
+<text x="307.6" y="167" fill="#ffd5d4" textLength="8.4">i</text>
+<text x="316.0" y="167" fill="#fff3ec" textLength="25.2">tin</text>
+<text x="341.2" y="167" fill="#ffd5d4" textLength="8.4">g</text>
+<text x="358.0" y="167" fill="#ff5e78" textLength="8.4">a</text>
+<text x="374.8" y="167" fill="#d76c80" textLength="8.4">c</text>
+<text x="383.2" y="167" fill="#c37384" textLength="8.4">h</text>
+<text x="391.6" y="167" fill="#af7a88" textLength="8.4">a</text>
+<text x="400.0" y="167" fill="#9b828d" textLength="25.2">nge</text>
+<text x="904.0" y="167" fill="#ab959f" textLength="33.6">4.7s</text>
+<path d="M26.2 172v20" stroke="#6e5a64" fill="none"/>
+<path d="M43.0 172V176.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<rect x="47.2" y="182" width="8.4" height="1" fill="#6e5a64"/>
+<text x="55.6" y="187" fill="#f3cf7c" textLength="67.2">● review</text>
+<path d="M150.1 187.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M158.5 183.5h4.4M158.5 187.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M166.9 187.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<path d="M175.3 175.5h96.8M175.3 179.5h96.8M175.3 183.5h96.8M175.3 187.5h96.8" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="290.8" y="187" fill="#c37384" textLength="8.4">R</text>
+<text x="299.2" y="187" fill="#d76c80" textLength="8.4">u</text>
+<text x="307.6" y="187" fill="#eb657c" textLength="8.4">n</text>
+<text x="324.4" y="187" fill="#ffa8b2" textLength="8.4">s</text>
+<text x="332.8" y="187" fill="#ffd5d4" textLength="8.4">h</text>
+<text x="349.6" y="187" fill="#fff3ec" textLength="16.8">ch</text>
+<text x="366.4" y="187" fill="#ffd5d4" textLength="8.4">e</text>
+<text x="374.8" y="187" fill="#ffa8b2" textLength="8.4">c</text>
+<text x="383.2" y="187" fill="#ff5e78" textLength="8.4">k</text>
+<text x="391.6" y="187" fill="#eb657c" textLength="8.4">.</text>
+<text x="400.0" y="187" fill="#d76c80" textLength="8.4">s</text>
+<text x="408.4" y="187" fill="#c37384" textLength="8.4">h</text>
+<text x="425.2" y="187" fill="#9b828d" textLength="67.2">review 4</text>
+<text x="904.0" y="187" fill="#ab959f" textLength="33.6">4.7s</text>
+<path d="M26.2 192v20M26.2 196.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="30.4" y="202" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="207" fill="#d3b3e0" textLength="8.4">◆</text>
-<text x="55.6" y="207" fill="#d3b3e0" font-weight="700" textLength="58.8">ranking</text>
-<text x="139.6" y="207" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="207" fill="#f2e9ea" textLength="210.0">Work on ranking of search</text>
-<text x="442.0" y="207" fill="#ab959f" textLength="134.4">claude-haiku-5-5</text>
-<text x="22.0" y="227" fill="#8fe0c0" textLength="8.4">◆</text>
-<text x="38.8" y="227" fill="#8fe0c0" font-weight="700" textLength="33.6">docs</text>
-<text x="89.2" y="227" fill="#ab959f" textLength="184.8">starts its own threads</text>
-<path d="M26.2 232v20M26.2 236.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<text x="38.8" y="207" fill="#ab959f" textLength="8.4">◌</text>
+<text x="55.6" y="207" fill="#f3cf7c" textLength="50.4">search</text>
+<path d="M141.7 207.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="148.0" y="207" fill="#6e5a64" textLength="126.0">···············</text>
+<text x="290.8" y="207" fill="#ab959f" textLength="168.0">waiting for 1 thread</text>
+<text x="904.0" y="207" fill="#ab959f" textLength="33.6">5.1s</text>
+<path d="M26.2 212v20M26.2 216.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
+<rect x="30.4" y="222" width="8.4" height="1" fill="#6e5a64"/>
+<text x="38.8" y="227" fill="#8fe0c0" textLength="50.4">✓ docs</text>
+<path d="M141.7 227.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
+<text x="148.0" y="227" fill="#6e5a64" textLength="126.0">···············</text>
+<text x="290.8" y="227" fill="#ab959f" textLength="193.2">The docs swarm is done.</text>
+<text x="904.0" y="227" fill="#ab959f" textLength="33.6">5.0s</text>
+<path d="M26.2 232V236.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
 <rect x="30.4" y="242" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="247" fill="#fbdcc8" textLength="8.4">◆</text>
-<text x="55.6" y="247" fill="#fbdcc8" font-weight="700" textLength="42.0">guide</text>
-<text x="139.6" y="247" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="247" fill="#f2e9ea" textLength="176.4">Work on guide of docs</text>
-<text x="408.4" y="247" fill="#ab959f" textLength="134.4">claude-haiku-5-5</text>
-<path d="M26.2 252V256.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="262" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="267" fill="#ff5e90" textLength="8.4">◆</text>
-<text x="55.6" y="267" fill="#ff5e90" font-weight="700" textLength="67.2">examples</text>
-<text x="139.6" y="267" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="267" fill="#f2e9ea" textLength="201.6">Work on examples of docs</text>
-<text x="433.6" y="267" fill="#ab959f" textLength="134.4">claude-haiku-5-5</text>
-<text x="22.0" y="287" fill="#ff93ae" textLength="8.4">◆</text>
-<text x="38.8" y="287" fill="#ff93ae" font-weight="700" textLength="67.2">checkout</text>
-<text x="122.8" y="287" fill="#ab959f" textLength="184.8">starts its own threads</text>
-<path d="M26.2 292v20M26.2 296.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="302" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="307" fill="#ff93ae" textLength="8.4">◆</text>
-<text x="55.6" y="307" fill="#ff93ae" font-weight="700" textLength="42.0">forms</text>
-<text x="139.6" y="307" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="307" fill="#f2e9ea" textLength="210.0">Work on forms of checkout</text>
-<text x="442.0" y="307" fill="#ab959f" textLength="142.8">claude-sonnet-5-6</text>
-<path d="M26.2 312V316.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="322" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="327" fill="#f3cf7c" textLength="8.4">◆</text>
-<text x="55.6" y="327" fill="#f3cf7c" font-weight="700" textLength="50.4">review</text>
-<text x="139.6" y="327" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="327" fill="#f2e9ea" textLength="218.4">Work on review of checkout</text>
-<text x="22.0" y="347" fill="#ff93ae" textLength="8.4">◆</text>
-<text x="38.8" y="347" fill="#ff93ae" font-weight="700" textLength="67.2">checkout</text>
-<text x="122.8" y="347" fill="#ab959f" textLength="184.8">starts its own threads</text>
-<path d="M26.2 352V356.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="362" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="367" fill="#d9a273" textLength="8.4">◆</text>
-<text x="55.6" y="367" fill="#d9a273" font-weight="700" textLength="25.2">api</text>
-<text x="139.6" y="367" fill="#ab959f" textLength="58.8">started</text>
-<text x="215.2" y="367" fill="#f2e9ea" textLength="193.2">Work on api of checkout</text>
-<text x="425.2" y="367" fill="#ab959f" textLength="109.2">pib/t8-85bd6e</text>
-<text x="22.0" y="407" fill="#ff5e90" textLength="8.4">⠼</text>
-<text x="38.8" y="407" fill="#9b828d" textLength="109.2">Waiting for 3</text>
-<text x="156.4" y="407" fill="#af7a88" textLength="8.4">t</text>
-<text x="164.8" y="407" fill="#c37384" textLength="8.4">h</text>
-<text x="173.2" y="407" fill="#d76c80" textLength="8.4">r</text>
-<text x="181.6" y="407" fill="#eb657c" textLength="8.4">e</text>
-<text x="190.0" y="407" fill="#ff5e78" textLength="8.4">a</text>
-<text x="198.4" y="407" fill="#ffa8b2" textLength="8.4">d</text>
-<text x="206.8" y="407" fill="#ffd5d4" textLength="8.4">s</text>
-<text x="232.0" y="407" fill="#ab959f" textLength="33.6">3.6s</text>
-<path d="M26.2 412v20M26.2 416.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="422" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="427" fill="#ff93ae" textLength="84.0">◆ checkout</text>
-<path d="M141.7 423.5h4.4M141.7 427.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M150.1 427.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="164.8" y="427" fill="#6e5a64" textLength="109.2">·············</text>
-<text x="290.8" y="427" fill="#ab959f" textLength="176.4">waiting for 3 threads</text>
-<text x="484.0" y="427" fill="#ab959f" textLength="33.6">3.5s</text>
-<path d="M26.2 432v20" stroke="#6e5a64" fill="none"/>
-<path d="M43.0 432v20M43.0 436.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="47.2" y="442" width="8.4" height="1" fill="#6e5a64"/>
-<text x="55.6" y="447" fill="#d9a273" textLength="42.0">◆ api</text>
-<path d="M158.5 447.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M175.3 443.5h4.4M175.3 447.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M183.7 447.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M192.1 435.5h80.0M192.1 439.5h80.0M192.1 443.5h80.0M192.1 447.5h80.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="290.8" y="447" fill="#9b828d" textLength="159.6">Run sh check.sh api</text>
-<text x="458.8" y="447" fill="#af7a88" textLength="8.4">2</text>
-<text x="484.0" y="447" fill="#ab959f" textLength="33.6">2.9s</text>
-<path d="M26.2 452v20" stroke="#6e5a64" fill="none"/>
-<path d="M43.0 452v20M43.0 456.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="47.2" y="462" width="8.4" height="1" fill="#6e5a64"/>
-<text x="55.6" y="467" fill="#ff93ae" textLength="58.8">◆ forms</text>
-<path d="M150.1 467.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M166.9 463.5h4.4M166.9 467.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M175.3 467.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M183.7 455.5h38.0M183.7 459.5h38.0M183.7 463.5h38.0M183.7 467.5h38.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M225.7 467.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M234.1 455.5h38.0M234.1 459.5h38.0M234.1 463.5h38.0M234.1 467.5h38.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="290.8" y="467" fill="#9b828d" textLength="193.2">Run sh check.sh forms 2</text>
-<text x="500.8" y="467" fill="#ab959f" textLength="33.6">3.1s</text>
-<path d="M26.2 472v20" stroke="#6e5a64" fill="none"/>
-<path d="M43.0 472V476.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="47.2" y="482" width="8.4" height="1" fill="#6e5a64"/>
-<text x="55.6" y="487" fill="#f3cf7c" textLength="67.2">◆ review</text>
-<path d="M150.1 487.5h21.2" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M175.3 483.5h4.4M175.3 487.5h4.4" stroke="#c08fe0" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M183.7 487.5h4.4" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<path d="M192.1 475.5h80.0M192.1 479.5h80.0M192.1 483.5h80.0M192.1 487.5h80.0" stroke="#ff3352" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="290.8" y="487" fill="#9b828d" textLength="201.6">Run sh check.sh review 4</text>
-<text x="509.2" y="487" fill="#ab959f" textLength="33.6">3.1s</text>
-<path d="M26.2 492v20M26.2 496.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="502" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="507" fill="#f3cf7c" textLength="67.2">◆ search</text>
-<path d="M141.7 507.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="156.4" y="507" fill="#6e5a64" textLength="117.6">··············</text>
-<text x="290.8" y="507" fill="#ab959f" textLength="176.4">waiting for 2 threads</text>
-<text x="484.0" y="507" fill="#ab959f" textLength="33.6">3.5s</text>
-<path d="M26.2 512v20M26.2 516.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="522" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="527" fill="#8fe0c0" textLength="50.4">◆ docs</text>
-<path d="M141.7 527.5h12.8" stroke="#8f7682" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="0 4.2"/>
-<text x="156.4" y="527" fill="#6e5a64" textLength="117.6">··············</text>
-<text x="290.8" y="527" fill="#ab959f" textLength="176.4">waiting for 2 threads</text>
-<text x="484.0" y="527" fill="#ab959f" textLength="33.6">3.5s</text>
-<path d="M26.2 532V536.0q0 6 4.2 6" stroke="#6e5a64" fill="none"/>
-<rect x="30.4" y="542" width="8.4" height="1" fill="#6e5a64"/>
-<text x="38.8" y="547" fill="#ab959f" textLength="302.4">… 4 more at work · Tab for the board</text>
-<rect x="22.0" y="572" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="572" width="907.2" height="20" fill="#2b1620"/>
-<rect x="22.0" y="572" width="4.2" height="20" fill="#ff4258"/>
-<rect x="22.0" y="592" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="592" width="8.4" height="20" fill="#2b1620"/>
-<rect x="38.8" y="592" width="529.2" height="20" fill="#2b1620"/>
-<rect x="568.0" y="592" width="369.6" height="20" fill="#2b1620"/>
-<rect x="22.0" y="592" width="4.2" height="20" fill="#ff4258"/>
-<text x="38.8" y="607" fill="#6e5a64" textLength="529.2">Enter steers it · Alt+Enter waits for the end · Escape stops it</text>
-<rect x="22.0" y="612" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="612" width="907.2" height="20" fill="#2b1620"/>
-<rect x="22.0" y="612" width="4.2" height="20" fill="#ff4258"/>
-<rect x="22.0" y="632" width="8.4" height="20" fill="#2b1620"/>
-<rect x="30.4" y="632" width="8.4" height="20" fill="#2b1620"/>
-<rect x="38.8" y="632" width="42.0" height="20" fill="#2b1620"/>
-<rect x="80.8" y="632" width="126.0" height="20" fill="#2b1620"/>
-<rect x="206.8" y="632" width="16.8" height="20" fill="#2b1620"/>
-<rect x="223.6" y="632" width="50.4" height="20" fill="#2b1620"/>
-<rect x="274.0" y="632" width="352.8" height="20" fill="#2b1620"/>
-<rect x="626.8" y="632" width="302.4" height="20" fill="#2b1620"/>
-<rect x="929.2" y="632" width="8.4" height="20" fill="#2b1620"/>
-<rect x="22.0" y="632" width="4.2" height="20" fill="#ff4258"/>
-<text x="38.8" y="647" fill="#6e5a64" textLength="42.0">demo/</text>
-<text x="80.8" y="647" fill="#ab959f" textLength="126.0">claude-opus-5-6</text>
-<text x="223.6" y="647" fill="#dc5269" textLength="50.4">medium</text>
-<text x="626.8" y="647" fill="#ab959f" textLength="168.0">2.7k of 200k · $0.14</text>
-<text x="820.0" y="647" fill="#ab959f" textLength="109.2">~/shop · main</text>
-<rect x="22.0" y="662" width="8.4" height="2" fill="#ff4258"/>
-<rect x="30.4" y="662" width="907.2" height="1" fill="#6e5a64"/>
+<text x="38.8" y="247" fill="#ab959f" textLength="403.2">… 4 more: 1 at work, 3 ready · Tab for the board</text>
+<rect x="22.0" y="272" width="8.4" height="20" fill="#2b1620"/>
+<rect x="30.4" y="272" width="8.4" height="20" fill="#2b1620"/>
+<rect x="38.8" y="272" width="529.2" height="20" fill="#2b1620"/>
+<rect x="568.0" y="272" width="369.6" height="20" fill="#2b1620"/>
+<rect x="22.0" y="272" width="4.2" height="20" fill="#ff4258"/>
+<text x="38.8" y="287" fill="#6e5a64" textLength="529.2">Enter steers it · Alt+Enter waits for the end · Escape stops it</text>
+<rect x="22.0" y="292" width="8.4" height="20" fill="#2b1620"/>
+<rect x="30.4" y="292" width="8.4" height="20" fill="#2b1620"/>
+<rect x="38.8" y="292" width="25.2" height="20" fill="#2b1620"/>
+<rect x="64.0" y="292" width="33.6" height="20" fill="#2b1620"/>
+<rect x="97.6" y="292" width="25.2" height="20" fill="#2b1620"/>
+<rect x="122.8" y="292" width="42.0" height="20" fill="#2b1620"/>
+<rect x="164.8" y="292" width="50.4" height="20" fill="#2b1620"/>
+<rect x="215.2" y="292" width="16.8" height="20" fill="#2b1620"/>
+<rect x="232.0" y="292" width="50.4" height="20" fill="#2b1620"/>
+<rect x="282.4" y="292" width="344.4" height="20" fill="#2b1620"/>
+<rect x="626.8" y="292" width="302.4" height="20" fill="#2b1620"/>
+<rect x="929.2" y="292" width="8.4" height="20" fill="#2b1620"/>
+<rect x="22.0" y="292" width="4.2" height="20" fill="#ff4258"/>
+<text x="38.8" y="307" fill="#ab959f" textLength="16.8">to</text>
+<text x="64.0" y="307" fill="#ff4258" font-weight="700" textLength="33.6">main</text>
+<text x="122.8" y="307" fill="#6e5a64" textLength="42.0">demo/</text>
+<text x="164.8" y="307" fill="#ab959f" textLength="50.4">strong</text>
+<text x="232.0" y="307" fill="#dc5269" textLength="50.4">medium</text>
+<text x="626.8" y="307" fill="#ab959f" textLength="168.0">3.3k of 200k · $0.16</text>
+<text x="820.0" y="307" fill="#ab959f" textLength="109.2">~/shop · main</text>
+<rect x="22.0" y="322" width="8.4" height="2" fill="#ff4258"/>
+<rect x="30.4" y="322" width="907.2" height="1" fill="#6e5a64"/>
 </g></svg>
