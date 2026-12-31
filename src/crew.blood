@@ -860,7 +860,7 @@ fn queued_lines(ui: Ui, h: Hub, i: u64, width: u64) -> Vec<str> {
             for line in std.text.split(plain_text(without_note(ui.queued[mine[n]])), "\n") {
                 for part in wrap_text(line, if width > 12 { width - 2 } else { 8 }) { rows.push(part.clone()) }
             }
-            for r in 0..(if rows.len() > 3 { 3 } else { rows.len() }) { out.push("$USER_BAND${if r == 0 { "$ACCENT❯$SOFT$USER_BAND " } else { "  " }}${if r == 2 && rows.len() > 3 { "${cut_text(rows[r], width - 4)}…" } else { rows[r] }}$FILL") }
+            for r in 0..(if rows.len() > 3 { 3 } else { rows.len() }) { out.push("$USER_BAND${if r == 0 { "$ACCENT❯$SOFT$USER_BAND " } else { "  " }}${if r == 2 && rows.len() > 3 { "${cut_text(rows[r], width - 4)}…" } else { rows[r].clone() }}$FILL") }
         }
         // One line for those that go together.
         group += 1
