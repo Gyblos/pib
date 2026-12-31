@@ -48,11 +48,19 @@ def cut_calls(box):
     """Whether a tool call was under way when the limit came. The scripted model takes it as done; a real one is told to look."""
     for folder, _, files in os.walk(os.path.join(box.agent, "sessions")):
         for name in files:
+            asked, answered = set(), set()
             with open(os.path.join(folder, name)) as f:
                 for line in f:
                     m = json.loads(line).get("message") or {}
-                    if m.get("role") == "toolResult" and m.get("isError") and "abort" in json.dumps(m["content"]).lower() and m["toolName"] == "bash":
-                        return True
+                    if m.get("role") == "assistant":
+                        asked |= {c["id"] for c in m["content"] if c.get("type") == "toolCall" and c["name"] == "bash"}
+                    if m.get("role") == "toolResult":
+                        answered.add(m["toolCallId"])
+                        if m.get("isError") and "abort" in json.dumps(m["content"]).lower() and m["toolName"] == "bash":
+                            return True
+            # pi may end before it writes the result.
+            if asked - answered:
+                return True
     return False
 
 
