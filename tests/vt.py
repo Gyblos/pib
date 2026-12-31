@@ -17,7 +17,6 @@ class Screen:
         self.buf = ""
         self.kept = None
         self.wraps = True
-        self.shown = None          # while a frame is being painted, the lines of the one before
 
     def top(self):
         return self.view
@@ -57,10 +56,6 @@ class Screen:
                 self.lines, self.view, self.r, self.c = [[]], 0, 0, 0
             elif self.kept:
                 (self.lines, self.view, self.r, self.c), self.kept = self.kept, None
-            return
-        if params == "?2026" and final in "hl":
-            # As a terminal does, it shows a frame once all of it is there. What is above the view stays as it is.
-            self.shown = self.lines[:self.view] + [line[:] for line in self.lines[self.view:]] if final == "h" else None
             return
         if params == "?7" and final in "hl":
             self.wraps = final == "h"
@@ -120,7 +115,7 @@ class Screen:
         self.buf = s[i:]
 
     def text(self, last=None):
-        out = ["".join(l).rstrip() for l in (self.lines if self.shown is None else self.shown)]
+        out = ["".join(l).rstrip() for l in self.lines]
         while out and not out[-1]:
             out.pop()
         return "\n".join(out if last is None else out[-last:])
@@ -149,7 +144,7 @@ class Term:
         end = time.time() + seconds
         while True:
             left = end - time.time()
-            r, _, _ = select.select([self.fd], [], [], max(0, min(left, 0.05)))
+            r, _, _ = select.select([self.fd], [], [], min(left, 0.05) if left > 0 else 0.01 if self.mid_frame() else 0)
             if r:
                 try:
                     data = os.read(self.fd, 65536)
@@ -166,8 +161,14 @@ class Term:
                     text = self.pending[:e.start].decode()
                     self.pending = self.pending[e.start:]
                 self.screen.feed(text)
-            if time.time() >= end:
+            # Not in the middle of a frame, which macOS gives in pieces of 1 KB: a terminal waits for
+            # its end too.
+            if time.time() >= end + (0.3 if self.mid_frame() else 0):
                 return True
+
+    def mid_frame(self):
+        start = self.raw.rfind(b"\x1b[?2026h")
+        return start >= 0 and self.raw.find(b"\x1b[?2026l", start) < 0
 
     def wait_for(self, pattern, timeout=10, last=None):
         end = time.time() + timeout
@@ -194,7 +195,6 @@ class Term:
         if self.status is None:
             _, status = os.waitpid(self.pid, 0)
             self.status = os.waitstatus_to_exitcode(status)
-            self.screen.shown = None
 
     def close(self, timeout=10):
         end = time.time() + timeout

@@ -289,6 +289,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     for line in work { lines.push(line.clone()) }
     // In the view they have a column of their own.
     let crew: Vec<str> = if ui.view { [] } else { crew_lines(ui, h, i, now, width) }
+    if i == 0 { crew = with_effect(ui, move crew, crew_heads(ui, h, i), now) }
     let state: Vec<str> = []
     let grinding: bool = i == 0 && (h.grinding() || h.dreaming())
     let stage: Vec<str> = if i == 0 { stage_lines(ui, h, now, width) } else { [] }

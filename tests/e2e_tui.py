@@ -629,7 +629,7 @@ def test_tui_logo(box):
 
 def test_tui_many_threads(box):
     """Twenty threads that start together take seventeen lines of a tall window at most, and two when they end."""
-    task = scn(call("bash", command="sleep 1"), say("fine"))
+    task = scn(call("bash", command="sleep 3"), say("fine"))
     main = scn({"parallel": [call("thread_spawn", task=task, name=f"job-{k}") for k in range(20)]}, call("thread_wait"), say("All of them."))
     t = box.term("--max-threads", "12", rows=60)
     assert t.wait_for(r"/help", 10), t.screen.text()
@@ -776,11 +776,12 @@ def test_tui_suspend(box):
 
 def test_tui_swarm_word(box):
     """The box says what the word will do before it is sent, and what pib adds to the message is never shown."""
+    settings(box, effects=False)
     t = box.term()
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send("tidy up, swarm it 2")
     assert t.wait_for(r"swarm it · 2 agents · \S+ starts it", 5), t.screen.text()
-    jobs = [{"name": n, "task": scn(call("bash", command="sleep 1"), say(f"{n} is tidy"))} for n in ("north", "south")]
+    jobs = [{"name": n, "task": scn(call("bash", command="sleep 3"), say(f"{n} is tidy"))} for n in ("north", "south")]
     t.send(" " + scn(call("thread_swarm", agents=jobs), say("all is tidy")) + "\r")
     assert t.wait_for(r"swarm it  ░+  0 of 2 [\s\S]*● north ", 10) and t.wait_for(r"all is tidy\s*\n", 15), t.screen.text()
     assert "pib-swarm" not in t.screen.text() and "asks pib for" not in t.screen.text(), t.screen.text()

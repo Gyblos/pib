@@ -166,6 +166,7 @@ fn new_theme(dark: bool, depth: Depth, simple: bool) -> Theme {
         let (from, to, step): (str, str, u64) = if k < 6 { (SHINE[if dark { 0 } else { 3 }].clone(), SHINE[if dark { 1 } else { 4 }].clone(), k * 2) } else { (SHINE[if dark { 1 } else { 4 }].clone(), SHINE[if dark { 2 } else { 5 }].clone(), k * 5 / 2 - 12) }
         codes[60 + k] = color_code(depth, between(from, to, step), if k < 3 { "2" } else if k < 8 { "91" } else { "97" }, false)
     }
+    effect_codes(mut codes, dark, depth)
     // Without colors, what is chosen still has to show.
     if depth == .None || depth == .Few { codes[25] = "7" }
     Theme { dark, depth, simple, codes }
