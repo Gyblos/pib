@@ -169,6 +169,8 @@ pub struct Hub {
     pub spent: f64 = 0.0
     /// The limit of its project, if it has one of its own.
     pub quota: Option<Quota> = .None
+    /// The model that keeps it from counting, or "".
+    unkept: str = ""
     /// Why the hub stopped every session, once it has.
     pub capped: str = ""
     /// The swarm that the user asked for and the main session has not started.
@@ -600,7 +602,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     abandon_grind(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, quota: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, quota: _, unkept: _, capped: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },

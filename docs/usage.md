@@ -289,7 +289,7 @@ The first time you start pib in a folder that has files for the agent, it lists 
 `--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
-- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those stop and the rest go on. It counts in the interface only, not with `-p`.
+- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those stop and the rest go on. It counts in the interface only, not with `-p`, and pib warns when it can't be kept because the price of the model is not known.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.

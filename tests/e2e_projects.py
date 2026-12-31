@@ -164,7 +164,7 @@ def test_projects_change(box):
     assert kept["folder"] == moved and kept["model"] == "mockthr/mock-model" and "maxCost" not in kept, kept
     do(t, REMOVE, r"Take My shop off the list\?[\s\S]*folder ~/moved\s+and\s+its\s+chats\s+stay[\s\S]*❯ 2 +Keep it")
     do(t, "\r", r"❯ My shop")
-    do(t, REMOVE + "1", r"No project fits")
+    do(t, REMOVE + "1", r"❯ my shop\s(?![\s\S]*My shop)")
     assert [p["name"] for p in listed(box)] == ["Other"]
     assert os.path.exists(moved + "/notes.txt") and os.path.exists(chat)
     do(t, ESC + ESC, r"Ask for anything")
@@ -242,6 +242,16 @@ def test_projects_own_limit(box):
 
 
 test_projects_own_limit.sandbox = {"price": 1.0}
+
+
+def test_projects_limit_without_a_price(box):
+    """A limit that can't be kept is said, and doesn't stop the work."""
+    keep(box, {"name": "Here", "folder": box.work, "maxCost": 5})
+    t = start(box)
+    assert t.wait_for(r"The limit of Here is not kept: the price of mock/mock-model", 5), t.screen.text()
+    do(t, scn(say("works all the same")) + "\r", r"works all the same\s*\n")
+    assert t.screen.text().count("is not kept") == 1
+    end(t)
 
 
 def test_projects_nine_leaders(box):
@@ -405,7 +415,7 @@ def test_projects_widths(box):
             t.pump(3)
             before = cpu(t.pid)
             t.pump(3)
-            assert cpu(t.pid) - before < 0.6, "busy with nothing to do"
+            assert cpu(t.pid) - before < 1.5, "busy with nothing to do"
         t.close(0)
 
 

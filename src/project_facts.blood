@@ -437,7 +437,8 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
             all[k].ui.project = name
             all[k].ui.dirty = true
         }
-        all[k].hub.note_quota(quota)
+        let why: str = all[k].hub.note_quota(quota)
+        if why.len() > 0 { ui_say(mut all[k].ui, WARN, "", why) }
     }
     for id in open {
         if w.open.contains(id) { continue }

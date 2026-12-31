@@ -63,17 +63,39 @@ fn Hub.capped_advice(h: Hub) -> str {
     if h.capped.starts_with(QUOTA_OVER) { "/project edit changes the limit of the project." } else { "/max-cost <dollars> sets a new limit for this run, /max-cost none removes it." }
 }
 
-/// Takes note of the limit of the project and of what its other leaders have spent.
-fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) needs { Sys } {
+/// The model of a session that is open whose price is not known, so that no limit can be kept.
+priv fn Hub.unpriced(h: Hub) -> Option<Model> {
+    if runs_pi(h.options) { return .None }
+    for t in h.threads {
+        if t.id != "main" && !t.status.unfinished() { continue }
+        for m in h.config.models {
+            if "${m.provider}/${m.id}" == t.model && !m.priced { return .Some(m.clone()) }
+        }
+    }
+    .None
+}
+
+/// Takes note of the limit of the project and of what its other leaders have spent. Returns why it
+/// can't be kept, once for each model.
+fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) -> str needs { Sys } {
+    if h.quota is .None && quota is .Some(q) {
+        if h.unkept.len() > 0 && h.unkept == h.threads[0].model { return "" }
+        if h.unpriced() is .Some(m) {
+            h.unkept = h.threads[0].model.clone()
+            return "The limit of ${q.project} is not kept: the price of ${m.provider}/${m.id} is not known. Choose another model, or add its \"cost\" to models.json."
+        }
+    }
+    h.unkept = ""
     match h.quota {
-        .Some(old) => if quota is .Some(q) && q.most == old.most && q.elsewhere == old.elsewhere && q.project == old.project { return },
-        .None => if quota is .None { return },
+        .Some(old) => if quota is .Some(q) && q.most == old.most && q.elsewhere == old.elsewhere && q.project == old.project { return "" },
+        .None => if quota is .None { return "" },
     }
     h.quota = quota.clone()
     if h.capped.starts_with(QUOTA_OVER) { h.capped = "" }
-    if h.capped.len() > 0 { return }
+    if h.capped.len() > 0 { return "" }
     let why: str = used_up(h)
     if why.len() > 0 { cap(mut h, why) } else { share_limit(mut h, .None) }
+    ""
 }
 
 /// Takes note of what the other hubs of the terminal have spent.
@@ -134,14 +156,7 @@ fn cap(mut h: Hub, why: str) needs { Sys } {
 
 /// Changes the spending limit of the run. Returns why it could not, or "".
 pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
-    if limit is .Some(_) && !runs_pi(h.options) {
-        for t in h.threads {
-            if t.id != "main" && !t.status.unfinished() { continue }
-            for m in h.config.models {
-                if "${m.provider}/${m.id}" == t.model && !m.priced { return no_price(m) }
-            }
-        }
-    }
+    if limit is .Some(_) && h.unpriced() is .Some(m) { return no_price(m) }
     h.limit = limit
     h.capped = ""
     share_limit(mut h, .None)
