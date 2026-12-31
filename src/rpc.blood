@@ -23,6 +23,7 @@ priv struct Rpc {
     /// Request id of a change of place in the tree.
     moving: Option<str> = .None
     shells: Vec<Shell> = []
+    asides: Vec<Aside> = []
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
     /// Whether a hub is listening, and the commands it has been told of.
@@ -463,6 +464,28 @@ priv fn step_shells(mut r: Rpc, wait: u64) needs { Sys } {
     }
 }
 
+/// Answers the side questions that have their reply. What they cost counts for the limit.
+priv fn step_asides(mut r: Rpc, mut agent: Agent, wait: u64) needs { Sys } {
+    if r.asides.len() == 0 { return }
+    let asides: Vec<Aside> = std.mem.replace(mut r.asides, [])
+    for one in move asides {
+        let aside: Aside = one
+        let _ = aside.stream.poll(wait)
+        if !aside.stream.done {
+            r.asides.push(move aside)
+            continue
+        }
+        let Aside { id, stream } = move aside
+        let (reply, spare) = stream.finish()
+        close_spare(move spare)
+        agent.spent += reply.usage.cost_total()
+        match aside_answer(reply) {
+            .Ok(data) => ok(mut r, id, "aside", data),
+            .Err(why) => refuse(mut r, id, "aside", why),
+        }
+    }
+}
+
 priv fn cancel_shells(mut r: Rpc) needs { Sys } {
     let shells: Vec<Shell> = std.mem.replace(mut r.shells, [])
     for s in move shells {
@@ -786,6 +809,11 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
             .Ok(path) => ok(mut r, id, kind, field_object({ mut w => w.field_str("path", path) })),
             .Err(why) => refuse(mut r, id, kind, why),
         }
+    } else if kind == "aside" {
+        match move agent.ask_aside(j_str_or(command, "message", "")) {
+            .Ok(stream) => r.asides.push(Aside { id: id.clone(), stream }),
+            .Err(why) => refuse(mut r, id, kind, why),
+        }
     } else if kind == "get_commands" {
         let skills: Vec<Skill> = []
         for s in r.skills { skills.push(s.clone()) }
@@ -932,8 +960,8 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let eof: bool = false
     while r.open && !eof {
-        let active: bool = agent.busy() || r.shells.len() > 0
-        let outside: bool = agent.waits_outside() && r.shells.len() == 0
+        let active: bool = agent.busy() || r.shells.len() > 0 || r.asides.len() > 0
+        let outside: bool = agent.waits_outside() && r.shells.len() == 0 && r.asides.len() == 0
         if !read_stdin(mut input, if active && !outside { 0 } else { 100000000 }) { eof = true }
         loop {
             match take_line(mut input) {
@@ -945,6 +973,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             }
         }
         step_shells(mut r, 10000000)
+        step_asides(mut r, mut agent, if agent.busy() { 0 } else { 10000000 })
         if agent.busy() {
             publish(mut r, agent.step(if outside { 0 } else { 10000000 }))
         } else {
@@ -969,9 +998,14 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
 }
 
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
-    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, under_hub: _, told: _, open: _ } = move r
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asides, notes: _, under_hub: _, told: _, open: _ } = move r
     for s in move shells {
         let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()
+    }
+    for one in move asides {
+        let Aside { id: _, stream } = move one
+        let (_, spare) = stream.finish()
+        close_spare(move spare)
     }
 }

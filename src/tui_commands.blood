@@ -3,12 +3,12 @@ namespace pib;
 
 /// `name|argument|what it does`.
 priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
-columns||the chat and its threads side by side, or back
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
 leader|[name or folder]|start another main session beside this one
 leaders||every leader of this terminal, as cards
+columns||the chat and its threads side by side, or back
 close||close this leader
 model|[search]|choose the model
 scoped-models||choose the models to switch among
@@ -21,6 +21,7 @@ fork||a new session from before one of your messages
 clone||a new session with everything in this one
 name|[name]|name the session
 session||tokens and cost
+btw|<question>|ask on the side: no tools, and it doesn't stay in the conversation
 compact|[notes]|summarize the older part now
 export|[path]|save the session as a page, or as .jsonl
 import|<path.jsonl>|go on with a session file from elsewhere
@@ -273,6 +274,39 @@ priv fn find_provider(model: str) -> str {
     model[0..at].clone()
 }
 
+/// Asks the session on screen a side question. The answer comes while it goes on with its own work.
+priv fn ask_aside(mut ui: Ui, mut h: Hub, question: str) needs { Sys } {
+    let focus: str = ui.focus.clone()
+    if question.len() == 0 {
+        ui_say(mut ui, BAD, "", "Usage: /btw <question>")
+    } else if runs_pi(h.options) {
+        ui_say(mut ui, BAD, "", "pi can't be asked on the side")
+    } else if h.capped.len() > 0 {
+        ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+    } else {
+        ui.aside_count += 1
+        let id: str = "u-aside-${ui.aside_count}"
+        ui.asides.push((id.clone(), question.clone()))
+        ui_ask(mut h, focus, id, "aside", [("message", j_quote(question))])
+    }
+}
+
+/// Shows the answer to a side question, apart from the conversation.
+fn answer_aside(mut ui: Ui, h: Hub, i: u64, id: str, data: std.json.Value) needs { std.sys.Clock } {
+    let question: str = ""
+    let rest: Vec<(str, str)> = []
+    for (one, text) in ui.asides {
+        if one == id { question = text.clone() } else { rest.push((one.clone(), text.clone())) }
+    }
+    ui.asides = rest
+    let text: str = j_str_or(data, "error", "failed")
+    let failed: bool = !j_bool_or(data, "success", false)
+    if !failed && data.get_view("data") is .Some(d) { text = j_str_or(d, "text", "") }
+    let e: Extra = Extra { kind: if failed { "lost" } else { "aside" }, at: now_ms(), id: h.threads[i].id.clone(), text, asked: question }
+    if ui.view && i == 0 { add_extra(mut ui, h, e) } else { say_extra(mut ui, h, e) }
+    ui.dirty = true
+}
+
 /// Opens the view with columns on what is on screen, or closes it.
 priv fn ui_columns(mut ui: Ui, mut h: Hub) needs { Sys } {
     let focus: str = ui.focus.clone()
@@ -301,6 +335,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui.wish = "close ${ui.leader}"
     } else if command == "/threads" {
         if h.threads.len() > 1 { open_board(mut ui, h) } else { ui_say(mut ui, DIM, "  ", "No threads yet. Ask for work that can be split, and the model starts them.") }
+    } else if command == "/btw" {
+        ask_aside(mut ui, mut h, rest)
     } else if command == "/columns" {
         ui_columns(mut ui, mut h)
     } else if command == "/go" {

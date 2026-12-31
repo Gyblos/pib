@@ -44,7 +44,8 @@ struct Page {
 
 /// Something in the main chat that the main session didn't say nor hear.
 struct Extra {
-    /// `question` for what the user said to a thread, `answer` for what a thread reports.
+    /// `question` for what the user said to a thread, `answer` or `failure` for what a thread reports,
+    /// and `aside` or `lost` for what came of a side question.
     kind: str
     at: u64
     /// The question or the thread.
@@ -324,6 +325,17 @@ fn say_extra(mut ui: Ui, h: Hub, e: Extra) {
     }
     let i: u64 = h.find(e.id) ?? return
     let room: u64 = ui_room(ui)
+    if e.kind == "aside" || e.kind == "lost" {
+        ui_flush(mut ui)
+        ui_blank(mut ui)
+        ui_line(mut ui, "$MAUVE$ICON_MESSAGE by the way$PLAIN  $DIM${cut_text(one_line(e.asked), if room > 20 { room - 14 } else { 6 })}$PLAIN")
+        let said: Vec<str> = if e.kind == "lost" { say_spans([span(BAD, plain_text(e.text))], "", "", room) } else { markdown_lines(plain_text(e.text), room, ui.urls) }
+        for line in said { ui_line(mut ui, line) }
+        ui_line(mut ui, "$FAINT$ICON_BEND$ICON_REACH$PLAIN${DIM}not in the conversation$PLAIN")
+        ui_blank(mut ui)
+        ui.speaker = "aside"
+        return
+    }
     let mark: str = if e.kind == "failure" { "$BAD$ICON_BAD" } else if question_of(e.text).len() > 0 { "$BOLD$WARN?" } else { "${thread_ink(e.id)}$ICON_THREAD" }
     let name: str = one_line(h.threads[i].name)
     let used: u64 = text_width(name) + 4

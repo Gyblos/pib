@@ -137,10 +137,11 @@ def test_columns_move(box):
     see(r"Who takes \"the second\"")
     t.send(ENTER)
     see(r"❯ the second [\s\S]*╰─✓ the second  answered in [\s\S]*◆ the second  the second ", 15)
-    see(r"main is over|noted: the first", 15)
+    see(r"noted: the first", 15)
     t.pump(1)
     texts = asked(box)
-    assert sum('"the second' in q or "\\nthe second" in q for q in texts) <= 1 and any("the first" in q for q in texts), texts
+    assert not [q for q in texts if q.startswith('[{"type": "text", "text": "the second')], "only the thread gets it"
+    assert any('"the first' in q for q in texts), texts
     end(t)
 
 
@@ -248,7 +249,7 @@ def test_columns_crash(box):
     t.send("abc" + ENTER)
     assert t.wait_for(r"got <abc>"), t.screen.text()
     text = t.screen.text()
-    assert "before" in text and "noted: hello" in text and "Threads" not in text and "\nended 137\nabc\ngot <abc>" in text, text
+    assert "before" in text and "noted: hello" in text and "Threads" not in text and "ended 137\nabc\ngot <abc>" in text, text
     assert t.close() == 0
 
 
@@ -298,3 +299,27 @@ def test_columns_limit(box):
 
 
 test_columns_limit.sandbox = {"price": 0.001}
+
+
+def test_columns_btw(box):
+    """A side question is answered while the session works, in both screens, and leaves nothing in the conversation."""
+    for open_first in (False, True):
+        t, see = start(box, **WIDE)
+        if open_first:
+            t.send(COLUMNS)
+            see(r"Ctrl\+N closes")
+        t.send("work " + scn(call("bash", command="sleep 2"), say("main is over"), say("and still knows nothing")) + ENTER)
+        see(r"Run sleep 2")
+        t.send("/btw which port is it" + ENTER)
+        text = see(r"by the way  which port is it[\s\S]*noted: which port is it[\s\S]*╰─not in the conversation")
+        assert "Run sleep 2  2" not in text, "it waits for nobody\n" + text
+        see(r"\n ?main is over")
+        t.send("go on" + ENTER)
+        see(r"noted: go on")
+        assert "which port" not in json.dumps(box.mock.body()["messages"]), box.mock.body()
+        if open_first:
+            t.send(COLUMNS)
+            see(r"▌ Ask for anything")
+        end(t)
+    kept = json.dumps(box.sessions())
+    assert "which port" not in kept and "go on" in kept, kept

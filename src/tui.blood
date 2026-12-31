@@ -134,6 +134,9 @@ struct Ui {
     missed: bool = false
     /// What is only in the main chat of the view: questions to threads and what they answer.
     extras: Vec<Extra> = []
+    /// The side questions that wait for their answer, by the id of the request.
+    asides: Vec<(str, str)> = []
+    aside_count: u64 = 0
     /// The threads that ended and nobody has looked at, and those whose question the user has left.
     unread: Vec<str> = []
     left: Vec<str> = []
@@ -301,6 +304,10 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
     let command: str = j_str_or(data, "command", "")
     let id: str = h.threads[i].id.clone()
     let asked: str = j_str_or(data, "id", "")
+    if command == "aside" {
+        answer_aside(mut ui, h, i, asked, data)
+        return
+    }
     if !j_bool_or(data, "success", false) {
         ui.replaying = false
         if command == "navigate_tree" { ui.moving = false }
@@ -875,7 +882,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let guarded: bool = false
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_)
+        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_) || all[at].ui.asides.len() > 0
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []

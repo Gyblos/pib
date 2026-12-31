@@ -397,6 +397,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         announce(mut h, i, "ready")
         return
     }
+    if j_str_or(doc, "command", "") == "aside" && doc.get_view("data") is .Some(data) { charge(mut h, i, j_f64(data, "cost") ?? 0.0) }
     let thread: str = h.threads[i].id.clone()
     h.events.push(HubEvent { thread, kind: "response", data: doc })
 }
