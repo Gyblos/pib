@@ -921,26 +921,29 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     at
 }
 
-/// Asks the terminal what its background is and waits a moment for the answer. All terminals answer
-/// the second question, so one that doesn't know the first makes nobody wait. What the user types
-/// meanwhile stays in `pending`.
-priv fn ask_background(mut pending: std.bytes.Bytes, chosen: str) -> Option<bool> needs { Sys } {
-    if chosen == "dark" || chosen == "light" { return .None }
-    ui_write("\u{1b}]11;?\u{1b}\\\u{1b}[c")
-    let until: u64 = mono_ms() + 60
-    loop {
-        let now: u64 = mono_ms()
-        if now >= until || !read_stdin(mut pending, (until - now) * 1000000) { break }
-        let text: str = std.text.from_utf8_lossy(pending.view_of())
-        let start: u64 = find_at(text, "\u{1b}[?", 0) ?? continue
-        let end: u64 = find_at(text, "c", start) ?? continue
-        let from: u64 = find_at(text, "\u{1b}]11;", 0) ?? start
-        let reply: Option<bool> = dark_reply(text[from..end])
-        pending.clear()
-        pending.push_str("${text[0..from]}${text[end + 1..]}")
-        return reply
+/// Asks the terminal what its background is. Nobody waits for the answer: `ui_ground` takes it when it
+/// comes, and some terminals never give one.
+priv fn ask_background(chosen: str) needs { std.sys.Stdio } {
+    if chosen != "dark" && chosen != "light" { ui_write("\u{1b}]11;?\u{1b}\\") }
+}
+
+/// The terminal has said whether its background is dark. When that is not what was thought, what pib has
+/// printed is painted again, as long as all of it is still on the screen.
+fn ui_ground(mut ui: Ui, dark: bool) {
+    if ui.settings.theme == "dark" || ui.settings.theme == "light" || dark == ui.theme.dark { return }
+    ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
+    ui.dirty = true
+    let rows: u64 = 0
+    for line in ui.tail {
+        let wide: u64 = text_width(without_codes(line, ""))
+        rows += if wide > ui.width { (wide + ui.width - 1) / ui.width } else { 1 }
     }
-    .None
+    if rows + ui.row >= ui.height { return }
+    let lines: Vec<str> = std.mem.replace(mut ui.tail, [])
+    for line in ui.above { lines.push(line.clone()) }
+    ui.above = lines
+    // The next drawing starts above them.
+    ui.row += rows
 }
 
 /// The theme with what the settings say of it.
@@ -1015,10 +1018,8 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         },
     }
     ui_write(SCREEN_ON)
-    let ready: std.bytes.Bytes = std.bytes.Bytes.new()
-    let ground: Option<bool> = ask_background(mut ready, config.settings.theme)
-    let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme, ground), color_depth(), few_characters()))
-    ui.keys.pending.push_bytes(ready.view_of())
+    ask_background(config.settings.theme)
+    let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme), color_depth(), few_characters()))
     ui_measure(mut ui, 80, 24)
     ui_follow_size(mut ui, term)
 

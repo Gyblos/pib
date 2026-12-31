@@ -299,3 +299,51 @@ def test_light_sleep_in_a_session(box):
         p.stdin.close() if ending == "close" else p.send_signal(ending)
         assert p.wait(5) == 0 and time.time() - start < 1
         p.stdout.close()
+
+
+# --------------------------------------------------------------------------------------------
+# The first screen doesn't wait for anyone
+
+DARK, LIGHT = b"38;2;171;149;159", b"38;2;111;91;100"
+GROUND = {"light": "\x1b]11;rgb:ffff/ffff/ffff\x1b\\", "dark": "\x1b]11;rgb:1616/1818/1d1d\x07"}
+
+
+def test_light_first_screen(box):
+    """The terminal says nothing of its background: the screen comes all the same. It answers when it likes,
+    in pieces and among the keys, and only then may the colors change."""
+    box.env["COLORTERM"] = "truecolor"
+    for ground, late in (("dark", False), ("light", False), ("light", True)):
+        t = started(box, "--no-threads")
+        assert b"]11;?" in t.raw and LIGHT not in t.raw
+        if late:
+            t.send(scn(say("an answer in the dark")) + "\r")
+            assert t.wait_for(r"in the dark\s*\n", 10), t.screen.text()
+            t.pump(0.3)
+        t.send("ab", 0.2)
+        drawn, before = len(t.raw), t.screen.text()
+        answer = GROUND[ground]
+        for part in (answer[:9], answer[9:14], answer[14:] + "cd"):
+            t.send(part, 0.05)
+        soon(t, r"▌ abcd")
+        after = t.raw[drawn:]
+        # What was printed is there once, in the new colors, and the rest of the screen did not move.
+        assert t.screen.text() == before.replace("▌ ab", "▌ abcd"), (before, t.screen.text())
+        if ground == "dark":
+            assert LIGHT not in after and b"/help lists" not in after, after
+        else:
+            assert LIGHT in after and DARK not in after and after.count(b"/help lists") == 1, after
+        # The same again changes nothing.
+        drawn = len(t.raw)
+        t.send(answer, 0.3)
+        assert len(t.raw) == drawn, t.raw[drawn:]
+        t.send("\x03\x04")
+        assert t.close(3) == 0
+    # With more on the screen than fits, what was printed stays as it is.
+    t = started(box, "--no-threads")
+    t.send(scn(say("  \n".join(f"line {k}" for k in range(60)))) + "\r")
+    assert t.wait_for(r"line 59", 10), t.screen.text()
+    t.pump(0.3)
+    text = t.screen.text()
+    drawn = len(t.raw)
+    t.send(GROUND["light"], 0.3)
+    assert t.screen.text() == text and LIGHT in t.raw[drawn:] and b"line 58" not in t.raw[drawn:], t.raw[drawn:]
