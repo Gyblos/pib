@@ -53,6 +53,20 @@ The keys are pi's; `/hotkeys` lists them all.
 
 `swarm it`, `zerg it` and `megacook` in a message start several agents at once: see [Starting a swarm](threads.md#starting-a-swarm).
 
+### Grinding
+
+`grind it` in a message improves one number, try by try, and pib measures each one: see [Grinding](threads.md#grinding). Meanwhile you see it under the chat:
+
+```
+  100 ms → 37 ms  2.7x   4 tries, 2 kept   $0.84 of $5   to 10 ms
+  100 ms  ●─
+              ·
+            ●───✗─
+   37 ms          ●─✗─
+```
+
+`●` is the start and each try that was kept, `·` one that was measured and not kept, and `✗` one that failed before that. Esc or `/stop grind` ends it, and what was kept stays on its branch.
+
 ### The box
 
 The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.

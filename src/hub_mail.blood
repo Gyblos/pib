@@ -58,6 +58,7 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .Some(i) => i,
         .None => return false,
     }
+    if h.tried(i) { return false }
     h.threads[i].wakes = 0
     if h.threads[i].paused {
         // What was held back for this message is due with it, whatever is still at work.
@@ -111,6 +112,7 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
     }
     h.threads[i].paused = true
     h.threads[i].wait = .None
+    if i == 0 { stop_grind(mut h, if h.capped.len() > 0 { "the spending limit is used up" } else { "you stopped it" }) }
     let _ = tell(mut h, i, r#"{"type":"clear_queue"}"#)
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
 }
@@ -171,6 +173,7 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     announce(mut h, i, outcome.text())
     if i == 0 { return }
     hub_record(mut h, i)
+    if h.threads[i].of_grind { return }
     let p: u64 = match h.find(h.threads[i].parent) {
         .Some(p) => p,
         .None => return,
@@ -208,6 +211,10 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
     let parts: Vec<str> = []
     if reason.len() > 0 { parts.push(reason.clone()) }
     for id in wait.ids {
+        if id == GRIND_ID && h.grinds.len() > 0 {
+            parts.push(h.grind_state())
+            continue
+        }
         let j: u64 = match h.find(id) {
             .Some(j) => j,
             .None => continue,
@@ -233,7 +240,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
         .Some(w) => w.ids.clone(),
         .None => return,
     }
-    let all: bool = true
+    let all: bool = !(ids.contains(GRIND_ID) && h.grinding())
     for id in ids {
         if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
     }

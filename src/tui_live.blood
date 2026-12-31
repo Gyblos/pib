@@ -199,6 +199,7 @@ priv fn ui_crew(ui: Ui, h: Hub, root: u64, now: u64, width: u64) -> Vec<str> {
 /// What the session is doing, for the line that says so.
 priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
+    if i == 0 && t.status == .Waiting && h.grinding() { return h.grind_doing() }
     if t.status == .Waiting {
         return "Waiting for ${threads_left(h, t.id)}"
     }
@@ -278,7 +279,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let work: Vec<str> = []
     let place: CardPlace = ui_place(ui)
     for call in ui.running {
-        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" { continue }
+        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" || call.name == "thread_grind" { continue }
         let took: u64 = if now > call.since { now - call.since } else { 0 }
         work.push(working_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width, ui.light + work.len() * 3))
         if call.line.len() > 0 { work.push("  $FAINT│ $PLAIN$DIM${cut_text(call.line, width - 4)}$PLAIN") }
@@ -294,6 +295,9 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads at work$PLAIN")
     }
     for line in crew { state.push(line.clone()) }
+    if i == 0 {
+        for line in h.grind_panel(width) { state.push(line.clone()) }
+    }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
     for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(without_note(q)), width - 12)}$PLAIN") }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }

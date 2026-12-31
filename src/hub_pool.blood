@@ -196,7 +196,8 @@ fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     }
     // Without PIB_HUB a session gets no thread tools: that is `--no-threads`.
     if !(h.options.threads is .Some(false)) { env.push("PIB_HUB=1") }
-    env.push("PIB_DEPTH=${h.threads[i].depth}")
+    // A try works alone: what its threads would leave could not be put away with it.
+    env.push("PIB_DEPTH=${if h.threads[i].of_grind { h.options.max_depth } else { h.threads[i].depth }}")
     env.push("PIB_MAX_DEPTH=${h.options.max_depth}")
     if i > 0 {
         env.push("PIB_THREAD_ID=${h.threads[i].id}")

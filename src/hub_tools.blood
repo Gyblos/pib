@@ -30,6 +30,8 @@ fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
         tool_spawn(mut h, i, call_id, args)
     } else if tool == "thread_swarm" {
         tool_swarm(mut h, i, call_id, args)
+    } else if tool == "thread_grind" {
+        tool_grind(mut h, i, call_id, args)
     } else if tool == "thread_send" {
         tool_send(mut h, i, call_id, args)
     } else if tool == "thread_list" {
@@ -108,6 +110,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
             std.NotFound { .. } => break,
         }
     }
+    abandon_grind(mut h, "the session was left")
     h.threads[0].inbox = []
     h.threads[0].session_file = ""
     h.threads[0].session_id = ""
@@ -169,10 +172,11 @@ fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sy
     true
 }
 
-/// Makes the worktree $2 on the new branch $3 from the repository of $1, and says how deep in it $1 is.
+/// Makes the worktree $2 on the new branch $3 from the repository of $1, at the commit $4 if there is
+/// one, and says how deep in it $1 is.
 priv const WORKTREE_SCRIPT: str = r#"
 inner=$(git -C "$1" rev-parse --show-prefix 2>&1) || { printf '%s' "$inner"; exit 1; }
-said=$(git -C "$1" worktree add "$2" -b "$3" 2>&1) || { printf '%s' "$said"; exit 1; }
+said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || { printf '%s' "$said"; exit 1; }
 printf 'made:%s' "$inner"
 "#
 
@@ -200,7 +204,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
                 let thread: str = h.jobs[0].thread.clone()
                 if h.find(thread) is .Some(k) {
                     let t: view Thread = h.threads[k]
-                    let args: Vec<str> = ["-c", WORKTREE_SCRIPT, "sh", t.cwd.clone(), t.worktree.clone(), t.branch.clone()]
+                    let args: Vec<str> = ["-c", WORKTREE_SCRIPT, "sh", t.cwd.clone(), t.worktree.clone(), t.branch.clone(), t.base.clone()]
                     let cwd: str = t.cwd.clone()
                     keep_making(mut h, run_in_shell(h.jobs[0].call_id, args, cwd, 120.0, [], [], std.sys.Stream.MergeStdout, ""))
                     return
@@ -247,7 +251,8 @@ fn step_jobs(mut h: Hub) needs { Sys } {
 
 fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
     if i == 0 && h.order is .Some(_) {
-        answer(mut h, i, call_id, "The user asked for a swarm: start all its agents together with thread_swarm.", true)
+        let grinds: bool = if h.order is .Some(o) { o.way == .Grind } else { false }
+        answer(mut h, i, call_id, if grinds { "The user asked for \"grind it\": say what to measure with thread_grind, and pib starts the tries." } else { "The user asked for a swarm: start all its agents together with thread_swarm." }, true)
         return
     }
     let problem: str = spawn_problem(h, i, args)
@@ -408,6 +413,10 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         answer(mut h, i, call_id, "That is this session", true)
         return
     }
+    if h.tried(t) {
+        answer(mut h, i, call_id, "That try is over and its folder is gone. thread_read tells what it did.", true)
+        return
+    }
     let sender: str = if h.threads[t].id == h.threads[i].parent {
         "your thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     } else if h.threads[i].id == h.threads[t].parent {
@@ -453,6 +462,10 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     if args.get_view("ids") is .Some(list) && list.is_array() {
         for k in 0..list.len() {
             if list.at_view(k) is .Some(v) && v.as_str() is .Some(wanted) {
+                if wanted == GRIND_ID && i == 0 && h.grinding() {
+                    ids.push(GRIND_ID.clone())
+                    continue
+                }
                 match h.find(wanted) {
                     .Some(j) => {
                         if j == i || is_ancestor(h, j, i) {
@@ -470,8 +483,10 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         }
     }
     if ids.len() == 0 {
+        // The tries come and go: what there is to wait for is the end of them all.
+        if i == 0 && h.grinding() { ids.push(GRIND_ID.clone()) }
         for t in h.threads {
-            if t.parent == h.threads[i].id { ids.push(t.id.clone()) }
+            if t.parent == h.threads[i].id && !t.of_grind { ids.push(t.id.clone()) }
         }
     }
     if ids.len() == 0 {
@@ -488,6 +503,11 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
 
 fn tool_stop(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
     let wanted: str = j_str_or(args, "id", "")
+    if wanted == GRIND_ID && i == 0 && h.grinding() {
+        stop_grind(mut h, "the session stopped it")
+        answer(mut h, i, call_id, "It is ending. How it went will come as a message.", false)
+        return
+    }
     let t: u64 = match h.find(wanted) {
         .Some(t) => t,
         .None => {
