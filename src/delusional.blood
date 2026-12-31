@@ -248,7 +248,7 @@ fn for_agents(left: f64) -> f64 { left * SWARM_SHARE }
 
 /// What the word asks for with the money there is, or why it can't be done.
 fn Hub.plan_delusion(h: Hub, ideas: u64, tries: u64, each: f64, most: Option<f64>) -> Result<Funnel, str> {
-    let left: Option<f64> = if h.limit is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
+    let left: Option<f64> = if h.tight_limit() is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
     let own: bool = false
     if most is .Some(v) && !(left is .Some(l) && l < v) {
         left = .Some(v)
@@ -269,7 +269,7 @@ fn Hub.plan_delusion(h: Hub, ideas: u64, tries: u64, each: f64, most: Option<f64
             if there < 0.0 { there = 0.0 }
             let needs: f64 = least / SWARM_SHARE
             if own { return .Err("Even the smallest one, with $LEAST_TRIES prototypes, needs about $$${money(needs)}, and it was given $$${money(there)}") }
-            .Err("Even the smallest one, with $LEAST_TRIES prototypes, needs about $$${money(needs)} and $$${money(there)} are left of your limit. Raise it with /max-cost ${(h.spent_in_all() + needs).to_u64() + 1}")
+            .Err("Even the smallest one, with $LEAST_TRIES prototypes, needs about $$${money(needs)} and $$${money(there)} are left of your limit. Raise it with ${if h.held_by_quota() { "/project edit" } else { "/max-cost ${(h.spent_in_all() + needs).to_u64() + 1}" }}")
         },
     }
 }

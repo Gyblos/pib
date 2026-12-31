@@ -5,7 +5,7 @@ namespace pib;
 fn allowance(h: Hub, i: u64) -> Option<f64> {
     if h.threads[i].quota is .Some(most) {
         let left: f64 = most - h.threads[i].cost
-        if h.limit is .Some(limit) && limit - h.spent_in_all() < left { left = limit - h.spent_in_all() }
+        if h.tight_limit() is .Some(limit) && limit - h.spent_in_all() < left { left = limit - h.spent_in_all() }
         return .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
     }
     if try_allowance(h, i) is .Some(left) { return .Some(h.threads[i].process_cost + left) }

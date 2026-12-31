@@ -95,7 +95,8 @@ function plan(messages) {
 	let at = -1;
 	let script = null;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messages[i].role !== "user") continue;
+		// What pib tells may quote a request with its script: that isn't a new one.
+		if (messages[i].role !== "user" || messages[i].text.startsWith("[Message from pib]\n")) continue;
 		const found = messages[i].text.match(/<<SCN ([\s\S]*) SCN>>/);
 		if (found) {
 			at = i;
@@ -112,7 +113,7 @@ function plan(messages) {
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };
 	const k = messages.slice(at + 1).filter((m) => m.role === "assistant").length;
 	const step = script.steps[k] ?? { text: "done" };
-	if (step.echo) step.text = last.text;
+	if (step.echo) step.text = (messages.findLast((m) => m.role === "tool") ?? last).text;
 	return { step, delay: script.delay ?? 0, k, key: messages[at].text };
 }
 

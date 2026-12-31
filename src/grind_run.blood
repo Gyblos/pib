@@ -95,7 +95,7 @@ fn Hub.grinding(h: Hub) -> bool {
 fn Hub.grind_paused(h: Hub) -> bool { h.capped.len() > 0 && h.grinds[h.grinds.len() - 1].ending.len() == 0 && h.judge is .None }
 
 /// Whether thread `i` was a try that is over: its folder is gone.
-fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && h.threads[i].status.unfinished()) }
+fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && (h.threads[i].status.unfinished() || h.threads[i].on_hold())) }
 
 /// Whether thread `i` asked for a worktree and has none. It has no folder to work in then: the one it
 /// was asked from belongs to others.

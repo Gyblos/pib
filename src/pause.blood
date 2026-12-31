@@ -87,7 +87,10 @@ fn cap(mut h: Hub, why: str) needs { Sys } {
     h.capped = why.clone()
     h.capped_at = mono_ms()
     // Without anybody to say that it may go on, it ends here.
-    if h.headless { stop_grind(mut h, "the spending limit is used up") }
+    if h.headless {
+        stop_grind(mut h, "the spending limit is used up")
+        stop_delusion(mut h, "the spending limit is used up")
+    }
     let (threads, reports) = h.kept_back()
     for i in 1..h.threads.len() {
         if h.threads[i].status.unfinished() { threads += 1 }
@@ -182,8 +185,10 @@ fn halt_settled(mut h: Hub, i: u64) needs { Sys } {
     for t in h.threads {
         if t.parent == id && t.on_hold() { left = true }
     }
-    if i == 0 && h.grinding() { left = true }
-    h.threads[i].halt = if h.threads[i].held.len() > 0 { .Queued } else if left { .Waiting } else { .Not }
+    if i == 0 && (h.grinding() || h.dreaming()) { left = true }
+    // It had to choose among the ideas and nothing else would wake it.
+    let chooses: bool = i == 0 && h.dreaming() && !h.dreaming_alone()
+    h.threads[i].halt = if h.threads[i].held.len() > 0 { .Queued } else if chooses { .Running } else if left { .Waiting } else { .Not }
     if h.threads[i].on_hold() {
         record_kept(mut h, i)
         if i > 0 { return }
@@ -380,7 +385,8 @@ priv fn prepare_again(mut h: Hub, i: u64) needs { Sys } {
 fn park_grind(mut h: Hub, why: str) needs { Sys } {
     if !h.grinding() { return }
     abandon_grind(mut h, why)
-    if h.capped.len() == 0 { return }
+    // One that is part of a `delusional` is in the report of that one.
+    if h.capped.len() == 0 || h.grinds[h.grinds.len() - 1].under { return }
     let text: str = h.grinds[h.grinds.len() - 1].report()
     h.threads[0].inbox.push(Note { from: GRIND_ID, text: "[Message from pib]\n$text" })
     record_kept(mut h, 0)
@@ -492,6 +498,7 @@ fn pause_lines(h: Hub, width: u64) -> Vec<str> {
         } else {
             parts = [h.capped.clone(), "${if h.capped_by_quota() { "/project edit" } else { "/max-cost" }} changes the limit"]
         }
+        if h.dreaming() || h.grinding() { parts.push("/stop ${if h.dreaming() { DELUSION_ID } else { GRIND_ID }} ends it with what was found") }
     } else if h.left_over() {
         let (threads, reports) = h.kept_back()
         let kept: str = kept_text(threads, reports)

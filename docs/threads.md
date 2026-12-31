@@ -92,6 +92,13 @@ With less money there are fewer of each, down to 10 ideas and 2 prototypes. Ever
 
 Esc or `/stop delusional` ends it at any point, with what was found so far. A prototype that worked and was not doubted yet keeps its branch, and pib says so.
 
+That money is its own and never pauses it: an agent ends at its share with what it has, and the rest goes on. The [spending limit](usage.md#spending-limit) of the run, or that of the [project](usage.md#projects), does pause it, at whatever it is doing:
+
+- Enter goes on from the same place. Agents keep what they had done, and a measurement that was under way ends and waits.
+- `/stop delusional` ends it there. What worked keeps its branch, and the report comes when you go on. Esc does nothing then, because nothing is at work.
+- If you quit instead, it does not go on another day: its report is kept, and `--continue` says that it waits.
+- With `-p` it doesn't wait. It ends and says what was found.
+
 Good to know:
 
 - "a delusional idea" or "delusional engineers" starts nothing.

@@ -80,6 +80,8 @@ struct Delusion {
     errands: Vec<Errand>
     running: Errand = Errand { kind: .Open }
     ran_at: u64 = 0
+    /// How long it took, once it has ended.
+    took: Option<u64> = .None
     /// How long the check and the measurements took on the start, and may take from then on.
     slowest_ms: u64 = 0
     limit_ms: u64 = FIRST_LIMIT_MS
@@ -123,6 +125,14 @@ fn Delusion.survivors(d: Delusion) -> u64 {
 fn Hub.dreaming(h: Hub) -> bool {
     let n: u64 = h.delusions.len()
     n > 0 && h.delusions[n - 1].stage != .Over
+}
+
+/// Whether it waits for the user to raise the spending limit. A command at the bench still ends, but
+/// what it gave is looked at later.
+fn Hub.dream_paused(h: Hub) -> bool {
+    if h.capped.len() == 0 || h.delusions[h.delusions.len() - 1].ending.len() > 0 { return false }
+    if h.grinding() { return h.grind_paused() }
+    if h.judge is .Some(job) { job.done } else { true }
 }
 
 /// Whether it goes on without the session, which only has to choose.
@@ -465,6 +475,7 @@ priv fn tell_session(mut h: Hub, text: str, wrong: bool) needs { Sys } {
         h.threads[0].inbox.push(Note { from: DELUSION_ID, text: "[Message from pib]\n$text" })
         // Stopped by the user while the session had nothing of its own to do: nothing else would end it.
         if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
+        if h.capped.len() > 0 { record_kept(mut h, 0) }
     } else if wrong {
         h.threads[0].wait = .None
         h.threads[0].status = .Running
@@ -477,7 +488,8 @@ priv fn tell_session(mut h: Hub, text: str, wrong: bool) needs { Sys } {
 /// The session has stopped without choosing: reminds it once. Returns whether it did.
 fn remind_pick(mut h: Hub, aborted: bool) -> bool needs { Sys } {
     let n: u64 = h.delusions.len() - 1
-    if h.delusions[n].stage != .Choosing || h.delusions[n].ending.len() > 0 { return false }
+    // One that the spending limit stopped chooses when it goes on.
+    if h.delusions[n].stage != .Choosing || h.delusions[n].ending.len() > 0 || h.threads[0].on_hold() { return false }
     if aborted || h.threads[0].error.len() > 0 {
         h.delusions[n].ending = if aborted { "you stopped it" } else { "the session failed: ${brief(h.threads[0].error, 200)}" }
         return false
@@ -542,7 +554,7 @@ priv fn start_part(mut h: Hub, n: u64, part: str, name: str, task: str, amount: 
 /// Whether an agent has ended, with its process, which may still have something at work in its folder.
 priv fn part_over(mut h: Hub, id: str) -> bool needs { std.sys.Process, std.sys.Clock } {
     let i: u64 = h.find(id) ?? return true
-    if h.threads[i].status.unfinished() || h.threads[i].preparing { return false }
+    if h.threads[i].status.unfinished() || h.threads[i].on_hold() || h.threads[i].preparing { return false }
     if h.workers[i] is .None { return true }
     if !h.threads[i].closing { shut_down(mut h, i) }
     false
@@ -625,12 +637,14 @@ fn step_delusion(mut h: Hub) needs { Sys } {
         .Some(running) => {
             let job: BashJob = move running
             job.step(0)
-            if !job.done {
+            if job.done && h.delusions[n].took is .None { h.delusions[n].took = .Some(mono_ms() - h.delusions[n].ran_at) }
+            // What it gave may start agents, or be for the session: not during a pause.
+            if !job.done || h.capped.len() > 0 && h.delusions[n].ending.len() == 0 {
                 keep_judging(mut h, move job)
                 return
             }
             let done: BenchRun = bench_run(move job)
-            done.ms = mono_ms() - h.delusions[n].ran_at
+            done.ms = h.delusions[n].took ?? 0
             errand_done(mut h, n, done)
         },
         .None => {},
@@ -643,6 +657,7 @@ priv fn next_errand(mut h: Hub, n: u64) needs { Sys } {
     let e: Errand = h.delusions[n].errands.remove(0) ?? return
     h.delusions[n].running = e.clone()
     h.delusions[n].ran_at = mono_ms()
+    h.delusions[n].took = .None
     let d: Delusion = h.delusions[n].clone()
     let folder: str = std.path.join(d.bench, d.inner)
     let p: Prototype = if e.pick > 0 { d.picks[e.pick - 1].clone() } else { Prototype { ideas: [], name: "", plan: GrindPlan { goal: "", measure: "", check: "", higher: false } } }
@@ -913,6 +928,7 @@ priv fn delusion_rest(mut h: Hub, n: u64) needs { Sys } {
         end_parts(mut h, n)
         return
     }
+    if h.capped.len() > 0 && stage != .Closing { return }
     if h.delusions[n].errands.len() > 0 {
         next_errand(mut h, n)
         return
@@ -1029,7 +1045,7 @@ priv fn delusion_left(h: Hub, n: u64) -> Option<f64> {
     let d: view Delusion = h.delusions[n]
     let all: f64 = d.funnel.money ?? return .None
     let left: f64 = all - (h.spent - d.order.since)
-    if h.limit is .Some(limit) && for_agents(limit - h.spent_in_all()) < left { left = for_agents(limit - h.spent_in_all()) }
+    if h.tight_limit() is .Some(limit) && for_agents(limit - h.spent_in_all()) < left { left = for_agents(limit - h.spent_in_all()) }
     .Some(if left > 0.0 { left } else { 0.0 })
 }
 
@@ -1108,7 +1124,7 @@ priv fn end_parts(mut h: Hub, n: u64) needs { Sys } {
     let threads: Vec<str> = h.delusions[n].at_work()
     let waiting: bool = false
     for id in threads {
-        if h.find(id) is .Some(i) && h.threads[i].status.unfinished() { let _ = h.stop(id) }
+        if h.find(id) is .Some(i) && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) { let _ = h.stop(id) }
         waiting = !part_over(mut h, id) || waiting
     }
     if waiting { return }
@@ -1202,4 +1218,15 @@ fn abandon_delusion(mut h: Hub, why: str) needs { Sys } {
     h.delusions[n].ended_ms = mono_ms()
     h.delusions[n].spent = h.spent - h.delusions[n].order.since
     note_ending(mut h, n)
+}
+
+/// The same for a hub whose session may come back: if the limit held it back, what was found is kept
+/// for then.
+fn park_delusion(mut h: Hub, why: str) needs { Sys } {
+    if !h.dreaming() { return }
+    abandon_delusion(mut h, why)
+    if h.capped.len() == 0 { return }
+    let text: str = h.delusions[h.delusions.len() - 1].report()
+    h.threads[0].inbox.push(Note { from: DELUSION_ID, text: "[Message from pib]\n$text" })
+    record_kept(mut h, 0)
 }

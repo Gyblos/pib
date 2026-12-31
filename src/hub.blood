@@ -631,7 +631,7 @@ pub fn Hub.hear(mut h: Hub, outlets: Vec<i32>, version: u64) needs { std.sys.Pol
 
 /// Whether nothing is left to do: the main session and every thread have finished, or are paused.
 pub fn Hub.idle(h: Hub) -> bool {
-    if h.grinding() && !h.grind_paused() || h.dreaming() { return false }
+    if h.grinding() && !h.grind_paused() || h.dreaming() && !h.dream_paused() { return false }
     for t in h.threads {
         if t.status.unfinished() || t.unacked > 0 && !t.on_hold() || t.halting && t.id != "main" { return false }
         if t.inbox.len() > 0 && !t.paused && t.status == .Done && h.capped.len() == 0 { return false }
@@ -642,7 +642,7 @@ pub fn Hub.idle(h: Hub) -> bool {
 /// Ends every session process.
 pub fn Hub.close(move h: Hub) needs { Sys } {
     park_grind(mut h, "pib was closed")
-    abandon_delusion(mut h, "pib was closed")
+    park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, quota: _, unkept: _, capped: _, swarm: _,

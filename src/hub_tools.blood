@@ -90,7 +90,10 @@ pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 /// Ends every thread, before the main session moves to another conversation.
 pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     h.swarm = .None
-    if h.capped.len() > 0 { park_grind(mut h, "the session was left") }
+    if h.capped.len() > 0 {
+        park_grind(mut h, "the session was left")
+        park_delusion(mut h, "the session was left")
+    }
     // What is paused stays so in the record, for when the session comes back.
     for i in 0..h.threads.len() {
         h.threads[i].halt = .Not
