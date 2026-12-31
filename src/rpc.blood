@@ -12,6 +12,14 @@ priv struct Shell {
     seen: u64 = 0
 }
 
+/// A command of a plugin at work, or a plugin that is being checked, for request `id`.
+priv struct PluginAsk {
+    job: PluginJob
+    id: str
+    /// What to do with a message that it wants to send while the agent works.
+    behavior: str = ""
+}
+
 priv struct Rpc {
     skills: Vec<Skill>
     templates: Vec<Template>
@@ -23,6 +31,9 @@ priv struct Rpc {
     /// Request id of a change of place in the tree.
     moving: Option<str> = .None
     shells: Vec<Shell> = []
+    asks: Vec<PluginAsk> = []
+    /// Whether the session has been told how plugins are made.
+    told_plugins: bool = false
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
     /// Whether a hub is listening, and the commands it has been told of.
@@ -484,9 +495,90 @@ priv fn write_source(mut w: std.json.Writer, path: str, scope: str, base: str) {
     w.end_object()
 }
 
+/// Runs `text` if it is a command of a plugin. False when it is not.
+priv fn plugin_command(mut r: Rpc, mut agent: Agent, text: str, id: str, behavior: str) -> bool needs { Sys } {
+    if !text.starts_with("/") { return false }
+    agent.refresh_plugins()
+    let (name, rest) = agent.plugins.called(text) ?? return false
+    let (index, limit) = agent.plugins.owner("command", name) ?? return false
+    let q: Question = Question { event: "command", name: name.clone(), line: rest, cwd: r.cwd.clone(), session: agent.session.id.clone() }
+    r.asks.push(PluginAsk { job: agent.plugins.ask(index, name, q, limit), id: id.clone(), behavior: behavior.clone() })
+    true
+}
+
+/// Tells the user something that a plugin says.
+priv fn say_note(mut r: Rpc, text: str, bad: bool) needs { std.sys.Stdio, std.sys.Random, std.sys.Clock } {
+    if text.len() == 0 { return }
+    say(mut r, field_object({ mut w => {
+        w.field_str("type", "extension_ui_request")
+        w.field_str("id", random_hex(16))
+        w.field_str("method", "notify")
+        w.field_str("message", text)
+        w.field_str("notifyType", if bad { "error" } else { "info" })
+    } }))
+}
+
+/// Ends a request that a plugin took care of. `busy`, which is pib's own, says if the agent works.
+priv fn handled(mut r: Rpc, id: str, busy: bool) needs { std.sys.Stdio } {
+    ok(mut r, id, "prompt", field_object({ mut w => {
+        w.field_str("disposition", "handled")
+        w.field_bool("busy", busy)
+    } }))
+}
+
+priv fn step_plugins(mut r: Rpc, mut agent: Agent, wait: u64) needs { Sys } {
+    if r.asks.len() == 0 { return }
+    let asks: Vec<PluginAsk> = std.mem.replace(mut r.asks, [])
+    for one in move asks {
+        let q: PluginAsk = one
+        q.job.step(wait / 4)
+        if !q.job.done() {
+            r.asks.push(move q)
+            continue
+        }
+        let PluginAsk { job, id, behavior } = move q
+        let reply: PluginReply = job.answer()
+        let (plugin, event) = (job.plugin.clone(), job.event.clone())
+        job.stop()
+        if event == "check" {
+            match reply {
+                .Result { text, .. } => ok(mut r, id, "plugin_check", text),
+                .Failed { why } => refuse(mut r, id, "plugin_check", why),
+                _ => {},
+            }
+            continue
+        }
+        match reply {
+            .Prompt { text } => {
+                let how: str = if behavior.len() > 0 { behavior } else { "followUp" }
+                ok(mut r, id, "prompt", field_object({ mut w => w.field_str("disposition", if agent.busy() { "queued" } else { "started" }) }))
+                let _ = agent.send(user_message(text, now_ms()), how)
+                publish(mut r, agent.drain())
+                continue
+            },
+            .Say { text } => say_note(mut r, text, false),
+            .Failed { why } => say_note(mut r, "The plugin $plugin failed: $why", true),
+            _ => {},
+        }
+        handled(mut r, id, agent.busy())
+    }
+}
+
+/// Stops the plugins at work for the user.
+priv fn cancel_plugins(mut r: Rpc, busy: bool) needs { Sys } {
+    let asks: Vec<PluginAsk> = std.mem.replace(mut r.asks, [])
+    for q in move asks {
+        let PluginAsk { job, id, behavior: _ } = move q
+        let event: str = job.event.clone()
+        job.stop()
+        if event == "check" { refuse(mut r, id, "plugin_check", "Cancelled") } else { handled(mut r, id, busy) }
+    }
+}
+
 /// What is said to the model, and stopping it. False when the command is another.
 priv fn message_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
     if kind == "prompt" || kind == "steer" || kind == "follow_up" {
+        if kind == "prompt" && plugin_command(mut r, mut agent, j_str_or(command, "message", ""), id, j_str_or(command, "streamingBehavior", "")) { return true }
         let message: Message = match prompt_message(r, command) {
             .Some(m) => m,
             .None => {
@@ -507,9 +599,11 @@ priv fn message_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, k
         }
         let disposition: str = if agent.busy() { "queued" } else { "started" }
         ok(mut r, id, kind, field_object({ mut w => w.field_str("disposition", disposition) }))
+        if !r.told_plugins { r.told_plugins = tell_of_plugins(mut message, agent.tools, own_program()) }
         let _ = agent.send(message, behavior)
     } else if kind == "abort" {
         agent.abort()
+        cancel_plugins(mut r, false)
         publish(mut r, agent.drain())
         ok(mut r, id, kind, "")
     } else if kind == "clear_queue" {
@@ -786,7 +880,11 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
             .Ok(path) => ok(mut r, id, kind, field_object({ mut w => w.field_str("path", path) })),
             .Err(why) => refuse(mut r, id, kind, why),
         }
+    } else if kind == "plugin_check" {
+        // pib's own: it makes a plugin ready, for the user to be asked about it.
+        r.asks.push(PluginAsk { job: ask_check(j_str_or(command, "plugin", ""), "", r.cwd, r.config.trusted(), r.config.settings.secret_env), id: id.clone() })
     } else if kind == "get_commands" {
+        agent.refresh_plugins()
         let skills: Vec<Skill> = []
         for s in r.skills { skills.push(s.clone()) }
         let templates: Vec<Template> = []
@@ -794,6 +892,14 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
         ok(mut r, id, kind, field_object({ mut w => {
             w.key("commands")
             w.begin_array()
+            for c in agent.plugins.commands() {
+                w.begin_object()
+                w.field_str("name", c.0)
+                w.field_str("description", c.1)
+                w.field_str("source", "extension")
+                write_source(mut w, c.2, if within(c.2, std.path.join(r.config.dir, "plugins")) { "user" } else { "project" }, parent_dir(c.2))
+                w.end_object()
+            }
             for t in templates {
                 w.begin_object()
                 w.field_str("name", t.name)
@@ -900,6 +1006,7 @@ priv fn tell_groups(mut r: Rpc, agent: Agent) needs { std.sys.Stdio } {
     if !r.under_hub { return }
     let groups: Vec<u64> = agent.command_groups()
     for s in r.shells { s.job.add_group(mut groups) }
+    for q in r.asks { q.job.add_group(mut groups) }
     if groups == r.told { return }
     r.told = groups
     let line: str = field_object({ mut w => {
@@ -932,8 +1039,8 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let eof: bool = false
     while r.open && !eof {
-        let active: bool = agent.busy() || r.shells.len() > 0
-        let outside: bool = agent.waits_outside() && r.shells.len() == 0
+        let active: bool = agent.busy() || r.shells.len() > 0 || r.asks.len() > 0
+        let outside: bool = agent.waits_outside() && r.shells.len() == 0 && r.asks.len() == 0
         if !read_stdin(mut input, if active && !outside { 0 } else { 100000000 }) { eof = true }
         loop {
             match take_line(mut input) {
@@ -945,6 +1052,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             }
         }
         step_shells(mut r, 10000000)
+        step_plugins(mut r, mut agent, 10000000)
         if agent.busy() {
             publish(mut r, agent.step(if outside { 0 } else { 10000000 }))
         } else {
@@ -962,6 +1070,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     agent.abort()
     publish(mut r, agent.drain())
     cancel_shells(mut r)
+    cancel_plugins(mut r, false)
     tell_groups(mut r, agent)
     let _ = agent.close()
     finish_rpc(move r)
@@ -969,9 +1078,13 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
 }
 
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
-    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, notes: _, under_hub: _, told: _, open: _ } = move r
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asks, told_plugins: _, notes: _, under_hub: _, told: _, open: _ } = move r
     for s in move shells {
         let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()
+    }
+    for q in move asks {
+        let PluginAsk { job, id: _, behavior: _ } = move q
+        job.stop()
     }
 }

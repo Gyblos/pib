@@ -1,0 +1,157 @@
+/// `pib plugins`: the plugins from a terminal. The model uses `guide`, `check` and `try`, which
+/// change nothing; `allow` and `remove` are for the user.
+namespace pib;
+
+priv const PLUGIN_VERBS: [str; 5] = ["guide", "check", "try", "allow", "remove"]
+priv const PLUGIN_USAGE: str = "usage: pib plugins [guide | check <file> | try <file> <question as JSON> | allow <name or file> | remove <name>]"
+
+/// Whether the arguments are for this rather than a message to the model.
+pub fn plugin_arguments(args: Vec<str>) -> bool {
+    if args.len() == 0 || args[0] != "plugins" { return false }
+    if args.len() == 1 || args[1] == "--approve" || args[1] == "-a" { return true }
+    for verb in PLUGIN_VERBS {
+        if args[1] == verb { return true }
+    }
+    false
+}
+
+pub fn run_plugins(args: Vec<str>) -> u8 needs { Sys } {
+    let words: Vec<str> = []
+    let o: Options = Options {}
+    let json: bool = false
+    for i in 1..args.len() {
+        // A question for `try` is taken as it is.
+        if args[i] == "--approve" || args[i] == "-a" { o.approve = .Some(true) } else if args[i] == "--no-approve" || args[i] == "-na" { o.approve = .Some(false) } else if args[i] == "--json" { json = true } else { words.push(args[i].clone()) }
+    }
+    if words.len() > 0 && words[0] == "guide" {
+        let _ = out_text(PLUGIN_GUIDE)
+        return 0
+    }
+    let cwd: str = real_path(".")
+    let config: Config = load_config()
+    let trust: str = find_trust(o, config, cwd)
+    config.use_project(cwd, if trust == "ask" { "no" } else { trust })
+    if words.len() == 0 {
+        let _ = out_text(list_plugins(config, cwd))
+        return 0
+    }
+    if words.len() != (if words[0] == "try" { 3u64 } else { 2u64 }) {
+        std.sys.Stdio.eprintln(PLUGIN_USAGE)
+        return 2
+    }
+    if words[0] == "allow" || words[0] == "remove" {
+        if env_get("AI_AGENT") is .Some(_) || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+            std.sys.Stdio.eprintln("Only the user decides which plugins run: write /plugins ${words[0]} ${words[1]} in pib, or run this in a terminal")
+            return 1
+        }
+    }
+    if words[0] == "remove" {
+        let (said, done) = remove_plugin(config, cwd, words[1])
+        if !done { std.sys.Stdio.eprintln(said) } else { let _ = out_line(said) }
+        return if done { 0 } else { 1 }
+    }
+    let check: PluginCheck = match check_plugin(config, cwd, words[1], json || words[0] != "check") {
+        .Ok(c) => c,
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        },
+    }
+    if json {
+        let _ = out_line(check.encode())
+        return 0
+    }
+    if words[0] == "try" {
+        let code: u8 = try_plugin(config, check.plugin, words[2], cwd)
+        forget_check(config.dir, check.plugin.sha)
+        return code
+    }
+    let _ = out_line("${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
+    if words[0] == "check" { return 0 }
+    allow_here(config, check)
+}
+
+/// Asks the plugin what `asked` says, and shows its answer.
+priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs { Sys } {
+    let doc: std.json.Value = j_parse(asked) ?? .Null
+    let event: str = j_str_or(doc, "event", "")
+    let name: str = j_str_or(doc, "name", "")
+    if event != "before" && event != "tool" && event != "command" {
+        std.sys.Stdio.eprintln("The question is JSON such as {\"event\": \"before\", \"name\": \"bash\", \"args\": {\"command\": \"ls\"}}; its event is before, tool or command")
+        return 2
+    }
+    let limit: Option<u64> = .None
+    for o in p.offers {
+        if o.kind == event && (o.name == name || event == "before" && o.name == "*") { limit = .Some(o.limit_ms) }
+    }
+    let ms: u64 = match limit {
+        .Some(n) => n,
+        .None => {
+            std.sys.Stdio.eprintln("${p.name} offers no $event for \"${plain_text(name)}\": pib would not ask it")
+            return 1
+        },
+    }
+    let args: str = match doc.get_view("args") {
+        .Some(a) => a.encode(),
+        .None => if event == "command" { "" } else { "{}" },
+    }
+    let q: Question = Question { event, name, args, line: j_str_or(doc, "line", ""), cwd: j_str_or(doc, "cwd", cwd), session: "try" }
+    let started: u64 = mono_ms()
+    let reply: PluginReply = ask_plugin_now(p.name, plugin_program(config.dir, p.sha), q, ms, config.settings.secret_env)
+    let took: u64 = mono_ms() - started
+    let text: str = match reply {
+        .Allow => "It lets the call run",
+        .Block { why } => "It blocks the call: $why",
+        .Change { args: new } => "It lets the call run with $new",
+        .Result { text, is_error } => if is_error { "It fails with:\n$text" } else { "It gives the model:\n$text" },
+        .Say { text } => "It says:\n$text",
+        .Prompt { text } => "It sends the model:\n$text",
+        .Failed { why } => {
+            std.sys.Stdio.eprintln("It failed: $why")
+            return 1
+        },
+    }
+    let _ = out_line("${plain_text(text)}\n($took ms)")
+    0
+}
+
+priv fn allow_here(config: Config, check: PluginCheck) -> u8 needs { Sys } {
+    let _ = out_text("\nAllow it? (y/n) ")
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    let line: Option<str> = .None
+    while line is .None && read_stdin(mut input, 1000000000) { line = take_line(mut input) }
+    let said: str = std.text.lower((line ?? "").trim())
+    if said != "y" && said != "yes" {
+        forget_check(config.dir, check.plugin.sha)
+        let _ = out_line("It stays out")
+        return 1
+    }
+    let why: str = allow_plugin(config, check)
+    if why.len() > 0 {
+        std.sys.Stdio.eprintln(why)
+        return 1
+    }
+    let _ = out_line("${check.plugin.name} runs from the next call on, in the sessions that are open too")
+    0
+}
+
+/// The plugins for `cwd`, those that run and those that don't, for `/plugins` too.
+pub fn list_plugins(config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set: PluginSet = plugins_for(config, cwd)
+    if set.problem.len() > 0 { return "${set.problem}. Until you fix it or remove it, no tool runs: a plugin may forbid it.\n" }
+    let out: str = ""
+    let states: Vec<PluginFile> = plugin_states(config, cwd)
+    for p in set.list {
+        out.push("${p.name}${if p.project.len() > 0 { " (of this project)" } else { "" }}\n")
+        for line in p.describe() { out.push("  $line\n") }
+        for f in states {
+            if plugin_name(f.file) == p.name && f.project == p.project && f.state == "changed" { out.push("  its file changed since you allowed it, and what runs is as it was: /plugins allow ${p.name}\n") }
+        }
+    }
+    for f in states {
+        if f.state != "new" { continue }
+        let why: str = if f.project.len() > 0 && !config.trusted() { "this folder is not trusted" } else { "/plugins allow ${plain_text(plugin_name(f.file))} shows what it does and asks you" }
+        out.push("${plain_text(plugin_name(f.file))} does not run: $why\n  ${plain_text(short_path(f.file, config.home))}\n")
+    }
+    if out.len() == 0 { "No plugins. Ask for one (\"make me a plugin that...\"), or put a file in ${short_path(std.path.join(config.dir, "plugins"), config.home)}: docs/plugins.md\n" } else { out }
+}

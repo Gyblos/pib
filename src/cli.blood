@@ -221,6 +221,7 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
 pub const HELP: str = "pib - a coding agent with session threads, written in Blood
 
 usage: pib [options] [@files...] [messages...]
+       pib plugins [guide | check <file> | try <file> <question> | allow <file> | remove <name>]
 
 Modes
   (default)                 interactive terminal UI with threads

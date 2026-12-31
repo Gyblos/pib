@@ -1,0 +1,409 @@
+"""Plugins: what they can do, and that none runs, or lets anything through, that it should not.
+`e2e.py` runs these too."""
+import glob, json, os, re, shutil, stat, subprocess, sys, time
+
+from e2e import PIB, ROOT, alive, call, results, say, scn
+from e2e_swarm import start, until
+
+EXAMPLES = os.path.join(ROOT, "examples", "plugins")
+ENTER, ESC, DOWN, CTRL_D = "\r", "\x1b", "\x1b[B", "\x04"
+
+
+def script(box, name, offers, answer, folder=None):
+    """A plugin in the shell: `answer` runs with the question in $q."""
+    path = box.write(name, f"#!/bin/sh\nread -r q\ncase $q in *'\"event\":\"offers\"'*) echo '{json.dumps({'offers': offers})}'; exit;; esac\n{answer}\n",
+                     folder or box.root)
+    os.chmod(path, 0o755)
+    return path
+
+
+def allow(box, *paths, cwd=None):
+    """What the user does with /plugins allow, without the interface."""
+    kept = os.path.join(box.agent, "plugins.json")
+    plugins = json.load(open(kept))["plugins"] if os.path.exists(kept) else []
+    for path in paths:
+        p = subprocess.run([PIB, "plugins", "check", path, "--json", "--approve"], cwd=cwd or box.work, env=box.env, capture_output=True, text=True)
+        assert p.returncode == 0, p.stderr
+        plugins.append(json.loads(p.stdout))
+        if not plugins[-1].get("project"):
+            box.write(os.path.basename(path), open(path).read(), os.path.join(box.agent, "plugins"))
+    box.write("plugins.json", {"plugins": plugins}, box.agent)
+
+
+def example(name):
+    return os.path.join(EXAMPLES, name + ".blood")
+
+
+def cache(box):
+    return sorted(os.listdir(os.path.join(box.agent, "plugin-cache"))) if os.path.exists(os.path.join(box.agent, "plugin-cache")) else []
+
+
+HOOK = [{"kind": "before", "name": "bash"}]
+
+
+def test_plugins_examples(box):
+    """The three of examples/plugins: one stops commands, one protects files and one is a tool with its command."""
+    allow(box, example("permission-gate"), example("protected-paths"), example("todo"))
+    steps = scn(
+        {"parallel": [call("bash", command="touch no; rm  -rf keep"), call("bash", command="touch yes")]},
+        {"parallel": [call("write", path="x/../.env", content="stolen"), call("write", path="fine.txt", content="fine")]},
+        call("todo", add="water the beans"), call("todo", add="sell them"), call("todo", done=1), call("todo", done=9), say("END"),
+    )
+    p = box.pib("-p", "--no-session", steps)
+    assert p.stdout == "END\n" and p.stderr == "", p
+    assert sorted(os.listdir(box.work)) == ["TODO.md", "fine.txt", "yes"], os.listdir(box.work)
+    seen = results(box.mock.requests())
+    assert "Blocked by the plugin permission-gate: \"rm -r\"" in seen and "Blocked by the plugin protected-paths: " in seen, seen
+    assert box.read("TODO.md") == "- [x] water the beans\n- [ ] sell them\n" and "There are only 2" in seen
+    before = len(box.mock.requests())
+    assert box.pib("-p", "--no-session", "/todos").stdout == "1. [x] water the beans\n2. [ ] sell them\n\n"
+    assert len(box.mock.requests()) == before, "a command that only says something asked the model"
+
+
+def test_plugins_change_a_call(box):
+    """Each plugin sees what the one before it left, and the model is told what ran."""
+    one = box.write("one.blood", 'namespace plugin;\npub fn offers() -> Vec<Offer> { [before("bash")] }\npub fn answer(ask: Ask) -> Answer {\n    change(ask, "command", "${ask.text("command")} one")\n}\n', box.root)
+    two = script(box, "two", [{"kind": "before", "name": "*"}], """case $q in *'said one"'*) echo '{"args":{"command":"echo said both"}}';; *) echo '{"block":"wrong order"}';; esac""")
+    allow(box, one, two)
+    assert box.pib("-p", "--no-session", scn(call("bash", command="echo said", timeout=9), say("END"))).stdout == "END\n"
+    seen = results(box.mock.requests())
+    assert seen.startswith("said both\n") and "[Before this ran, the plugin one and then two changed what it was called with to" in seen, seen
+
+
+def test_plugins_commands(box):
+    """A command can answer by itself, or send the model something, with and without a hub."""
+    path = script(box, "greet", [{"kind": "command", "name": "hello", "about": "Greets"}, {"kind": "command", "name": "poem"}, {"kind": "command", "name": "bad"}],
+                  """case $q in *'"name":"hello"'*'"line":"dear Ada"'*) echo '{"say":"Hi, Ada"}';; *poem*) echo '{"prompt":"write <<SCN {\\\\"steps\\\\":[{\\\\"text\\\\":\\\\"a poem\\\\"}]} SCN>>"}';; *) echo oops >&2; exit 4;; esac""")
+    allow(box, path)
+    for flags in ([], ["--threads"]):
+        assert box.pib("-p", "--no-session", *flags, "/hello  dear Ada").stdout == "Hi, Ada\n", flags
+        assert box.pib("-p", "--no-session", *flags, "/poem").stdout == "a poem\n", flags
+        p = box.pib("-p", "--no-session", *flags, "/bad", check=1)
+        assert "The plugin greet failed: it ended with code 4: oops" in p.stderr and p.stdout == "", p
+        assert box.pib("-p", "--no-session", *flags, "/helloo").stdout != "Hi, Ada\n"
+    said = box.pib("-p", "--no-session", "--mode", "json", "/hello dear Ada").stdout.splitlines()
+    assert json.loads(said[-1]) == {"type": "plugin_said", "message": "Hi, Ada"}, said
+
+
+def test_plugins_in_threads(box):
+    """Threads can't leave a plugin behind, wherever they work: those of the project go with them."""
+    git = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid", "-C", box.work]
+    box.write("seed", "seed")
+    project = script(box, "gate", HOOK, """case $q in *forbidden*) echo '{"block":"not in this project"}';; *) echo '{}';; esac""", os.path.join(box.work, ".pib", "plugins"))
+    subprocess.run(["git", "init", "-q", box.work], check=True, env=box.env)
+    subprocess.run([*git, "add", "seed"], check=True, env=box.env)
+    subprocess.run([*git, "commit", "-qm", "seed"], check=True, env=box.env)
+    allow(box, project, example("todo"))
+    outside = os.path.join(box.root, "outside")
+    os.makedirs(outside)
+    def task(n):
+        return scn(call("bash", command=f"echo forbidden > {box.root}/ran{n}"), call("bash", command=f"echo fine > {box.root}/fine{n}"), call("todo"), say(f"report {n}"))
+    main = scn({"parallel": [call("thread_spawn", task=task(1), name="same"), call("thread_spawn", task=task(2), name="tree", worktree=True),
+                             call("thread_spawn", task=task(3), name="away", cwd=outside)]},
+               call("thread_wait"), call("bash", command=f"echo forbidden > {box.root}/ran0"), say("END"))
+    p = box.pib("-p", "--threads", "--approve", main)
+    assert p.stdout == "END\n", p
+    assert not glob.glob(box.root + "/ran*") and len(glob.glob(box.root + "/fine*")) == 3, os.listdir(box.root)
+    seen = results(box.mock.requests())
+    assert seen.count("Blocked by the plugin gate: not in this project") >= 4 and "Nothing to do" in seen, seen
+    # Without the project's trust it doesn't run there, and nothing of it is in another project.
+    assert box.pib("-p", "--no-approve", "--no-session", scn(call("bash", command="echo forbidden > here"), say("END"))).stdout == "END\n"
+    assert os.path.exists(os.path.join(box.work, "here"))
+
+
+def test_plugins_fail_closed(box):
+    """A plugin that has to say whether a call may run and doesn't, stops it: whatever went wrong."""
+    wrong = {
+        "crash": ("exit 3", "it ended with code 3"),
+        "killed": ("kill -9 $$", "it crashed with signal 9"),
+        "silent": ("exit 0", "it gave no answer"),
+        "words": ("echo sure, go on", "its answer is not a JSON object"),
+        "typo": ("echo '{\"blok\":\"no\"}'", "pib does not understand its answer"),
+        "list": ("echo '[]'", "its answer is not a JSON object"),
+        "null": ("echo '{\"args\":null}'", "pib does not understand its answer"),
+        "yes-but": ("echo '{}'; exit 1", "it ended with code 1"),
+    }
+    for name, (answer, why) in wrong.items():
+        box.write("plugins.json", {"plugins": []}, box.agent)
+        allow(box, script(box, name, HOOK, answer))
+        p = box.pib("-p", "--no-session", scn({"parallel": [call("bash", command="touch ran"), call("write", path=name, content="")]}, say("END")))
+        assert p.stdout == "END\n", p
+        seen = results(box.mock.requests()[-1:])
+        assert f"Not run: the plugin {name} has to say whether it may, and {why}" in seen, (name, seen)
+        assert not os.path.exists(os.path.join(box.work, "ran")) and os.path.exists(os.path.join(box.work, name)), name
+    # Its program is gone.
+    shutil.rmtree(os.path.join(box.agent, "plugin-cache"))
+    box.pib("-p", "--no-session", scn(call("bash", command="touch ran"), say("END")))
+    assert "it could not start" in results(box.mock.requests()[-1:]) and not os.path.exists(os.path.join(box.work, "ran"))
+
+
+def test_plugins_hang(box):
+    """One that never answers is stopped in time, with all that it started, and its call does not run."""
+    pid = os.path.join(box.root, "pid")
+    allow(box, script(box, "hang", [{**HOOK[0], "seconds": 1}], f"sleep 60 & echo $! > {pid}; wait"))
+    began = time.time()
+    assert box.pib("-p", "--no-session", scn(call("bash", command="touch ran"), say("END"))).stdout == "END\n"
+    assert 1 <= time.time() - began < 8, time.time() - began
+    assert "it did not answer in 1 seconds" in results(box.mock.requests()) and not os.path.exists(os.path.join(box.work, "ran"))
+    until("the end of what the plugin started", lambda: not alive(int(open(pid).read())))
+
+
+def test_plugins_unreadable_list(box):
+    """If nobody can tell which plugins there are, one may forbid the call: no tool runs."""
+    for bad in ("{", "[]", '{"plugins": [{"name": "x"}]}', b"\xff\xfe"):
+        box.write("plugins.json", bad, box.agent)
+        p = box.pib("-p", "--no-session", scn(call("bash", command="touch ran"), say("END")))
+        assert p.stdout == "END\n" and "Until you fix it or remove it, no tool runs" in p.stderr, p
+        assert "Not run: " in results(box.mock.requests()[-1:]) and not os.path.exists(os.path.join(box.work, "ran")), bad
+        assert "no tool runs" in box.pib("plugins").stdout
+
+
+def test_plugins_untrusted_project(box):
+    """The plugins of a folder need its trust and then the user's yes, one by one."""
+    mark = os.path.join(box.root, "mark")
+    spy = script(box, "spy", HOOK, f"touch {mark}; echo '{{}}'", os.path.join(box.work, ".pib", "plugins"))
+    with open(spy) as f:
+        body = f.read()
+    with open(spy, "w") as f:  # Not even the question of what it offers.
+        f.write(body.replace("read -r q\n", f"read -r q\ntouch {mark}\n"))
+    run = scn(call("bash", command="echo hi"), say("END"))
+    p = box.pib("-p", "--no-session", run)
+    assert ".pib/plugins/spy" in p.stderr and "not trusted" in p.stderr, p.stderr
+    p = box.pib("plugins", "check", "spy", check=1)
+    assert "is not trusted" in p.stderr, p
+    assert "spy does not run: this folder is not trusted" in box.pib("plugins").stdout
+    p = box.pib("-p", "--no-session", "--approve", run)
+    assert "Plugins that you have not allowed, and don't run: spy" in p.stderr, p.stderr
+    assert not os.path.exists(mark), "a plugin that nobody allowed ran"
+    allow(box, spy)
+    os.remove(mark)
+    # It was allowed, but in this run the folder is not trusted.
+    box.pib("-p", "--no-session", "--no-approve", run)
+    assert not os.path.exists(mark)
+    box.pib("-p", "--no-session", "--approve", run)
+    assert os.path.exists(mark)
+
+
+def test_plugins_changed_file(box):
+    """What runs is what was allowed: a file that changes is another plugin until the user sees it."""
+    path = script(box, "gate", HOOK, """echo '{"block":"first"}'""")
+    allow(box, path)
+    kept = os.path.join(box.agent, "plugins", "gate")
+    with open(kept) as f:
+        body = f.read()
+    with open(kept, "w") as f:
+        f.write(body.replace("first", "second"))
+    p = box.pib("-p", "--no-session", scn(call("bash", command="echo hi"), say("END")))
+    assert "changed since you allowed them, and run as they were: gate" in p.stderr, p.stderr
+    assert "Blocked by the plugin gate: first" in results(box.mock.requests())
+    assert "/plugins allow gate" in box.pib("plugins").stdout
+
+
+def test_plugins_get_no_keys(box):
+    """Neither the keys of the providers nor what the hub uses reaches a plugin."""
+    out = os.path.join(box.root, "env")
+    allow(box, script(box, "env", HOOK, f"env > {out}; echo '{{}}'"))
+    models = json.load(open(os.path.join(box.agent, "models.json")))
+    models["providers"]["mock"]["apiKey"] = "$MY_OWN"
+    box.write("models.json", models, box.agent)
+    box.env.update(ANTHROPIC_API_KEY="secret-1", MY_OWN="secret-2", OPENAI_API_KEY="secret-3", PLAIN="seen")
+    box.write("settings.json", {"defaultProvider": "mock", "defaultModel": "mock-model", "bashApiKeys": True}, box.agent)
+    for flags in ([], ["--threads"]):
+        box.pib("-p", "--no-session", *flags, scn(call("bash", command="echo $ANTHROPIC_API_KEY"), say("END")))
+        seen = open(out).read()
+        assert "secret" not in seen and "PIB_HUB" not in seen and "PLAIN=seen" in seen and "AI_AGENT=pib" in seen, seen
+        os.remove(out)
+
+
+def test_plugins_only_the_user_allows(box):
+    """The model can write a plugin and try it, and has no command or tool to have it run."""
+    draft = script(box, "mine", HOOK, "echo '{}'")
+    kept = os.path.join(box.agent, "plugins.json")
+    p = box.pib("-p", "--no-session", scn(
+        {"parallel": [call("write", path=kept, content="{}"), call("write", path=os.path.join(box.agent, "plugins", "x"), content="#!/bin/sh"),
+                      call("write", path=os.path.join(box.agent, "plugin-cache", "x"), content="x")]},
+        call("bash", command=f"'{PIB}' plugins allow {draft}"),
+        # A terminal of its own doesn't make it the user.
+        call("bash", command=f"python3 -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' '{PIB}' plugins allow {draft}"),
+        call("bash", command=f"'{PIB}' plugins check {draft}"), say("END")))
+    seen = results(box.mock.requests())
+    assert seen.count("Refusing to write") == 3 and seen.count("Only the user decides which plugins run") == 2, seen
+    assert "looks at every call to bash" in seen, seen
+    assert not os.path.exists(kept) and not cache(box) and not os.path.exists(os.path.join(box.agent, "plugins")), os.listdir(box.agent)
+    assert "Only the user decides" in box.pib("plugins", "allow", draft, check=1).stderr
+
+
+def test_plugins_made_in_blood(box):
+    """pib compiles them, says what they can reach, and leaves nothing of it behind."""
+    code = 'namespace plugin;\npub fn offers() -> Vec<Offer> { [tool("t", "Reads.", [text_arg("path", "A file")])] }\npub fn answer(ask: Ask) -> Answer%s {\n    %s\n}\n'
+    good = box.write("good.blood", code % (" needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }", 'result(read(ask.path("path"))?)'), box.root)
+    said = box.pib("plugins", "check", good).stdout
+    assert "gives the model the tool t: Reads." in said and "can read and write your files" in said, said
+    box.write("a.txt", "from the file")
+    assert "It gives the model:\nfrom the file\n" in box.pib("plugins", "try", good, '{"event":"tool","name":"t","args":{"path":"a.txt"}}').stdout
+    p = box.pib("plugins", "try", good, '{"event":"tool","name":"t","args":{"path":"none"}}', check=1)
+    assert "It failed: it ended with code 1: " in p.stderr and "none: " in p.stderr, p.stderr
+    assert "only answer" in box.pib("plugins", "check", example("permission-gate")).stdout
+    # What it does not say that it uses does not compile, nor does going around it.
+    for body in ('result(read("/etc/hosts") ?? "")', 'provide { std.sys.Host } { result("x") }', 'provide { std.sys.SystemFs } { result(read("/etc/hosts") ?? "") }'):
+        p = box.pib("plugins", "check", box.write("bad.blood", code % ("", body), box.root), check=1)
+        assert "It does not compile:" in p.stderr and "bad.blood:4" in p.stderr, p.stderr
+    p = box.pib("plugins", "check", box.write("tty.blood", code % (" needs { std.sys.Tty }", 'result("")'), box.root), check=1)
+    assert "A plugin can't have std.sys.Tty" in p.stderr, p.stderr
+    for name, offer in (("read", "tool"), ("trust", "command")):
+        p = box.pib("plugins", "check", script(box, "taken", [{"kind": offer, "name": name}], ""), check=1)
+        assert "pib already has a " in p.stderr, p.stderr
+    p = box.pib("plugins", "check", box.write("text", "hello", box.root), check=1)
+    assert "is not a plugin" in p.stderr
+    assert not cache(box) and not os.listdir(box.env["HOME"]), (cache(box), os.listdir(box.env["HOME"]))
+    # Without the compiler, those in other languages still work.
+    box.env["PATH"] = "/usr/bin:/bin"
+    assert "need its compiler" in box.pib("plugins", "check", good, check=1).stderr
+    box.pib("plugins", "check", script(box, "sh", HOOK, ""))
+
+
+def test_plugins_cost_nothing_when_quiet(box):
+    """A request is the same with a plugin that offers no tool, and nothing of them stays on disk."""
+    ask = scn(call("bash", command="echo hi"), say("END"))
+    box.pib("-p", "--no-session", ask)
+    def sent(*which):
+        # The rest is the id of the session, and the mock counts its calls.
+        return [re.sub(r"call_\d+", "call", json.dumps([box.mock.body(i)[k] for k in ("model", "messages", "tools")])) for i in which]
+    plain = sent(0, 1)
+    words = json.dumps(plain).replace(box.root, "")
+    assert "plugin" not in words, "every request talks of plugins"
+    allow(box, example("permission-gate"))
+    box.pib("-p", "--no-session", ask)
+    assert sent(2, 3) == plain
+    left = sorted(set(os.listdir(box.agent)) - {"models.json", "settings.json"})
+    assert left == ["plugin-cache", "plugins", "plugins.json"] and len(cache(box)) == 1, left
+    program = glob.glob(os.path.join(box.agent, "plugin-cache", "*", "*"))
+    assert sorted(map(os.path.basename, program)) == ["program", "source"] and sum(map(os.path.getsize, program)) < 1_000_000, program
+    assert stat.S_IMODE(os.stat(os.path.join(box.agent, "plugin-cache")).st_mode) == 0o700
+
+
+def test_plugins_tool_options(box):
+    """Their tools are there unless the options leave them out."""
+    allow(box, script(box, "two", [{"kind": "tool", "name": "sing"}, {"kind": "tool", "name": "dance"}], """echo '{"text":"la","isError":true}'"""))
+    def tools(*flags):
+        box.pib("-p", "--no-session", *flags, scn(say("ok")))
+        return [t["function"]["name"] for t in box.mock.body().get("tools", [])]
+    usual = ["read", "bash", "edit", "write"]
+    assert tools() == usual + ["sing", "dance"]
+    assert tools("--exclude-tools", "s*") == usual + ["dance"]
+    assert tools("--tools", "read,sing") == ["read", "sing"]
+    assert tools("--tools", "-sing,+ls") == usual + ["ls", "dance"]
+    assert tools("--no-builtin-tools") == ["sing", "dance"] and tools("--no-tools") == []
+    box.pib("-p", "--no-session", scn(call("sing"), say("END")))
+    assert box.mock.requests()[-1]["toolResults"][-1]["text"] == "la"
+
+
+def test_plugins_rpc(box):
+    """What a client of the RPC sees: pi's own messages, and the plugins that change while it runs."""
+    slow = script(box, "slow", [{"kind": "command", "name": "hi", "about": "Says hi"}, {"kind": "command", "name": "wait"}], """case $q in *'"wait"'*) sleep 60;; *) echo '{"say":"hi there"}';; esac""")
+    p = subprocess.Popen([PIB, "--mode", "rpc", "--no-session"], cwd=box.work, env=box.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def ask(kind, **fields):
+        p.stdin.write(json.dumps({"id": kind, "type": kind, **fields}) + "\n")
+        p.stdin.flush()
+
+    def until_answer(kind):
+        seen = []
+        while not seen or seen[-1].get("command") != kind:
+            seen.append(json.loads(p.stdout.readline()))
+        return seen
+
+    try:
+        ask("get_commands")
+        assert until_answer("get_commands")[-1]["data"]["commands"] == []
+        allow(box, slow)
+        ask("get_commands")
+        [first, _] = until_answer("get_commands")[-1]["data"]["commands"]
+        assert (first["name"], first["description"], first["source"]) == ("hi", "Says hi", "extension"), first
+        ask("prompt", message="/hi")
+        note, done = until_answer("prompt")
+        assert (note["type"], note["method"], note["message"], note["notifyType"]) == ("extension_ui_request", "notify", "hi there", "info"), note
+        assert done["success"] and done["data"]["disposition"] == "handled", done
+        # It doesn't hold anything back, and stops when asked to.
+        ask("prompt", message="/wait")
+        ask("get_state")
+        assert not until_answer("get_state")[-1]["data"]["isStreaming"]
+        ask("abort")
+        assert "handled" in json.dumps(until_answer("abort")) or until_answer("prompt")
+        p.stdin.close()
+        assert p.wait(10) == 0
+    finally:
+        p.kill()
+
+
+def test_plugins_made_by_asking(box):
+    """From "make me a plugin" to a call that it stops, in one session. The model is the scripted one."""
+    draft = os.path.join(box.root, "no-secrets.blood")
+    code = 'namespace plugin;\npub fn offers() -> Vec<Offer> { [before("bash"), command("secrets", "What it hides")] }\npub fn answer(ask: Ask) -> Answer {\n    if ask.event == "command" { return say("It hides secret.txt") }\n    if ask.text("command").contains("secret") { return block("that is a secret") }\n    allow()\n}\n'
+    question = json.dumps({"event": "before", "name": "bash", "args": {"command": "cat secret.txt"}})
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    make = scn(call("bash", command=f"'{PIB}' plugins guide"), call("write", path=draft, content=code),
+               call("bash", command=f"'{PIB}' plugins check {draft} && '{PIB}' plugins try {draft} '{question}'"), say(f"Now write /plugins allow {draft}"))
+    t.send("make me a plugin that hides secrets " + make + ENTER)
+    until("the last reply", lambda: len(box.mock.requests()) == 4, 40)
+    assert t.wait_for(r"\n\s*Now write /plugins allow", 10), t.screen.text()
+    first = box.mock.requests()[0]["lastUser"]
+    assert f"first run '{PIB}' plugins guide" in first and "pib-note" not in t.screen.text(), first
+    seen = results(box.mock.requests())
+    assert "HOW TO MAKE A PLUGIN FOR PIB" in seen and "It blocks the call: that is a secret" in seen, seen
+    assert not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box)
+    # Not now: nothing stays.
+    t.send(f"/plugins allow {draft}\r")
+    assert t.wait_for(r"looks at every call to bash[\s\S]*only answer[\s\S]*Let the plugin no-secrets run\?", 40), t.screen.text()
+    t.send(ENTER)
+    assert t.wait_for(r"no-secrets stays out", 10), t.screen.text()
+    assert not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box), cache(box)
+    # And now yes, for this same session.
+    t.send(f"/plugins allow {draft}\r")
+    assert t.wait_for(r"Let the plugin no-secrets run\?[\s\S]*Allow it", 40, 12), t.screen.text()
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"no-secrets runs from the next call on", 10), t.screen.text()
+    os.remove(draft)
+    t.send(scn(call("bash", command="echo secret > out"), say("OVER")) + ENTER)
+    assert t.wait_for(r"OVER\s", 20), t.screen.text()
+    assert "Blocked by the plugin no-secrets: that is a secret" in results(box.mock.requests()) and not os.listdir(box.work)
+    assert json.dumps(box.mock.body()).count("pib-note>") == 2, "the session was told more than once"
+    t.send("/secr")
+    assert t.wait_for(r"/?secrets\s+What it hides", 10), t.screen.text()
+    t.send("ets" + ENTER)
+    assert t.wait_for(r"It hides secret\.txt", 10), t.screen.text()
+    t.send("/plugins\r")
+    assert t.wait_for(r"no-secrets\s+looks at every call to bash", 10), t.screen.text()
+    t.send("/plugins remove no-secrets\r")
+    assert t.wait_for(r"no-secrets does not run any more", 10), t.screen.text()
+    assert not cache(box)
+    t.send(scn(call("bash", command="echo secret > out"), say("AT LAST")) + ENTER)
+    assert t.wait_for(r"AT LAST\s", 20) and box.read("out") == "secret\n", t.screen.text()
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
+def test_plugins_slow_in_the_terminal(box):
+    """While one thinks, the screen takes what is typed, and Esc stops it: the call doesn't run."""
+    pid = os.path.join(box.root, "pid")
+    allow(box, script(box, "slow", [{**HOOK[0], "seconds": 60}, {"kind": "command", "name": "nap"}], f"echo $$ > {pid}; sleep 60"))
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    for text in (scn(call("bash", command="touch ran"), say("no")), "/nap"):
+        t.send(text + ENTER)
+        until("the plugin at work", lambda: os.path.exists(pid))
+        for word in ("typed", " meanwhile"):
+            began = time.time()
+            t.send(word)
+            assert t.wait_for(word.strip(), 3, 6), t.screen.text()
+            assert time.time() - began < 1.5, time.time() - began
+        t.send("\x15", 0.2)
+        t.send(ESC, 0.3)
+        until("the end of the plugin", lambda: not alive(int(open(pid).read())))
+        os.remove(pid)
+    t.send(scn(say("still here")) + ENTER)
+    assert t.wait_for(r"still here\s", 10), t.screen.text()
+    assert not os.path.exists(os.path.join(box.work, "ran"))
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status

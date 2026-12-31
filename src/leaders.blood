@@ -569,6 +569,7 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str
         if problem.len() > 0 { ui_say(mut ui, BAD, "", problem) }
     }
     for w in warnings { ui_say(mut ui, WARN, "", w) }
+    ui_plugin_notice(mut ui, hub)
     ui_blank(mut ui)
     let watched: bool = hub.watch_keyboard()
     all.push(Leader { ui, hub, watched })

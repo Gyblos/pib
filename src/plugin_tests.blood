@@ -1,0 +1,149 @@
+/// Tests of the plugins that need no compiler: what counts, what is understood and what is kept.
+namespace pib;
+
+priv fn offer(kind: str, name: str) -> PluginOffer { PluginOffer { kind: kind.clone(), name: name.clone(), limit_ms: 1000 } }
+
+priv fn some_plugin(name: str, project: str, offers: Vec<PluginOffer>) -> Plugin {
+    Plugin { name: name.clone(), file: "/p/$name", project: project.clone(), sha: sha_of(name), reach: "tell the time", offers: offers.clone() }
+}
+
+priv fn offers_error(text: str) -> str {
+    match read_offers(j_parse(text) ?? .Null) {
+        .Ok(_) => "",
+        .Err(why) => why,
+    }
+}
+
+/// What pib makes of a program that writes `said` when it is asked about `event`.
+priv fn reply_to(event: str, script: str) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let folder: str = private_folder() ?? return .Failed { why: "no folder" }
+    let program: str = std.path.join(folder, "program")
+    let written: bool = try {
+        write_program(program, "#!/bin/sh\n$script\n")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let reply: PluginReply = if written { ask_plugin_now("p", program, Question { event: event.clone(), name: "bash", args: "{}", cwd: folder.clone() }, 1000, []) } else { .Failed { why: "no program" } }
+    drop_folder(folder)
+    reply
+}
+
+priv fn why_failed(r: PluginReply) -> str {
+    if r is .Failed { why } { why.clone() } else { "it did not fail" }
+}
+
+test "offers are read, and what is wrong with them is said" {
+    match read_offers(j_parse(r#"{"offers": [{"kind": "before", "name": "*"}, {"kind": "tool", "name": "t", "about": "A", "seconds": 9000}, {"kind": "command", "name": "c", "seconds": 2}]}"#) ?? .Null) {
+        .Ok(list) => {
+            assert list.len() == 3 && list[0].limit_ms == 5000 && list[1].limit_ms == 600000 && list[2].limit_ms == 2000
+            assert list[1].schema == r#"{"type":"object","properties":{}}"#
+        },
+        .Err(_) => assert false,
+    }
+    assert offers_error("{}").contains("has to answer")
+    assert offers_error(r#"{"offers": {}}"#).contains("has to be a list")
+    assert offers_error(r#"{"offers": []}"#) == "It offers nothing"
+    assert offers_error(r#"{"offers": [{"kind": "after", "name": "bash"}]}"#).contains("only knows before, tool and command")
+    assert offers_error(r#"{"offers": [{"kind": "tool", "name": "*"}]}"#).contains("can't be a name")
+    assert offers_error(r#"{"offers": [{"kind": "command", "name": "../x"}]}"#).contains("can't be a name")
+    assert offers_error(r#"{"offers": [{"kind": "tool", "name": "t", "schema": []}]}"#).contains("has to be an object")
+}
+
+test "only the clear answers of a plugin count" {
+    provide { std.sys.Host } {
+        assert reply_to("before", "echo '{}'") is .Allow
+        assert reply_to("before", r#"echo '{"block":""}'"#) is .Block { .. }
+        match reply_to("before", r#"echo '{"args":{"command":"ls"}}'"#) {
+            .Change { args } => assert args == r#"{"command":"ls"}"#,
+            _ => assert false,
+        }
+        assert reply_to("tool", r#"echo '{"text":"a","isError":true}'"#) is .Result { is_error: true, .. }
+        assert reply_to("command", "echo '{}'") is .Say { .. }
+        assert reply_to("command", r#"echo '{"prompt":"go"}'"#) is .Prompt { .. }
+        for (event, said) in [("before", r#"{"allow":true}"#), ("before", r#"{"args":"ls"}"#), ("before", r#"{"text":"fine"}"#), ("tool", "{}"), ("command", r#"{"text":"x"}"#)] {
+            assert why_failed(reply_to(event, "echo '$said'")).contains("does not understand its answer")
+        }
+        assert why_failed(reply_to("before", "echo '{}'; exit 7")).starts_with("it ended with code 7")
+        assert why_failed(reply_to("before", "echo broken >&2; kill -9 $$$$")) == "it crashed with signal 9: broken"
+        assert why_failed(reply_to("before", "sleep 9")) == "it did not answer in 1 seconds"
+        // What it leaves running with its output open doesn't hold the answer back.
+        assert reply_to("before", "sleep 9 & echo '{}'") is .Allow
+    }
+}
+
+test "the plugins of a project count in its folder and below it, and only for its trust" {
+    provide { std.sys.Host } {
+        try {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pib-plugins-")?
+            let root: str = real_path(tmp.path())
+            let (dir, app): (str, str) = (std.path.join(root, "agent"), std.path.join(root, "app"))
+            std.sys.Fs.make_dir_all(std.path.join(app, "sub"))?
+            let c: Config = Config { dir: dir.clone(), home: root.clone(), settings: Settings {}, models: [] }
+            assert plugins_for(c, app).list.len() == 0 && plugins_for(c, app).problem == ""
+            assert save_plugins(dir, [some_plugin("mine", "", [offer("before", "*")]), some_plugin("its", app, [offer("before", "bash"), offer("tool", "t"), offer("command", "go")])]) == ""
+            assert plugins_for(c, app).list.len() == 1
+            c.trust = "yes"
+            assert plugins_for(c, std.path.join(app, "sub")).list.len() == 2 && plugins_for(c, "${app}2").list.len() == 1
+            let set: PluginSet = plugins_for(c, app)
+            assert set.list[1].reach == "tell the time" && set.list[1].offers[1].limit_ms == 1000
+            // One after the other, and only those that look at that tool.
+            assert (set.before("bash", 0) ?? (9, 9)).0 == 0 && (set.before("bash", 1) ?? (9, 9)).0 == 1 && set.before("read", 1) is .None
+            assert set.tools().len() == 1 && set.commands().len() == 1
+            assert (set.called("/go  far away ") ?? ("", "")) == ("go", "far away")
+            assert set.called("/goes") is .None && set.called("go") is .None && set.called("/its") is .None
+            set.wants = ToolWish { excluded: ["t*"] }
+            assert set.tools().len() == 0
+            // It is read again when it changes, and only then.
+            assert !set.refresh()
+            let (said, done) = remove_plugin(c, app, "its")
+            assert done && said.starts_with("its does not run any more") && set.refresh() && set.list.len() == 1
+            assert !remove_plugin(c, app, "its").1
+            std.sys.write_text(plugins_file(dir), "{\"plugins\": [{}]}")?
+            assert set.refresh() && set.list.len() == 0 && set.problem.contains("is not valid")
+            assert !remove_plugin(c, app, "mine").1
+            tmp.close()?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+    }
+}
+
+test "a file of a folder of plugins is new, on or changed, and texts are not plugins" {
+    provide { std.sys.Host } {
+        try {
+            let tmp: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pib-plugins-")?
+            let root: str = real_path(tmp.path())
+            let (dir, app): (str, str) = (std.path.join(root, "agent"), std.path.join(root, "app"))
+            let theirs: str = std.path.join(app, ".pib/plugins")
+            std.sys.Fs.make_dir_all(theirs)?
+            for name in ["README.md", ".hidden", "gate.blood"] { std.sys.write_text(std.path.join(theirs, name), "gate")? }
+            let c: Config = Config { dir: dir.clone(), home: root.clone(), settings: Settings {}, models: [], trust: "yes" }
+            assert plugin_files(theirs).len() == 1 && plugin_states(c, app)[0].state == "new"
+            assert plugin_notice(c, app).contains("have not allowed, and don't run: gate")
+            assert project_resources(app, root, dir, false).contains(".pib/plugins/gate.blood")
+            assert save_plugins(dir, [some_plugin("gate", app, [offer("before", "*")])]) == ""
+            assert plugin_states(c, app)[0].state == "on" && plugin_notice(c, app) == ""
+            std.sys.write_text(std.path.join(theirs, "gate.blood"), "other")?
+            assert plugin_states(c, app)[0].state == "changed" && plugin_notice(c, app).contains("run as they were: gate")
+            // What nothing uses goes, but for what is so new that someone may be at it.
+            let kept: str = parent_dir(plugin_program(dir, sha_of("gate")))
+            let left: str = parent_dir(plugin_program(dir, sha_of("left")))
+            std.sys.Fs.make_dir_all(kept)?
+            std.sys.Fs.make_dir_all(left)?
+            prune_plugins(dir)
+            assert path_exists(kept) && path_exists(left)
+            forget_check(dir, sha_of("left"))
+            forget_check(dir, sha_of("gate"))
+            assert path_exists(kept) && !path_exists(left)
+            tmp.close()?
+        } catch {
+            std.sys.IoError { .. } => assert false,
+        }
+    }
+}
+
+test "the arguments of pib plugins are not taken for a message" {
+    assert plugin_arguments(["plugins"]) && plugin_arguments(["plugins", "check", "x"])
+    assert !plugin_arguments(["plugins are great"]) && !plugin_arguments(["plugins", "are", "great"]) && !plugin_arguments(["-p", "plugins"]) && !plugin_arguments([])
+}

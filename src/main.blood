@@ -29,6 +29,7 @@ priv fn column(text: str, width: u64) -> str {
 }
 
 priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    if plugin_arguments(std.os.args()) { return run_plugins(std.os.args()) }
     let o: Options = try {
         parse_args(std.os.args())?
     } catch {
@@ -89,6 +90,10 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let warnings: Vec<str> = config.choose_scope(o)
     if env_get("PIB_HUB") is .None {
         for w in warnings { std.sys.Stdio.eprintln("Warning: $w") }
+    }
+    if !interactive && !o.list_models && env_get("PIB_HUB") is .None && !runs_pi(o) {
+        let left: str = plugin_notice(config, cwd)
+        if left.len() > 0 { std.sys.Stdio.eprintln(left) }
     }
     if o.list_models {
         list_models(config, o.list_search)

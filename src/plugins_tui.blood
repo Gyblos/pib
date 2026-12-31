@@ -1,0 +1,68 @@
+/// `/plugins` in the interface.
+namespace pib;
+
+fn ui_plugins(mut ui: Ui, mut h: Hub, rest: str) needs { Sys } {
+    let at: u64 = find_at(rest, " ", 0) ?? rest.len()
+    let verb: str = rest[0..at].clone()
+    let name: str = path_argument(rest[at..].trim())
+    if runs_pi(h.options) {
+        ui_say(mut ui, BAD, "", "With --engine pi the sessions are pi's, which has extensions of its own and does not run these")
+    } else if verb.len() == 0 {
+        let text: str = list_plugins(h.config, ui.cwd)
+        ui_say(mut ui, DIM, "  ", text.trim())
+    } else if verb == "allow" && name.len() > 0 {
+        ui_say(mut ui, DIM, "  ", "Looking at ${plain_text(name)}...")
+        // The session does it: compiling must not stop the screen.
+        ui_ask(mut h, "main", "u-plugin", "plugin_check", [("plugin", j_quote(name))])
+    } else if verb == "remove" && name.len() > 0 {
+        let (said, done) = remove_plugin(h.config, ui.cwd, name)
+        ui_say(mut ui, if done { DIM } else { BAD }, if done { "  " } else { "" }, said)
+    } else {
+        ui_say(mut ui, BAD, "", "Usage: /plugins, /plugins allow <name or file>, /plugins remove <name>")
+    }
+}
+
+/// Asks the user about a plugin that has been checked.
+fn ask_plugin_allowed(mut ui: Ui, data: std.json.Value) {
+    let text: str = data.encode()
+    let check: PluginCheck = decode_check(text) ?? return
+    ui_say(mut ui, "", "  ", "${check.plugin.name}\n  ${std.text.join(check.plugin.describe(), "\n  ")}")
+    let p: Picker = new_picker("plugin", if check.replaces { "Let this version of ${check.plugin.name} run instead of the one you allowed?" } else { "Let the plugin ${check.plugin.name} run?" }, [
+        Choice { id: "yes", text: "Allow it", note: "from the next call on, in every session" },
+        Choice { id: "no", text: "Not now" },
+    ], "no")
+    p.about = text
+    p.help = "Enter to choose"
+    ui.picker = .Some(p)
+}
+
+/// What the user answered, or `yes` false when the question was closed.
+fn plugin_answered(mut ui: Ui, h: Hub, about: str, yes: bool) needs { Sys } {
+    let check: PluginCheck = decode_check(about) ?? return
+    if !yes {
+        forget_check(h.config.dir, check.plugin.sha)
+        ui_say(mut ui, DIM, "  ", "${check.plugin.name} stays out")
+        return
+    }
+    let why: str = allow_plugin(h.config, check)
+    if why.len() > 0 { ui_say(mut ui, BAD, "", why) } else { ui_say(mut ui, GOOD, "  ", "${check.plugin.name} runs from the next call on") }
+}
+
+/// Tells which plugins are there and don't run.
+fn ui_plugin_notice(mut ui: Ui, h: Hub) needs { std.sys.Fs } {
+    if runs_pi(h.options) { return }
+    let text: str = plugin_notice(h.config, ui.cwd)
+    if text.len() > 0 { ui_say(mut ui, WARN, "", text) }
+}
+
+/// The commands of the plugins that the user can write now.
+fn plugin_commands(ui: Ui, h: Hub) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<(str, str)> = []
+    if runs_pi(h.options) { return out }
+    for c in plugins_for(h.config, ui.cwd).commands() { out.push((c.0.clone(), plain_text(c.1))) }
+    out
+}
+
+fn calls_plugin(ui: Ui, h: Hub, text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    !runs_pi(h.options) && plugins_for(h.config, ui.cwd).called(text) is .Some(_)
+}

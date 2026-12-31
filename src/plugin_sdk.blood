@@ -1,0 +1,289 @@
+/// What a plugin written in Blood is compiled with: `SDK` is what its author uses, and `host_main`
+/// writes the program around it.
+namespace pib;
+
+priv const SDK: str = r#"/// What a plugin of pib is written with.
+namespace plugin;
+
+/// Something that the plugin offers.
+pub struct Offer { pub kind: str, pub name: str, pub about: str = "", pub args: Vec<Arg> = [], pub seconds: u64 = 0 }
+
+/// An argument of a tool.
+pub struct Arg { pub name: str, pub kind: str, pub about: str, pub needed: bool = true }
+
+/// What pib asks. `event` is "before", "tool" or "command", and `name` that of the tool or command.
+pub struct Ask {
+    pub event: str
+    pub name: str
+    pub args: std.json.Value
+    /// What the user wrote after a command.
+    pub line: str = ""
+    /// The folder and the id of the session.
+    pub cwd: str = ""
+    pub session: str = ""
+}
+
+pub struct Answer { pub kind: str, pub text: str = "", pub args: str = "" }
+
+/// Looks at the calls to a tool before they run; "*" for those to any tool.
+pub fn before(tool: str) -> Offer { Offer { kind: "before", name: tool.clone() } }
+
+/// A `/name` for the user.
+pub fn command(name: str, about: str) -> Offer { Offer { kind: "command", name: name.clone(), about: about.clone() } }
+
+/// A tool for the model.
+pub fn tool(name: str, about: str, args: Vec<Arg>) -> Offer {
+    Offer { kind: "tool", name: name.clone(), about: about.clone(), args: args.clone() }
+}
+
+/// How long it may take, instead of 5 seconds for `before` and 60 for the others.
+pub fn Offer.within(o: Offer, seconds: u64) -> Offer { Offer { seconds, ..o.clone() } }
+
+pub fn text_arg(name: str, about: str) -> Arg { Arg { name: name.clone(), kind: "string", about: about.clone() } }
+pub fn number_arg(name: str, about: str) -> Arg { Arg { name: name.clone(), kind: "number", about: about.clone() } }
+pub fn flag_arg(name: str, about: str) -> Arg { Arg { name: name.clone(), kind: "boolean", about: about.clone() } }
+pub fn Arg.optional(a: Arg) -> Arg { Arg { needed: false, ..a.clone() } }
+
+/// An argument as text; "" when it is not there.
+pub fn Ask.text(a: Ask, name: str) -> str {
+    if a.args.get_view(name) is .Some(v) {
+        if v.as_str() is .Some(s) { return s.clone() }
+        if !v.is_null() { return v.encode() }
+    }
+    ""
+}
+
+pub fn Ask.number(a: Ask, name: str) -> Option<f64> {
+    if a.args.get_view(name) is .Some(v) { v.as_f64() } else { .None }
+}
+
+pub fn Ask.flag(a: Ask, name: str) -> bool {
+    if a.args.get_view(name) is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+/// Where a path that the model gave leads: from the folder of the session, without `.` or `..`.
+pub fn Ask.path(a: Ask, name: str) -> str {
+    let given: str = a.text(name)
+    if given.len() == 0 { return "" }
+    std.path.normalize(if given.starts_with("/") { given } else { std.path.join(a.cwd, given) })
+}
+
+/// Lets the call run.
+pub fn allow() -> Answer { Answer { kind: "allow" } }
+
+/// Doesn't. The model is told why.
+pub fn block(why: str) -> Answer { Answer { kind: "block", text: why.clone() } }
+
+/// Lets it run with another value for one of its arguments.
+pub fn change(ask: Ask, name: str, value: str) -> Answer {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if ask.args is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == name { continue }
+            w.key(keys.get(i))
+            try { w.raw(values.get(i).encode())? } catch { std.json.Bad { .. } => w.null() }
+        }
+    }
+    w.field_str(name, value)
+    w.end_object()
+    Answer { kind: "change", args: w.finish() }
+}
+
+/// The text of a file.
+pub fn read(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(path)? }
+
+/// Writes a file, over the one that there was.
+pub fn write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(path, text)? }
+
+/// What a program prints. It fails when the program does.
+pub fn run(words: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c: std.sys.Command = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut c, words[i]) }
+    c.cwd = cwd.clone()
+    std.sys.Process.run(c)?.stdout
+}
+
+/// What a tool gives the model.
+pub fn result(text: str) -> Answer { Answer { kind: "result", text: text.clone() } }
+
+/// The same, of a tool that could not do it.
+pub fn failure(why: str) -> Answer { Answer { kind: "failure", text: why.clone() } }
+
+/// Shows the user something, without the model.
+pub fn say(text: str) -> Answer { Answer { kind: "say", text: text.clone() } }
+
+/// Sends the model a message, as if the user had written it.
+pub fn prompt(text: str) -> Answer { Answer { kind: "prompt", text: text.clone() } }
+"#
+
+/// The program: it reads one question, asks the plugin and writes its answer. `@CALL@` is the call to
+/// the plugin, with the services that it asks for and no other.
+priv const HOST: str = r#"namespace pib_host;
+
+priv fn field(doc: std.json.Value, name: str) -> str {
+    if doc.get_view(name) is .Some(v) && v.as_str() is .Some(s) { s.clone() } else { "" }
+}
+
+priv fn offers_json(offers: Vec<plugin.Offer>) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("offers")
+    w.begin_array()
+    for o in offers {
+        w.begin_object()
+        w.field_str("kind", o.kind)
+        w.field_str("name", o.name)
+        w.field_str("about", o.about)
+        if o.seconds > 0 { w.field_u64("seconds", o.seconds) }
+        if o.kind == "tool" {
+            w.key("schema")
+            w.begin_object()
+            w.field_str("type", "object")
+            w.key("properties")
+            w.begin_object()
+            for a in o.args {
+                w.key(a.name)
+                w.begin_object()
+                w.field_str("type", a.kind)
+                w.field_str("description", a.about)
+                w.end_object()
+            }
+            w.end_object()
+            w.key("required")
+            w.begin_array()
+            for a in o.args { if a.needed { w.str(a.name) } }
+            w.end_array()
+            w.end_object()
+        }
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn answer_json(a: plugin.Answer) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    if a.kind == "block" { w.field_str("block", a.text) }
+    if a.kind == "change" {
+        w.key("args")
+        try { w.raw(a.args)? } catch { std.json.Bad { .. } => w.null() }
+    }
+    if a.kind == "result" || a.kind == "failure" { w.field_str("text", a.text) }
+    if a.kind == "failure" { w.field_bool("isError", true) }
+    if a.kind == "say" || a.kind == "prompt" { w.field_str(a.kind, a.text) }
+    w.end_object()
+    w.finish()
+}
+
+priv fn write(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("$text\n"))?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let doc: std.json.Value = try {
+            std.json.Value.parse(std.sys.Stdio.read_all_bytes(1000000000)?.to_str()?)?
+        } catch { _ => return 2 }
+        let event: str = field(doc, "event")
+        if event == "offers" { return write(offers_json(plugin.offers())) }
+        let ask: plugin.Ask = plugin.Ask {
+            event, name: field(doc, "name"), line: field(doc, "line"), cwd: field(doc, "cwd"), session: field(doc, "session"),
+            args: if doc.get_view("args") is .Some(v) { v.to_owned() } else { .Null },
+        }
+        let answer: plugin.Answer = @CALL@
+        write(answer_json(answer))
+    }
+}
+"#
+
+/// What a plugin can be given: the service it names, what gives it, and what that means.
+priv const SERVICES: [(str, str, str); 7] = [
+    ("std.sys.Process", "std.sys.SystemProcess", "run programs, and so do anything that you can"),
+    ("std.sys.Fs", "std.sys.SystemFs", "read and write your files"),
+    ("std.sys.Net", "std.sys.Net.Live", "use the network"),
+    ("std.sys.Dns", "std.sys.Dns.Live", "look up names on the network"),
+    ("std.sys.Env", "std.sys.SystemEnv", "read the environment, without the keys of the models"),
+    ("std.sys.Clock", "std.sys.Clock.Live", "tell the time"),
+    ("std.sys.Random", "std.sys.Random.Live", "get random numbers"),
+]
+
+/// What is between braces after `word` in `text`, or nothing.
+priv fn clause(text: str, word: str) -> Option<str> {
+    let at: u64 = std.text.find(text, "$word {") ?? return .None
+    let from: u64 = at + word.len() + 2
+    let to: u64 = find_at(text, "}", from) ?? return .None
+    .Some(text[from..to].trim())
+}
+
+/// The program around a plugin, and what it can reach. This only reads the first line of `answer`,
+/// and it need not be right: whatever the plugin uses and is not given here, the compiler refuses.
+/// So what the user is told is never less than what the plugin can do.
+pub fn host_main(source: str) -> Result<(str, str), str> {
+    let at: u64 = std.text.find(source, "fn answer(") ?? return .Err("It has no `pub fn answer(ask: Ask) -> Answer`")
+    let after: str = source[at..].clone()
+    let arrow: u64 = std.text.find(after, "->") ?? return .Err("`answer` has to return an Answer")
+    // The clauses are before the brace that ends its line, which opens the body.
+    let head: str = after[arrow..find_at(after, "{\n", arrow) ?? after.len()].clone()
+    let layers: Vec<str> = []
+    let reach: Vec<str> = []
+    if clause(head, "needs") is .Some(list) {
+        for one in std.text.split(list, ",") {
+            let name: str = one.trim()
+            if name.len() == 0 { continue }
+            let known: bool = false
+            for s in SERVICES {
+                if s.0 != name { continue }
+                known = true
+                layers.push(s.1.clone())
+                reach.push(s.2.clone())
+            }
+            if !known {
+                let names: Vec<str> = []
+                for s in SERVICES { names.push(s.0.clone()) }
+                return .Err("A plugin can't have ${plain_text(name)}: it can ask for ${std.text.join(names, ", ")}")
+            }
+        }
+    }
+    let call: str = match clause(head, "fails") {
+        .None => "plugin.answer(ask)",
+        .Some(kinds) => {
+            let arms: str = ""
+            for one in std.text.split(kinds, ",") {
+                let kind: str = one.trim()
+                if kind.len() == 0 { continue }
+                let (fields, said): (str, str) = if kind == "std.sys.IoError" {
+                    ("kind, path", "$$path: $${kind.message()}")
+                } else if kind == "std.sys.Nonzero" {
+                    ("output", "a program failed: $${output.stderr.trim()}")
+                } else { ("..", kind.clone()) }
+                arms.push("$kind { $fields } => { std.sys.Stdio.eprintln(\"$said\"); return 1 }, ")
+            }
+            "try { plugin.answer(ask)? } catch { $arms}"
+        },
+    }
+    if layers.len() > 0 { call = "provide { ${std.text.join(layers, ", ")} } { $call }" }
+    .Ok((std.text.replace(HOST, "@CALL@", call), if reach.len() == 0 { "only answer: no files, network or programs" } else { std.text.join(reach, "; ") }))
+}
+
+pub fn plugin_sdk() -> str { SDK.clone() }
+
+test "a plugin is given the services that it names, and the user is told" {
+    match host_main("pub fn answer(ask: Ask) -> Answer {\n    // needs { std.sys.Fs }\n}") {
+        .Ok((code, reach)) => {
+            assert code.contains("= plugin.answer(ask)\n") && reach.starts_with("only answer")
+        },
+        .Err(_) => assert false,
+    }
+    match host_main("pub fn answer(ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {\n}") {
+        .Ok((code, reach)) => {
+            assert code.contains("provide { std.sys.SystemFs, std.sys.Clock.Live } { try { plugin.answer(ask)? } catch { std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln(\"$$path: $${kind.message()}\"); return 1 }, }")
+            assert reach == "read and write your files; tell the time"
+        },
+        .Err(_) => assert false,
+    }
+    assert host_main("pub fn answer(a: Ask) -> Answer needs { std.sys.Tty } {") is .Err(_)
+    assert host_main("fn other() {}") is .Err(_)
+}

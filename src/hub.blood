@@ -361,6 +361,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     if id.starts_with("h-prompt") {
         if h.threads[i].unacked > 0 { h.threads[i].unacked -= 1 }
         if !j_bool_or(doc, "success", true) { warn(mut h, i, "Message refused: ${j_str_or(doc, "error", "")}") }
+        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false)) }
         return
     }
     if id == "h-cost" { return }

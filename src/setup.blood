@@ -302,8 +302,21 @@ priv fn star_match(pattern: str, name: str) -> bool {
     true
 }
 
+/// What the same options say of the tools of plugins, which are there unless they are left out.
+fn wished_tools(o: Options, settings: Settings) -> ToolWish {
+    let wish: ToolWish = ToolWish { none: o.no_tools, excluded: comma_list(o.exclude_tools) }
+    for e in settings.default_tools ?? [] {
+        if e.starts_with("-") { wish.excluded.push(e[1..].clone()) }
+    }
+    for e in comma_list(o.tools) {
+        if e.starts_with("-") { wish.excluded.push(e[1..].clone()) } else if !e.starts_with("+") { wish.only.push(e.clone()) }
+    }
+    wish
+}
+
 /// The tools of a session: `--tools`, or the `defaultTools` setting, without `--exclude-tools`.
-pub fn chosen_tools(o: Options, settings: Settings) -> Vec<ToolSpec> fails { SetupError } {
+/// Those of its `plugins` can be named too, and are not among them.
+pub fn chosen_tools(o: Options, settings: Settings, plugins: PluginSet) -> Vec<ToolSpec> fails { SetupError } {
     let all: Vec<ToolSpec> = [read_spec(), bash_spec(), edit_spec(), write_spec(), grep_spec(), find_spec(), ls_spec()]
     let usual: Vec<str> = []
     if !o.no_tools && !o.no_builtin_tools {
@@ -328,6 +341,11 @@ pub fn chosen_tools(o: Options, settings: Settings) -> Vec<ToolSpec> fails { Set
     if changing > 0 && changing < asked.len() { fail SetupError { message: "--tools: tool names cannot be mixed with +name or -name entries" } }
     let known: Vec<str> = []
     for t in all { known.push(t.name.clone()) }
+    for p in plugins.list {
+        for one in p.offers {
+            if one.kind == "tool" { known.push(one.name.clone()) }
+        }
+    }
     for e in asked {
         let name: str = if changing > 0 { e[1..].clone() } else { e.clone() }
         if !name.contains("*") && !known.contains(name) { fail SetupError { message: "Unknown tool \"$name\" (available: ${std.text.join(known, ", ")})" } }
@@ -474,7 +492,9 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let thinking: str = starting_level(o, config, session, model)
     let max_cost: Option<f64> = spending_limit(o, config)
     if max_cost is .Some(_) && !model.priced { fail SetupError { message: no_price(model) } }
-    let tools: Vec<ToolSpec> = chosen_tools(o, config.settings)?
+    let plugins: PluginSet = plugins_for(config, cwd)
+    plugins.wants = wished_tools(o, config.settings)
+    let tools: Vec<ToolSpec> = chosen_tools(o, config.settings, plugins)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     if under_hub && !o.no_tools {
@@ -487,11 +507,14 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     }
     let system: str = build_system_prompt(o, config, cwd, tools)
     let settings: Settings = config.settings.clone()
+    // A request already says what they do, and the prompt stays the same without them.
+    for t in plugins.tools() { tools.push(t.clone()) }
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
     if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
     if agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
+    agent.plugins = plugins
     agent.max_cost = max_cost
     agent.offline = o.offline
     agent.programs = std.path.join(config.dir, "bin")
@@ -502,7 +525,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
 priv fn chosen_names(o: Options, s: Settings) -> str {
     let out: Vec<str> = []
     try {
-        for t in chosen_tools(o, s)? { out.push(t.name.clone()) }
+        for t in chosen_tools(o, s, PluginSet {})? { out.push(t.name.clone()) }
     } catch {
         SetupError { message } => return message,
     }

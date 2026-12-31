@@ -105,8 +105,28 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
     let skills: Vec<Skill> = session_skills(o, config, cwd)
     let templates: Vec<Template> = session_templates(o, config, cwd)
     let code: u8 = 0
+    // What the last command of a plugin said, when no reply comes after it.
+    let said: Option<str> = .None
+    let told: bool = false
     for prompt in prompts {
         let message: Message = prompt.clone_message()
+        said = .None
+        match run_plugin_command(agent.plugins, message.text(), cwd, agent.session.id, watcher) {
+            .None => if !told { told = tell_of_plugins(mut message, agent.tools, own_program()) },
+            .Some(.Prompt { text }) => message = user_message(text, now_ms()),
+            .Some(.Say { text }) => {
+                if json {
+                    if text.len() > 0 { let _ = out_line("{\"type\":\"plugin_said\",\"message\":${j_quote(text)}}") }
+                } else { said = .Some(text) }
+                continue
+            },
+            .Some(.Failed { why }) => {
+                std.sys.Stdio.eprintln(why)
+                code = 1
+                break
+            },
+            .Some(_) => {},
+        }
         if message.content.len() > 0 && message.content[0].kind == "text" {
             message.content[0].text = expand_template(expand_skill_command(message.content[0].text, skills), templates)
         }
@@ -138,7 +158,9 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
         if code != 0 { break }
     }
     let session: Session = agent.close()
-    if !json && code == 0 {
+    if !json && code == 0 && said is .Some(text) {
+        if text.len() > 0 { let _ = out_line(text) }
+    } else if !json && code == 0 {
         if last_reply(session) is .Some(reply) {
             if reply.stop_reason == "error" || reply.stop_reason == "aborted" {
                 let why: str = if reply.error_message.len() > 0 { reply.error_message.clone() } else { "Request ${reply.stop_reason}" }

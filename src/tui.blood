@@ -326,6 +326,8 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         if asked == "u-share" { ui_share(mut ui, h, true) } else { ui_say(mut ui, DIM, "  ", "Session exported to: ${j_str_or(inner, "path", "")}") }
     } else if command == "clear_queue" && asked == "u-queue" {
         ui_dequeued(mut ui, mut h, id, inner)
+    } else if command == "plugin_check" {
+        ask_plugin_allowed(mut ui, inner)
     } else if command == "reload" && asked == "u-reload" {
         ui_reload(mut ui, mut h)
     } else if command == "set_session_name" {
@@ -443,6 +445,12 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
         ui_card(mut ui, h.grind_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))
     } else if kind == "notice" {
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] ${e.text}")
+    } else if kind == "said" {
+        ui_flush(mut ui)
+        let bad: bool = j_str_or(e.data, "notifyType", "") == "error"
+        ui_say(mut ui, if bad { BAD } else { "" }, "  ", "${if shown { "" } else { "[${ui_thread_name(h, i)}] " }}${plain_text(e.text)}")
+    } else if kind == "handled" {
+        if shown && !ui_busy(ui, h) { ui.busy_since = 0 }
     } else if kind == "response" {
         ui_answer(mut ui, mut h, i, e.data)
     }
@@ -917,6 +925,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
     }
     for problem in ui.bindings.problems { ui_say(mut ui, WARN, "", problem) }
+    ui_plugin_notice(mut ui, hub)
     for prompt in prompts {
         let images: Vec<Block> = []
         for b in prompt.content {

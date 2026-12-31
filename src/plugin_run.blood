@@ -1,0 +1,314 @@
+/// Asking a plugin something: its program starts, gets one line of JSON, answers with another and
+/// ends. The session looks at it now and then, as at a command, so that nobody waits for it.
+namespace pib;
+
+/// Most that a plugin may write.
+priv const ANSWER_LIMIT: u64 = 10000000
+
+/// What came of asking.
+pub enum PluginReply {
+    /// The call may run.
+    Allow,
+    Block { why: str },
+    /// It may run, with these arguments.
+    Change { args: str },
+    /// What a tool gives.
+    Result { text: str, is_error: bool },
+    Say { text: str },
+    Prompt { text: str },
+    /// It crashed, took too long or made no sense.
+    Failed { why: str },
+}
+
+/// A plugin at work on a question.
+pub struct PluginJob {
+    pub plugin: str
+    /// Its place in the list, and the call or request that it is about.
+    pub index: u64
+    pub about: str
+    pub event: str
+    /// What it answered, once it has.
+    pub reply: Option<PluginReply> = .None
+    priv child: Option<std.sys.IoChild> = .None
+    priv input: std.bytes.Bytes
+    priv out: std.bytes.Bytes
+    priv errors: std.bytes.Bytes
+    priv limit_ms: u64
+    priv deadline_ms: u64
+    /// When it was seen to have ended, while something still holds its output.
+    priv ended_ms: u64 = 0
+}
+
+/// What a plugin is asked.
+pub struct Question {
+    pub event: str
+    pub name: str = ""
+    /// JSON, or "" for none.
+    pub args: str = ""
+    pub line: str = ""
+    pub cwd: str = ""
+    pub session: str = ""
+}
+
+pub fn Question.line_of(q: Question) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_u64("v", 1)
+    w.field_str("event", q.event)
+    if q.name.len() > 0 { w.field_str("name", q.name) }
+    if q.args.len() > 0 {
+        w.key("args")
+        write_raw_object(mut w, q.args)
+    }
+    if q.event == "command" { w.field_str("line", q.line) }
+    if q.cwd.len() > 0 { w.field_str("cwd", q.cwd) }
+    if q.session.len() > 0 { w.field_str("session", q.session) }
+    w.end_object()
+    "${w.finish()}\n"
+}
+
+/// The environment of a plugin, and of what builds it: that of pib, without the keys.
+fn plugin_env(secrets: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !hub_variable(name) && !secrets.contains(name) && name != "AI_AGENT" { env.push("$name=$value") }
+    }
+    env.push("AI_AGENT=pib")
+    env
+}
+
+/// Asks the plugin in `program`. One that can't be started has already failed.
+pub fn ask_plugin(name: str, program: str, index: u64, about: str, q: Question, limit_ms: u64, secrets: Vec<str>) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let job: PluginJob = PluginJob {
+        plugin: name.clone(), index, about: about.clone(), event: q.event.clone(), limit_ms, deadline_ms: mono_ms() + limit_ms,
+        input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(),
+    }
+    job.input.push_str(q.line_of())
+    start_plugin(mut job, std.sys.command(program), q, secrets)
+    job
+}
+
+/// Where this pib is, or its name when the system does not say.
+fn own_program() -> str needs { std.os.Libc } {
+    try {
+        std.os.self_path()?
+    } catch {
+        std.os.Errno { .. } => "pib",
+    }
+}
+
+/// Has another pib check the plugin `wanted`, as `check_plugin` does: compiling takes a moment.
+pub fn ask_check(wanted: str, about: str, cwd: str, trusted: bool, secrets: Vec<str>) -> PluginJob needs { std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let job: PluginJob = PluginJob {
+        plugin: wanted.clone(), index: 0, about: about.clone(), event: "check", limit_ms: 180000, deadline_ms: mono_ms() + 180000,
+        input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(),
+    }
+    let cmd: std.sys.Command = std.sys.command(own_program())
+    for a in ["plugins", "check", wanted.clone(), "--json", if trusted { "--approve" } else { "--no-approve" }] { std.sys.arg(mut cmd, a) }
+    start_plugin(mut job, cmd, Question { event: "check", cwd: cwd.clone() }, secrets)
+    job
+}
+
+priv fn start_plugin(mut job: PluginJob, asked: std.sys.Command, q: Question, secrets: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let cmd: std.sys.Command = asked.clone()
+    if q.cwd.len() > 0 { cmd.cwd = q.cwd.clone() }
+    cmd.env = .Some(plugin_env(secrets))
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Pipe,
+            stdout: std.sys.Stream.Capture,
+            stderr: std.sys.Stream.Capture,
+            own_group: true,
+            reset_sigpipe: true,
+        })?
+        put_plugin(mut job, move child)
+        job.step(0)
+    } catch {
+        std.sys.IoError { kind, .. } => job.reply = .Some(.Failed { why: "it could not start (${kind.message()}). /plugins allow ${job.plugin} builds it again" }),
+    }
+}
+
+priv fn put_plugin(mut job: PluginJob, move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.mem.replace(mut job.child, .Some(move child)) {
+        .Some(old) => old.abort(),
+        .None => {},
+    }
+}
+
+/// Its answer, for when it is done.
+pub fn PluginJob.answer(job: PluginJob) -> PluginReply {
+    match job.reply {
+        .Some(r) => r.clone(),
+        .None => .Failed { why: "it has not answered" },
+    }
+}
+
+pub fn PluginJob.done(job: PluginJob) -> bool { job.reply is .Some(_) }
+
+/// Its process group, for whoever has to end it if this session dies.
+pub fn PluginJob.add_group(job: PluginJob, mut groups: Vec<u64>) {
+    if job.child is .Some(c) { groups.push(c.pid().to_u64()) }
+}
+
+/// Ends it, and whatever it started.
+pub fn PluginJob.stop(move job: PluginJob) needs { std.sys.Process } {
+    let PluginJob { plugin: _, index: _, about: _, event: _, reply: _, child, input: _, out: _, errors: _, limit_ms: _, deadline_ms: _, ended_ms: _ } = move job
+    match move child {
+        .Some(c) => c.abort(),
+        .None => {},
+    }
+}
+
+/// Writes what fits of the question. One that ends without reading it is no problem.
+priv fn feed(mut child: std.sys.IoChild, mut input: std.bytes.Bytes) needs { std.sys.Process } {
+    while input.len() > 0 {
+        let sent: u64 = try {
+            child.write_some(input.view_of())?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock { return }
+                input.len()
+            },
+        }
+        input.consume(sent)
+    }
+    child.close_stdin()
+}
+
+/// Reads what there is, waiting at most `wait_ns`. Returns whether there will be no more.
+priv fn drain_out(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, wait_ns: u64) -> bool {
+    let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536)
+    loop (wait: u64 = wait_ns) {
+        chunk.clear()
+        let got: Option<u64> = try {
+            Option.Some(child.read_stdout_within(mut chunk, wait)?)
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut || kind is .WouldBlock { .None } else { .Some(0) },
+        }
+        match got {
+            .Some(0) => return true,
+            .Some(_) => {
+                into.push_bytes(chunk.view_of())
+                if into.len() > ANSWER_LIMIT { return true }
+                continue(0)
+            },
+            .None => return false,
+        }
+    }
+}
+
+/// Goes on with it, waiting at most `wait_ns` for something to happen.
+pub fn PluginJob.step(mut job: PluginJob, wait_ns: u64) needs { std.sys.Process, std.sys.Clock } {
+    if job.done() { return }
+    let child: std.sys.IoChild = match move std.mem.replace(mut job.child, .None) {
+        .Some(c) => c,
+        .None => return,
+    }
+    if job.input.len() > 0 { feed(mut child, mut job.input) }
+    let eof: bool = drain_out(mut child, mut job.out, if job.input.len() > 0 && wait_ns > 1000000 { 1000000 } else { wait_ns })
+    read_errors(mut child, mut job.errors)
+    let exit: Option<std.sys.Exit> = try {
+        if eof { child.wait_within(1000000)? } else { child.try_wait()? }
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let now: u64 = mono_ms()
+    if exit is .Some(_) && job.ended_ms == 0 { job.ended_ms = now }
+    // Something that it started may still hold its output: it goes with it.
+    if exit is .Some(e) && (eof || now > job.ended_ms + 100) {
+        child.abort()
+        job.reply = .Some(job.understood(e))
+        return
+    }
+    if job.out.len() > ANSWER_LIMIT || now >= job.deadline_ms {
+        child.abort()
+        job.reply = .Some(.Failed { why: if now >= job.deadline_ms { "it did not answer in ${job.limit_ms / 1000} seconds" } else { "it wrote more than ${format_size(ANSWER_LIMIT)}" } })
+        return
+    }
+    put_plugin(mut job, move child)
+}
+
+/// Whether an answer is `{}`. One with a word that pib doesn't know is a mistake, not a yes.
+priv fn says_nothing(doc: std.json.Value) -> bool {
+    if doc is .Object { keys, .. } { keys.len() == 0 } else { false }
+}
+
+/// The start of what a tool gives, within the limits of the other tools.
+priv fn cut_answer(text: str) -> str {
+    let t: Truncation = truncate_head(text, MAX_LINES, MAX_BYTES)
+    if t.by.len() == 0 { return text.clone() }
+    let kept: str = if t.first_line_exceeds { text[0..text.floor_char_boundary(MAX_BYTES)].clone() } else { t.content.clone() }
+    "$kept\n\n[Only the first ${format_size(kept.len())} of ${format_size(text.len())}]"
+}
+
+/// The end of what it complained about, on one line.
+priv fn PluginJob.complaint(job: PluginJob) -> str {
+    let text: str = std.text.from_utf8_lossy(job.errors.view_of()).trim()
+    if text.len() == 0 { return "" }
+    ": ${brief(plain_text(tail_bytes(text, 400)), 400)}"
+}
+
+/// What the program meant. Only an answer that is clear lets a call run.
+priv fn PluginJob.understood(job: PluginJob, exit: std.sys.Exit) -> PluginReply {
+    match exit {
+        .Code(0) => {},
+        .Code(c) => return .Failed { why: "it ended with code $c${job.complaint()}" },
+        .Signal(s) => return .Failed { why: "it crashed with signal $s${job.complaint()}" },
+        _ => return .Failed { why: "it crashed${job.complaint()}" },
+    }
+    let text: str = std.text.from_utf8_lossy(job.out.view_of())
+    let doc: std.json.Value = j_parse(text.trim()) ?? .Null
+    if !doc.is_object() { return .Failed { why: if text.trim().len() == 0 { "it gave no answer" } else { "its answer is not a JSON object: ${brief(plain_text(text), 100)}" } } }
+    if job.event == "before" {
+        if j_str(doc, "block") is .Some(why) { return .Block { why } }
+        if doc.get_view("args") is .Some(args) {
+            if args.is_object() { return .Change { args: args.encode() } }
+        } else if says_nothing(doc) { return .Allow }
+    } else if job.event == "tool" {
+        if j_str(doc, "text") is .Some(said) {
+            return .Result { text: cut_answer(said), is_error: j_bool_or(doc, "isError", false) }
+        }
+    } else if job.event == "command" {
+        if j_str(doc, "prompt") is .Some(said) { return .Prompt { text: said } }
+        if j_str(doc, "say") is .Some(said) { return .Say { text: said } }
+        if says_nothing(doc) { return .Say { text: "" } }
+    } else if job.event == "offers" || job.event == "check" {
+        return .Result { text: text.trim(), is_error: false }
+    }
+    .Failed { why: "pib does not understand its answer: ${brief(plain_text(text), 100)}" }
+}
+
+/// Asks and waits, for where nothing else happens meanwhile.
+pub fn ask_plugin_now(name: str, program: str, q: Question, limit_ms: u64, secrets: Vec<str>) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let job: PluginJob = ask_plugin(name, program, 0, "", q, limit_ms, secrets)
+    while !job.done() { job.step(50000000) }
+    let reply: PluginReply = job.answer()
+    job.stop()
+    reply
+}
+
+/// Asks plugin `index` of the set.
+pub fn PluginSet.ask(s: PluginSet, index: u64, about: str, q: Question, limit_ms: u64) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let p: view Plugin = s.list[index]
+    ask_plugin(p.name, plugin_program(s.dir, p.sha), index, about, q, limit_ms, s.secrets)
+}
+
+/// Runs `text` if it is a command of a plugin, waiting for it. Ctrl+C ends it.
+fn run_plugin_command(s: PluginSet, text: str, cwd: str, session: str, watcher: std.sys.SignalWatcher) -> Option<PluginReply> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    let (name, line) = s.called(text) ?? return .None
+    let (index, limit) = s.owner("command", name) ?? return .None
+    let job: PluginJob = s.ask(index, name, Question { event: "command", name: name.clone(), line, cwd: cwd.clone(), session: session.clone() }, limit)
+    let stopped: bool = false
+    while !job.done() && !stopped {
+        job.step(50000000)
+        stopped = interrupted(watcher)
+    }
+    let plugin: str = job.plugin.clone()
+    let reply: PluginReply = job.answer()
+    job.stop()
+    if stopped { return .Some(.Failed { why: "Interrupted" }) }
+    .Some(match reply {
+        .Failed { why } => .Failed { why: "The plugin $plugin failed: $why" },
+        r => r,
+    })
+}
