@@ -79,7 +79,7 @@ GitHub runs all of this on Linux for every pull request that touches the code, a
 
 The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
 
-`tools/release.sh` does the building and also works on your machine. The same source gives the same bytes. To try the archives in the systems they are for, with Docker:
+`tools/release.sh` does the building and also works on your machine. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
 
 ```sh
 python3 tests/install.py --dist dist --images ubuntu:22.04 debian:12 fedora:latest
