@@ -764,6 +764,10 @@ priv fn message_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, k
         cancel_plugins(mut r, mut agent, false)
         publish(mut r, agent.drain())
         ok(mut r, id, kind, "")
+    } else if kind == COUNT_COMMAND && r.under_hub {
+        agent.count_changes()
+        publish(mut r, agent.drain())
+        ok(mut r, id, kind, "")
     } else if kind == "clear_queue" {
         let (steering, follow_up) = agent.clear_queue()
         ok(mut r, id, kind, field_object({ mut w => {
