@@ -3,7 +3,7 @@
 Package {
     name: "routes",
     entry: "routes.main",
-    toolchain: "0.0.26",
+    toolchain: "0.0.28",
     // Only the shared library needs these.
     ffi: Ffi { symbols: ["dlopen", "dlsym", "dlerror", "@indirect", "pib_plugin_call"] },
 }
