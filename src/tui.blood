@@ -124,6 +124,19 @@ struct Ui {
     /// How many lines it has got, and how many it had when it showed what a thread asks.
     printed: u64 = 0
     told: Vec<(str, u64)> = []
+    /// The view with columns, while it is open; whether what is on screen is one of its chats, from
+    /// which line of it, and who spoke last there.
+    columns: Option<Columns> = .None
+    view: bool = false
+    scroll: Option<u64> = .None
+    speaker: str = ""
+    /// Whether a reply had begun before the page was opened, so its start is not there.
+    missed: bool = false
+    /// What is only in the main chat of the view: questions to threads and what they answer.
+    extras: Vec<Extra> = []
+    /// The threads that ended and nobody has looked at, and those whose question the user has left.
+    unread: Vec<str> = []
+    left: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -145,11 +158,18 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock
     if status == "started" {
         ui_pulse(mut ui, h, i, .Thinking)
         ui.crew.join(h.threads[i], mono_ms())
+        let id: str = h.threads[i].id.clone()
+        forget_unread(mut ui, id)
+        ui.left = without(ui.left, id)
     } else if status == "done" || status == "failed" || status == "stopped" {
         ui_pulse(mut ui, h, i, .Nothing)
         let now: u64 = mono_ms()
+        thread_told(mut ui, h, i)
         let some: Vec<u64> = crew_over(mut ui.crew, h, i, now)
         if some.len() == 0 { return }
+        // The card is for the present screen: the view has the threads beside.
+        let behind: bool = ui.columns is .Some(_)
+        if behind { turn_page(mut ui, 0) }
         if some.len() == 1 {
             ui_thread_ended(mut ui, h, some[0])
         } else {
@@ -159,8 +179,17 @@ priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock
         }
         ui.told = []
         for k in some { ui.told.push((h.threads[k].id.clone(), ui.printed)) }
+        if behind { turn_page(mut ui, 0) }
         crew_close(mut ui.crew, h)
     }
+}
+
+priv fn without(all: Vec<str>, id: str) -> Vec<str> {
+    let rest: Vec<str> = []
+    for one in all {
+        if one != id { rest.push(one.clone()) }
+    }
+    rest
 }
 
 /// Notes what a session does from now on.
@@ -291,7 +320,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         if ui.replaying && id == ui.focus {
             ui.replaying = false
             learn_clock(mut ui.clock)
-            if inner.get_view("messages") is .Some(m) { ui_history(mut ui, m) }
+            if inner.get_view("messages") is .Some(m) { ui_history(mut ui, h, m) }
         }
     } else if command == "bash" {
         let output: str = j_str_or(inner, "output", "")
@@ -320,10 +349,12 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         let name: str = h.threads[i].title.clone()
         ui_stats(mut ui, name, inner)
     } else if command == "new_session" {
+        if ui.columns is .Some(_) { columns_anew(mut ui) }
         ui_say(mut ui, DIM, "  ", "New session")
         h.threads[i].context_tokens = 0
         ui_refresh_state(mut h, id)
     } else if command == "switch_session" || command == "fork" || command == "clone" {
+        if i == 0 { columns_anew(mut ui) }
         if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(without_note(t)) }
         ui_blank(mut ui)
         ui_say(mut ui, DIM, "  ", if command == "switch_session" { "Session reopened" } else { "Branched into a new session" })
@@ -331,6 +362,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         ui_replay(mut ui, mut h)
     } else if command == "navigate_tree" {
         ui.moving = false
+        if i == 0 && !j_bool_or(inner, "cancelled", false) { columns_anew(mut ui) }
         if j_bool_or(inner, "cancelled", false) {
             ui_say(mut ui, WARN, "  ", "The summary was cancelled; the session is where it was")
             return
@@ -365,9 +397,22 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
 
 priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
     let i: u64 = h.find(e.thread) ?? return
+    ui_follow(mut ui, h, i, e.kind, e.data)
+    ui_show(mut ui, mut h, i, e, true)
+    // The pages behind go on too, with what the session says and does.
+    let mine: bool = e.kind == "response" && j_str_or(e.data, "command", "") == "get_messages"
+    if !mine && (e.kind == "status" || e.kind == "grind" || e.kind == "notice" || e.kind == "auto_retry_start" || e.kind == "response") { return }
+    for k in pages_of(ui, e.thread) {
+        turn_page(mut ui, k)
+        if !mine || ui.replaying { ui_show(mut ui, mut h, i, e, false) }
+        turn_page(mut ui, k)
+    }
+}
+
+/// Puts an event of session `i` on the page, which is in `front` or behind the one on screen.
+priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs { Sys } {
     let shown: bool = e.thread == ui.focus
     let kind: str = e.kind.clone()
-    ui_follow(mut ui, h, i, kind, e.data)
     if kind == "message_update" {
         if !shown { return }
         if e.data.get_view("assistantMessageEvent") is .Some(part) {
@@ -394,6 +439,11 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
             let stop: str = j_str_or(m, "stopReason", "")
             if stop == "error" { ui_say(mut ui, BAD, "", "Error: ${j_str_or(m, "errorMessage", "")}") }
             if stop == "aborted" { ui_say(mut ui, WARN, "", "(interrupted)") }
+            if ui.missed {
+                // Now the history has the start of it too.
+                ui.missed = false
+                ui_replay(mut ui, mut h)
+            }
         }
     } else if kind == "tool_execution_start" {
         if shown {
@@ -435,7 +485,7 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
             ui_sum_up(mut ui, h, took)
             ui_blank(mut ui)
             ui.branch = branch_of(ui.cwd)
-            if !ui.looking && ui.focus == "main" {
+            if !ui.looking && ui.focus == "main" && front {
                 ui.finished_away = true
                 // Long enough for the user to have gone to do something else.
                 if took > 10000 { ui_write("\u{7}") }
@@ -492,6 +542,11 @@ fn ui_busy(ui: Ui, h: Hub) -> bool {
 }
 
 fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
+    if ui.columns is .Some(_) {
+        let id: str = h.threads[i].id.clone()
+        columns_go(mut ui, mut h, id)
+        return
+    }
     ui_flush(mut ui)
     ui.focus = h.threads[i].id.clone()
     ui.queued = []
@@ -574,21 +629,23 @@ priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
 
 /// Takes the size of the screen, and gives the input box its share.
 fn ui_measure(mut ui: Ui, cols: u64, rows: u64) {
-    ui.width = cols
+    ui.width = if ui.columns is .Some(c) { chat_room(c) + 1 } else { cols }
     ui.height = rows
     let taken: u64 = 3 + 2 * ui.settings.editor_padding
-    ui.editor.width = if cols > taken + 8 { cols - taken } else { 8 }
+    ui.editor.width = if ui.width > taken + 8 { ui.width - taken } else { 8 }
     ui.editor.page = if rows * 3 / 10 > 5 { rows * 3 / 10 } else { 5 }
     ui.dirty = true
 }
 
-priv fn ui_follow_size(mut ui: Ui, term: std.os.Fd) needs { std.sys.Tty } {
+priv fn ui_follow_size(mut ui: Ui, mut h: Hub, term: std.os.Fd) needs { Sys, std.sys.Tty } {
     let size: Option<std.sys.Winsize> = try {
         Option.Some(std.sys.Tty.winsize(term)?)
     } catch {
         std.sys.IoError { .. } => .None,
     }
-    if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != ui.width || s.rows.to_u64() != ui.height) { ui_measure(mut ui, s.cols.to_u64(), s.rows.to_u64()) }
+    if size is .Some(s) && s.cols > 0 && (s.cols.to_u64() != screen_width(ui) || s.rows.to_u64() != ui.height) {
+        if ui.columns is .Some(_) { columns_measure(mut ui, mut h, s.cols.to_u64(), s.rows.to_u64()) } else { ui_measure(mut ui, s.cols.to_u64(), s.rows.to_u64()) }
+    }
 }
 
 /// Bracketed paste, and the keys that only newer terminals tell apart.
@@ -644,6 +701,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
     let what: str = std.mem.replace(mut all[at].ui.outside, "")
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    let chat: str = close_columns(mut all[at].ui, mut all[at].hub)
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {
@@ -668,13 +726,14 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: std.s
         std.sys.IoError { .. } => { all[at].ui.quit = true },
     }
     ui_write(SCREEN_ON)
+    if chat.len() > 0 { open_columns(mut all[at].ui, mut all[at].hub, chat) }
     all[at].ui.dirty = true
 }
 
 /// How long the loop may wait for the sessions or a key: until something is due on the screen.
 priv fn ui_patience(ui: Ui, active: bool, typed: bool, reading: bool, watched: bool) -> u64 needs { std.sys.Clock } {
     if typed || reading || ui.keys.pending.len() > 0 || !(active || ui.dirty || watched) { return 0 }
-    let until: u64 = if ui.dirty { ui.drawn_at + 16 } else if active { ui.spun_at + 60 } else { mono_ms() + 100 }
+    let until: u64 = if ui.dirty { ui.drawn_at + 16 } else if active { ui.spun_at + (if ui.columns is .Some(_) { 250 } else { 60 }) } else { mono_ms() + 100 }
     let now: u64 = mono_ms()
     let left: u64 = if until > now { (until - now) * 1000000 } else { 0 }
     if watched || left < BLIND_WAIT_NS { left } else { BLIND_WAIT_NS }
@@ -716,7 +775,14 @@ priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
         if h.threads[k].status.unfinished() && !h.threads[k].of_grind && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
     }
     // The screen of leaders shows what the others do too, but that can wait a little longer.
-    if active && now >= ui.spun_at + 60 || elsewhere && ui.lobby is .Some(_) && now >= ui.spun_at + 250 {
+    // The view writes only what changes, a few times a second; when nothing works, ages grow by the minute.
+    if ui.columns is .Some(_) && ui.lobby is .None && ui.board is .None {
+        if active && now >= ui.spun_at + 250 || now >= ui.drawn_at + 60000 {
+            ui.spinner += 1
+            ui.spun_at = now
+            ui.dirty = true
+        }
+    } else if active && now >= ui.spun_at + 60 || elsewhere && ui.lobby is .Some(_) && now >= ui.spun_at + 250 {
         ui.spinner = now / 90
         ui.light = now / 40
         ui.spun_at = now
@@ -834,7 +900,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
             ui_say(mut all[k].ui, BAD, "", all[k].hub.failure)
             if all.len() == 1 { all[k].ui.quit = true } else { ui_say(mut all[k].ui, DIM, "  ", "This leader can't go on. /close closes it, and /resume in another one goes on with its session.") }
         }
-        ui_follow_size(mut all[at].ui, term)
+        ui_follow_size(mut all[at].ui, mut all[at].hub, term)
         let now: u64 = mono_ms()
         tick_leader(mut all[at], active, elsewhere, now)
         if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
@@ -945,7 +1011,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme, ground), color_depth(), few_characters()))
     ui.keys.pending.push_bytes(ready.view_of())
     ui_measure(mut ui, 80, 24)
-    ui_follow_size(mut ui, term)
+    ui_follow_size(mut ui, mut hub, term)
 
     ui_banner(mut ui, hub.config, o.verbose, cwd)
     if config.trust == "no" {
@@ -979,6 +1045,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let at: u64 = ui_loop(mut all, o, cwd, term, saved, watcher)
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
+    let _ = close_columns(mut all[at].ui, mut all[at].hub)
     ui_clear_live(mut all[at].ui)
     ui_write(SCREEN_OFF)
     try {

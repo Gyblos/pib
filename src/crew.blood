@@ -29,6 +29,8 @@ struct Crew {
     members: Vec<CrewMember> = []
     /// Those of earlier batches that asked something, until the user speaks again.
     asking: Vec<str> = []
+    /// What the threads of earlier batches did.
+    past: Vec<CrewMember> = []
     /// How many of the last batch did what they had to.
     ready: u64 = 0
     /// After how long without news a thread is said to be quiet.
@@ -38,6 +40,15 @@ struct Crew {
 fn Crew.at(c: Crew, id: str) -> Option<u64> {
     for k in 0..c.members.len() {
         if c.members[k].id == id { return .Some(k) }
+    }
+    .None
+}
+
+/// What a thread has done, in this batch or in the last one it was in.
+fn Crew.known(c: Crew, id: str) -> Option<CrewMember> {
+    if c.at(id) is .Some(k) { return .Some(c.members[k].clone()) }
+    for m in c.past {
+        if m.id == id { return .Some(m.clone()) }
     }
     .None
 }
@@ -605,7 +616,14 @@ fn crew_close(mut c: Crew, h: Hub) {
         if h.find(m.id) is .Some(i) && h.threads[i].status == .Done { c.ready += 1 }
     }
     c.asking = asking
-    c.members = []
+    for m in std.mem.replace(mut c.members, []) {
+        let rest: Vec<CrewMember> = []
+        for old in c.past {
+            if old.id != m.id { rest.push(old.clone()) }
+        }
+        rest.push(m.clone())
+        c.past = rest
+    }
 }
 
 /// How the tests of a batch went, in a few words, as far as it can be told.

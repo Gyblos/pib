@@ -276,13 +276,13 @@ fn breadcrumb(ui: Ui, h: Hub, i: u64) -> str {
 fn open_lobby(mut ui: Ui) needs { std.sys.Stdio } {
     ui.menu = .None
     ui.lobby = .Some(Lobby { at: ui.leader, answer: Editor {} })
-    full_screen(true)
+    whole_screen(mut ui, true)
     ui.dirty = true
 }
 
 fn close_lobby(mut ui: Ui) needs { std.sys.Stdio } {
     ui.lobby = .None
-    full_screen(false)
+    whole_screen(mut ui, false)
     ui.dirty = true
 }
 
@@ -466,10 +466,11 @@ fn trim_unseen(mut ui: Ui) {
 }
 
 /// Puts leader `to` on the screen in the place of `from`.
-fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, std.sys.Clock } {
+fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { Sys } {
     if from == to { return }
     if all[from].ui.board is .Some(_) { close_board(mut all[from].ui) }
     if all[from].ui.lobby is .Some(_) { close_lobby(mut all[from].ui) }
+    let columns: str = close_columns(mut all[from].ui, mut all[from].hub)
     ui_clear_live(mut all[from].ui)
     // What was on the screen comes back with its leader; the lines above it stay where they are.
     ui_write("\u{1b}[H\u{1b}[J")
@@ -494,6 +495,8 @@ fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { std.sys.Stdio, 
     all[to].ui.title = ""
     all[to].ui.dirty = true
     all[to].news = ""
+    // The view stays for the other one too.
+    if columns.len() > 0 { open_columns(mut all[to].ui, mut all[to].hub, "main") }
 }
 
 /// The other leader that has the session at `path` open: two of them would write over each other.
@@ -559,7 +562,7 @@ fn add_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: str
     let _ = hub.set_limit(all[at].hub.limit)
     let ui: Ui = new_ui(mine, config, cwd, move all[at].ui.theme.clone())
     let to: u64 = all.len()
-    ui_measure(mut ui, all[at].ui.width, all[at].ui.height)
+    ui_measure(mut ui, screen_width(all[at].ui), all[at].ui.height)
     ui_line(mut ui, "${leader_ink(to)}$ICON_LEADER $BOLD${to + 1}${if name.len() > 0 { " ${one_line(name)}" } else { "" }}$PLAIN$DIM  ${short_path(cwd, home)}$PLAIN")
     ui_line(mut ui, "$DIM  ← in an empty box shows them all: the arrows choose, Enter goes in$PLAIN")
     for l in all {

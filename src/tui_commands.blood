@@ -3,6 +3,7 @@ namespace pib;
 
 /// `name|argument|what it does`.
 priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
+columns||the chat and its threads side by side, or back
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
@@ -261,7 +262,7 @@ fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
     ui.bindings = load_bindings(std.path.join(h.config.dir, "keybindings.json"))
     ui.templates = session_templates(h.options, h.config, ui.cwd)
     ui.skills = if ui.settings.skill_commands { session_skills(h.options, h.config, ui.cwd) } else { [] }
-    let (width, height) = (ui.width, ui.height)
+    let (width, height) = (screen_width(ui), ui.height)
     ui_measure(mut ui, width, height)
     for problem in ui.bindings.problems.clone() { ui_say(mut ui, WARN, "", problem) }
     if !std.mem.replace(mut ui.changed, false) { ui_say(mut ui, DIM, "  ", "Read the settings, models, keys, skills and prompts again") }
@@ -270,6 +271,12 @@ fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
 priv fn find_provider(model: str) -> str {
     let at: u64 = find_at(model, "/", 0) ?? return ""
     model[0..at].clone()
+}
+
+/// Opens the view with columns on what is on screen, or closes it.
+priv fn ui_columns(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let focus: str = ui.focus.clone()
+    if ui.columns is .Some(_) { let _ = close_columns(mut ui, mut h) } else { open_columns(mut ui, mut h, focus) }
 }
 
 /// Runs a `/command`. False when it is not one.
@@ -294,6 +301,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui.wish = "close ${ui.leader}"
     } else if command == "/threads" {
         if h.threads.len() > 1 { open_board(mut ui, h) } else { ui_say(mut ui, DIM, "  ", "No threads yet. Ask for work that can be split, and the model starts them.") }
+    } else if command == "/columns" {
+        ui_columns(mut ui, mut h)
     } else if command == "/go" {
         match h.find(rest) {
             .Some(i) => ui_focus(mut ui, mut h, i),
@@ -336,6 +345,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui.focus = "main"
         ui.pulses = []
         ui.crew = Crew { quiet_ms: ui.crew.quiet_ms }
+        columns_anew(mut ui)
         ui.tries = Crew { quiet_ms: ui.crew.quiet_ms }
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
@@ -390,7 +400,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
     if ui.editor.text.trim().len() == 0 { return }
     // Only where it was typed: what is pasted may say anything.
-    let word: Option<SwarmWord> = if ui.focus == "main" { find_swarm(ui.editor.text) } else { .None }
+    let word: Option<SwarmWord> = if ui.focus == "main" && recipient(ui, h) == "main" { find_swarm(ui.editor.text) } else { .None }
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
     if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
@@ -418,6 +428,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         ui.editor.set(text)
         return
     }
+    if ui.view && columns_send(mut ui, mut h, text, word, follow_up) { return }
     let none: Vec<Block> = []
     if !h.prompt_for(focus, text, word, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
@@ -427,7 +438,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
 // Keys
 
 /// What pi starts from anywhere. Its other `app.` actions belong to a list.
-priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
+priv const GLOBAL_ACTIONS: str = "columns.toggle clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
 
 /// Whether a queued message is a thread's rather than the user's.
 fn from_thread(text: str) -> bool {
@@ -532,6 +543,8 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
         ui.quit = true
     } else if name == "interrupt" {
         ui_escape(mut ui, mut h)
+    } else if name == "columns.toggle" {
+        ui_columns(mut ui, mut h)
     } else if name == "suspend" {
         ui.outside = "suspend"
     } else if name == "editor.external" {
@@ -606,6 +619,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
         ui_pick(mut ui, mut h, key)
         return
     }
+    if ui.columns is .Some(_) && columns_key(mut ui, mut h, key) { return }
     if !key.pasted && key.key.len() > 0 {
         if ui.menu is .Some(_) && ui_menu_key(mut ui, mut h, key.key) { return }
         for name in std.text.split(GLOBAL_ACTIONS, " ") {
@@ -630,7 +644,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
             return
         }
         if ui.bindings.has("tui.input.tab", key.key) {
-            if ui.editor.text.len() == 0 && h.threads.len() > 1 { open_board(mut ui, h) } else { ui_tab(mut ui, h) }
+            if ui.editor.text.len() == 0 && h.threads.len() > 1 && !ui.view { open_board(mut ui, h) } else { ui_tab(mut ui, h) }
             return
         }
     }

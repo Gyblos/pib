@@ -138,6 +138,10 @@ pub struct Thread {
     priv unanswered: u64 = 0
     /// Process groups of the commands it is running.
     priv groups: Vec<u64> = []
+    /// What the user told it without going through the main session since it last finished, and whether
+    /// it was at work on something else then.
+    priv direct: Vec<str> = []
+    priv owes: bool = false
 }
 
 struct Worker {
@@ -204,6 +208,13 @@ pub struct Hub {
     pub elsewhere: f64 = 0.0
     /// The session on screen, which keeps its process.
     pub shown: str = "main"
+    /// What the user said in the view with columns, and what of it the main session is at.
+    questions: Vec<Question> = []
+    priv reading: Vec<str> = []
+    /// Whether the main session has written something since it last read.
+    priv answering: bool = false
+    /// What it has to know with its next message.
+    priv asides: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -333,6 +344,7 @@ priv fn note_skill(mut h: Hub, i: u64, name: str) {
 }
 
 fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
+    if i == 0 && m.role == "assistant" { h.answering = true }
     if m.role == "assistant" {
         let text: str = m.text()
         if text.trim().len() > 0 {
@@ -349,6 +361,7 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
         }
     } else if m.role == "user" {
         let text: str = m.text()
+        if i == 0 { question_read(mut h, text) }
         // What `/skill:name` turns into.
         if text.starts_with("<skill name=\"") && find_at(text, "\"", 13) is .Some(end) { note_skill(mut h, i, text[13..end].clone()) }
         hub_log(mut h, i, "user: ${brief(without_note(text), 200)}")
@@ -366,6 +379,10 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         return
     }
     if id == "h-cost" { return }
+    if id.starts_with("h-take-") {
+        if doc.get_view("data") is .Some(data) { question_out(mut h, id[7..].clone(), data) }
+        return
+    }
     if id == "h-state" {
         if doc.get_view("data") is .Some(data) {
             h.threads[i].session_file = j_str_or(data, "sessionFile", "")

@@ -697,7 +697,7 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "padding" {
         if ui_saved(mut ui, h, "", "editorPaddingX", next) {
             ui.settings.editor_padding = number
-            let (width, height) = (ui.width, ui.height)
+            let (width, height) = (screen_width(ui), ui.height)
             ui_measure(mut ui, width, height)
         }
     } else if id == "rows" {
@@ -847,6 +847,10 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
     } else if kind == "fork" {
         let focus: str = ui.focus.clone()
         ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
+    } else if kind == "question" {
+        open_takers(mut ui, h, id)
+    } else if kind == "taker" {
+        take_choice(mut ui, mut h, id)
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
     }
