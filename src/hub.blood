@@ -179,6 +179,9 @@ pub struct Hub {
     priv jobs: Vec<SideJob> = []
     /// `git`, at work on the first of `jobs`.
     priv making: Option<BashJob> = .None
+    /// What hears the user or gets the models for it, and the folder that it would leave half done.
+    priv ear: Option<Worker> = .None
+    priv ear_folder: str = ""
     priv options: Options
     priv config: Config
     priv program: str
@@ -596,10 +599,15 @@ pub fn Hub.idle(h: Hub) -> bool {
 /// Ends every session process.
 pub fn Hub.close(move h: Hub) needs { Sys } {
     abandon_grind(mut h, "pib was closed")
+    h.close_ear()
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _, ear, ear_folder: _,
     } = move h
+    match move ear {
+        .Some(w) => drop_worker(move w),
+        .None => {},
+    }
     match move making {
         .Some(job) => { let _ = job.into_result() },
         .None => {},

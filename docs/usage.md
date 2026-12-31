@@ -17,6 +17,7 @@
 | `/export [path]`, `/import <path.jsonl>` | Save the session as a web page or as `.jsonl`; go on with a file from elsewhere |
 | `/copy`, `/share` | Copy the last reply; upload the session as a secret gist. It asks first and needs [GitHub's `gh`](https://cli.github.com/) |
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
+| `/voice` | [Talk](#talking) instead of typing |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
@@ -42,6 +43,7 @@ The keys are pi's; `/hotkeys` lists them all.
 | Ctrl+C twice, Ctrl+D, Ctrl+Z | Quit, quit when the box is empty, go to the shell until `fg` |
 | Ctrl+L, Ctrl+P, Shift+Tab | Choose the model, next model, next thinking level |
 | Ctrl+O, Ctrl+T | Show what tools give in full; hide what it thinks |
+| Ctrl+S | [Talk](#talking): start and stop listening |
 | Ctrl+G, Ctrl+V, Ctrl+X | Write in your own editor; paste files, an image or text; copy the last reply |
 
 `keybindings.json` in the configuration directory changes them, in pi's format:
@@ -71,6 +73,21 @@ The keys are pi's; `/hotkeys` lists them all.
 ### The box
 
 The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+
+### Talking
+
+Ctrl+S or `/voice` starts listening, and what you say appears where the cursor is. Ctrl+S or Enter writes the last words and stops; Esc or Ctrl+C leaves the box as it was. Any other key stops it too, and does what it always does once the text is there. pib never sends the text by itself: read it, change it and press Enter.
+
+It understands English, Spanish, Italian and Portuguese, and tells them apart. If it takes yours for another one, choose it in `/settings` → "The language you speak to pib", or give several with `"voiceLanguage": "es,en"`.
+
+**Everything happens on your computer.** The sound is not saved or sent anywhere. For that pib needs two things that it does not come with:
+
+- `pib-ear`, a small program that listens and writes. There is nothing to download yet, so build it from a copy of the repository: `sh voice/build.sh`. It needs [Rust](https://rustup.rs) and git, takes about 20 seconds and puts it in the `bin` folder of the configuration directory.
+- Its models. The first time, pib asks before it downloads them: 38 MB from huggingface.co, 44 MB on disk. It keeps them only if they have the SHA-256 written in [`src/voice_setup.blood`](../src/voice_setup.blood). Deleting `bin/pib-ear-models` in the configuration directory removes them.
+
+On macOS the system asks once whether your terminal may use the microphone. If you said no, pib hears only silence and tells you: allow it in System Settings → Privacy & Security → Microphone. On Linux it records with `parecord`, `arecord` or `pw-record`, the first that is installed.
+
+`swarm it`, `zerg it`, `megacook`, `grind it` and `delusional` are not in any dictionary, so pib puts right what usually comes out in their place, such as "su armis", and says so. Undo (Ctrl+-) brings back what was heard. As they start agents that cost money, it only does it when nothing else could be meant: it often misses them, above all in a Spanish sentence, and then you have to type them. Say them in English, after a short pause. A line under the box says what Enter is about to start.
 
 ### Several leaders
 
@@ -200,6 +217,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
 | `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark` or `light`; whether your font has the icons; the light over what is working |
+| `voiceLanguage` | The languages you [talk](#talking) in: `auto`, or some of `en`, `es`, `it` and `pt` with commas between them |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.
@@ -216,7 +234,7 @@ pib --exclude-tools bash                               # all but this one
 
 `"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
 
-`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That and `/share` are the only times that pib contacts anything but the model provider.
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That, `/share` and the model for [talking](#talking), which it asks about first, are the only times that pib contacts anything but the model provider.
 
 ### pib's own configuration
 

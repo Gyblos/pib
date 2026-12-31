@@ -1,0 +1,323 @@
+/// Talking to pib. `pib-ear` hears and writes, on this computer; here its text goes where the cursor is.
+/// It is never sent from here: that takes an Enter once the text is in the box.
+namespace pib;
+
+struct Dictation {
+    /// `opening` the microphone, `listening`, `writing` the end down or, with no microphone, `fetching`
+    /// the models.
+    stage: str
+    /// The box as it was, and the cursor in it.
+    before: str = ""
+    at: u64 = 0
+    /// The box with what was said so far.
+    shown: str = ""
+    /// How loud it was lately, from 0 to 100.
+    levels: Vec<u64> = []
+    since: u64 = 0
+    /// What was typed while it ended.
+    held: Vec<Press> = []
+    /// Of what is being fetched.
+    bytes: u64 = 0
+}
+
+priv const LEVELS_SHOWN: u64 = 12
+
+/// The languages that the models know.
+priv const VOICE_TONGUES: str = "en es it pt"
+
+/// What the setting `voiceLanguage` says, or `auto` when that makes no sense.
+fn voice_language(text: str) -> str {
+    let known: Vec<str> = std.text.split(VOICE_TONGUES, " ")
+    let out: Vec<str> = []
+    for part in std.text.split(std.text.lower(text), ",") {
+        let code: str = part.trim().clone()
+        if !known.contains(code) { return "auto" }
+        if !out.contains(code) { out.push(code) }
+    }
+    std.text.join(out, ",")
+}
+
+/// The languages to tell apart, the likeliest first: the one spoken last, or that of the system.
+priv fn voice_languages(chosen: str, last: str, system: str) -> str {
+    let all: Vec<str> = std.text.split(if chosen == "auto" { "en,es,it,pt" } else { chosen }, ",")
+    let own: str = if system.len() > 2 { std.text.lower(system[0..2].clone()) } else { "" }
+    let first: str = if all.contains(last) { last.clone() } else if all.contains(own) { own } else { all[0].clone() }
+    let out: Vec<str> = [first.clone()]
+    for l in all {
+        if l != first { out.push(l.clone()) }
+    }
+    std.text.join(out, ",")
+}
+
+/// The key or the command: starts, or ends what it started.
+fn toggle_voice(mut ui: Ui, mut h: Hub) needs { Sys } {
+    if ui.voice is .Some(now) {
+        let v: Dictation = now.clone()
+        if v.stage == "fetching" {
+            end_voice(mut ui, mut h, v)
+            ui_say(mut ui, DIM, "  ", "Stopped getting the voice model. Nothing of it was kept.")
+        } else if v.stage != "writing" {
+            finish_voice(mut ui, mut h)
+        }
+        return
+    }
+    let dir: str = h.config.dir.clone()
+    let program: str = find_ear(dir) ?? {
+        ui_say(mut ui, WARN, "", "Voice needs pib-ear, a small program that turns speech into text on this computer, and it is not installed. In a copy of pib's repository, this builds it with Rust and installs it in ${short_path(std.path.join(dir, "bin"), ui.home)}:")
+        ui_say(mut ui, DIM, "  ", "sh voice/build.sh")
+        return
+    }
+    if !has_voice_models(dir) {
+        if stays_offline(h.options) {
+            ui_say(mut ui, WARN, "", "Voice needs a model that is not here yet, and pib is offline.")
+            return
+        }
+        let p: Picker = new_picker("voice", "Voice needs a model, once: ${MODELS_SIZE / 1000000} MB from huggingface.co. After that nothing you say leaves this computer.", [
+            Choice { id: "yes", text: "Download it", note: "to ${short_path(voice_models(dir), ui.home)}" },
+            Choice { id: "no", text: "Not now" },
+        ], "yes")
+        p.help = "Enter to choose"
+        ui.picker = .Some(p)
+        return
+    }
+    let system: str = env_get("LC_ALL") ?? env_get("LC_MESSAGES") ?? env_get("LANG") ?? ""
+    let problem: str = h.open_ear(program, ["--models", voice_models(dir), "--language", voice_languages(ui.settings.voice_language, ui.tongue, system), "--words", VOICE_WORDS, "--mic"])
+    if problem.len() > 0 {
+        ui_say(mut ui, BAD, "", problem)
+        return
+    }
+    ui.menu = .None
+    ui.hint = ""
+    ui.voice = .Some(Dictation { stage: "opening", before: ui.editor.text.clone(), at: ui.editor.cursor, shown: ui.editor.text.clone(), since: mono_ms() })
+}
+
+fn start_fetching(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let work: str = std.path.join(std.path.join(h.config.dir, "bin"), "download.${random_hex(6)}")
+    let args: Vec<str> = fetch_models(h.config.dir, work)
+    let problem: str = h.open_ear("sh", args)
+    if problem.len() > 0 {
+        ui_say(mut ui, BAD, "", problem)
+        return
+    }
+    h.ear_folder = work
+    ui.voice = .Some(Dictation { stage: "fetching", since: mono_ms() })
+}
+
+/// Stops listening. What was said last is still on its way.
+priv fn finish_voice(mut ui: Ui, mut h: Hub) needs { Sys } {
+    h.stop_ear()
+    if move std.mem.replace(mut ui.voice, .None) is .Some(old) {
+        let v: Dictation = old.clone()
+        v.stage = "writing"
+        ui.voice = .Some(v)
+    }
+}
+
+/// Ends it all, with the box as it was before `v`.
+priv fn end_voice(mut ui: Ui, mut h: Hub, v: Dictation) needs { Sys } {
+    h.close_ear()
+    ui.voice = .None
+    // What the box got from elsewhere meanwhile stays.
+    if v.stage != "fetching" && ui.editor.text == v.shown {
+        ui.editor.text = v.before.clone()
+        ui.editor.cursor = v.at
+    }
+    ui.dirty = true
+}
+
+priv fn is_for(ui: Ui, key: Press, action: str) -> bool {
+    !key.pasted && ui.bindings.has(action, key.key)
+}
+
+/// A key while pib listens. False when it is for something else.
+fn voice_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
+    let v: Dictation = match ui.voice {
+        .Some(now) => now.clone(),
+        .None => return false,
+    }
+    if v.stage == "fetching" { return false }
+    if is_for(ui, key, "app.interrupt") || is_for(ui, key, "app.clear") {
+        end_voice(mut ui, mut h, v)
+        ui.hint = "Nothing was written"
+        ui.hint_until = mono_ms() + 2000
+        return true
+    }
+    // Enter only ends it: nobody sends what they have not seen.
+    let ends: bool = is_for(ui, key, "app.voice.toggle") || is_for(ui, key, "tui.input.submit") || is_for(ui, key, "app.message.followUp")
+    if v.stage != "writing" { finish_voice(mut ui, mut h) }
+    if !ends {
+        if ui.voice is .Some(now) {
+            let more: Dictation = now.clone()
+            more.held.push(key.clone())
+            ui.voice = .Some(more)
+        }
+    }
+    true
+}
+
+/// `said` with the spaces that it needs between `before` and `after`.
+priv fn spaced_in(before: str, said: str, after: str) -> str {
+    let b: [u8] = before
+    let a: [u8] = after
+    let left: str = if b.len() > 0 && b[b.len() - 1] != ' ' && b[b.len() - 1] != '\n' && b[b.len() - 1] != '(' && b[b.len() - 1] != '"' { " " } else { "" }
+    let right: str = if a.len() > 0 && (a[0] >= '0' && a[0] <= '9' || a[0] >= 'A' && a[0] <= 'Z' || a[0] >= 'a' && a[0] <= 'z' || a[0] >= 0x80 || a[0] == '`' || a[0] == '@' || a[0] == '[') { " " } else { "" }
+    "$left$said$right"
+}
+
+/// Shows in the box what was said so far.
+priv fn show_said(mut ui: Ui, mut v: Dictation, said: str) {
+    let (right, _) = own_words(one_line(plain_text(said)))
+    let whole: str = v.before[0..v.at].clone()
+    if right.len() > 0 { whole.push(spaced_in(v.before[0..v.at], right, v.before[v.at..])) }
+    ui.editor.cursor = whole.len()
+    whole.push(v.before[v.at..])
+    ui.editor.text = whole.clone()
+    v.shown = whole
+}
+
+/// Writes the end down: first as it was heard, then with pib's words put right, so that one undo brings
+/// back what was heard and another one leaves the box as it was.
+priv fn write_said(mut ui: Ui, v: Dictation, text: str, heard: str) needs { std.sys.Clock } {
+    ui.editor.text = v.before.clone()
+    ui.editor.cursor = v.at
+    let first: str = one_line(plain_text(heard)).trim().clone()
+    let (right, changes) = own_words(one_line(plain_text(text)).trim())
+    if right.len() == 0 {
+        ui.hint = "Nothing was heard"
+        ui.hint_until = mono_ms() + 3000
+        return
+    }
+    let before: str = v.before[0..v.at].clone()
+    let after: str = v.before[v.at..].clone()
+    let raw: str = if first.len() > 0 { first } else { right.clone() }
+    ui.editor.insert(spaced_in(before, raw, after))
+    if raw == right { return }
+    ui.editor.complete(v.at, spaced_in(before, right, after))
+    let told: Vec<str> = []
+    for (was, now) in changes { told.push("\"$was\" is now \"$now\"") }
+    if told.len() == 0 { told.push("One of pib's words was added") }
+    ui.hint = "${std.text.join(told, ", ")} · ${ui.bindings.shown("tui.editor.undo")} undoes that"
+    ui.hint_until = mono_ms() + 8000
+}
+
+/// Takes in what the program has written.
+fn voice_step(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let v: Dictation = match ui.voice {
+        .Some(now) => now.clone(),
+        .None => return,
+    }
+    if v.stage != "fetching" && ui.editor.text != v.shown {
+        // Something else wrote in the box, such as a message that came back from the queue.
+        end_voice(mut ui, mut h, v)
+        return
+    }
+    let (lines, ended, errors) = h.read_ear()
+    for line in lines {
+        let doc: std.json.Value = j_parse(line) ?? continue
+        let kind: str = j_str_or(doc, "type", "")
+        ui.dirty = true
+        if kind == "listening" {
+            if v.stage == "opening" {
+                v.stage = "listening"
+                v.since = mono_ms()
+            }
+        } else if kind == "level" {
+            v.levels.push(j_u64_or(doc, "level", 0))
+            if v.levels.len() > LEVELS_SHOWN { v.levels = v.levels[1..].to_vec() }
+        } else if kind == "size" {
+            v.bytes = j_u64_or(doc, "bytes", 0)
+        } else if kind == "text" {
+            show_said(mut ui, mut v, j_str_or(doc, "text", ""))
+        } else if kind == "silent" {
+            ui.hint = "The microphone gives only silence. On macOS, allow your terminal in System Settings > Privacy & Security > Microphone"
+            ui.hint_until = mono_ms() + 15000
+        } else if kind == "ready" {
+            h.ear_folder = ""
+            end_voice(mut ui, mut h, v)
+            ui_say(mut ui, DIM, "  ", "Voice is ready: ${ui.bindings.shown("app.voice.toggle")} starts and stops listening.")
+            return
+        } else if kind == "error" {
+            end_voice(mut ui, mut h, v)
+            ui_say(mut ui, BAD, "", j_str_or(doc, "message", "Voice failed"))
+            replay(mut ui, mut h, v.held)
+            return
+        } else if kind == "final" {
+            h.close_ear()
+            ui.voice = .None
+            let text: str = j_str_or(doc, "text", "")
+            write_said(mut ui, v, text, j_str_or(doc, "heard", text))
+            if text.len() > 0 { ui.tongue = j_str_or(doc, "language", ui.tongue) }
+            replay(mut ui, mut h, v.held)
+            return
+        }
+    }
+    if ended {
+        end_voice(mut ui, mut h, v)
+        let why: str = errors.trim().clone()
+        ui_say(mut ui, BAD, "", if v.stage == "fetching" { "The voice model could not be downloaded" } else { "pib-ear ended before it should${if why.len() > 0 { ": $why" } else { "" }}" })
+        replay(mut ui, mut h, v.held)
+        return
+    }
+    ui.voice = .Some(v)
+}
+
+/// The keys that had to wait for the text.
+priv fn replay(mut ui: Ui, mut h: Hub, held: Vec<Press>) needs { Sys } {
+    for key in held { ui_key(mut ui, mut h, key) }
+}
+
+/// How loud each moment was.
+priv fn level_bars(levels: Vec<u64>) -> str {
+    let bars: Vec<str> = std.text.split("▁ ▂ ▃ ▄ ▅ ▆ ▇ █", " ")
+    let out: str = std.text.repeat(bars[0], if levels.len() < LEVELS_SHOWN { LEVELS_SHOWN - levels.len() } else { 0 })
+    for l in levels { out.push(bars[if l >= 100 { 7 } else { l * 8 / 100 }]) }
+    out
+}
+
+/// The line under the box while there is something to say about voice.
+fn voice_facts(ui: Ui, width: u64) -> Option<str> needs { std.sys.Clock } {
+    let v: Dictation = match ui.voice {
+        .Some(now) => now.clone(),
+        .None => return .None,
+    }
+    let key: str = ui.bindings.shown("app.voice.toggle")
+    if v.stage == "fetching" {
+        return .Some("$ROSE${spinner(ui.spinner)} $PLAIN${cut_text("Getting the voice model · ${v.bytes * 100 / MODELS_SIZE}% of ${MODELS_SIZE / 1000000} MB · $key stops it", width - 2)}")
+    }
+    let cancel: str = "${ui.bindings.shown("app.interrupt")} cancels"
+    if v.stage == "opening" { return .Some("$FAINT● $PLAIN$DIM${cut_text("Opening the microphone · $cancel", width - 2)}$PLAIN") }
+    if v.stage == "writing" { return .Some("$FAINT● $PLAIN$DIM${cut_text("Writing the last words · $cancel", width - 2)}$PLAIN") }
+    let seconds: u64 = (mono_ms() - v.since) / 1000
+    let clock: str = "${seconds / 60}:${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60}"
+    let tongue: str = if ui.settings.voice_language == "auto" { "" } else { " · ${ui.settings.voice_language}" }
+    let start: str = "Listening "
+    let bars: str = if width >= 40 { "${level_bars(v.levels)} " } else { "" }
+    let used: u64 = 2 + start.len() + text_width(bars)
+    // The dot goes on and off like that of a recorder.
+    let dot: str = if ui.settings.shine && ui.spinner / 6 % 2 == 1 { FAINT.clone() } else { BAD.clone() }
+    .Some("$dot● $PLAIN$start$GLOW$bars$PLAIN$DIM${cut_text("$clock$tongue · $key writes it · $cancel", if width > used { width - used } else { 1 })}$PLAIN")
+}
+
+test "the languages go from the likeliest" {
+    assert voice_language("ES") == "es"
+    assert voice_language("es, en") == "es,en"
+    assert voice_language("de") == "auto"
+    assert voice_language("") == "auto"
+    assert voice_languages("auto", "", "es_CL.UTF-8") == "es,en,it,pt"
+    assert voice_languages("auto", "pt", "es_CL.UTF-8") == "pt,en,es,it"
+    assert voice_languages("auto", "", "C") == "en,es,it,pt"
+    assert voice_languages("es", "en", "en_US") == "es"
+    assert voice_languages("it,en", "", "en_US") == "en,it"
+}
+
+test "what is said gets the spaces it needs" {
+    assert spaced_in("", "Hola", "") == "Hola"
+    assert spaced_in("Mira", "esto", ", ya") == " esto"
+    assert spaced_in("Mira ", "esto", "ya") == "esto "
+    assert spaced_in("(", "esto", ")") == "esto"
+    assert spaced_in("a\n", "esto", "\nb") == "esto"
+}
+
+test "the level is drawn as bars" {
+    assert level_bars([0, 50, 100]) == "▁▁▁▁▁▁▁▁▁▁▅█"
+}

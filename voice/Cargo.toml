@@ -1,0 +1,18 @@
+[package]
+name = "pib-ear"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "What pib hears with: the microphone in, the words out as JSON lines."
+publish = false
+
+# `build.sh` puts it there, at one fixed commit. It has no dependencies of its own.
+[dependencies]
+tinyasr = { path = "engine" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

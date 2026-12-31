@@ -12,6 +12,7 @@ close||close this leader
 model|[search]|choose the model
 scoped-models||choose the models to switch among
 thinking|[level]|choose how much it thinks
+voice||talk instead of typing: starts and stops listening
 settings||change the settings
 new||start a new session
 resume|[search]|go on with an earlier session
@@ -329,6 +330,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/thinking" {
         ui.wanted_level = rest.clone()
         ui_ask(mut h, focus, "u-levels", "get_available_thinking_levels", [])
+    } else if command == "/voice" {
+        toggle_voice(mut ui, mut h)
     } else if command == "/settings" {
         open_settings(mut ui)
     } else if command == "/new" {
@@ -426,7 +429,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
 // Keys
 
 /// What pi starts from anywhere. Its other `app.` actions belong to a list.
-priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
+priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage voice.toggle session.new session.tree session.fork session.resume interrupt"
 
 /// Whether a queued message is a thread's rather than the user's.
 priv fn from_thread(text: str) -> bool {
@@ -562,6 +565,8 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
         ui_ask(mut h, focus, "u-queue", "clear_queue", [])
     } else if name == "clipboard.pasteImage" {
         ui_paste_clipboard(mut ui)
+    } else if name == "voice.toggle" {
+        toggle_voice(mut ui, mut h)
     } else if name.starts_with("session.") {
         let _ = ui_command(mut ui, mut h, "/${name[8..]}")
     }
@@ -585,6 +590,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
         return
     }
     ui.dirty = true
+    if voice_key(mut ui, mut h, key) { return }
     if ui.cards.len() > 1 && !key.pasted {
         for k in 0..ui.cards.len() {
             if ui.bindings.has("app.leader.${k + 1}", key.key) {

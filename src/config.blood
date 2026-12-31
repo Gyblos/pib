@@ -116,6 +116,8 @@ pub struct Settings {
     pub icons: bool = false
     /// A light goes over what is working.
     pub shine: bool = true
+    /// The languages that `/voice` listens for, with commas between them, or `auto` for all that it knows.
+    pub voice_language: str = "auto"
     pub external_editor: str = ""
     /// Columns left free at both sides of the input box.
     pub editor_padding: u64 = 0
@@ -675,6 +677,7 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     s.theme = j_str_or(doc, "theme", s.theme)
     s.icons = j_bool_or(doc, "icons", s.icons)
     s.shine = j_bool_or(doc, "shine", s.shine)
+    if j_str(doc, "voiceLanguage") is .Some(v) { s.voice_language = voice_language(v) }
     s.hide_thinking = j_bool_or(doc, "hideThinkingBlock", s.hide_thinking)
     if j_str(doc, "externalEditor") is .Some(v) { s.external_editor = v }
     if j_u64(doc, "editorPaddingX") is .Some(v) { s.editor_padding = if v < 3 { v } else { 3 } }

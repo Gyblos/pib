@@ -26,13 +26,14 @@ flowchart LR
 - **The protocol is pi's RPC**, so the hub can also run pi itself (`--engine pi`).
 - **The hub waits for all of them at once**, and wakes up when there is something to read. `git` runs apart, so a slow one holds up nobody.
 - **Each leader has a hub of its own.** With [several in one terminal](usage.md#several-leaders), one loop serves them all: the hub on screen also listens for the others, and only the spending is shared.
+- **What hears is a process too.** `pib-ear` (in `voice/`, in Rust) has the microphone and the recognizer, and [writes what it hears](usage.md#talking) as JSON lines. It ends when its input closes, so it never listens for a pib that is gone.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
 
 ### Inside a session
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
+| Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` `voice*` |
 | Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `swarm` `grind*` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
