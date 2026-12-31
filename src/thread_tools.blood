@@ -11,6 +11,8 @@ pub const GROUPS_EVENT: str = "command_groups"
 
 pub fn thread_specs() -> Vec<ToolSpec> {
     [
+        // `question` is required because Anthropic takes few optional properties among all the strict
+        // tools: two more, and it refuses them all.
         ToolSpec {
             name: "thread_spawn",
             description: "Start a thread: a separate agent session that works on one task in parallel with you. Returns immediately with the thread id. Its final report arrives as a message when it finishes, or call thread_wait to block until then. The thread does not see this conversation unless context is \"fork\", so give it a complete, self-contained task. Use worktree: true when threads may edit the same files.",
