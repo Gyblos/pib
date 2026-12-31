@@ -146,7 +146,11 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_u64("contextTokens", t.context_tokens)
     w.field_f64("cost", t.cost)
     w.end_object()
-    append_text(path, "${w.finish()}\n")
+    try {
+        append_private_line(path, w.finish())?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
+    }
 }
 
 fn append_text(path: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
@@ -172,8 +176,14 @@ priv fn recorded_tools(text: str) -> Vec<(str, u64)> {
 /// Brings back the threads of a resumed session. None of them is running.
 fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
     if h.threads.len() > 1 { return }
-    let text: str = read_text_file(record_path(h)) ?? return
-    for line in std.text.split(text, "\n") {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        std.sys.Fs.read_into(record_path(h), mut bytes)?
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+    // A line that was cut in the middle of a letter is lost, but not the others.
+    for line in std.text.split(std.text.from_utf8_lossy(bytes.view_of()), "\n") {
         let doc: std.json.Value = match j_parse(line) {
             .Some(v) => v,
             .None => continue,
