@@ -334,7 +334,11 @@ fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sy
     let name: str = h.threads[k].name.clone()
     let cwd: str = h.threads[k].cwd.clone()
     let file: str = h.threads[k].session_file.clone()
-    if h.threads[k].trust == "no" && h.threads[i].trust != "no" { warn(mut h, k, "$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}") }
+    if h.threads[k].trust == "no" && h.threads[i].trust != "no" {
+        let problem: str = trust_problem(h.config)
+        let why: str = if problem.len() > 0 { "$problem. " } else { "" }
+        warn(mut h, k, "$why$cwd is not trusted, so these were left out: ${left_out(h.options, h.config, cwd)}")
+    }
     let forked: bool = fork && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
     let first: str = if forked {
         "You are now a separate thread, forked from the conversation above. Your task:\n\n${h.threads[k].task}"

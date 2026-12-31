@@ -896,7 +896,14 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     ui_follow_size(mut ui, term)
 
     ui_banner(mut ui, hub.config, o.verbose, cwd)
-    if config.trust == "no" { ui_say(mut ui, WARN, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)") }
+    if config.trust == "no" {
+        let problem: str = trust_error(o, config, cwd)
+        if problem.len() > 0 {
+            ui_say(mut ui, BAD, "", problem)
+        } else {
+            ui_say(mut ui, WARN, "", "This folder is not trusted, so its instructions, settings, skills and prompts were left out (/trust yes)")
+        }
+    }
     for problem in ui.bindings.problems { ui_say(mut ui, WARN, "", problem) }
     for prompt in prompts {
         let images: Vec<Block> = []

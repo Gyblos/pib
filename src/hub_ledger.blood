@@ -100,7 +100,7 @@ pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
 }
 
 /// Whether session `i` may load what its folder brings.
-fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs, std.sys.Stdio } {
+fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs } {
     let of_parent: str = h.threads[parent].trust.clone()
     if in_worktree || cwd == h.threads[parent].cwd { return of_parent }
     // `--approve` is about the folder pib was started in, so it doesn't count here.
