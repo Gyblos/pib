@@ -93,7 +93,7 @@ interface or -p --threads
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/guard.blood` | The files that `write` and `edit` leave alone |
-| `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, `pib plugins`, and their place in the agent loop |
+| `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood`, `src/hub_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, `pib plugins`, what they ask and tell the user, and their place in the agent loop |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, and their tools |
