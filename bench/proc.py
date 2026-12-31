@@ -1,7 +1,8 @@
-"""What a process has used, asked from the system: on macOS, more than `wait4` tells."""
+"""What a process has used, asked from the system, which knows more than `wait4` tells."""
 import ctypes
 import os
 import platform
+import re
 
 FIELDS = ("user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size phys_footprint "
           "start_abstime exit_abstime child_user_time child_system_time child_pkg_idle_wkups child_interrupt_wkups "
@@ -27,11 +28,28 @@ if LIB:
     TICK = base.numer / base.denom
 
 
-def usage(pid):
-    """The counters of one process, without its children. It works until the process is reaped.
-    None where the system has no such call, or once the process is gone."""
-    if not LIB:
+def usage_linux(pid):
+    """Linux tells less, and only while the process runs: it does not count instructions for everyone."""
+    cpu = wakeups = 0
+    try:
+        for task in os.listdir(f"/proc/{pid}/task"):
+            with open(f"/proc/{pid}/task/{task}/schedstat") as f:
+                cpu += int(f.read().split()[0]) / 1e6
+            with open(f"/proc/{pid}/task/{task}/status") as f:
+                status = f.read()
+            wakeups += int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", status)[1])
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            pss = int(re.search(r"\nPss:\s+(\d+)", f.read())[1])
+    except (OSError, TypeError):  # it ended
         return None
+    return {"cpu_ms": cpu, "footprint_mb": pss * 1024 / 1e6, "wakeups": wakeups}
+
+
+def usage(pid):
+    """The counters of one process, without its children. On macOS it works until the process is
+    reaped. None once the process is gone."""
+    if not LIB:
+        return usage_linux(pid)
     info = RusageV4()
     if LIB.proc_pid_rusage(pid, 4, ctypes.byref(info)) != 0:
         return None
