@@ -94,16 +94,20 @@ function plan(messages) {
 	let script = null;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		if (messages[i].role !== "user") continue;
-		const found = messages[i].text.match(/<<SCN ([\s\S]*) SCN>>/);
+		const found = messages[i].text.split("\n\n<pib-")[0].match(/<<SCN ([\s\S]*) SCN>>/);
 		if (found) {
+			try {
+				script = JSON.parse(found[1]);
+			} catch {
+				continue; // A message that only quotes part of a script.
+			}
 			at = i;
-			script = JSON.parse(found[1]);
 			break;
 		}
 	}
 	const last = messages[messages.length - 1];
 	if (last && last.role === "user" && messages.length - 1 !== at) {
-		return { step: { text: `noted: ${last.text.slice(0, 60)}` }, delay: 0, k: -1, key: "" };
+		return { step: { text: `noted: ${last.text.split("\n\n<pib-")[0].slice(0, 60)}` }, delay: 0, k: -1, key: "" };
 	}
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };
 	const k = messages.slice(at + 1).filter((m) => m.role === "assistant").length;

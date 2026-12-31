@@ -74,8 +74,6 @@ struct Columns {
     row: u64 = 0
     column: u64 = 0
     entered: bool = false
-    /// Whether the main session is another one than when the view was opened.
-    changed: bool = false
 }
 
 /// A column: `chat` or `threads`, where it starts and how wide it is. The projects will be one more, at the
@@ -211,7 +209,6 @@ fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
     let (wide, height): (u64, u64) = (c.wide, ui.height)
     ui_measure(mut ui, wide, height)
     if h.find(ui.focus) is .None { ui.focus = "main" }
-    if c.changed { ui_replay(mut ui, mut h) }
     ui.menu = .None
     ui.dirty = true
     at
@@ -225,13 +222,23 @@ fn columns_again(mut ui: Ui) {
     ui.dirty = true
 }
 
+/// Says on the present screen, which is behind, what has happened to the main session, and shows its
+/// history there when it comes.
+fn tell_present(mut ui: Ui, text: str, history: bool) {
+    if ui.columns is .None { return }
+    turn_page(mut ui, 0)
+    ui_blank(mut ui)
+    ui_say(mut ui, DIM, "  ", text)
+    ui.replaying = history
+    turn_page(mut ui, 0)
+}
+
 /// The main session starts from nothing or goes on with another one.
 fn columns_anew(mut ui: Ui) {
     ui.extras = []
     ui.unread = []
     ui.left = []
     let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
-    c.changed = true
     c.to = ""
     c.chosen = ""
     c.away[0].focus = "main"

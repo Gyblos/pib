@@ -1,0 +1,58 @@
+/// Gives the terminal back when pib dies without a chance to do it: a small shell process that waits
+/// for the end of a pipe while the view with columns is open. It leaves nothing behind.
+namespace pib;
+
+/// `$1` is how the terminal was. Ending the pipe without a word means that pib is gone.
+priv const GUARD_SCRIPT: str = r#"
+trap '' HUP INT QUIT TERM TSTP TTOU TTIN
+read -r word && [ "$word" = ok ] && exit 0
+printf '\033[?2026l\033[?1007l\033[<u\033[?7h\033[?1049l\033[<u\033[?1004l\033[?2004l\033[?25h\033[0m\033[23;0t\r\033[J' > /dev/tty
+stty "$1" < /dev/tty
+"#
+
+priv fn shell_call(script: str, argument: str) -> std.sys.Command {
+    let call: std.sys.Command = std.sys.command("sh")
+    std.sys.arg(mut call, "-c")
+    std.sys.arg(mut call, script)
+    std.sys.arg(mut call, "sh")
+    std.sys.arg(mut call, argument)
+    call
+}
+
+/// How the terminal is now, as `stty` writes it, or "".
+fn terminal_mode() -> str needs { Sys } {
+    let ask: std.sys.Command = shell_call("stty -g < /dev/tty", "")
+    ask.timeout_ns = 1_000_000_000
+    try {
+        std.sys.Process.run(ask)?.stdout.trim().clone()
+    } catch {
+        _ => "",
+    }
+}
+
+/// Starts the guard for a terminal that was in `mode`, or nothing if it can't be.
+fn start_guard(mode: str) -> Option<std.sys.IoChild> needs { Sys } {
+    if mode.len() == 0 { return .None }
+    try {
+        .Some(std.sys.spawn_io(shell_call(GUARD_SCRIPT, mode), std.sys.SpawnOptions.piped())?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+/// The terminal is as it was, so the guard can go.
+fn end_guard(move guard: Option<std.sys.IoChild>) needs { Sys } {
+    match move guard {
+        .Some(child) => {
+            try {
+                child.write_all("ok\n")?
+                child.close_stdin()
+                let _ = child.wait_within(1_000_000_000)?
+            } catch {
+                std.sys.IoError { .. } => {},
+            }
+            child.abort()
+        },
+        .None => {},
+    }
+}

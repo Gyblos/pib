@@ -349,12 +349,16 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         let name: str = h.threads[i].title.clone()
         ui_stats(mut ui, name, inner)
     } else if command == "new_session" {
-        if ui.columns is .Some(_) { columns_anew(mut ui) }
+        columns_anew(mut ui)
+        tell_present(mut ui, "New session", false)
         ui_say(mut ui, DIM, "  ", "New session")
         h.threads[i].context_tokens = 0
         ui_refresh_state(mut h, id)
     } else if command == "switch_session" || command == "fork" || command == "clone" {
-        if i == 0 { columns_anew(mut ui) }
+        if i == 0 {
+            columns_anew(mut ui)
+            tell_present(mut ui, if command == "switch_session" { "Session reopened" } else { "Branched into a new session" }, true)
+        }
         if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(without_note(t)) }
         ui_blank(mut ui)
         ui_say(mut ui, DIM, "  ", if command == "switch_session" { "Session reopened" } else { "Branched into a new session" })
@@ -362,7 +366,10 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         ui_replay(mut ui, mut h)
     } else if command == "navigate_tree" {
         ui.moving = false
-        if i == 0 && !j_bool_or(inner, "cancelled", false) { columns_anew(mut ui) }
+        if i == 0 && !j_bool_or(inner, "cancelled", false) {
+            columns_anew(mut ui)
+            tell_present(mut ui, "Went on from the selected point", true)
+        }
         if j_bool_or(inner, "cancelled", false) {
             ui_say(mut ui, WARN, "  ", "The summary was cancelled; the session is where it was")
             return
@@ -863,6 +870,9 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
 priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
+    let mode: str = ""
+    let guard: Option<std.sys.IoChild> = .None
+    let guarded: bool = false
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
         let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_)
@@ -909,8 +919,31 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
         }
+        // While the view is open there is somebody to leave it if pib dies.
+        if all[at].ui.columns is .Some(_) && !guarded {
+            guarded = true
+            if mode.len() == 0 { mode = usual_mode(term, saved) }
+            end_guard(move std.mem.replace(mut guard, move start_guard(mode)))
+        } else if all[at].ui.columns is .None && guarded {
+            guarded = false
+            end_guard(move std.mem.replace(mut guard, .None))
+        }
     }
+    let _ = close_columns(mut all[at].ui, mut all[at].hub)
+    end_guard(move guard)
     at
+}
+
+/// How `stty` calls the way the terminal was before pib.
+priv fn usual_mode(term: std.os.Fd, saved: std.sys.TtyMode) -> str needs { Sys, std.sys.Tty } {
+    try {
+        std.sys.Tty.restore(term, saved)?
+        let mode: str = terminal_mode()
+        let _ = std.sys.Tty.raw_mode(term)?
+        mode
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
 }
 
 /// Asks the terminal what its background is and waits a moment for the answer. All terminals answer
