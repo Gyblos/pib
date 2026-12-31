@@ -166,6 +166,12 @@ pub fn agent_dir(home: str) -> str needs { std.sys.Env } {
     }
 }
 
+/// `path` as an absolute one, relative to the folder pib runs in. A session that pib starts in
+/// another folder (a thread in its worktree) would not find a relative one in the same place.
+pub fn absolute_here(path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") { path.clone() } else { std.path.join(real_path("."), path) }
+}
+
 pub fn expand_home(path: str, home: str) -> str {
     if path == "~" {
         home.clone()
@@ -689,8 +695,8 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
 
 /// The user's configuration. The project's is added by `Config.use_project`.
 pub fn load_config() -> Config needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let home: str = env_get("HOME") ?? "/"
-    let dir: str = agent_dir(home)
+    let home: str = absolute_here(env_get("HOME") ?? "/")
+    let dir: str = absolute_here(agent_dir(home))
     Config {
         settings: load_settings(dir),
         models: load_models(dir, home),

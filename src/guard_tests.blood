@@ -80,10 +80,19 @@ test "the rest can still be written, also inside the configuration directory" {
             "$config/sessions/project/s.jsonl", "$config/worktrees/t1/src/a.txt", "$config/worktrees/t1/settings.json",
             "$config/worktrees/t1/AGENTS.md", "$config/notes.txt", "$config/models.json.bak", "$home/work/models.json",
             "$home/work/.pib/settings.json", "$home/.pib-old/auth.json", "$home/skills/SKILL.md",
+            "$home/work/settings.json", "$home/work/AGENTS.md", "$home/work/CLAUDE.md", "$home/work/skills/a/SKILL.md",
+            "$home/work/bin/run", "$home/work/git/x", "$home/work/themes/x.json", "$home/work/pib-threads.ts",
+            "$config/worktrees/t1/skills/a/SKILL.md", "$config/worktrees/t1/bin/run", "$config/worktrees/t1/.pib/settings.json",
         ] {
             if write_tool(path, "x", "/", home).is_error { std.test.assert_eq("refused", path, "") }
         }
         assert !write_tool("a.txt", "x", "$config/worktrees/t1", home).is_error
+        // Nor does the project's own `settings.json` or `skills` count, whatever the folder it runs in.
+        for cwd in ["$config/worktrees/t1", "$config/worktrees", "$home/work"] {
+            for path in ["settings.json", "AGENTS.md", "skills/b/SKILL.md", "bin/run"] {
+                if write_tool(path, "x", cwd, home).is_error { std.test.assert_eq("refused", "$cwd: $path", "") }
+            }
+        }
         std.sys.Fs.remove_tree(home)?
     }
 }
@@ -99,5 +108,14 @@ test "every configuration directory given is protected, there or not" {
         assert protected_config("$home/not/auth.json", dirs) == ""
         assert protected_config("$home/not/yet/sessions/a", dirs) == ""
         std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "a relative path is made absolute from where pib runs" {
+    provide { std.sys.Host } {
+        let here: str = real_path(".")
+        assert absolute_here("/a/b") == "/a/b"
+        assert absolute_here("../agent") == std.path.join(here, "../agent")
+        assert absolute_here(".pib").starts_with("/") && absolute_here(".pib").ends_with("/.pib")
     }
 }

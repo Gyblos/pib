@@ -180,10 +180,19 @@ fn worker_args(h: Hub, i: u64) -> Vec<str> {
     args
 }
 
-fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env } {
+fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     let env: Vec<str> = []
     for (name, value) in std.sys.Env.vars() {
-        if !hub_variable(name) { env.push("$name=$value") }
+        if hub_variable(name) { continue }
+        // A session starts in its own folder: where a relative home or configuration directory
+        // leads from there is not where it leads from here, and its guard would watch the wrong place.
+        if name == "HOME" && value.len() > 0 && !value.starts_with("/") {
+            env.push("HOME=${h.config.home}")
+        } else if (name == "PIB_AGENT_DIR" || name == "PI_CODING_AGENT_DIR") && value.len() > 0 && !value.starts_with("/") {
+            env.push("$name=${absolute_here(expand_home(value, h.config.home))}")
+        } else {
+            env.push("$name=$value")
+        }
     }
     // Without PIB_HUB a session gets no thread tools: that is `--no-threads`.
     if !(h.options.threads is .Some(false)) { env.push("PIB_HUB=1") }

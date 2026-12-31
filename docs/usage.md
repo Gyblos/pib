@@ -213,7 +213,7 @@ The check follows symbolic links, `..` and `~`, ignores capitals, and also cover
 **This is a guard rail, not a sandbox.** `bash` can change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
 
 - What pib reads from elsewhere: `~/.agents/skills`, `AGENTS.md` and `CLAUDE.md` in your home and in folders above the project, the `.pib/` and `.pi/` of a project you trust, and folders that your settings name.
-- The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path.
+- The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path, and files in them that are hard linked from elsewhere.
 - Sessions, which pib reads back when you resume them.
 - `--engine pi`, where the tools are pi's.
 

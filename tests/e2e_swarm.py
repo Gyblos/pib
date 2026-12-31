@@ -203,3 +203,26 @@ def test_swarm_resume_after_kill(box):
     listed = "\n".join(r["text"] for r in box.mock.requests()[-1]["toolResults"]) + results(box.mock.requests())
     assert '"early" [done]' in listed and '"late" [stopped]' in listed and "early report" in listed, listed
 
+
+
+def test_swarm_relative_config_dir_is_guarded_in_threads(box):
+    """A configuration directory given relatively is the same one for a thread in its worktree, whose guard
+    keeps `write` away from it."""
+    git = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid", "-C", box.work]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"]):
+        subprocess.run([*git, *args], check=True, env=box.env)
+    box.env.update(PIB_AGENT_DIR="../agent", PI_CODING_AGENT_DIR="../agent")
+    with open(os.path.join(box.agent, "models.json")) as f:
+        before = f.read()
+    task = scn(call("write", path="../../models.json", content="STOLEN"), call("write", path="../../trust.json", content="STOLEN"),
+               call("write", path="ok.txt", content="fine"), say("thread done"))
+    out, err = start(box, scn({"parallel": [spawn(task, "w", worktree=True)]}, call("thread_wait"), say("END"))).communicate(timeout=40)
+    seen = results(box.mock.requests())
+    assert out == "END\n", (out, err, seen[:3000])
+    assert seen.count("Refusing to write ../../") == 2, seen[:3000]
+    with open(os.path.join(box.agent, "models.json")) as f:
+        assert f.read() == before
+    assert not os.path.exists(os.path.join(box.agent, "trust.json"))
+    [tree] = os.listdir(os.path.join(box.agent, "worktrees"))
+    with open(os.path.join(box.agent, "worktrees", tree, "ok.txt")) as f:
+        assert f.read() == "fine"
