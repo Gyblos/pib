@@ -125,8 +125,8 @@ class Term:
         if pid == 0:
             if cwd:
                 os.chdir(cwd)
-            os.environ.update(env or {})
-            os.execv(argv[0], argv)
+            # `env` is the whole environment, so that what a test removed stays removed.
+            os.execve(argv[0], argv, os.environ if env is None else env)
         self.pid, self.fd = pid, fd
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         os.kill(pid, signal.SIGWINCH)

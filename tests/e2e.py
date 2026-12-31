@@ -111,8 +111,12 @@ class Sandbox:
         self.write("models.json", {"providers": providers}, self.agent)
         defaults = {"defaultProvider": "mock", "defaultModel": "mock-model"}
         self.write("settings.json", {**defaults, **(settings or {})}, self.agent)
+        # Nor what the terminal running the tests says of itself: it changes what pib draws.
+        terminal = {"COLORTERM", "COLORFGBG", "NO_COLOR", "TERM_PROGRAM", "TERM_PROGRAM_VERSION"}
         self.env = {
-            k: v for k, v in os.environ.items() if not k.startswith(("PI_", "PIB_", "GIT_")) and "API_KEY" not in k
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("PI_", "PIB_", "GIT_")) and "API_KEY" not in k and k not in terminal
         }
         self.env.update(HOME=home, PIB_AGENT_DIR=self.agent, GIT_CONFIG_GLOBAL="/dev/null", TERM="xterm-256color")
         self.env.update(PI_CODING_AGENT_DIR=self.agent, PI_OFFLINE="1")
