@@ -191,7 +191,7 @@ priv fn project_details(s: ProjectState, c: ShelfColumns, chat: u64, home: str, 
     }
     if s.repo.len() > 0 { facts.push("$DIM${s.repo}$PLAIN") }
     if s.model.len() > 0 { facts.push("$DIM${last_part(s.model)}$PLAIN") }
-    if s.limit is .Some(most) { facts.push("$DIM$$${money(s.spent)} of $$${money_limit(most)}$PLAIN") } else if s.spent >= 0.0005 { facts.push("$DIM$$${money(s.spent)}$PLAIN") }
+    if s.limit is .Some(most) { facts.push("$DIM${purse_text(s.spent, most, paid_by(s.spent, s.on_plan))}$PLAIN") } else if s.spent >= 0.0005 { facts.push("$DIM${cost_text(s.spent, paid_by(s.spent, s.on_plan))}$PLAIN") }
     let out: Vec<str> = []
     if c.narrow {
         let place: str = project_place(s, home, inner)

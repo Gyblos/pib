@@ -79,17 +79,15 @@ priv fn error_detail(body: [u8]) -> str {
 
 /// Prices a reply by the model that wrote it, when the catalog has that one.
 fn price_reply(asked: Model, mut m: Message) {
-    // The money shown is only what is charged.
-    if asked.plan { return }
+    let by: Model = asked.clone_model()
     if m.response_model.len() > 0 && asked.known {
         for other in catalog_models(asked.provider) {
-            if other.id == m.response_model {
-                price_usage(other, mut m.usage)
-                return
-            }
+            // Some plans have no prices of their own.
+            if other.id == m.response_model && (!asked.plan || other.cost_output > 0.0) { by = other.clone_model() }
         }
     }
-    price_usage(asked, mut m.usage)
+    price_usage(by, mut m.usage)
+    m.usage.plan = if asked.plan { m.usage.cost_total() } else { 0.0 }
 }
 
 priv fn settle(mut s: LlmStream) {

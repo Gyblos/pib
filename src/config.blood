@@ -920,8 +920,7 @@ priv fn custom_model(config: Config, provider: str, pattern: str) -> ModelPick {
             let custom: Model = m
             custom.id = id
             custom.name = custom.id.clone()
-            // What a plan pays has a known cost: nothing.
-            custom.priced = custom.plan
+            custom.priced = false
             custom.sent_id = ""
             .Found { model: custom }
         },

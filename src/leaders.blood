@@ -26,8 +26,10 @@ struct Leader {
     lost: bool = false
     /// What leaders that were closed had spent, which still counts for the limit.
     inherited: f64 = 0.0
+    /// How much of that a plan paid.
+    inherited_on_plan: f64 = 0.0
     /// The same for each folder: a project may have a limit of its own.
-    past: Vec<(str, f64)> = []
+    past: Vec<(str, f64, f64)> = []
 }
 
 fn close_leader(move l: Leader) needs { Sys } {
@@ -55,6 +57,7 @@ struct LeaderCard {
     strip: Vec<Doing> = []
     context: str = ""
     cost: f64 = 0.0
+    on_plan: f64 = 0.0
     place: str = ""
     branch: str = ""
 }
@@ -151,6 +154,7 @@ priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
     card.strip = joint_strip(l.ui, now, l.busy, 48)
     card.context = percent_full(t.context_tokens, h.window_of(t.model))
     card.cost = h.spent
+    card.on_plan = h.on_plan
     card.place = short_path(l.ui.cwd, l.ui.home)
     card.branch = l.ui.branch.clone()
     card
@@ -167,12 +171,16 @@ priv fn same_limit(a: Option<f64>, b: Option<f64>) -> bool {
 /// spent together. Leader `at` is on screen.
 fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
     let spent: f64 = 0.0
-    for l in all { spent += l.hub.spent + l.inherited }
+    let on_plan: f64 = 0.0
+    for l in all {
+        spent += l.hub.spent + l.inherited
+        on_plan += l.hub.on_plan + l.inherited_on_plan
+    }
     let looking: bool = all[at].ui.looking
     let limit: Option<f64> = all[at].hub.limit
     let step: f64 = all[at].hub.step
     for k in 0..all.len() {
-        all[k].hub.note_elsewhere(spent - all[k].hub.spent)
+        all[k].hub.note_elsewhere(spent - all[k].hub.spent, on_plan - all[k].hub.on_plan)
         // `/max-cost` is for all of them, and so is going on.
         if k != at && !same_limit(all[k].hub.limit, limit) { let _ = all[k].hub.set_limit(limit) }
         all[k].hub.step = step
@@ -325,7 +333,7 @@ priv fn lobby_card(c: LeaderCard, k: u64, chosen: bool, width: u64) -> Vec<str> 
     let facts: Vec<str> = []
     if c.context.len() > 0 { facts.push(c.context.clone()) }
     if c.threads > 0 { facts.push("$DIM${c.threads} thread${if c.threads == 1 { "" } else { "s" }}$PLAIN") }
-    if c.cost >= 0.0005 { facts.push("$DIM$$${money(c.cost)}$PLAIN") }
+    if c.cost >= 0.0005 { facts.push("$DIM${cost_text(c.cost, paid_by(c.cost, c.on_plan))}$PLAIN") }
     let left: str = std.text.join(facts, "$FAINT · $PLAIN")
     let used: u64 = text_width(without_codes(left, ""))
     let left_over: u64 = if inner > used + 2 { inner - used - 2 } else { 0 }
@@ -350,17 +358,18 @@ fn lobby_lines(ui: Ui, b: Lobby) -> (Vec<str>, u64, u64) {
     let width: u64 = ui_room(ui)
     let height: u64 = if ui.height > 10 { ui.height } else { 10 }
     let (working, asking): (u64, u64) = (0, 0)
-    let cost: f64 = 0.0
+    let (cost, on_plan): (f64, f64) = (0.0, 0.0)
     for c in ui.cards {
         if c.busy { working += 1 }
         if !c.busy && c.asks > 0 { asking += 1 }
         cost += c.cost
+        on_plan += c.on_plan
     }
     let sum: Vec<str> = []
     if working > 0 { sum.push("$WARN$working working$PLAIN") }
     if asking > 0 { sum.push("$WARN$asking asking you$PLAIN") }
     let head: str = " $ROSE$ICON_HOME$PLAIN ${BOLD}Leaders$PLAIN   ${std.text.join(sum, "$FAINT · $PLAIN")}"
-    let right: str = if cost >= 0.0005 { "$$${money(cost)}" } else { "" }
+    let right: str = if cost >= 0.0005 { cost_text(cost, paid_by(cost, on_plan)) } else { "" }
     let lines: Vec<str> = ["${filled(head, width - right.len())}$DIM$right$PLAIN", ""]
     let (across, wide) = lobby_grid(width)
     let cells: Vec<Vec<str>> = []

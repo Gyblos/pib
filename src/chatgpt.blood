@@ -201,7 +201,7 @@ fn use_plan(mut m: Model, path: str) needs { std.sys.Env } {
     m.api_key = ""
     m.signed = path.clone()
     m.plan = true
-    m.priced = true
+    m.find_price()
     m.compat = overlay(m.compat, j_parse(PLAN_TRAITS) ?? .Null)
     m.base_url = std.text.replace(m.base_url, OPENAI_API, signin_server(OPENAI_API))
 }
@@ -324,6 +324,9 @@ priv fn error_field(body: str, field: str) -> str {
     }
 }
 
+/// Whether `text`, from `plan_refusal`, says that a plan has nothing left for now.
+fn plan_used_up(text: str) -> bool { text.starts_with("The usage limit of your ") || text.starts_with("Your workspace's ChatGPT limit ") }
+
 /// What to say in the place of `message` when a plan is what refused the request, or "". `body` is
 /// the answer, when it was not a reply.
 fn plan_refusal(m: Model, message: str, body: str) -> str {
@@ -359,7 +362,8 @@ fn plan_refusal(m: Model, message: str, body: str) -> str {
 test "a limit of the plan is said as such, and is not tried again" {
     let m: Model = Model { provider: "openai", id: "gpt", name: "gpt", api: "openai-responses", base_url: "https://api.openai.com/v1", signed: "/a" }
     let reached: str = plan_refusal(m, "429 rate_limit_error: slow", r#"{"error":{"type":"rate_limit_error","code":"subscription_sharing_usage_limit_exceeded","message":"slow"}}"#)
-    assert reached.contains("https://chatgpt.com/settings/usage") && !is_retryable(reached)
+    assert reached.contains("https://chatgpt.com/settings/usage") && !is_retryable(reached) && plan_used_up(reached)
+    assert plan_used_up(plan_refusal(m, "subscription_sharing_workplace_individual_usage_limit_exceeded: x", "")) && !plan_used_up(plan_refusal(m, "401 no", ""))
     assert !is_retryable(plan_refusal(m, "subscription_sharing_workplace_individual_usage_limit_exceeded: x", ""))
     assert plan_refusal(m, "503 x: y", r#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#) == "" && is_retryable("503 x: y")
     assert plan_refusal(m, "400 x: y", r#"{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools"}}"#).contains("(tools)")

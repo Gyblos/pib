@@ -224,7 +224,7 @@ pub fn session_page(s: Session, system: str, tools: Vec<ToolSpec>) -> str {
     }
     for i in path { body.push(entry_html(s.entries[i], results)) }
     let title: str = html_text(if s.name.len() > 0 { s.name } else { "Session ${s.id}" })
-    let about: str = "<dl><dt>Session</dt><dd>${html_text(s.id)}</dd><dt>Folder</dt><dd>${html_text(s.cwd)}</dd><dt>Tokens</dt><dd>${spent.total_tokens()}</dd><dt>Cost</dt><dd>$$${money(spent.cost_total())}</dd></dl>\n"
+    let about: str = "<dl><dt>Session</dt><dd>${html_text(s.id)}</dd><dt>Folder</dt><dd>${html_text(s.cwd)}</dd><dt>Tokens</dt><dd>${spent.total_tokens()}</dd><dt>Cost</dt><dd>${html_text(cost_in_full(spent.cost_total(), paid_by(spent.cost_total(), spent.plan)))}</dd></dl>\n"
     let head: str = ""
     if system.len() > 0 { head.push("<details><summary>System prompt</summary><pre>${html_text(system)}</pre></details>\n") }
     if tools.len() > 0 {

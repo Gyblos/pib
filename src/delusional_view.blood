@@ -35,7 +35,7 @@ fn Delusion.report(d: Delusion) -> str {
     if d.refused.len() > 0 && d.ending.len() == 0 { return "Nothing was started. ${d.refused}" }
     if !d.begun { return "It ended before the check had passed: ${d.ending}. Nothing was changed." }
     let out: str = if d.complete { "It is over: ${d.outcome()}." } else { "It ended before its time: ${d.ending}. This is what was found so far. ${d.outcome()}." }
-    out.push(" It took ${elapsed_text(d.ended_ms - d.began_ms)}${if d.spent >= 0.0005 { " and cost $$${money(d.spent)}, with what this session spent on it" } else { "" }}.")
+    out.push(" It took ${elapsed_text(d.ended_ms - d.began_ms)}${if d.spent >= 0.0005 { " and cost ${cost_in_full(d.spent, d.paid)}, with what this session spent on it" } else { "" }}.")
     if d.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
     if d.survivors() > 0 {
         out.push("\n\nSurvived, each on a branch of its own. The check passes with all of them:")
@@ -170,7 +170,7 @@ fn Hub.delusion_panel(h: Hub, width: u64) -> Vec<str> {
     for k in 0..steps.len() { parts.push(if k == at { "$ROSE$BOLD${steps[k]}$PLAIN" } else if k < at { steps[k].clone() } else { "$FAINT${steps[k]}$PLAIN" }) }
     let line: str = std.text.join(parts, " $FAINT›$PLAIN ")
     let spent: f64 = h.spent - d.order.since
-    let cost: str = if d.funnel.money is .Some(all) { "   $DIM$$${money(spent)} of $$${money_limit(all / SWARM_SHARE)}$PLAIN" } else if spent >= 0.0005 { "   $DIM$$${money(spent)}$PLAIN" } else { "" }
+    let cost: str = if d.funnel.money is .Some(all) { "   $DIM${purse_text(spent, all / SWARM_SHARE, h.paid())}$PLAIN" } else if spent >= 0.0005 { "   $DIM${cost_text(spent, h.paid())}$PLAIN" } else { "" }
     if text_width(without_codes("$line$cost", "")) + 2 <= width { return ["  $line$cost"] }
     if text_width(without_codes(line, "")) + 2 <= width { return ["  $line"] }
     // Where it is, at least.
@@ -186,7 +186,7 @@ fn Hub.delusion_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec
     if kind == "delusional_start" {
         let f: view Funnel = d.funnel
         let out: Vec<str> = [title_line("$ROSE$ICON_SWARM$PLAIN", [span(BOLD, "Delusional"), span("", "  ${f.ideas} ideas from ${f.scouts} agents, ${f.tries} prototypes, a doubter for each that works")], "", width)]
-        if f.money is .Some(all) { out.push("  $DIM${cut_text("at most $$${money(all)}: ideas $$${money(f.for_ideas)} · prototypes $$${money(f.for_tries)} · doubters $$${money(f.for_doubts)} · grind it with what is left", width - 2)}$PLAIN") }
+        if f.money is .Some(all) { out.push("  $DIM${cut_text("at most $$${money(all)}${if h.payer(h.threads[0].model) == .Plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)} · prototypes $$${money(f.for_tries)} · doubters $$${money(f.for_doubts)} · grind it with what is left", width - 2)}$PLAIN") }
         return out
     }
     if kind == "delusional_ideas" {
@@ -238,7 +238,7 @@ priv fn Delusion.end_card(d: Delusion, width: u64) -> Vec<str> {
         out.push("    $FAINT$ICON_BRANCH$PLAIN ${p.branch}")
     }
     let facts: Vec<str> = [elapsed_text(d.ended_ms - d.began_ms)]
-    if d.spent >= 0.0005 { facts.push("$$${money(d.spent)}") }
+    if d.spent >= 0.0005 { facts.push(cost_in_full(d.spent, d.paid)) }
     facts.push(if d.complete { "nothing was merged" } else { d.ending.clone() })
     for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
     out

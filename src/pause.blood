@@ -11,8 +11,11 @@ priv const TOO_SOON_MS: u64 = 400
 const HALT_QUEUE_ID: str = "h-halt-queue"
 const HALT_DONE_ID: str = "h-halt-done"
 
-priv const GO_ON: str = "[Message from pib]\nThe spending limit stopped you in the middle of your work, and the user now lets you go on. Go on from where you were, without repeating what is done. A tool call that says it was aborted may have done a part of its work: look before you repeat it."
+const GO_ON: str = "[Message from pib]\nThe spending limit stopped you in the middle of your work, and the user now lets you go on. Go on from where you were, without repeating what is done. A tool call that says it was aborted may have done a part of its work: look before you repeat it."
 priv const WAIT_WAS_CUT: str = "[Message from pib]\nThe spending limit cut your wait short, and the user has let everyone go on since. What your threads have reported follows, if there is any. Go on with your work."
+
+/// The same when it was a plan of the user that had nothing left.
+priv fn go_on_text(text: str, plan: bool) -> str { if plan { std.text.replace(text, "The spending limit", "The limit of the user's plan") } else { text.clone() } }
 
 /// What the pause found a session doing.
 @derive(Copy, Eq)
@@ -82,30 +85,60 @@ priv fn kept_text(threads: u64, reports: u64) -> str {
     std.text.join(parts, " and ")
 }
 
-/// Pauses every session because of the spending limit.
+/// Pauses every session because of the spending limit, or of a plan that has nothing left.
 fn cap(mut h: Hub, why: str) needs { Sys } {
     h.capped = why.clone()
     h.capped_at = mono_ms()
     // Without anybody to say that it may go on, it ends here.
     if h.headless {
-        stop_grind(mut h, "the spending limit is used up")
-        stop_delusion(mut h, "the spending limit is used up")
+        let ending: str = if h.plan_is_out() { "the plan is used up" } else { "the spending limit is used up" }
+        stop_grind(mut h, ending)
+        stop_delusion(mut h, ending)
     }
     let (threads, reports) = h.kept_back()
     for i in 1..h.threads.len() {
         if h.threads[i].status.unfinished() { threads += 1 }
     }
     // Whoever reads this may take it for the end of their credit.
-    let hint: str = if !why.starts_with("Spending limit") {
+    let other: str = match h.purse_paid() {
+        .Money => "not your balance with the provider",
+        .Plan => "not the one of your plan",
+        .Both => "not your balance with the provider or the limit of your plan",
+    }
+    let later: str = if h.folder.len() > 0 { " What was left to do is kept: pib -c shows it and goes on when you say so." } else { "" }
+    let kept: str = kept_text(threads, reports)
+    let safe: str = " Nothing is lost${if kept.len() > 0 { ": $kept" } else { "" }}."
+    let hint: str = if h.plan_is_out() {
+        if h.headless { later } else { safe }
+    } else if !why.starts_with("Spending limit") {
         ""
     } else if h.headless {
-        " This is the limit you gave pib, not your balance with the provider: raise it with --max-cost.${if h.folder.len() > 0 { " What was left to do is kept: pib -c shows it and goes on when you say so." } else { "" }}"
+        " This is the limit you gave pib, $other: raise it with --max-cost.$later"
     } else {
-        let kept: str = kept_text(threads, reports)
-        " Nothing is lost${if kept.len() > 0 { ": $kept" } else { "" }}. This is the limit you gave ${if why.starts_with(QUOTA_OVER) { "the project" } else { "pib" }}, not your balance with the provider."
+        "$safe This is the limit you gave ${if why.starts_with(QUOTA_OVER) { "the project" } else { "pib" }}, $other."
     }
-    warn(mut h, 0, "$why. Every session was stopped.$hint")
+    warn(mut h, 0, "${if why.ends_with(".") { why } else { "$why." }} Every session was stopped.$hint")
     for i in 0..h.threads.len() { halt(mut h, i) }
+}
+
+/// Pauses every session because the plan that session `i` uses has nothing left.
+fn plan_ran_out(mut h: Hub, i: u64, why: str) needs { Sys } {
+    h.out_model = h.threads[i].model.clone()
+    h.out_main = h.threads[0].model.clone()
+    cap(mut h, why)
+}
+
+/// Once the user has chosen another model for the main session, the threads that the plan had stopped go on with it too.
+priv fn change_plan(mut h: Hub) needs { Sys } {
+    let chosen: str = h.threads[0].model.clone()
+    if chosen == h.out_main { return }
+    let (provider, id) = model_parts(chosen)
+    for i in 1..h.threads.len() {
+        if !h.threads[i].on_hold() || !same_provider(h.threads[i].model, h.out_model) { continue }
+        h.threads[i].model = chosen.clone()
+        // One whose process is still there does not start again with it.
+        if h.workers[i] is .Some(_) && !h.threads[i].closing { let _ = tell(mut h, i, "{\"type\":\"set_model\",\"provider\":${j_quote(provider)},\"modelId\":${j_quote(id)}}") }
+    }
 }
 
 /// Stops session `i` and remembers what it was at.
@@ -205,7 +238,7 @@ fn hold_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>)
     h.threads[i].held.push(prompt_line(h.requests, text, behavior, images))
     if !h.threads[i].on_hold() { h.threads[i].halt = .Queued }
     record_kept(mut h, i)
-    warn(mut h, i, "The spending limit is used up: your message is kept for when you let it go on")
+    warn(mut h, i, "${if h.plan_is_out() { "Your plan" } else { "The spending limit" }} is used up: your message is kept for when you let it go on")
 }
 
 /// Says once of each limit that it is near.
@@ -213,12 +246,14 @@ fn note_nearly(mut h: Hub) {
     if h.capped.len() > 0 { return }
     if h.quota is .Some(q) && !h.quota_warned && past_quota_warning(h) {
         h.quota_warned = true
-        warn(mut h, 0, "$$${money(h.spent + q.elsewhere)} of the $$${money_limit(q.most)} for ${q.project} is spent. At the limit its leaders pause, and you can let them go on")
+        let sum: str = "$$${money(h.spent + q.elsewhere)} of the $$${money_limit(q.most)} for ${q.project} is spent"
+        let paid: Paid = paid_by(h.spent + q.elsewhere, h.on_plan + q.elsewhere_on_plan)
+        warn(mut h, 0, "${if paid == .Plan { "About $sum, of your plan and not charged" } else if paid == .Both { "$sum, partly of your plan" } else { sum }}. At the limit its leaders pause, and you can let them go on")
     }
     let limit: f64 = h.limit ?? return
     if h.warned || !past_warning(h) { return }
     h.warned = true
-    warn(mut h, 0, "${nearly_text(h.spent_in_all(), limit)} ${if h.headless { "At the limit everything stops" } else { "At the limit everything pauses, and you can let it go on" }}")
+    warn(mut h, 0, "${nearly_text(h.spent_in_all(), limit, h.paid_in_all())} ${if h.headless { "At the limit everything stops" } else { "At the limit everything pauses, and you can let it go on" }}")
 }
 
 /// Whether what is spent already makes a warning about this limit pointless.
@@ -230,7 +265,10 @@ fn past_quota_warning(h: Hub) -> bool { if h.quota is .Some(q) { is_near(h.spent
 /// Whether so much of `limit` is spent that it is worth a warning.
 fn is_near(spent: f64, limit: f64) -> bool { limit > 0.0 && reaches(spent, limit * NEARLY) }
 
-fn nearly_text(spent: f64, limit: f64) -> str { "$$${money(spent)} of $$${money_limit(limit)} is spent." }
+fn nearly_text(spent: f64, limit: f64, paid: Paid) -> str {
+    let sum: str = "$$${money(spent)} of $$${money_limit(limit)} is spent"
+    if paid == .Plan { "About $sum, of your plan and not charged." } else if paid == .Both { "$sum, partly of your plan." } else { "$sum." }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Going on
@@ -257,15 +295,27 @@ fn Hub.left_over(h: Hub) -> bool {
 }
 
 /// Whether Enter in an empty box makes it go on.
-fn Hub.can_go_on(h: Hub) -> bool { h.offer() is .Some(_) || h.left_over() }
+fn Hub.can_go_on(h: Hub) -> bool { h.plan_is_out() || h.offer() is .Some(_) || h.left_over() }
 
 /// Goes on because the user said so, with a higher limit if that was what stopped it. If the other
 /// limit is used up too it stays paused, and says so. Returns whether it did anything.
 fn Hub.go_on(mut h: Hub) -> bool needs { Sys } {
     if !h.can_go_on() || h.capped.len() > 0 && mono_ms() < h.capped_at + TOO_SOON_MS { return false }
+    if h.plan_is_out() {
+        // It may have renewed, or the user chose another model. If not, this comes again.
+        let limit: str = used_up(h)
+        if limit.len() > 0 {
+            cap(mut h, limit)
+            return true
+        }
+        h.capped = ""
+        change_plan(mut h)
+        release(mut h, true)
+        return true
+    }
     if h.offer() is .Some(more) {
         if h.held_by_quota() && h.quota is .Some(q) {
-            h.quota = .Some(Quota { project: q.project.clone(), most: q.most + more, step: q.step, elsewhere: q.elsewhere })
+            h.quota = .Some(Quota { project: q.project.clone(), most: q.most + more, step: q.step, elsewhere: q.elsewhere, elsewhere_on_plan: q.elsewhere_on_plan })
             h.quota_warned = past_quota_warning(h)
         } else {
             h.limit = .Some((h.limit ?? 0.0) + more)
@@ -279,7 +329,7 @@ fn Hub.go_on(mut h: Hub) -> bool needs { Sys } {
         h.capped = ""
         share_limit(mut h, .None)
     }
-    release(mut h)
+    release(mut h, false)
     true
 }
 
@@ -295,14 +345,14 @@ fn Hub.let_go(mut h: Hub) needs { Sys } {
     }
 }
 
-/// Lets every session go on from where it was.
-fn release(mut h: Hub) needs { Sys } {
+/// Lets every session go on from where it was. `plan` says that it was a plan that stopped them.
+fn release(mut h: Hub, plan: bool) needs { Sys } {
     h.held_over = false
     h.threads[0].paused = false
     for i in 0..h.threads.len() { h.threads[i].wakes = 0 }
     // Those that were at work before those that waited for their turn.
     for i in 1..h.threads.len() {
-        if h.threads[i].halt == .Running { rouse(mut h, i, GO_ON) }
+        if h.threads[i].halt == .Running { rouse(mut h, i, go_on_text(GO_ON, plan)) }
     }
     start_queued(mut h)
     for i in 1..h.threads.len() {
@@ -319,14 +369,14 @@ fn release(mut h: Hub) needs { Sys } {
         if h.threads[i].held.len() == 0 && (was == .Waiting || was == .Blocked && hears) {
             // Its reports wake it.
             if was == .Blocked {
-                let notes: Vec<Note> = [Note { from: "pib", text: WAIT_WAS_CUT }]
+                let notes: Vec<Note> = [Note { from: "pib", text: go_on_text(WAIT_WAS_CUT, plan) }]
                 for n in h.threads[i].inbox { notes.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: n.overdue }) }
                 h.threads[i].inbox = notes
             }
             begin_again(mut h, i, .Waiting)
             announce(mut h, i, "waiting")
         } else {
-            rouse(mut h, i, if was == .Running || was == .Blocked { GO_ON } else { "" })
+            rouse(mut h, i, if was == .Running || was == .Blocked { go_on_text(GO_ON, plan) } else { "" })
         }
         record_kept(mut h, i)
     }
@@ -492,9 +542,15 @@ fn take_over(mut h: Hub) needs { Sys } {
 fn pause_lines(h: Hub, width: u64) -> Vec<str> {
     let parts: Vec<str> = []
     if h.capped.len() > 0 {
-        if h.offer() is .Some(more) && h.purse() is .Some(p) {
+        if h.plan_is_out() {
+            // Up to the page that says when it renews, which is in the chat.
+            parts = [h.capped[0..find_at(h.capped, " is reached", 0) ?? find_at(h.capped, " is used up", 0) ?? h.capped.len()].clone(), "Enter tries again", "/model for another model"]
+            parts[0].push(" is reached")
+        } else if h.offer() is .Some(more) && h.purse() is .Some(p) {
             let whose: str = if h.held_by_quota() && h.quota is .Some(q) { " for ${q.project}" } else { "" }
-            parts = ["$$${money(p.0)} of $$${money_limit(p.1)}$whose used", "Enter adds $$${money_limit(more)} and continues", "${if whose.len() > 0 { "/project edit" } else { "/max-cost" }} for another amount"]
+            let paid: Paid = h.purse_paid()
+            let note: str = if paid == .Plan { ", of your plan and not charged" } else if paid == .Both { ", partly of your plan" } else { "" }
+            parts = ["${if paid == .Plan { "About " } else { "" }}$$${money(p.0)} of $$${money_limit(p.1)}$whose used$note", "Enter adds $$${money_limit(more)} and continues", "${if whose.len() > 0 { "/project edit" } else { "/max-cost" }} for another amount"]
         } else {
             parts = [h.capped.clone(), "${if h.capped_by_quota() { "/project edit" } else { "/max-cost" }} changes the limit"]
         }
@@ -525,7 +581,7 @@ fn pause_lines(h: Hub, width: u64) -> Vec<str> {
 /// Enter in an empty box.
 fn ui_go_on(mut ui: Ui, mut h: Hub) needs { Sys } {
     let (threads, reports) = h.kept_back()
-    let raised: bool = h.capped.len() > 0
+    let raised: bool = h.capped.len() > 0 && !h.plan_is_out()
     let of_project: bool = h.held_by_quota()
     if !h.go_on() { return }
     let parts: Vec<str> = []

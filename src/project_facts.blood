@@ -23,6 +23,7 @@ struct ProjectState {
     limit: Option<f64> = .None
     /// What it has spent in this run.
     spent: f64 = 0.0
+    on_plan: f64 = 0.0
     /// Its folder is not there.
     gone: bool = false
     branch: str = ""
@@ -401,15 +402,20 @@ fn project_states(w: ProjectWatch, cards: Vec<LeaderCard>, here: u64) -> Vec<Pro
 }
 
 /// What each project has spent in this run: with its leaders, and with those that were closed.
-priv fn spent_in(all: Vec<Leader>, folder: str) -> f64 {
-    let out: f64 = 0.0
+priv fn spent_in(all: Vec<Leader>, folder: str) -> (f64, f64) {
+    let (out, on_plan): (f64, f64) = (0.0, 0.0)
     for l in all {
-        if l.ui.cwd == folder { out += l.hub.spent }
-        for (place, cost) in l.past {
-            if place == folder { out += cost }
+        if l.ui.cwd == folder {
+            out += l.hub.spent
+            on_plan += l.hub.on_plan
+        }
+        for (place, cost, planned) in l.past {
+            if place != folder { continue }
+            out += cost
+            on_plan += planned
         }
     }
-    out
+    (out, on_plan)
 }
 
 /// Reads the list again if this pib or another one has changed it.
@@ -471,7 +477,10 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
                 name = p.name.clone()
                 open.push(p.id.clone())
             }
-            if w.most_for(p) is .Some(most) { quota = .Some(Quota { project: p.name.clone(), most, step: p.limit ?? most, elsewhere: spent_in(all, p.folder) - all[k].hub.spent }) }
+            if w.most_for(p) is .Some(most) {
+                let (spent, on_plan) = spent_in(all, p.folder)
+                quota = .Some(Quota { project: p.name.clone(), most, step: p.limit ?? most, elsewhere: spent - all[k].hub.spent, elsewhere_on_plan: on_plan - all[k].hub.on_plan })
+            }
         }
         if all[k].ui.project != name {
             all[k].ui.project = name
@@ -533,7 +542,9 @@ fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { S
     w.own = .Some(own)
     let states: Vec<ProjectState> = project_states(w, all[at].ui.cards, at)
     for k in 0..states.len() {
-        states[k].spent = spent_in(all, states[k].folder)
+        let (spent, on_plan) = spent_in(all, states[k].folder)
+        states[k].spent = spent
+        states[k].on_plan = on_plan
         states[k].limit = w.most_for(w.list.all[k])
     }
     shelf_news(mut all[at].ui, states, w.list.problem)

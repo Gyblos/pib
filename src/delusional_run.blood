@@ -110,6 +110,7 @@ struct Delusion {
     began_ms: u64
     ended_ms: u64 = 0
     spent: f64 = 0.0
+    paid: Paid = .Money
     ledger: str = ""
     summary: str = ""
 }
@@ -216,7 +217,7 @@ priv fn note_opening(mut h: Hub, n: u64) needs { Sys } {
         for (name, amount) in [("forIdeas", f.for_ideas), ("forPrototypes", f.for_tries), ("forDoubts", f.for_doubts), ("forGrind", f.for_grind)] { w.field_f64(name, amount) }
     }
     w.end_object()
-    let split: str = if f.money is .Some(all) { ". At most $$${money(all)}: ideas $$${money(f.for_ideas)}, prototypes $$${money(f.for_tries)}, doubters $$${money(f.for_doubts)}, and grind it with what is left" } else { "" }
+    let split: str = if f.money is .Some(all) { ". At most $$${money(all)}${if h.payer(h.threads[0].model) == .Plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)}, prototypes $$${money(f.for_tries)}, doubters $$${money(f.for_doubts)}, and grind it with what is left" } else { "" }
     let text: str = "The check passes. ${f.ideas} ideas from ${f.scouts} agents, ${f.tries} prototypes, a doubter for each that works$split"
     note_delusion(mut h, n, move w, text)
 }
@@ -1174,6 +1175,7 @@ priv fn delusion_over(mut h: Hub, n: u64) needs { Sys } {
     h.delusions[n].stage = .Over
     h.delusions[n].ended_ms = mono_ms()
     h.delusions[n].spent = h.spent - h.delusions[n].order.since
+    h.delusions[n].paid = h.paid()
     note_ending(mut h, n)
     let refused: bool = h.delusions[n].refused.len() > 0 && h.delusions[n].ending.len() == 0
     if h.delusions[n].again && refused {
@@ -1217,6 +1219,7 @@ fn abandon_delusion(mut h: Hub, why: str) needs { Sys } {
     h.delusions[n].stage = .Over
     h.delusions[n].ended_ms = mono_ms()
     h.delusions[n].spent = h.spent - h.delusions[n].order.since
+    h.delusions[n].paid = h.paid()
     note_ending(mut h, n)
 }
 

@@ -102,6 +102,8 @@ pub struct Agent {
     /// Dollars this process may spend; no request starts once it has.
     pub max_cost: Option<f64> = .None
     pub spent: f64 = 0.0
+    /// How much of that a plan paid.
+    pub on_plan: f64 = 0.0
     /// Whether tools may be sent as strict; off once the provider has refused that.
     priv strict: bool = true
     /// What the server keeps of the conversation, and what the last request added to it.
@@ -265,8 +267,8 @@ fn sleep_ns(ns: u64) needs { std.sys.Clock } {
 fn reaches(spent: f64, limit: f64) -> bool { spent + 0.000001 >= limit }
 
 /// `Spending limit reached: $1.02 of $1.00`.
-pub fn spending_text(spent: f64, limit: f64) -> str {
-    "Spending limit reached: $$${money(spent)} of $$${money_limit(limit)}"
+fn spending_text(spent: f64, limit: f64, paid: Paid) -> str {
+    "Spending limit reached: ${purse_text(spent, limit, paid)}"
 }
 
 /// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.
@@ -348,7 +350,7 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
 
 /// Ends the run in place of a request that the spending limit forbids.
 priv fn refuse_request(mut a: Agent) needs { Sys } {
-    let why: str = spending_text(a.spent, a.max_cost ?? 0.0)
+    let why: str = spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))
     if a.attempt > 0 {
         a.events.push(.RetryEnd { success: false, attempt: a.attempt, error: why.clone() })
         a.attempt = 0
@@ -464,6 +466,7 @@ priv fn ask_without_thread(mut a: Agent, reply: Message, status: u64, code: str)
             a.spent -= cost
             return false
         }
+        a.on_plan += reply.usage.plan
         a.server.skip = true
     } else {
         a.server = thread_after_error(sent, a.server, status, code, reply.error_message, mono_ms()) ?? return false
@@ -475,6 +478,7 @@ priv fn ask_without_thread(mut a: Agent, reply: Message, status: u64, code: str)
 /// Adds a reply to the session and returns its entry id.
 priv fn record(mut a: Agent, reply: Message) -> str needs { Sys } {
     a.spent += reply.usage.cost_total()
+    a.on_plan += reply.usage.plan
     start_reply(mut a, reply)
     let id: str = a.session.append_message(reply)
     a.run_messages.push(reply.clone_message())
@@ -859,7 +863,7 @@ priv fn step_retry(mut a: Agent, wait: u64) needs { Sys } {
 priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> str needs { Sys } {
     let items: Vec<ContextItem> = a.session.context()
     let (_, keep_recent) = a.settings.compaction_sizes(a.model)
-    let planned: Result<CompactionPlan, str> = if a.over_limit() { .Err(spending_text(a.spent, a.max_cost ?? 0.0)) } else { plan_compaction(a.session, items, keep_recent) }
+    let planned: Result<CompactionPlan, str> = if a.over_limit() { .Err(spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))) } else { plan_compaction(a.session, items, keep_recent) }
     if reason == "manual" { a.events.push(.CompactionStart { reason: reason.clone() }) }
     match move planned {
         .Err(why) => {
@@ -933,7 +937,7 @@ pub fn Agent.navigate(mut a: Agent, chosen: str, summarize: bool, instructions: 
         finish_move(mut a, going, .None)
         return ""
     }
-    if a.over_limit() { return spending_text(a.spent, a.max_cost ?? 0.0) }
+    if a.over_limit() { return spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan)) }
     let window: u64 = if a.model.context_window > 0 { a.model.context_window } else { 128000 }
     let reserve: u64 = a.settings.branch_reserve
     let plan: CompactionPlan = plan_branch(a.session, left, if window > reserve { window - reserve } else { 0 })
@@ -1018,6 +1022,7 @@ priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
         .None => return,
     }
     a.spent += reply.usage.cost_total()
+    a.on_plan += reply.usage.plan
     p.usage.add(reply.usage)
     if reply.stop_reason == "error" && a.settings.retry && is_retryable(reply.error_message) && p.attempt < a.settings.max_retries {
         p.attempt += 1
@@ -1032,7 +1037,7 @@ priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
     let why: str = summary_failure(reply, p.in_prefix)
     if why.len() == 0 && !p.in_prefix && p.plan.prefix.len() > 0 {
         if a.over_limit() {
-            why = spending_text(a.spent, a.max_cost ?? 0.0)
+            why = spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))
         } else {
             p.in_prefix = true
             p.before = reply.text()
@@ -1130,6 +1135,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                 .None => {},
             }
             a.spent += usage.cost_total()
+            a.on_plan += usage.plan
             let next: u8 = 0
             if std.mem.replace(mut a.pending, .None) is .Some(p) {
                 next = p.next
@@ -1158,7 +1164,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {

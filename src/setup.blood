@@ -475,7 +475,7 @@ pub fn spending_limit(o: Options, config: Config) -> Option<f64> {
 /// What a spending limit does with a plan, or "" when `m` is paid by its use.
 pub fn plan_notice(m: Model) -> str {
     if !m.plan { return "" }
-    "The spending limit does not count what your plan pays: ${m.provider}/${m.id} costs nothing more, and only the plan's own limits stop it"
+    "Your plan pays for ${m.provider}/${m.id}: the limit counts about what the same would cost without a plan, and nothing is charged"
 }
 
 pub fn no_price(m: Model) -> str {

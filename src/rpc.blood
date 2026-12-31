@@ -177,6 +177,7 @@ priv fn stats_data(agent: Agent, with_parts: bool) -> str {
     w.field_u64("total", total.total_tokens())
     w.end_object()
     w.field_f64("cost", total.cost_total())
+    if total.plan > 0.0 { w.field_f64("planCost", total.plan) }
     w.key("contextUsage")
     w.begin_object()
     match agent.known_size() {
@@ -337,6 +338,7 @@ priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session) -> str ne
         SetupError { message } => return message,
     }
     next.spent = agent.spent
+    next.on_plan = agent.on_plan
     next.max_cost = agent.max_cost
     next.max_turns = agent.max_turns
     let old: Agent = std.mem.replace(mut agent, move next)

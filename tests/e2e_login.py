@@ -47,7 +47,10 @@ class Accounts:
                 for name, value in [("Content-Type", kind), ("Content-Length", str(len(data))), *headers]:
                     self.send_header(name, value)
                 self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass  # pib no longer waits for it
 
             def do_GET(self):
                 outer.get(self, urlsplit(self.path))
@@ -152,7 +155,9 @@ class Accounts:
             return h.send(status, {"error": error})
         items = body["input"]
         texts = [("".join(p.get("text", "") for p in i["content"]) if i.get("role") == "user" else None) for i in items]
-        last = max(i for i, t in enumerate(texts) if t is not None)
+        # What pib says after a pause goes on with the script that was under way.
+        after_pause = ("[Message from pib]\nThe limit of the user's plan stopped", "[Message from pib]\nThe spending limit stopped")
+        last = max(i for i, t in enumerate(texts) if t is not None and not t.startswith(after_pause))
         steps = script_of(texts[last])
         done = sum(1 for i in items[last:] if i.get("type") == "function_call_output")
         step = steps[done] if done < len(steps) else say("done" if steps else f"noted: {texts[last]}")
@@ -267,9 +272,9 @@ def test_login_chatgpt(box):
     assert not refused & set(sent["body"]), sorted(sent["body"])
     kinds = [i.get("type") or i["role"] for i in sent["body"]["input"]]
     assert kinds == ["additional_tools", "developer", "user"], kinds
-    # The plan pays: no money is counted, though the tokens are.
+    # The plan pays: the cost is what the tokens would, and says that it isn't charged.
     ends = [e["message"] for e in map(json.loads, out.splitlines()) if e["type"] == "message_end" and e["message"]["role"] == "assistant"]
-    assert ends[0]["usage"]["cost"]["total"] == 0 and ends[0]["usage"]["output"] == 50000, ends
+    assert ends[0]["usage"]["cost"]["total"] == ends[0]["usage"]["planCost"] > 0 and ends[0]["usage"]["output"] == 50000, ends
     assert "secret" not in out + everything_written(box)
     assert re.search(r"openai\s+ChatGPT plan", box.pib("auth").stdout)
 
@@ -369,7 +374,7 @@ def test_login_serves_threads(box):
     change(box, expires=0)
     task = scn(call("bash", command="env"), say("thread done"))
     prompt = scn(call("thread_spawn", name="one", task=task), call("thread_wait"), say("all done"))
-    got = box.pib("--provider", "openai", "--threads", "--max-cost", "1", "-p", prompt)
+    got = box.pib("--provider", "openai", "--threads", "--max-cost", "100", "-p", prompt)
     assert "all done" in got.stdout, got
     assert len(server.refreshes) == 1 and {a["token"] for a in server.answers} == {account(box)["access"]}
     # Commands don't see the tokens, nor does anything that pib writes.
@@ -377,7 +382,7 @@ def test_login_serves_threads(box):
     assert "PATH=" in shown, shown[-3000:]
     assert "access-secret" not in shown and "refresh-secret" not in shown
     assert "-secret-" not in everything_written(box)
-    assert "does not count what your plan pays" in got.stderr, got.stderr
+    assert "nothing is charged" in got.stderr, got.stderr
 
 
 def test_login_plan_limit(box):
@@ -549,9 +554,7 @@ def test_tui_login_chatgpt(box):
     ui.do("\r", r"✓ You're using your ChatGPT plan[\s\S]*https://chatgpt.com/settings/usage[\s\S]*/model openai/")
     ui.do("/model gpt-6.2-sol\r", r"openai/gpt-6\.2-sol[^\n]*ChatGPT plan")
     ui.do("hello there\r", r"noted:\s*hello there")
-    ui.do("/max-cost 5\r", r"has spent \$0[\s\S]*does not count\s+what your plan pays")
-    ui.do("zerg it\r", r"say how many")
-    ui.do("\x03")
+    ui.do("/max-cost 50\r", r"has spent about \$\d+\.\d\d of your plan, not\s+charged,\s+of\s+a\s+limit\s+of\s+\$50")
     assert server.answers[-1]["token"] == account(box)["access"]
     # Signed out, the session that was using it goes on with the usual model.
     ui.do("/logout openai\r", r"✓ Signed out of ChatGPT")

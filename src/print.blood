@@ -124,7 +124,7 @@ pub fn run_print(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWa
             }
             if !warned && agent.max_cost is .Some(limit) && is_near(agent.spent, limit) && !agent.over_limit() {
                 warned = true
-                std.sys.Stdio.eprintln("${nearly_text(agent.spent, limit)} At the limit it stops")
+                std.sys.Stdio.eprintln("${nearly_text(agent.spent, limit, paid_by(agent.spent, agent.on_plan))} At the limit it stops")
             }
             if interrupted(watcher) {
                 agent.abort()

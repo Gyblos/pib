@@ -221,7 +221,8 @@ fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
     if data.get_view("tokens") is .Some(t) {
         text.push("\nTokens: ${j_u64_or(t, "input", 0)} in, ${j_u64_or(t, "output", 0)} out, ${j_u64_or(t, "cacheRead", 0)} cache read, ${j_u64_or(t, "cacheWrite", 0)} cache write")
     }
-    text.push("\nCost: $$${money(j_f64(data, "cost") ?? 0.0)}")
+    let cost: f64 = j_f64(data, "cost") ?? 0.0
+    text.push("\nCost: ${cost_in_full(cost, paid_by(cost, j_f64(data, "planCost") ?? 0.0))}")
     if data.get_view("contextUsage") is .Some(c) {
         text.push("\nContext: ${j_u64_or(c, "tokens", 0)} of ${j_u64_or(c, "contextWindow", 0)} tokens")
         ui_say(mut ui, DIM, "  ", text)
@@ -546,8 +547,8 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
         .Some(v) => "of a limit of $$${money_limit(v)}",
         .None => "with no limit",
     }
-    let own: str = if h.quota is .Some(q) { ". ${q.project}: $$${money(h.spent + q.elsewhere)} of its own limit of $$${money_limit(q.most)}" } else { "" }
-    ui_say(mut ui, DIM, "  ", "This run has spent $$${money(h.spent_in_all())}, $limit$own")
+    let own: str = if h.quota is .Some(q) { ". ${q.project}: ${cost_text(h.spent + q.elsewhere, paid_by(h.spent + q.elsewhere, h.on_plan + q.elsewhere_on_plan))} of its own limit of $$${money_limit(q.most)}" } else { "" }
+    ui_say(mut ui, DIM, "  ", "This run has spent ${cost_in_full(h.spent_in_all(), h.paid_in_all())}, $limit$own")
     let i: u64 = h.find(ui.focus) ?? 0
     for m in h.config.models {
         if m.plan && "${m.provider}/${m.id}" == h.threads[i].model { ui_say(mut ui, DIM, "  ", plan_notice(m)) }
@@ -802,7 +803,8 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u6
     let name: str = leader_name(all[gone])
     let farewell: str = all[gone].hub.grind_farewell()
     all[to].inherited += all[gone].hub.spent + all[gone].inherited
-    all[to].past.push((all[gone].ui.cwd.clone(), all[gone].hub.spent))
+    all[to].inherited_on_plan += all[gone].hub.on_plan + all[gone].inherited_on_plan
+    all[to].past.push((all[gone].ui.cwd.clone(), all[gone].hub.spent, all[gone].hub.on_plan))
     for before in all[gone].past.clone() { all[to].past.push(before.clone()) }
     let old: Vec<Leader> = std.mem.replace(mut all, [])
     let k: u64 = 0

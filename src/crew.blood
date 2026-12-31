@@ -245,7 +245,11 @@ struct CrewSum {
     tested: u64 = 0
     pass: u64 = 0
     cost: f64 = 0.0
+    /// How much of that a plan paid.
+    on_plan: f64 = 0.0
 }
+
+fn CrewSum.paid(s: CrewSum) -> Paid { paid_by(s.cost, s.on_plan) }
 
 priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
     let s: CrewSum = CrewSum {}
@@ -268,7 +272,12 @@ priv fn sum_crew(c: Crew, h: Hub, some: Vec<u64>, now: u64) -> CrewSum {
         }
         if m.files.len() > 0 || m.tests != .Not { s.tested += 1 }
         if m.tests == .Pass { s.pass += 1 }
-        if t.cost > m.before { s.cost += t.cost - m.before }
+        if t.cost > m.before {
+            let cost: f64 = t.cost - m.before
+            s.cost += cost
+            // A thread seldom goes from one to the other.
+            if t.on_plan > 0.0 { s.on_plan += if t.on_plan < cost { t.on_plan } else { cost } }
+        }
     }
     s.files = paths.len()
     s
@@ -364,8 +373,9 @@ priv fn crew_head(c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, stage:
     let bar: str = "  $GOOD${std.text.repeat("█", full)}$FAINT${std.text.repeat("░", 15 - full)}$PLAIN"
     let count: str = "  ${s.done} of ${s.all}"
     let time: str = elapsed_text(if at > since { at - since } else { 0 })
-    let cost: str = if s.cost >= 0.0005 { " · $$${money(s.cost)}" } else { "" }
+    let cost: str = if s.cost >= 0.0005 { " · ${cost_text(s.cost, s.paid())}" } else { "" }
     let about: str = if most > 0.0 { if cost.len() > 0 { " of about $$${money(most)}" } else { " · about $$${money(most)}" } } else { "" }
+    if about.len() > 0 && s.paid() != .Money { about = " (of $$${money(most)})" }
     let alarms: str = crew_alarms(s)
     // What matters least goes first when there is no room.
     for (middle, right) in [(bar.clone(), "$time$cost$about"), (bar.clone(), "$time$cost"), ("", "$time$cost"), ("", time.clone())] {
@@ -684,7 +694,7 @@ fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
     let tests: str = crew_tests(c, h, s)
     if changed.len() == 0 && tests.len() > 0 { tests = std.text.replace(tests, " · ", "   ") }
     let time: str = elapsed_text(if now > c.since { now - c.since } else { 0 })
-    let cost: str = if s.cost >= 0.0005 { " · $$${money(s.cost)}" } else { "" }
+    let cost: str = if s.cost >= 0.0005 { " · ${cost_text(s.cost, s.paid())}" } else { "" }
     let head: str = title.clone()
     for (left, right) in [("$title$stopped$changed$tests", "$time$cost"), ("$title$stopped$changed", "$time$cost"), ("$title$changed", time.clone()), (title.clone(), time.clone()), (title.clone(), "")] {
         head = both_ends(left, "$DIM$right$PLAIN", width)

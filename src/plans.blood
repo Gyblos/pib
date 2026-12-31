@@ -63,10 +63,96 @@ fn Model.give_key(mut m: Model, key: str) {
 fn Model.set_plan(mut m: Model, key: str) {
     let plan: str = key_plan(m.provider, key)
     m.plan = plan.len() > 0
+    if m.plan { m.find_price() }
     // Its page gives this route less room than the catalog does.
     if plan == "Fire Pass" {
         m.context_window = std.num.min(m.context_window, 1040000)
         m.max_tokens = std.num.min(m.max_tokens, 131072)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a plan pays, in dollars
+
+/// Gives a model that a plan pays a price to count with, if its provider has none: the highest that
+/// others ask for the same one, since a limit that comes early does less harm than one that comes
+/// late. Without any, its price is not known and no limit can be kept.
+fn Model.find_price(mut m: Model) {
+    if m.cost_input > 0.0 || m.cost_output > 0.0 { return }
+    let best: Option<Model> = .None
+    for other in models_called(m.id) {
+        if other.cost_output > (if best is .Some(b) { b.cost_output } else { 0.0 }) { best = .Some(other.clone_model()) }
+    }
+    m.priced = best is .Some(_)
+    if best is .Some(b) {
+        m.cost_input = b.cost_input
+        m.cost_output = b.cost_output
+        m.cost_cache_read = b.cost_cache_read
+        m.cost_cache_write = b.cost_cache_write
+        m.tiers = b.tiers.clone()
+    }
+}
+
+/// Who pays for something: the user for each use, a plan, or both a part.
+@derive(Copy, Eq)
+enum Paid {
+    Money,
+    Plan,
+    Both,
+}
+
+/// `plan` is how much of `cost` a plan paid.
+fn paid_by(cost: f64, plan: f64) -> Paid {
+    if !(plan > 0.0) { .Money } else if plan + 0.000001 >= cost { .Plan } else { .Both }
+}
+
+/// `$$0.21`, or `about $$0.21 of your plan`.
+fn cost_text(cost: f64, paid: Paid) -> str {
+    match paid {
+        .Money => "$$${money(cost)}",
+        .Plan => "about $$${money(cost)} of your plan",
+        .Both => "$$${money(cost)}, partly of your plan",
+    }
+}
+
+/// The same where there is room to say that nothing is charged.
+fn cost_in_full(cost: f64, paid: Paid) -> str {
+    "${cost_text(cost, paid)}${if paid == .Plan { ", not charged" } else if paid == .Both { ", which is not charged" } else { "" }}"
+}
+
+/// `$$0.21 of $$5`, or `about $$0.21 of $$5, not charged`.
+fn purse_text(spent: f64, most: f64, paid: Paid) -> str {
+    let sum: str = "$$${money(spent)} of $$${money_limit(most)}"
+    match paid {
+        .Money => sum,
+        .Plan => "about $sum, not charged",
+        .Both => "$sum, partly of your plan",
+    }
+}
+
+test "what a plan pays is said as such" {
+    assert cost_text(0.21, paid_by(0.21, 0.0)) == "$$0.21" && cost_text(0.21, paid_by(0.21, 0.21)) == "about $$0.21 of your plan"
+    assert cost_in_full(0.21, paid_by(0.21, 0.21)) == "about $$0.21 of your plan, not charged"
+    assert cost_in_full(0.3, paid_by(0.3, 0.2)) == "$$0.30, partly of your plan, which is not charged"
+    assert purse_text(1.0, 5.0, .Money) == "$$1.00 of $$5" && purse_text(1.0, 5.0, .Plan) == "about $$1.00 of $$5, not charged"
+    assert purse_text(1.0, 5.0, .Both) == "$$1.00 of $$5, partly of your plan" && paid_by(0.0, 0.0) == .Money
+}
+
+test "a plan without prices counts with the highest that others ask for the same model" {
+    provide { std.sys.Host } {
+        let unknown: Vec<str> = []
+        for p in key_plans() {
+            for m in catalog_models(p.provider) {
+                let model: Model = m.clone_model()
+                let _ = connect_model(mut model, Account { key: "${p.mark}1" }, "/nowhere")
+                assert model.plan && model.priced == (model.cost_output > 0.0)
+                if m.cost_output > 0.0 { assert model.cost_output == m.cost_output }
+                if !model.priced { unknown.push(model.id.clone()) }
+                if model.id == "mimo-v2.6-pro" { assert model.cost_output == 0.87 && no_price(model).contains("mimo-v2.6-pro") }
+            }
+        }
+        // What nobody else sells stays without a price, so a limit is refused.
+        assert unknown.len() > 0 && unknown.len() < 8 && unknown.contains("k3.2-flash")
     }
 }
 
@@ -96,15 +182,24 @@ test "a Fire Pass key leaves only the models that it opens" {
     }
 }
 
-test "what a plan pays counts for nothing" {
+test "what a plan pays is counted, and marked" {
     let m: Model = Model { provider: "kimi-coding", id: "k", name: "k", api: "openai-completions", base_url: "", cost_output: 10.0, priced: true, plan: true }
     let reply: Message = Message { role: "assistant", usage: Usage { output: 1000000 } }
     price_reply(m, mut reply)
-    assert reply.usage.cost_total() == 0.0 && plan_notice(m).contains("your plan pays")
+    // Twice: a reply is priced again as it arrives.
+    price_reply(m, mut reply)
+    assert reply.usage.cost_total() == 10.0 && reply.usage.plan == 10.0 && plan_notice(m).contains("nothing is charged")
+    let both: Usage = Usage { cost_output: 1.0 }
+    both.add(reply.usage)
+    assert both.cost_total() == 11.0 && both.plan == 10.0 && parse_usage(j_parse({
+        let w: std.json.Writer = std.json.Writer.new()
+        write_usage(mut w, both)
+        w.finish()
+    }) ?? .Null).plan == 10.0
     m.give_key("k")
     assert m.plan
     m.provider = "moonshotai"
     m.give_key("k")
     price_reply(m, mut reply)
-    assert !m.plan && reply.usage.cost_total() == 10.0 && plan_notice(m) == ""
+    assert !m.plan && reply.usage.cost_total() == 10.0 && reply.usage.plan == 0.0 && plan_notice(m) == ""
 }

@@ -22,7 +22,7 @@ fn Grind.outcome(g: Grind) -> str {
 fn Grind.report(g: Grind) -> str {
     if g.refused.len() > 0 && g.ending.len() == 0 { return "Nothing was started. ${g.refused}" }
     if !g.begun { return "The grind ended before the start was measured: ${g.ending}. Nothing was changed." }
-    let out: str = "The grind is over: ${g.ending}.\n\nMeasured by pib: ${g.outcome()}. It took ${elapsed_text(g.ended_ms - g.began_ms)}${if g.spent >= 0.0005 { " and cost $$${money(g.spent)}, with what this session spent on it" } else { "" }}."
+    let out: str = "The grind is over: ${g.ending}.\n\nMeasured by pib: ${g.outcome()}. It took ${elapsed_text(g.ended_ms - g.began_ms)}${if g.spent >= 0.0005 { " and cost ${cost_in_full(g.spent, g.paid)}, with what this session spent on it" } else { "" }}."
     if g.minimum is .Some(least) && !g.plan.meets(g.best.number, least) { out.push("\nThis falls short of the least that the user would accept, ${g.plan.shown(least)}. Say so.") }
     if g.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
     if g.kept() == 0 {
@@ -143,7 +143,7 @@ fn Hub.grind_panel(h: Hub, width: u64) -> Vec<str> {
     let spent: f64 = h.spent - g.order.since
     let parts: Vec<str> = [if g.kept() > 0 { "$DIM${g.plan.shown(g.start.number)} → $PLAIN$BOLD${g.plan.shown(g.best.number)}$PLAIN${if times.len() > 0 { "  $GOOD$BOLD$times$PLAIN" } else { "" }}" } else { "$DIM from $PLAIN$BOLD${g.plan.shown(g.start.number)}$PLAIN" }]
     parts.push("$DIM${how_many_of(judged, "try", "tries")}, ${g.kept()} kept$PLAIN")
-    if g.plan.max_cost is .Some(most) { parts.push("$DIM$$${money(spent)} of $$${money_limit(most)}$PLAIN") } else if spent >= 0.0005 { parts.push("$DIM$$${money(spent)}$PLAIN") }
+    if g.plan.max_cost is .Some(most) { parts.push("$DIM${purse_text(spent, most, h.paid())}$PLAIN") } else if spent >= 0.0005 { parts.push("$DIM${cost_text(spent, h.paid())}$PLAIN") }
     if g.aim is .Some(to) { parts.push("${DIM}to ${g.plan.shown(to)}$PLAIN") }
     let head: str = ""
     for part in parts {
@@ -203,7 +203,7 @@ fn Hub.grind_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<st
         }
     }
     let facts: Vec<str> = ["${how_many_of(g.tries.len(), "try", "tries")}, $kept kept", elapsed_text(g.ended_ms - g.began_ms)]
-    if g.spent >= 0.0005 { facts.push("$$${money(g.spent)}") }
+    if g.spent >= 0.0005 { facts.push(cost_in_full(g.spent, g.paid)) }
     facts.push(g.ending.clone())
     for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
     if g.minimum is .Some(least) && !p.meets(g.best.number, least) { out.push("  ${WARN}short of the least you would accept, ${p.shown(least)}$PLAIN") }

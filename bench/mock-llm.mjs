@@ -106,7 +106,7 @@ function plan(messages) {
 	}
 	const last = messages[messages.length - 1];
 	// What pib says when a pause of the spending limit ends: the script goes on where it was.
-	const goesOn = last && last.role === "user" && script && /^\[Message from pib\]\nThe spending limit/.test(last.text);
+	const goesOn = last && last.role === "user" && script && /^\[Message from pib\]\nThe (spending limit|limit of the user's plan)/.test(last.text);
 	if (last && !goesOn && last.role === "user" && messages.length - 1 !== at) {
 		return { step: { text: `noted: ${last.text.slice(0, 60)}` }, delay: 0, k: -1, key: "" };
 	}

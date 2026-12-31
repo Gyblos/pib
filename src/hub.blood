@@ -100,6 +100,8 @@ pub struct Thread {
     pub skills: Vec<str> = []
     pub context_tokens: u64 = 0
     pub cost: f64 = 0.0
+    /// How much of that a plan paid.
+    pub on_plan: f64 = 0.0
     /// Whether its folder may be loaded from: `yes`, `no`, or "" when it has nothing.
     pub trust: str = ""
     pub started_ms: u64 = 0
@@ -181,6 +183,9 @@ pub struct Hub {
     /// Dollars that this run, all its sessions included, may spend and has spent.
     pub limit: Option<f64> = .None
     pub spent: f64 = 0.0
+    /// How much of that a plan paid, and of what the other hubs of the terminal have spent.
+    pub on_plan: f64 = 0.0
+    priv elsewhere_on_plan: f64 = 0.0
     /// The limit of its project, if it has one of its own.
     pub quota: Option<Quota> = .None
     /// The model that keeps it from counting, or "".
@@ -188,6 +193,9 @@ pub struct Hub {
     /// Why the hub stopped every session, once it has, and since when.
     pub capped: str = ""
     priv capped_at: u64 = 0
+    /// When a plan ran out: the model that asked for more, and the one of the main session then.
+    priv out_model: str = ""
+    priv out_main: str = ""
     /// The limit as the user gave it last: Enter adds as much again.
     priv step: f64 = 0.0
     /// The user knows that the limit is near.
@@ -377,7 +385,9 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
         let used: u64 = m.usage.total_tokens()
         if used > 0 { h.threads[i].context_tokens = used }
         h.threads[i].error = if m.stop_reason == "error" { m.error_message.clone() } else { "" }
-        charge(mut h, i, m.usage.cost_total())
+        charge(mut h, i, m.usage.cost_total(), m.usage.plan)
+        // With nobody else at work it is an error like others, and the user decides.
+        if h.capped.len() == 0 && plan_used_up(h.threads[i].error) && h.others_at_work(i) { plan_ran_out(mut h, i, h.threads[i].error.clone()) }
         if h.tight_limit() is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
             cap(mut h, "pi reports no cost for ${h.threads[i].model}, so the spending limit cannot be kept")
         }
@@ -426,8 +436,9 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     h.events.push(HubEvent { thread, kind: "response", data: doc })
 }
 
-/// What a summary cost: its usage is in the result, or beside it when there is none.
-fn compaction_cost(doc: std.json.Value) -> f64 {
+/// What a summary cost, and how much of it a plan paid: its usage is in the result, or beside it when
+/// there is none.
+fn compaction_cost(doc: std.json.Value) -> (f64, f64) {
     let usage: Option<std.json.Value> = match doc.get_view("result") {
         .Some(r) => match r.get_view("usage") {
             .Some(u) => .Some(u.to_owned()),
@@ -436,8 +447,8 @@ fn compaction_cost(doc: std.json.Value) -> f64 {
         .None => .None,
     }
     if usage is .None && doc.get_view("usage") is .Some(u) { usage = .Some(u.to_owned()) }
-    if usage is .Some(u) && u.get_view("cost") is .Some(c) { return j_f64(c, "total") ?? 0.0 }
-    0.0
+    if usage is .Some(u) && u.get_view("cost") is .Some(c) { return (j_f64(c, "total") ?? 0.0, j_f64(u, "planCost") ?? 0.0) }
+    (0.0, 0.0)
 }
 
 fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
@@ -481,7 +492,10 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         hub_log(mut h, i, "tool: $name $summary")
     } else if kind == "tool_execution_end" || kind == "compaction_end" {
         h.threads[i].activity = ""
-        if kind == "compaction_end" { charge(mut h, i, compaction_cost(doc)) }
+        if kind == "compaction_end" {
+            let (cost, on_plan) = compaction_cost(doc)
+            charge(mut h, i, cost, on_plan)
+        }
     } else if kind == "compaction_start" {
         h.threads[i].activity = "compacting"
     } else if kind == "auto_retry_start" {
@@ -645,7 +659,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, quota: _, unkept: _, capped: _, swarm: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },

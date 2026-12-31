@@ -72,6 +72,7 @@ struct Grind {
     began_ms: u64
     ended_ms: u64 = 0
     spent: f64 = 0.0
+    paid: Paid = .Money
     ledger: str = ""
     summary: str = ""
     /// It is the last stage of `delusional`, which tells how it went.
@@ -473,10 +474,7 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     if plan.max_cost is .None && money_unsaid(mut h, call_id) { return }
     let problem: str = spawn_problem(h, 0, try_args(plan, 1, "x"))
     if problem.len() == 0 && plan.max_cost is .Some(_) && !runs_pi(h.options) {
-        if try_model(h, plan) is .Some(m) {
-            if !m.priced { problem = no_price(m) }
-            if m.plan { problem = "max_cost can't stop it: ${plan_notice(m)}. Leave it out if the user agrees." }
-        }
+        if try_model(h, plan) is .Some(m) && !m.priced { problem = no_price(m) }
     }
     if problem.len() == 0 && plan.max_cost is .Some(most) {
         if h.spent - order.since >= most { problem = "This session has already spent $$${money(h.spent - order.since)} on it, and max_cost is $$${money(most)}. Tell the user." }
@@ -744,6 +742,7 @@ priv fn end_try(mut h: Hub, n: u64, k: u64, cleared: bool) needs { Sys } {
     }
     if cleared { h.grinds[n].tries[k].worktree = "" }
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     note_try(mut h, n, k)
 }
 
@@ -843,6 +842,7 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
     h.grinds[n].step = .Over
     h.grinds[n].ended_ms = mono_ms()
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     if h.grinds[n].begun { note_end(mut h, n) }
     if h.grinds[n].under { return }
     let refused: bool = h.grinds[n].refused.len() > 0
@@ -948,5 +948,6 @@ fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
     h.grinds[n].step = .Over
     h.grinds[n].ended_ms = mono_ms()
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     if h.grinds[n].begun { note_end(mut h, n) }
 }

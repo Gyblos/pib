@@ -177,9 +177,12 @@ priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
         let window: u64 = h.window_of(t.model)
         parts.push(if window > 0 { "${short_amount(t.context_tokens)} of ${short_amount(window)}" } else { "${short_amount(t.context_tokens)} tokens" })
     }
-    let cost: f64 = 0.0
-    for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.purse() is .Some(p) { parts.push("$$${money(p.0)} of $$${money_limit(p.1)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    let (cost, on_plan): (f64, f64) = (0.0, 0.0)
+    for t in h.threads {
+        cost += t.cost
+        on_plan += t.on_plan
+    }
+    if h.purse() is .Some(p) { parts.push(purse_text(p.0, p.1, h.purse_paid())) } else if cost >= 0.0005 { parts.push(cost_text(cost, paid_by(cost, on_plan))) }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.

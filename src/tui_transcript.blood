@@ -7,7 +7,9 @@ struct Turn {
     tools: u64 = 0
     /// Path, lines added and lines removed.
     files: Vec<(str, u64, u64)> = []
+    /// What had been spent before, and how much of it a plan paid.
     cost: f64 = 0.0
+    on_plan: f64 = 0.0
 }
 
 fn ui_line(mut ui: Ui, line: str) {
@@ -209,7 +211,7 @@ fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64) {
     let asks: bool = status == "done" && question_of(t.report).len() > 0
     let ran: u64 = if t.ended_ms > t.started_ms && t.started_ms > 0 { t.ended_ms - t.started_ms } else { 0 }
     let mark: str = if asks { "$BOLD$WARN?$PLAIN" } else if status == "done" { "$GOOD$ICON_GOOD$PLAIN" } else if status == "failed" { "$BAD$ICON_BAD$PLAIN" } else { "$DIM$ICON_STOPPED$PLAIN" }
-    let facts: str = "  ${elapsed_text(ran)}${if t.cost >= 0.0005 { " · $$${money(t.cost)}" } else { "" }}"
+    let facts: str = "  ${elapsed_text(ran)}${if t.cost >= 0.0005 { " · ${cost_text(t.cost, t.paid())}" } else { "" }}"
     let title: Vec<Span> = [span("$BOLD${thread_ink(t.id)}", padded(one_line(t.name), name_columns(h))), span(DIM, facts)]
     if status == "done" {
         title.push(span("", "  ${if asks { question_of(t.report) } else { gist(t.report) }}"))
@@ -226,7 +228,7 @@ fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64) {
 
 /// Sums up a turn that used tools: how long, how much, and which files are different now.
 fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
-    let turn: Turn = std.mem.replace(mut ui.turn, Turn { cost: h.spent })
+    let turn: Turn = std.mem.replace(mut ui.turn, Turn { cost: h.spent, on_plan: h.on_plan })
     // A single quick step has said it all already.
     if turn.tools == 0 || (turn.tools == 1 && turn.files.len() == 0 && took < 5000) { return }
     let parts: Vec<str> = [elapsed_text(took), "${turn.tools} tool${if turn.tools == 1 { "" } else { "s" }}"]
@@ -236,7 +238,7 @@ fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
         shown += 1
     }
     if shown > 3 { parts.push("${shown - 3} more files") }
-    if h.spent >= turn.cost + 0.0005 { parts.push("$$${money(h.spent - turn.cost)}") }
+    if h.spent >= turn.cost + 0.0005 { parts.push(cost_in_full(h.spent - turn.cost, paid_by(h.spent - turn.cost, h.on_plan - turn.on_plan))) }
     ui_blank(mut ui)
     ui_line(mut ui, "$DIM${std.text.join(parts, " · ")}$PLAIN")
 }
@@ -277,7 +279,7 @@ fn ui_history(mut ui: Ui, messages: std.json.Value) {
         }
     }
     ui.musing = false
-    ui.turn = Turn { cost: ui.turn.cost }
+    ui.turn = Turn { cost: ui.turn.cost, on_plan: ui.turn.on_plan }
 }
 
 /// The text of a tool result as the protocol carries it.

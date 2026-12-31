@@ -237,8 +237,9 @@ fn wild_needed(tries: u64, wild: u64) -> u64 {
 }
 
 /// `30 ideas, 6 prototypes, 6 doubters, about $$10.20, then grind it`.
-fn Funnel.summary(f: Funnel) -> str {
-    let cost: str = if f.about > 0.0 { ", about $$${money(f.about)}" } else { "" }
+/// `of` says of whom the money is, when it is not charged.
+fn Funnel.summary(f: Funnel, of: str) -> str {
+    let cost: str = if f.about > 0.0 { ", about $$${money(f.about)}$of" } else { "" }
     "${f.ideas} ideas, ${f.tries} prototypes, ${f.tries} doubters$cost${if f.for_grind > 0.0 || f.money is .None { ", then grind it" } else { "" }}"
 }
 
