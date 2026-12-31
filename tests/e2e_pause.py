@@ -1,5 +1,5 @@
 """The spending limit as a pause: what is kept, and what makes it go on. Run by tests/e2e.py."""
-import json, os, re, time
+import json, os, pathlib, re, time
 
 from e2e import PI, call, say, scn
 from e2e_grind import grind, ledger, project, tidy
@@ -254,7 +254,10 @@ def test_pause_of_a_swarm(box):
         t.wait_for(r"SWARM\s+OVER\s*\n", 5)
     assert re.search(r"SWARM\s+OVER\s*\n", t.screen.text()), t.screen.text()
     steps = sorted(box.read("steps.txt").split())
-    assert steps == sorted(f"a{n}-{k}" for n in range(6) for k in (1, 2)), steps
+    # The pause may cut a command short, before or after its mark. Its agent is told so, and the scripted one doesn't repeat it.
+    missing = {f"a{n}-{k}" for n in range(6) for k in (1, 2)} - set(steps)
+    cut = "".join(p.read_text() for p in pathlib.Path(box.root).rglob("*_t*.jsonl")).count("Command aborted")
+    assert len(steps) == len(set(steps)) and len(missing) <= cut, (steps, cut)
     end(t)
 
 

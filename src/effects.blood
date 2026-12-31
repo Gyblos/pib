@@ -155,10 +155,16 @@ priv fn effect_name(ui: Ui, way: SwarmWay) -> str {
     if name == "off" { "" } else { name }
 }
 
+/// Whether one of the agents waits for the user: what it asks can't be behind an effect.
+priv fn someone_asks(ui: Ui, h: Hub) -> bool {
+    for t in h.threads { if ui.crew.at(t.id) is .Some(_) && (h.needs_user(t.id) || thread_asks(t).len() > 0) { return true } }
+    false
+}
+
 /// Begins the effect of a swarm whose block is about to be on the screen, and ends it in time. One
 /// that starts behind another screen has no effect, not even later.
 fn effects_tick(mut ui: Ui, h: Hub, active: bool, now: u64) {
-    if ui.show.since > 0 && (now >= ui.show.since + EFFECT_MS || ui.crew.members.len() == 0) {
+    if ui.show.since > 0 && (now >= ui.show.since + EFFECT_MS || ui.crew.members.len() == 0 || someone_asks(ui, h)) {
         ui.show = Show { seen: ui.show.seen.clone() }
         ui.dirty = true
     }

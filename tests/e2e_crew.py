@@ -1,7 +1,7 @@
 """Tests of the block of the threads at work and of what stays when they end. Run by tests/e2e.py."""
 import os, re, subprocess
 
-from e2e import call, say, scn
+from e2e import call, say, scn, settings
 from e2e_grind import grind, project
 
 ENTER, TAB, ESC = "\r", "\t", "\x1b"
@@ -138,6 +138,7 @@ def test_crew_same_file(box):
 
 def test_crew_narrow(box):
     """A narrow window loses the strips, the bar and what it costs, in that order, and never wraps a line."""
+    settings(box, effects=False)
     tests_that(box, 0)
     box.write("a.py", "one\n")
     jobs = {
