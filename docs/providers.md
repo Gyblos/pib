@@ -1,6 +1,6 @@
 # Model providers
 
-pib has the providers and models of [pi](https://github.com/earendil-works/pi)'s catalog that take a key: 40 providers and 1,719 models. Set the variable of yours and start pib, or add the key to [`auth.json`](#keys-in-a-file).
+pib has the providers and models of [pi](https://github.com/earendil-works/pi)'s catalog that take a key: 40 providers and 1,719 models. Type `/login` in pib to [connect one](#connecting-an-account), or set its variable before you start.
 
 ```sh
 export GEMINI_API_KEY=...
@@ -54,17 +54,84 @@ Without `--model`, pib uses the model in your settings, else the first provider 
 | Xiaomi Token Plan AMS | `xiaomi-token-plan-ams` | `XIAOMI_TOKEN_PLAN_AMS_API_KEY` |
 | Xiaomi Token Plan SGP | `xiaomi-token-plan-sgp` | `XIAOMI_TOKEN_PLAN_SGP_API_KEY` |
 
-**GitHub Copilot and ChatGPT subscriptions** need a sign-in that pib does not have yet. `pib --engine pi` can use them through your installed pi.
+## Connecting an account
+
+`/login` lists the providers: sign-ins and plans first, then the ones that take a key. `/login openrouter` goes straight to one. A key that you paste shows as dots, and is kept neither in the history nor in the session. `/logout` disconnects.
+
+Outside the interface:
+
+```sh
+pib auth                                  # what is connected
+pib auth login chatgpt                    # sign in with the browser
+pib auth login deepseek                   # paste a key
+pass show openai | pib auth login openai --api-key
+pib auth logout chatgpt
+```
+
+Everything goes to [`auth.json`](#keys-in-a-file), which only you can read. What is there goes before the environment variable of the same provider; pib tells you when both are set. New threads and leaders use the account too. The leaders already open take it at once, or with `/reload` if they were at work, as does another pib that is open.
+
+> [!NOTE]
+> The sign-ins of ChatGPT and OpenRouter follow the pages of both, and are tested against a server that imitates them. **Nobody has used them with a real account yet.** The same goes for the plans below. If one fails for you, please [open an issue](https://github.com/Gyblos/pi-blood/issues), without the address of the sign-in page.
+
+### ChatGPT
+
+`/login openai` → "Continue with ChatGPT" uses the Codex allowance of your ChatGPT plan, in the way that [OpenAI documents for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source) that run on your computer. pib presents itself as pib, and OpenAI gives it an identity of its own, which you can revoke in ChatGPT's settings.
+
+1. The browser opens OpenAI's page. Allow pib to use your plan; without that permission there is nothing to connect.
+2. The page returns to pib, at an address of this computer. If pib is on another machine, over SSH for instance, the browser ends on a page that does not load: copy its whole address and paste it into pib.
+3. Choose one of the plan's models: `/model openai/`.
+
+The plan's limits are shared with your other apps that use it. When you reach them, pib says so and does not insist: wait, look at [your usage](https://chatgpt.com/settings/usage), or use a key with `/login openai`. pib never moves on to a key by itself, because that costs money. If there are threads at work, [everything pauses](usage.md#with-a-plan) and Enter tries again.
+
+pib renews the sign-in by itself. If you use the same `auth.json` with pi (`PI_CODING_AGENT_DIR`), pi does not know this kind of sign-in: let only pib use it.
+
+### OpenRouter
+
+`/login openrouter` → "Continue with OpenRouter" opens [OpenRouter's page](https://openrouter.ai/docs/guides/overview/auth/oauth), where you allow pib and can set a limit. It creates an ordinary key, which is charged to your OpenRouter credit. `/logout` forgets it here; delete it in [your keys](https://openrouter.ai/settings/keys) to end it.
+
+### Plans that work with a key
+
+Get the key on the plan's page and paste it in `/login`. The plan is paid already, so pib shows costs as `~$0.21 plan`: what the same would cost with a key, and nothing is charged. A [spending limit](usage.md#with-a-plan) works on that number.
+
+| Plan | Name in pib | Good to know |
+|---|---|---|
+| [Kimi Code](https://www.kimi.com/code/docs/en/) | `kimi-coding` | For interactive use only, [says Kimi](https://www.kimi.com/code/docs/en/kimi-code/community-guidelines.html): not for `pib -p` in scripts. Outside China the address is `https://api.kimi.ai/coding/v1`: see below |
+| [OpenCode Go](https://opencode.ai/docs/go/) | `opencode-go` | |
+| Qwen Token Plan | `qwen-token-plan`, `qwen-token-plan-individual`, and both with `-cn` | One for each kind of plan and region |
+| Xiaomi MiMo Token Plan | `xiaomi-token-plan-cn`, `-ams`, `-sgp` | One for each region |
+| MiniMax | `minimax`, `minimax-cn` | The keys that start with `sk-cp-` |
+| [Fireworks Fire Pass](https://docs.fireworks.ai/firepass) | `fireworks` | The keys that start with `fpk_`. Closed to new subscriptions |
+| [GLM Coding Plan](https://docs.z.ai/devpack/overview) of Z.AI | `zai`, `zai-coding-cn` | Its keys look like the others, so pib shows the API's prices. Z.AI allows the plan [only in the tools that it lists](https://docs.z.ai/devpack/tool/others), and pib is not one of them |
+
+A Fire Pass key only opens the routes that the pass covers, now `accounts/fireworks/routers/kimi-fast-latest`, so pib offers no other Fireworks model with it. The pass is for personal use that is not production. If Fireworks changes the route, add the new one to [`models.json`](#your-own-servers-and-models).
+
+To use another address of a provider, put it in `models.json`: `{"providers": {"kimi-coding": {"baseUrl": "https://api.kimi.ai/coding/v1"}}}`.
+
+### Sign-ins that pib does not have
+
+pib only signs in as itself. pi and others reach some plans with the identity of another program, and pib does not do that. What is missing for each:
+
+| Plan | What its owner says | What it would take |
+|---|---|---|
+| GitHub Copilot | "[You create a GitHub OAuth App (or GitHub App), users authorize it, and you pass their access token to the SDK.](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth)" | Registering pib at GitHub, and running Copilot's SDK, since no other way to the models is documented |
+| Claude (Pro, Max...) | "[Anthropic does not permit third-party developers to offer Claude.ai login into their own applications](https://code.claude.com/docs/en/legal-and-compliance)" | Not allowed. Use an API key |
+| SuperGrok (xAI) | "[OAuth applications are currently available to select partners.](https://docs.grok.com/build/agents-window/security/oauth-applications.md)" | xAI accepting pib as a partner |
+| Kimi Code, without a key | "[you need to manually configure an API Key to complete authentication.](https://www.kimi.com/code/docs/en/)" | Nothing: use a key |
+| Google AI Ultra | "[Only connect your Google AI Ultra plan to the officially listed eligible apps](https://aistudio.google.com/docs/google-ai-plan-in-other-apps.md)" | pib's authors [asking Google](https://aistudio.google.com/docs/google-ai-ultra-coding-agent-interest.md) to be listed |
+| Muse Code (Meta) | "[It works only through the Muse Code CLI](https://dev.meta.ai/docs/muse-code/subscriptions.md)" | Not allowed. Use an API key |
+
+`pib --engine pi` uses the ones that your installed pi has.
 
 ## How well tested they are
 
-Only Anthropic has been tried with its real service. For the others, a test builds the same requests with pib and with the real pi, for every model, and checks that they are the same and that both understand the same replies ([how](../CONTRIBUTING.md#tests)). If one fails for you, please [open an issue](https://github.com/Gyblos/pi-blood/issues).
+Only Anthropic has been tried with its real service, with a key. For the others, a test builds the same requests with pib and with the real pi, for every model, and checks that they are the same and that both understand the same replies ([how](../CONTRIBUTING.md#tests)). If one fails for you, please [open an issue](https://github.com/Gyblos/pi-blood/issues).
 
 pib differs from pi on purpose in a few things:
 
 - With Anthropic's own API it uses the current API version and `fallbacks: "default"`.
 - pib uses Anthropic's [message threads](usage.md#good-to-know) as pi does, with three additions: if the model declines a request, pib repeats it without a thread, so that the API can try the fallback model; if the API can't keep the conversation, pib stops asking for it; and it also goes on from replies signed with the dated name of the model.
 - It says that it is pib, not pi, and does not send the headers with which pi credits its site at OpenRouter and other routers.
+- With [a plan](#plans-that-work-with-a-key), it says that the cost is not charged. It is the same number as in pi, except for the plans of Qwen and Xiaomi, which have no prices: pi shows $0, and pib what others ask for the same model.
 - With Radius, the list of models is the one in the catalog, not the one that the gateway publishes.
 
 ## Amazon Bedrock and Google Vertex AI
@@ -75,7 +142,7 @@ pib differs from pi on purpose in a few things:
 
 ## Keys in a file
 
-`auth.json`, in the [configuration directory](usage.md#keys-and-configuration), can hold the keys and settings instead of the environment:
+`auth.json`, in the [configuration directory](usage.md#keys-and-configuration), is where `/login` saves. You can also write it yourself, with keys and settings:
 
 ```json
 {
@@ -84,7 +151,7 @@ pib differs from pi on purpose in a few things:
 }
 ```
 
-A value can be the key itself, a variable (`$NAME` or `${NAME}`) or a command that prints it (`!op read ...`). `$$` stands for a dollar sign.
+A value can be the key itself, a variable (`$NAME` or `${NAME}`) or a command that prints it (`!op read ...`). `$$` stands for a dollar sign. A ChatGPT sign-in is there too, as `"type": "oauth"`: leave that one to pib. The model's tools `read`, `grep`, `write` and `edit` don't reach this file, [though `bash` can](usage.md#pibs-own-configuration).
 
 ## Your own servers and models
 

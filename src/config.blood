@@ -40,6 +40,10 @@ pub struct Model {
     pub aws_region: str = ""
     /// From the catalog, at its own address: useless without an account.
     pub known: bool = false
+    /// The `auth.json` with the ChatGPT sign-in that takes the place of a key.
+    pub signed: str = ""
+    /// A plan pays for it: its use costs nothing more.
+    pub plan: bool = false
 }
 
 /// How requests travel.
@@ -131,6 +135,8 @@ pub struct Settings {
     pub default_trust: str = "ask"
     /// Variables with provider keys, which commands don't get to see.
     pub hidden_env: Vec<str> = []
+    /// The variables with provider keys, which plugins never get, whatever `bashApiKeys` says.
+    pub secret_env: Vec<str> = []
 }
 
 pub struct Config {
@@ -320,7 +326,7 @@ priv fn headers_of(v: std.json.Value) -> Vec<(str, str)> needs { std.sys.Env, st
 }
 
 /// `over` laid on `base`, both JSON objects. pi merges these few keys one level deeper.
-priv fn overlay(base: str, over: std.json.Value) -> str {
+fn overlay(base: str, over: std.json.Value) -> str {
     let below: std.json.Value = j_parse(base) ?? .Null
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -430,8 +436,13 @@ priv fn key_variables(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } 
 }
 
 /// The account `auth.json` or `models.json` gives for a provider.
-priv fn stored_account(entry: std.json.Value, p: std.json.Value) -> Account needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+priv fn stored_account(id: str, entry: std.json.Value, p: std.json.Value, path: str) -> Account needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let a: Account = Account {}
+    if j_str_or(entry, "type", "") == "oauth" {
+        if id == "openai" { return Account { signed: real_path(path), offered: text_list(entry, "models") ?? [] } }
+        // Its sign-in gives an ordinary key. pi keeps it like this.
+        if id == "openrouter" { a.key = j_str_or(entry, "access", "") }
+    }
     if j_str_or(entry, "type", "") == "api_key" {
         a.key = resolve_value(j_str_or(entry, "key", ""))
         if entry.get_view("env") is .Some(env) { a.env = headers_of(env) }
@@ -472,6 +483,17 @@ priv fn provider_models(id: str, p: std.json.Value) -> Vec<Model> needs { std.sy
     models
 }
 
+/// The ids of the models that `p`, an entry of `models.json`, has.
+priv fn declared_models(p: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.get_view("models") is .Some(list) {
+        for i in 0..j_len(list) {
+            if list.at_view(i) is .Some(v) { out.push(j_str_or(v, "id", "")) }
+        }
+    }
+    out
+}
+
 /// The models that can be used: those of the providers with an account, plus local ones.
 priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let nothing: std.json.Value = .Null
@@ -500,11 +522,13 @@ priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.s
             .Some(v) => v,
             .None => nothing,
         }
-        let account: Account = stored_account(entry, p)
-        account.look_up(provider)
+        let account: Account = stored_account(provider.id, entry, p, std.path.join(dir, "auth.json"))
+        if account.signed.len() == 0 { account.look_up(provider) }
         let other_ways: bool = provider.id == "amazon-bedrock" || provider.id == "google-vertex"
-        if account.key.len() == 0 && p.is_null() && !other_ways { continue }
+        if account.key.len() == 0 && account.signed.len() == 0 && p.is_null() && !other_ways { continue }
+        let declared: Vec<str> = declared_models(p)
         for m in provider_models(provider.id, p) {
+            if !account.covers(m) && !declared.contains(m.id) { continue }
             let model: Model = m.clone_model()
             if connect_model(mut model, account, home) { out.push(model) }
         }
@@ -512,11 +536,12 @@ priv fn load_models(dir: str, home: str) -> Vec<Model> needs { std.sys.Fs, std.s
     out
 }
 
-priv fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+fn load_settings(dir: str) -> Settings needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let s: Settings = Settings {}
     let path: str = std.path.join(dir, "settings.json")
     apply_settings(mut s, path, "user")
     s.hidden_env = key_variables(dir)
+    s.secret_env = s.hidden_env.clone()
     if load_json(path) is .Some(doc) {
         if j_f64(doc, "maxCost") is .Some(v) && v >= 0.0 { s.max_cost = .Some(v) }
         if j_str(doc, "defaultProjectTrust") is .Some(v) { s.default_trust = v }
@@ -738,6 +763,8 @@ pub fn Model.clone_model(m: Model) -> Model {
         api_version: m.api_version.clone(),
         aws_region: m.aws_region.clone(),
         known: m.known,
+        signed: m.signed.clone(),
+        plan: m.plan,
     }
 }
 
@@ -859,11 +886,21 @@ pub fn resolve_model(config: Config, provider: str, pattern: str) -> ModelPick {
     match find_model(config, provider, pattern) {
         .Missing => {
             // As in `find_model`, saying nothing means the settings' own.
-            if provider.trim().len() == 0 && pattern.trim().len() == 0 { return custom_model(config, config.settings.default_provider, config.settings.default_model) }
+            if provider.trim().len() == 0 && pattern.trim().len() == 0 {
+                if plan_choice(config) is .Some(m) { return .Found { model: m } }
+                return custom_model(config, config.settings.default_provider, config.settings.default_model)
+            }
             custom_model(config, provider, pattern)
         },
         found => found,
     }
+}
+
+/// The model to use when the usual one exists but the plan of its provider doesn't have it.
+priv fn plan_choice(config: Config) -> Option<Model> {
+    let owner: str = config.settings.default_provider
+    let m: Model = first_of(config.models, owner)?
+    if m.plan && catalog_models(owner).any({ c => c.id == config.settings.default_model }) { .Some(m) } else { .None }
 }
 
 /// A model that the catalog lacks: like the usual one of its provider, at an unknown price.

@@ -25,7 +25,7 @@ test "write and edit leave pib's configuration alone, however it is named" {
 
         // None of these exists yet, except `models.json`.
         for path in [
-            "$config/models.json", "$config/auth.json", "$config/settings.json", "$config/trust.json", "$config/keybindings.json",
+            "$config/models.json", "$config/auth.json", "$config/settings.json", "$config/trust.json", "$config/keybindings.json", "$config/projects.json",
             "$config/SYSTEM.md", "$config/APPEND_SYSTEM.md", "$config/AGENTS.md", "$config/CLAUDE.md", "$config/skills/new/SKILL.md",
             "$config/prompts/new.md", "$config/bin/rg", "$config/pib-threads.ts", "$config/extensions/x.ts",
             "../.pib/models.json", "~/.pib/settings.json", "$config//./models.json", "nowhere/../../.pib/auth.json",
@@ -121,5 +121,28 @@ test "a relative path is made absolute from where pib runs" {
         assert absolute_here("/a/b") == "/a/b"
         assert absolute_here("../agent") == std.path.join(here, "../agent")
         assert absolute_here(".pib").starts_with("/") && absolute_here(".pib").ends_with("/.pib")
+    }
+}
+
+test "the model reads neither keys nor sign-ins" {
+    provide { std.sys.Host } {
+        let home = "/tmp/pib-test-${random_hex(6)}"
+        let config = "$home/.pib"
+        let work = "$home/work"
+        put("$config/auth.json", "{}")?
+        put("$config/settings.json", "{}")?
+        put("$work/auth.json", "{}")?
+        std.sys.Fs.symlink(config, "$work/folder")?
+        std.sys.Fs.symlink("$config/auth.json", "$work/link")?
+        for path in ["$config/auth.json", "$work/folder/auth.json", "$work/link", "$work/../.pib/auth.json"] {
+            if refused_read("x", path, home) == "" { std.test.assert_eq("read", path, "") }
+        }
+        // Only that file: the rest, and a project's own of the same name, are read as ever.
+        for path in ["$config/settings.json", "$work/auth.json", "$work/none"] {
+            if refused_read("x", path, home) != "" { std.test.assert_eq("refused", path, "") }
+        }
+        assert is_secret("./.pib/auth.json", secrets_below(home, home)) && is_secret("auth.json", secrets_below("$work/folder", home))
+        assert !is_secret("./auth.json", secrets_below(work, home)) && !is_secret("./work/auth.json", secrets_below(home, home))
+        std.sys.Fs.remove_tree(home)?
     }
 }

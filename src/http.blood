@@ -1,4 +1,4 @@
-/// A pull-based HTTP/1.1 POST with a streamed response, over a Blood socket for `http://` and over
+/// A pull-based HTTP/1.1 request with a streamed response, over a Blood socket for `http://` and over
 /// a libcurl connection for `https://`, because Blood's own TLS is unaudited. The caller polls with
 /// short waits, so it can handle input (abort, steering) between reads. A finished `https://`
 /// stream can be handed to the next request, which then skips the TLS handshake.
@@ -43,20 +43,20 @@ priv const IDLE_LINK_MS: u64 = 60000
 /// How long the next request waits for the last bytes of the previous response.
 priv const DRAIN_LIMIT_NS: u64 = 20_000_000
 
-priv struct Url {
+struct Url {
     secure: bool
     host: str
     port: u64
     path: str
 }
 
-priv fn is_loopback(host: str) -> bool {
+fn is_loopback(host: str) -> bool {
     // 127.x.y.z only as digits and dots: a name such as 127.example.com is not this machine.
     let dotted: bool = host.starts_with("127.") && std.text.skip_bytes(host, 0, { c => (c >= '0' && c <= '9') || c == '.' }) == host.len()
     host == "localhost" || host == "::1" || dotted
 }
 
-priv fn parse_url(url: str) -> Option<Url> {
+fn parse_url(url: str) -> Option<Url> {
     let secure: bool = url.starts_with("https://")
     if !secure && !url.starts_with("http://") { return .None }
     let rest: str = if secure { url[8..].clone() } else { url[7..].clone() }
@@ -122,9 +122,9 @@ priv fn connect_to(url: Url) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fai
     fail std.sys.io(std.sys.IoKind.NotFound, url.host)
 }
 
-priv fn request_head(url: Url, headers: Vec<(str, str)>, length: u64) -> str {
+priv fn request_head(method: str, url: Url, headers: Vec<(str, str)>, length: u64) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("POST ${url.path} HTTP/1.1\r\n")
+    out.push_str("$method ${url.path} HTTP/1.1\r\n")
     let name: str = if url.host.contains(":") { "[${url.host}]" } else { url.host.clone() }
     let usual: u64 = if url.secure { 443 } else { 80 }
     let host_header: str = if url.port == usual { name } else { "$name:${url.port}" }
@@ -135,13 +135,13 @@ priv fn request_head(url: Url, headers: Vec<(str, str)>, length: u64) -> str {
     out.to_str() ?? ""
 }
 
-priv fn open_socket(url: Url, headers: Vec<(str, str)>, body: str) -> HttpStream needs { std.sys.Net, std.sys.Dns } {
+priv fn open_socket(method: str, url: Url, headers: Vec<(str, str)>, body: str) -> HttpStream needs { std.sys.Net, std.sys.Dns } {
     try {
         let fd: std.os.Fd = connect_to(url)?
         let s: HttpStream = empty_stream()
         // Head and body go in one write: two would stall on Nagle's algorithm and delayed ACKs.
         let request: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 1024)
-        request.push_str(request_head(url, headers, body.len()))
+        request.push_str(request_head(method, url, headers, body.len()))
         request.push_str(body)
         try {
             std.sys.Net.send(fd, request.view_of())?
@@ -195,6 +195,7 @@ priv fn dial(mut s: HttpStream) needs { Libcurl, std.sys.Env } {
 }
 
 priv fn open_tls(
+    method: str,
     url: Url,
     headers: Vec<(str, str)>,
     body: str,
@@ -205,7 +206,7 @@ priv fn open_tls(
     s.proxy = proxy.clone()
     s.host = url.host.clone()
     s.port = url.port
-    s.request.push_str(request_head(url, headers, body.len()))
+    s.request.push_str(request_head(method, url, headers, body.len()))
     s.request.push_str(body)
     match move spare {
         .Some(old) => {
@@ -278,16 +279,32 @@ pub fn http_post(
     move spare: Option<HttpStream>,
     proxy: str,
 ) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    send_http("POST", url_text, headers, body, move spare, proxy)
+}
+
+/// Asks for what is at `url`.
+pub fn http_get(url: str, headers: Vec<(str, str)>, proxy: str) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    send_http("GET", url, headers, "", .None, proxy)
+}
+
+priv fn send_http(
+    method: str,
+    url_text: str,
+    headers: Vec<(str, str)>,
+    body: str,
+    move spare: Option<HttpStream>,
+    proxy: str,
+) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     match parse_url(url_text) {
         .Some(url) => if url.secure {
-            open_tls(url, headers, body, move spare, proxy)
+            open_tls(method, url, headers, body, move spare, proxy)
         } else if !is_loopback(url.host) {
             // Keys and prompts must not travel in clear text to another machine.
             close_spare(move spare)
             failed_stream("Refusing plain http to ${url.host}: use https://, or a server on this machine")
         } else {
             close_spare(move spare)
-            open_socket(url, headers, body)
+            open_socket(method, url, headers, body)
         },
         .None => {
             close_spare(move spare)

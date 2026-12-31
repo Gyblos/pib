@@ -764,8 +764,16 @@ priv fn list_key(mut ui: Ui, mut h: Hub, mut p: Picker, key: Press) -> bool need
         }
         if p.kind == "settings" && key.key == "space" && p.search.text.len() == 0 { return list_chosen(mut ui, mut h, mut p) }
     }
+    if login_key(mut ui, p, key.key) { return true }
     match p.press(ui.bindings, key) {
-        .Nothing => true,
+        .Nothing => {
+            // Leaving the question about a key or a sign-in leaves it all.
+            if p.asking.len() == 0 && (p.kind == "signin" || p.kind == "login-key") {
+                if p.kind == "signin" { ui.login.wish = "stop" }
+                return false
+            }
+            true
+        },
         .Searched => {
             if p.kind == "tree" {
                 let id: str = p.selected_id()
@@ -802,6 +810,10 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
         } else {
             ui_ask(mut h, "main", "u-reload", "reload", [])
         }
+    } else if p.kind == "plugin" {
+        plugin_answered(mut ui, h, p.about, false)
+    } else if p.kind == "program" || p.kind == "question" {
+        plugin_choice(mut ui, mut h, p, false)
     } else if p.kind == "resume" {
         ui.listed = SessionList {}
         if p.before == "start" { ui.quit = true }
@@ -832,7 +844,11 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         p.ask("instructions", "What should the summary keep or leave out?", "", "")
         return true
     }
-    if kind == "model" {
+    if kind == "login" || kind == "login-way" {
+        login_chosen(mut ui, h, id)
+    } else if kind == "logout" {
+        open_logout(mut ui, mut h, id)
+    } else if kind == "model" {
         use_model(ui, mut h, id)
     } else if kind == "thinking" {
         let i: u64 = h.find(ui.focus) ?? 0
@@ -849,6 +865,10 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         ui_ask(mut h, focus, "u-fork", "fork", [("entryId", j_quote(id))])
     } else if kind == "share" && id == "yes" {
         start_share(mut ui, mut h)
+    } else if kind == "plugin" {
+        plugin_answered(mut ui, h, p.about, id == "yes")
+    } else if kind == "program" || kind == "question" {
+        plugin_choice(mut ui, mut h, p, id == "yes")
     }
     false
 }
@@ -857,6 +877,7 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
 priv fn list_answered(mut ui: Ui, mut h: Hub, mut p: Picker, text: str) -> bool needs { Sys } {
     let about: str = p.about.clone()
     let asked: str = std.mem.replace(mut p.asking, "")
+    if p.kind == "signin" || p.kind == "login-key" { return login_answered(mut ui, mut h, mut p, asked, text) }
     if asked == "instructions" {
         go_in_tree(mut ui, mut h, true, text)
         return false

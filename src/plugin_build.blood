@@ -1,0 +1,303 @@
+/// Making a plugin ready: one in Blood is compiled, one in any other language is copied. It happens
+/// when the user wants to allow it, never when a session starts.
+namespace pib;
+
+priv const LARGEST_PLUGIN: u64 = 20000000
+priv const PROGRAM_MODE: u32 = 448
+/// The Blood that this pib is made with: a plugin uses the same if it is installed.
+priv const PLUGIN_BLOOD: str = "0.0.26"
+
+/// A plugin that is ready to be allowed.
+pub struct PluginCheck {
+    pub plugin: Plugin
+    /// Where the file is now. When that is not a folder of plugins, allowing it copies it to one.
+    pub from: str
+    /// Whether another one with that name was allowed before.
+    pub replaces: bool = false
+}
+
+/// The file that `wanted` names, a path or the name of a plugin, and the project it belongs to.
+priv fn locate_plugin(config: Config, cwd: str, wanted: str) -> Result<(str, str), str> needs { std.sys.Fs } {
+    if wanted.len() == 0 { return .Err("Which one? Give its name or its file") }
+    let files: Vec<PluginFile> = plugin_states(config, cwd)
+    if !wanted.contains("/") {
+        // The project's before the user's.
+        for own in [false, true] {
+            for f in files {
+                if (f.project.len() == 0) == own && (plugin_name(f.file) == wanted || last_part(f.file) == wanted) { return .Ok((f.file.clone(), f.project.clone())) }
+            }
+        }
+    }
+    let path: str = real_path(resolve_tool_path(wanted, cwd, config.home))
+    for f in files {
+        if real_path(f.file) == path { return .Ok((f.file.clone(), f.project.clone())) }
+    }
+    if !path_exists(path) { return .Err("There is no plugin or file \"${plain_text(wanted)}\"") }
+    // One of a project that is elsewhere needs its trust, which is not known here.
+    for one in [path.clone(), std.path.normalize(resolve_tool_path(wanted, cwd, config.home))] {
+        let folder: str = parent_dir(one)
+        let base: str = parent_dir(folder)
+        if last_part(folder) == "plugins" && last_part(base) == ".pib" && parent_dir(base) != real_path(config.home) { return .Err("It is a plugin of the project ${plain_text(parent_dir(base))}: start pib there") }
+    }
+    .Ok((path, ""))
+}
+
+/// The file of a plugin as it is, before anything of it runs.
+pub struct PluginFound {
+    pub name: str
+    pub file: str
+    pub project: str
+    pub sha: str
+    /// Whether pib compiles it, and so knows what it can reach without running it.
+    pub compiled: bool
+    /// Whether another one with that name was allowed before.
+    pub replaces: bool = false
+}
+
+/// Finds a plugin and reads it. Of one in a folder that is not trusted, nothing is looked at.
+priv fn find_plugin(config: Config, cwd: str, wanted: str) -> Result<(PluginFound, std.bytes.Bytes), str> needs { std.sys.Fs } {
+    let (file, project) = match locate_plugin(config, cwd, wanted) {
+        .Ok(found) => found,
+        .Err(why) => return .Err(why),
+    }
+    if project.len() > 0 && !config.trusted() { return .Err("The folder of this plugin is not trusted: ${plain_text(project)}. /trust yes, or `pib --approve`, trusts it") }
+    let name: str = plugin_name(file)
+    if !good_name(name) { return .Err("\"${plain_text(name)}\" can't be the name of a plugin: letters, digits, - and _, up to 64") }
+    try {
+        let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(file, LARGEST_PLUGIN)?
+        let view: [u8] = bytes.view_of()
+        let compiled: bool = file.ends_with(".blood")
+        let runs: bool = std.sys.Fs.stat(file)?.mode & 73u16 != 0u16
+        if !(compiled || runs || view.len() > 2 && view[0] == '#' && view[1] == '!') { return .Err("${last_part(file)} is not a plugin: it has to end in .blood, or be a program or a script that starts with #!") }
+        let found: PluginFound = PluginFound { name: name.clone(), file: file.clone(), project: project.clone(), sha: sha_of(view), compiled }
+        let (allowed, _) = allowed_plugins(config.dir)
+        for old in allowed {
+            if old.name == name && old.project == project { found.replaces = true }
+        }
+        .Ok((found, move bytes))
+    } catch {
+        std.sys.IoError { kind, path } => .Err("Cannot read the plugin: ${kind.message()} ($path)"),
+    }
+}
+
+/// What there is to know of a plugin without running it.
+pub fn look_at_plugin(config: Config, cwd: str, wanted: str) -> Result<PluginFound, str> needs { std.sys.Fs } {
+    match find_plugin(config, cwd, wanted) {
+        .Ok(found) => .Ok(found.0.clone()),
+        .Err(why) => .Err(why),
+    }
+}
+
+/// What to tell the user of one that has to run to say what it offers.
+pub fn PluginFound.warning(f: PluginFound, home: str) -> str {
+    "${f.name}\n  ${plain_text(short_path(f.file, home))}\n  can do anything that you can: it is a program in another language\n  has to run to say what it offers, and has not run yet"
+}
+
+priv fn find_blood(home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    for dir in std.text.split(env_get("PATH") ?? "", ":") {
+        if dir.len() > 0 && path_exists(std.path.join(dir, "blood")) { return std.path.join(dir, "blood") }
+    }
+    let usual: str = std.path.join(home, ".blood/bin/blood")
+    if path_exists(usual) { usual } else { "" }
+}
+
+priv fn write_program(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Truncate, PROGRAM_MODE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// Compiles `source` in `folder`, where it leaves `program`. Returns what it can reach.
+priv fn compile_plugin(folder: str, source: str, file: str, config: Config) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let blood: str = find_blood(config.home)
+    if blood.len() == 0 { return .Err("Plugins in Blood need its compiler, which is not here: https://blood-lang.org. Those in other languages don't") }
+    let (host, reach) = match host_main(source) {
+        .Ok(made) => made,
+        .Err(why) => return .Err(why),
+    }
+    let pinned: str = if path_exists(std.path.join(config.home, ".blood/toolchains/v$PLUGIN_BLOOD")) { ", toolchain: \"$PLUGIN_BLOOD\"" } else { "" }
+    try {
+        let code: str = std.path.join(folder, "code")
+        std.sys.Fs.make_dir_all(std.path.join(code, "src"))?
+        // Without `ffi` it can't call C, nor so go around what it is given.
+        std.sys.write_text(std.path.join(code, "package.blood"), "Package { name: \"plugin\", entry: \"pib_host.main\"$pinned }\n")?
+        std.sys.write_text(std.path.join(code, "src/plugin.blood"), source)?
+        std.sys.write_text(std.path.join(code, "src/sdk.blood"), plugin_sdk())?
+        std.sys.write_text(std.path.join(code, "src/host.blood"), host)?
+        // `--dev` compiles in less than half the time, and what it makes takes the same to start.
+        let cmd: std.sys.Command = std.sys.command(blood)
+        for a in ["--no-color", "--db", "../db", "build", "pib_host.main", "--dev", "-o", "../program"] { std.sys.arg(mut cmd, a) }
+        cmd.cwd = code
+        cmd.timeout_ns = 120000000000
+        let env: Vec<str> = plugin_env(config.settings.secret_env)
+        // What it compiles stays in `folder`, which goes away.
+        env.push("BLOOD_OBJ_CACHE=0")
+        env.push("BLOOD_CACHE_DIR=${std.path.join(folder, "cache")}")
+        env.push("BLOOD_TOOLCHAIN_AUTO=0")
+        cmd.env = .Some(env)
+        let _ = std.sys.Process.run(cmd)?
+        .Ok(reach)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err("It could not be compiled: ${kind.message()}"),
+        std.sys.Nonzero { output } => {
+            let said: str = "${output.stdout}${output.stderr}"
+            .Err("It does not compile:\n${plain_text(tail_start(std.text.replace(said, "src/plugin.blood", file), 4000))}")
+        },
+    }
+}
+
+/// The start of `text`, up to about `limit` bytes.
+priv fn tail_start(text: str, limit: u64) -> str {
+    if text.len() <= limit { text.trim() } else { "${text[0..text.floor_char_boundary(limit)]}..." }
+}
+
+/// Whether what a plugin offers can be: names that pib or another plugin has are taken.
+priv fn offers_problem(p: Plugin, config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let taken: Vec<str> = thread_tool_names()
+    for name in ["read", "bash", "edit", "write", "grep", "find", "ls"] { taken.push(name.clone()) }
+    let others: PluginSet = plugins_for(config, cwd)
+    for o in p.offers {
+        if o.kind == "before" { continue }
+        if o.kind == "tool" && taken.contains(o.name) { return "pib already has a tool ${o.name}" }
+        if o.kind == "command" && own_command(o.name) { return "pib already has a command /${o.name}" }
+        if others.owner(o.kind, o.name) is .Some(found) && others.list[found.0].name != p.name {
+            return "The plugin ${others.list[found.0].name} already has the ${o.kind} ${o.name}"
+        }
+    }
+    ""
+}
+
+/// Compiles and questions a plugin without allowing it. With `keep` its program stays, for the user
+/// to be asked about it; `forget_check` deletes it if the answer is no.
+///
+/// The question runs the plugin. For one in Blood that is safe: `offers` is given nothing, or it does
+/// not compile. One in another language could do anything, so `agreed` has to be the SHA-256 of the
+/// file that the user said yes to. It is nothing when the user asked for this very thing.
+pub fn check_plugin(config: Config, cwd: str, wanted: str, keep: bool, agreed: Option<str>) -> Result<PluginCheck, str> needs { Sys } {
+    let (found, bytes) = match move find_plugin(config, cwd, wanted) {
+        .Ok(both) => both,
+        .Err(why) => return .Err(why),
+    }
+    if !found.compiled && agreed is .Some(sha) && sha != found.sha {
+        return .Err(if sha.len() == 0 { "${found.name} is a program in another language, which has to run to say what it offers: ask the user first" } else { "${found.name} changed after you were asked: try again" })
+    }
+    let folder: str = std.path.join(plugin_cache(config.dir), "build-${random_hex(8)}")
+    prune_plugins(config.dir)
+    let made: Result<PluginCheck, str> = check_in(folder, found, bytes.view_of(), config, cwd, keep)
+    drop_folder(folder)
+    if !keep { prune_plugins(config.dir) }
+    made
+}
+
+priv fn check_in(folder: str, found: PluginFound, view: [u8], config: Config, cwd: str, keep: bool) -> Result<PluginCheck, str> needs { Sys } {
+    let (name, file, project, sha) = (found.name.clone(), found.file.clone(), found.project.clone(), found.sha.clone())
+    let program: str = std.path.join(folder, "program")
+    let reach: str = "do anything that you can"
+    try {
+        make_private_dirs(folder)?
+        if found.compiled {
+            match compile_plugin(folder, std.text.from_utf8_lossy(view), last_part(file), config) {
+                .Ok(what) => reach = what,
+                .Err(why) => return .Err(why),
+            }
+        } else {
+            write_program(program, view)?
+        }
+        // The one that is allowed is this, even if the file changes meanwhile.
+        write_program(std.path.join(folder, "source"), view)?
+    } catch {
+        std.sys.IoError { kind, path } => return .Err("Cannot prepare the plugin: ${kind.message()} ($path)"),
+    }
+    // The first run of a new program takes longer on macOS, which looks at it: not later, but now.
+    let q: Question = Question { event: "offers", cwd: cwd.clone() }
+    let answer: str = match ask_plugin_now(name, program, q, 20000, config.settings.secret_env) {
+        .Result { text, .. } => text,
+        .Failed { why } => return .Err("Asked what it offers, $why"),
+        _ => return .Err("Asked what it offers, it said something else"),
+    }
+    let p: Plugin = Plugin { name: name.clone(), file: file.clone(), project: project.clone(), sha: sha.clone(), reach }
+    match read_offers(j_parse(answer) ?? .Null) {
+        .Ok(offers) => p.offers = offers,
+        .Err(why) => return .Err(why),
+    }
+    let problem: str = offers_problem(p, config, cwd)
+    if problem.len() > 0 { return .Err(problem) }
+    let home: str = std.path.join(config.dir, "plugins")
+    if project.len() == 0 && real_path(parent_dir(file)) != real_path(home) { p.file = std.path.join(home, last_part(file)) }
+    let check: PluginCheck = PluginCheck { from: file.clone(), plugin: p, replaces: found.replaces }
+    if keep {
+        let place: str = parent_dir(plugin_program(config.dir, sha))
+        try {
+            for left in ["code", "db", "cache"] {
+                if path_exists(std.path.join(folder, left)) { std.sys.Fs.remove_tree(std.path.join(folder, left))? }
+            }
+            // One that is in use goes aside first, so that no call finds it half gone.
+            let aside: str = "$folder-old"
+            if path_exists(place) { std.sys.Fs.rename(place, aside)? }
+            std.sys.Fs.rename(folder, place)?
+            drop_folder(aside)
+        } catch {
+            std.sys.IoError { kind, path } => return .Err("Cannot keep the program of the plugin: ${kind.message()} ($path)"),
+        }
+    }
+    .Ok(check)
+}
+
+/// Lets a plugin that `check_plugin` kept run from now on. Only for when the user has said yes.
+/// Returns why it can't, or "".
+pub fn allow_plugin(config: Config, check: PluginCheck) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let p: view Plugin = check.plugin
+    let (all, problem) = allowed_plugins(config.dir)
+    if problem.len() > 0 { return problem }
+    let source: str = std.path.join(parent_dir(plugin_program(config.dir, p.sha)), "source")
+    try {
+        let bytes: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(source, LARGEST_PLUGIN)?
+        if sha_of(bytes.view_of()) != p.sha { return "The plugin changed while you were asked: try again" }
+        if check.from != p.file {
+            make_private_dirs(parent_dir(p.file))?
+            write_program(p.file, bytes.view_of())?
+        }
+    } catch {
+        std.sys.IoError { kind, path } => return "Cannot keep the plugin: ${kind.message()} ($path)",
+    }
+    let rest: Vec<Plugin> = []
+    for old in all {
+        if !(old.name == p.name && old.project == p.project) { rest.push(old.clone()) }
+    }
+    rest.push(p.to_owned())
+    rest.sort_by({ (a: Plugin, b: Plugin) -> Ordering => a.name.cmp(b.name) })
+    let why: str = save_plugins(config.dir, rest)
+    if why.len() == 0 { prune_plugins(config.dir) }
+    why
+}
+
+/// What a plugin does, a line for each thing.
+pub fn Plugin.describe(p: Plugin) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in p.offers {
+        if o.kind == "before" { out.push("looks at every call to ${if o.name == "*" { "any tool" } else { o.name.clone() }} before it runs, and can stop or change it") }
+        if o.kind == "tool" { out.push("gives the model the tool ${o.name}: ${brief(plain_text(o.about), 100)}") }
+        if o.kind == "command" { out.push("gives you /${o.name}: ${brief(plain_text(o.about), 100)}") }
+    }
+    out.push("can ${plain_text(p.reach)}")
+    out
+}
+
+/// As one line of JSON, for the interface.
+pub fn PluginCheck.encode(c: PluginCheck) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    write_plugin(mut w, c.plugin)
+    w.field_str("from", c.from)
+    w.field_bool("replaces", c.replaces)
+    w.end_object()
+    w.finish()
+}
+
+pub fn decode_check(text: str) -> Option<PluginCheck> {
+    let doc: std.json.Value = j_parse(text) ?? return .None
+    match read_plugin(doc) {
+        .Ok(plugin) => .Some(PluginCheck { plugin, from: j_str_or(doc, "from", ""), replaces: j_bool_or(doc, "replaces", false) }),
+        .Err(_) => .None,
+    }
+}

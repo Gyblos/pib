@@ -1,0 +1,2 @@
+/// Each file is a plugin by itself: pib compiles them one by one. This keeps them out of the build of pib.
+Package { name: "pib-plugins", entry: "plugin.answer" }

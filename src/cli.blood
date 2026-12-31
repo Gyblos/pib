@@ -221,6 +221,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
 pub const HELP: str = "pib - a coding agent with session threads, written in Blood
 
 usage: pib [options] [@files...] [messages...]
+       pib auth               connect providers: ChatGPT, OpenRouter, plans or a key
+       pib plugins [guide | check <file> | try <file> <question> | allow <file> | remove <name>]
 
 Modes
   (default)                 interactive terminal UI with threads
@@ -234,7 +236,7 @@ Model
   --api-key <key>           key for the chosen provider
   --thinking <level>        off, minimal, low, medium, high, xhigh, max
   --models <patterns>       the models that Ctrl+P switches among: sonnet:high,openai/*
-  --list-models [search]    list the models you have a key for
+  --list-models [search]    list the models you can use
 
 Limits
   --max-cost <dollars>      stop once this run, threads included, has spent this (or none)

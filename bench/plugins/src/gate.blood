@@ -1,0 +1,10 @@
+/// The same small plugin for every route: it refuses `rm -rf`.
+namespace routes;
+
+pub fn gate(request: str) -> str {
+    let doc: std.json.Value = try { std.json.Value.parse(request)? } catch { std.json.Bad { .. } => .Null }
+    if doc.get_view("args") is .Some(args) && args.get_view("command") is .Some(c) && c.as_str() is .Some(t) && t.contains("rm -rf") {
+        return "{\"block\":\"rm -rf is not allowed here\"}"
+    }
+    "{}"
+}

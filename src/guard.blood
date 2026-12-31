@@ -1,19 +1,22 @@
-/// Keeps `write` and `edit` away from the files that configure pib. A model misled by what it
+/// Keeps `write` and `edit` away from the files that configure pib, and `read` and `grep` away from
+/// the one with the keys and sign-ins. A model misled by what it
 /// reads could otherwise send the API key to another server (`models.json`), trust any folder
 /// (`trust.json`) or leave instructions and programs for every later session.
 ///
-/// This is no sandbox: `bash` can still change these files.
+/// This is no sandbox: `bash` can still read and change these files.
 namespace pib;
 
 /// The entries of a configuration directory that are protected, folders with everything in them.
 /// Sessions and worktrees are kept there too and are not among them.
-priv const PROTECTED: [str; 21] = [
-    // Where requests and keys go, what runs, what is trusted and what the keys do.
-    "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json",
+priv const PROTECTED: [str; 25] = [
+    // Where requests and keys go, what runs, what is trusted, what the keys do and what a project may spend.
+    "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json", "projects.json",
     // What every later session is told.
     "SYSTEM.md", "APPEND_SYSTEM.md", "AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD", "skills", "prompts",
     // Programs that are run: `rg` and `fd`, and the thread tools given to pi.
     "bin", "pib-threads.ts",
+    // Which plugins run, and what they are: only the user decides.
+    "plugins", "plugins.json", "plugin-cache",
     // What pi loads from here, when the directory is its own.
     "mcp.json", "extensions", "themes", "git", "npm",
 ]
@@ -136,11 +139,18 @@ priv fn covering(path: str, list: Vec<Guarded>) -> str needs { std.sys.Fs } {
 /// The part of the configuration in the directories `dirs` that writing to `path` would change, or
 /// "". Both may be relative to the folder that pib runs in.
 pub fn protected_config(path: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for name in PROTECTED { names.push(name.clone()) }
+    protected_among(path, dirs, names)
+}
+
+/// The same for the entries `names` alone.
+priv fn protected_among(path: str, dirs: Vec<str>, names: Vec<str>) -> str needs { std.sys.Fs } {
     let here: str = real_path(".")
     let list: Vec<Guarded> = []
     for dir in dirs {
         let folder: str = if dir.starts_with("/") { dir.clone() } else { std.path.join(here, dir) }
-        for name in PROTECTED {
+        for name in names {
             if guarded(child(folder, name)) is .Some(g) { list.push(g) }
         }
     }
@@ -154,12 +164,48 @@ pub fn protected_config(path: str, dirs: Vec<str>) -> str needs { std.sys.Fs } {
     ""
 }
 
+priv fn config_dirs(home: str) -> Vec<str> needs { std.sys.Env } {
+    [agent_dir(home), std.path.join(home, ".pib")]
+}
+
+/// Why `read` and `grep` don't show `absolute` to the model, or "": what it reads goes to the
+/// provider and stays in the session, and keys and sign-ins have no business in either.
+pub fn refused_read(path: str, absolute: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if protected_among(absolute, config_dirs(home), ["auth.json"]).len() == 0 { return "" }
+    "Refusing to read $path: it has the keys and sign-ins that pib uses, which are not shown to the model."
+}
+
+/// Where the files that `refused_read` keeps back lie below `folder`, as ripgrep names them when it
+/// searches there.
+pub fn secrets_below(folder: str, home: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let root: str = real_path(folder)
+    if !root.ends_with("/") { root = "$root/" }
+    let out: Vec<str> = []
+    for dir in config_dirs(home) {
+        // The file may be a link to one kept elsewhere: neither place is shown.
+        for place in [std.path.join(real_path(dir), "auth.json"), real_path(std.path.join(dir, "auth.json"))] {
+            if place.starts_with(root) { out.push(fold(place[root.len()..])) }
+        }
+    }
+    out
+}
+
+/// Is the file that ripgrep calls `name` one of `secrets`?
+pub fn is_secret(name: str, secrets: Vec<str>) -> bool {
+    if secrets.len() == 0 { return false }
+    let plain: str = fold(if name.starts_with("./") { name[2..].clone() } else { name })
+    for s in secrets {
+        if s == plain { return true }
+    }
+    false
+}
+
 /// Why `write` and `edit` leave `absolute` alone, or "". `path` is what the model asked for. The
 /// usual directory is protected even when another one is in use: the next run may read it.
 pub fn refused_write(path: str, absolute: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
     // The system would cut the name at a zero byte, and write somewhere else.
     if absolute.contains("\0") { return "Refusing to write: the path has a zero byte" }
-    let found: str = protected_config(absolute, [agent_dir(home), std.path.join(home, ".pib")])
+    let found: str = protected_config(absolute, config_dirs(home))
     if found.len() == 0 { return "" }
     "Refusing to write $path: it would change pib's configuration ($found), which the write and edit tools leave alone. If this change is wanted, ask the user to make it."
 }

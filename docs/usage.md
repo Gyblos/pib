@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -9,6 +9,7 @@
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/login`, `/logout` | [Connect a provider](providers.md#connecting-an-account): ChatGPT, OpenRouter, a plan or a key; or disconnect it |
 | `/model`, `/thinking` | Choose the model and how much it thinks. Ctrl+S in the list makes it the usual one |
 | `/scoped-models` | Choose the models that Ctrl+P goes through |
 | `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
@@ -19,6 +20,8 @@
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
+| `/projects`, `/project` | Your [projects](#projects): what each one does, and a form to make one |
+| `/plugins` | The [plugins](plugins.md) you have, allow one or remove it |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help` | |
 | `/exit`, `/quit` | Leave pib |
@@ -68,9 +71,60 @@ The keys are pi's; `/hotkeys` lists them all.
 
 `●` is the start and each try that was kept, `·` one that was measured and not kept, and `✗` one that failed before that. Esc or `/stop grind` ends it, and what was kept stays on its branch.
 
+### Delusional
+
+`delusional:` at the start of a message brings many wild ideas for a whole app, builds a few and tries to break them: see [Delusional](threads.md#delusional). Meanwhile you see how far it is:
+
+```
+Building prototypes  ███████░░░░░░░░  3 of 6                             4m10s · $1.21
+├─● Search in the keystroke    ⣤⣀⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  Run npm test                4m10s
+├─✓ Answer from the pack file  ⣤⣿⣿⣿⣿⠶··········  +27 -8 · tests pass         1m36s
+...
+  30 ideas › 6 picked › prototypes › doubters › grind it   $1.84 of $12
+```
+
+The rows are the agents of the stage it is at, like those of [the threads at work](#the-threads-at-work). The last line is the whole way. While pib measures or runs the proofs it also says how many it has done, such as `prototypes 2/6`.
+
+Esc or `/stop delusional` ends it with what was found so far. At the [spending limit](#spending-limit) it pauses, and Enter goes on from there.
+
 ### The box
 
-The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+The bar at its left has the color of the session that gets what you type. Under your text are the model, how much it thinks, the context in use, the cost and the folder, and, with threads or several leaders, who you are writing to: `to main`, or `to main › search` inside a thread. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+
+A message that you send while it works stays above the box until it is read, with a line that says who reads it, when, and that Alt+Up takes it back. Your messages of today have their time at the right.
+
+### The threads at work
+
+Threads that work at the same time are one block above the box, from when the first one starts until all have finished:
+
+```
+swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲ 1          2m10s · $0.21 of about $0.60
+├─? cart      ⣀⣤⣿⣿············  Round the total up or down?                    waits 20s
+├─▲ invoices  ⣀⣤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  quiet for 2m · Run sh check.sh                    2m10s
+├─● search    ⣀⣤⣿⣿⣶⣶⣿⣿⣶⣿⣿⣿⣿⣿⣿⣿  Run npm test                                       2m10s
+╰─✓ login     ⣀⣶⣶⣿⣿⣿··········  +27 -8 · tests pass                                  44s
+```
+
+| Mark | What it says |
+|---|---|
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer |
+| `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
+| `✗` | It failed |
+| `●` `◌` | It works; it waits for its own threads, or for its turn |
+| `■` | The [spending limit](#spending-limit) paused it, and it goes on when you do. Or it was stopped |
+| `✓` | It is ready: the lines it added and removed, and how its tests went |
+
+Those that need something go first. It shows seven, or up to sixteen in a taller window; the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
+
+The cost comes with the one expected at the start, as in `$0.21 of about $0.60`, or `$0.75, $0.60 expected` once it is over it. The [spending limit](#spending-limit) does not end the block: it says how many are paused, and after Enter it goes on with the same count. When all have finished, two lines stay in the chat, and one more for each that failed or asks:
+
+```
+? swarm it  5 of 6   +76 -18 in 6 files · tests pass                       3m02s · $0.58
+├─coupons  login  search  emails  invoices  cart   Tab opens their reports
+╰─? cart  Round the total up or down?
+```
+
+A thread that works alone leaves one line, with the start of its report.
 
 ### Several leaders
 
@@ -83,7 +137,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 /leader server ~/work/api
 ```
 
-With more than one, a line under the box shows them all: how many threads each has at work, `✓` when it ended while you were elsewhere, "asks you" when its last reply is a question, and "failed". To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
+With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, `■` when a [spending limit](#spending-limit) paused it, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
 Left in an empty box, or `/leaders`, shows a card for each one:
 
@@ -98,6 +152,41 @@ Left in an empty box, or `/leaders`, shows a card for each one:
 | Tab, Esc, `q` | Back to the chat |
 
 Leaders do not know of each other. Two in the same folder can write over each other's changes, and pib says so when you start the second. A folder that you have not [trusted](#project-trust) is used without its instructions and settings. The [spending limit](#spending-limit) is one for the whole terminal. Quitting while others work asks twice.
+
+### Projects
+
+A project is a name for a folder, usually a git repository, and the chats you have in it. `/projects` lists them:
+
+![Five projects: each with its folder, branch, changes and what its leader does. Below the chosen one, its latest chats](assets/projects.svg)
+
+Each row has the lines that differ from the last commit, the files that git doesn't know ("7 new"), and what its leaders do: `?` needs you, `●` at work and with how many threads, `■` paused at a [limit](#spending-limit), `✗` failed, `✓` ready and not seen yet, or for how long it has been quiet. Enter goes to its leader. If it has none, one starts there and goes on with the latest chat.
+
+| Key | What it does |
+|---|---|
+| Typing, arrows | Search by name, folder, branch or repository, and choose |
+| Enter | Open the project |
+| Right or Tab | Choose one of its chats. An older one opens in a leader of its own |
+| Ctrl+N, Ctrl+R, Ctrl+D | Make a project, change this one, take it off the list |
+| Esc | Back |
+
+```
+/project new                           the form, with this folder in it
+/project new Shop ~/work/shop          the same, filled in
+/project new github.com/acme/shop      a repository to bring from GitHub
+/project shop                          open it
+/project edit, rename, remove [name]   without a name, the one of this folder
+```
+
+The form asks for four things:
+
+- **Name.** It follows the folder until you write one.
+- **Folder.** Tab completes it, and says the branch and the repository of each folder. With nothing written it offers folders that already have chats, but nothing becomes a project until you make it one. For an address of GitHub, pib asks where to put it and then runs your `git clone`, with your own access; Esc stops it and leaves nothing behind.
+- **Model**, if you want. New chats in that folder start with it, also with `pib` or `/leader`. Chats that are there keep the one they have, and `--model`, `--provider` or `--thinking` come first.
+- **Limit**, if you want. What all the leaders in that folder may spend in one run of pib, besides [the limit of the run](#spending-limit). When it is used up they pause, and Enter adds the same amount again.
+
+Taking a project off the list deletes no file and no chat. Changing its folder moves nothing: its chats stay with the old one. A folder with instructions that you have never opened gets [the usual question](#project-trust) first. There is still room for nine leaders: with nine open, close one to open another project.
+
+The list is `projects.json` in the configuration directory, which only you can read. Several pibs can use it at once, and if it is damaged pib says so and writes nothing to it. To count the changes pib runs `git` apart, so a slow one never holds up the keys. It runs no program that a repository's configuration names, so with filters of its own, such as a local Git LFS setup, a repository shows no count.
 
 ### The board of threads
 
@@ -152,15 +241,15 @@ pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
 ```
 
-RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of.
+RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of. What the command of a [plugin](plugins.md) says arrives as pi sends it, in an `extension_ui_request` with `"method": "notify"`, and what one asks about a call, with `"method": "confirm"`: the call waits for your `extension_ui_response`, and does not run if it is `cancelled`. `plugin_check` (`plugin`) makes one ready and says what it offers. If it is not in Blood that runs it, so it also needs `agreed`, the SHA-256 of the file that the user said yes to.
 
 Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 
 ## Keys and configuration
 
-The key of a provider comes from, in this order, `--api-key`, `auth.json` (`api_key` entries only), `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and so on. [Model providers](providers.md) lists the 40 there are and what each one needs. pib does not read `.env` files.
+`/login` connects a provider and `/logout` disconnects it; outside the interface, `pib auth` does the same ([how](providers.md#connecting-an-account)). The key of a provider comes from, in this order, `--api-key`, `auth.json`, where `/login` saves, `models.json`, or its environment variable: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and so on. [Model providers](providers.md) lists the 40 there are and what each one needs. pib does not read `.env` files.
 
-pib has **no** OAuth or subscription login. If you use pi with a subscription, `--engine pi` makes every session a real `pi`, with its own login.
+pib can use a ChatGPT plan, and others that give a key; not GitHub Copilot's or Claude's ([which and why](providers.md#sign-ins-that-pib-does-not-have)). If you use one of those with pi, `--engine pi` makes every session a real `pi`, with its own login: `pi auth login` instead of `/login`.
 
 The configuration directory is `PIB_AGENT_DIR`, else `PI_CODING_AGENT_DIR`, else `~/.pib`. Its `models.json` and `settings.json` use pi's formats; [Compatibility](pi-compatibility.md) says which settings count.
 
@@ -216,20 +305,23 @@ pib --exclude-tools bash                               # all but this one
 
 `"defaultTools": ["+grep", "-write"]` in `settings.json` does the same for every session. A project's list replaces yours, unless it only has entries with `+` and `-`.
 
-`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That and `/share` are the only times that pib contacts anything but the model provider.
+`grep` and `find` need [ripgrep](https://github.com/BurntSushi/ripgrep) and [fd](https://github.com/sharkdp/fd). pib uses the ones in its `bin` folder or on your system. If there are none, the first search downloads ripgrep 16.0.0 or fd 10.5.2 from GitHub over HTTPS, for macOS or Linux on ARM64 or x86-64. pib unpacks and runs it only if the archive has the SHA-256 written in [`src/search.blood`](../src/search.blood); otherwise it deletes the download and the search fails with the reason. It needs `sha256sum` or `shasum` for that. A program that is already in the `bin` folder is not checked again: delete one that an earlier pib downloaded to get the fixed version. `--offline` or `PI_OFFLINE=1` prevents downloads. That, `/share`, a [repository that you ask for](#projects), and signing in, renewing or signing out are the only times that pib contacts anything but the model provider.
 
 ### pib's own configuration
 
 Unlike pi, `write` and `edit` refuse to change what configures pib, so that a model misled by a file or a web page can't quietly send your key to another server or change what later sessions do. In the configuration directory, and always in `~/.pib`, these are:
 
-- `models.json`, `auth.json`, `settings.json`, `trust.json` and `keybindings.json`
+- `models.json`, `auth.json`, `settings.json`, `trust.json`, `keybindings.json` and `projects.json`
 - `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
 - `bin/` and `pib-threads.ts`, which are run
+- `plugins/`, `plugins.json` and `plugin-cache/`, the [plugins](plugins.md) that you allowed
 - `mcp.json`, `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
+
+`read` and `grep` don't show `auth.json` either, which has your keys and sign-ins.
 
 The check follows symbolic links, `..` and `~`, ignores capitals, and also covers the place a linked file really is, as in a folder of dotfiles. Sessions, worktrees and anything else there can still be written. To change a protected file, do it yourself.
 
-**This is a guard rail, not a sandbox.** `bash` can change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
+**This is a guard rail, not a sandbox.** `bash` can read and change all of these files, and a model that has been told to can use it. If that matters to you, leave it out (`--exclude-tools bash`, which also keeps it from your threads) or run pib in a container or as another user. Nor does the guard cover:
 
 - What pib reads from elsewhere: `~/.agents/skills`, `AGENTS.md` and `CLAUDE.md` in your home and in folders above the project, the `.pib/` and `.pi/` of a project you trust, and folders that your settings name.
 - The files that a link *inside* `skills/` or another protected folder points to, when they are written by their real path, and files in them that are hard linked from elsewhere.
@@ -238,11 +330,11 @@ The check follows symbolic links, `..` and `~`, ignores capitals, and also cover
 
 ## Project trust
 
-The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, and settings, skills, prompts and system prompts in `.pib/` or `.pi/`. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
+The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, settings, skills, prompts and system prompts in `.pib/` or `.pi/`, and each [plugin](plugins.md) in `.pib/plugins/`, which you also have to allow. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
 
 - Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
 - If `trust.json` is there but cannot be read or is not valid, no folder is trusted, whatever `defaultProjectTrust` says, and pib writes nothing to it until you fix or remove it. `--approve` still works.
-- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer. `--approve` is only for the folder you start pib in: leaders in other folders need those to be trusted.
+- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer. `--approve` is only for the folder you start pib in: leaders in other folders, and sessions that go on in another one, need those to be trusted.
 - A thread in the same folder, below it or in a worktree inherits the answer. One that is sent elsewhere needs that folder to be trusted too.
 - Unlike pi, pib also holds back `AGENTS.md` and `CLAUDE.md`. With `--engine pi`, a folder you don't trust runs with `--no-context-files`, which leaves out your global `AGENTS.md` as well.
 
@@ -250,12 +342,54 @@ The first time you start pib in a folder that has files for the agent, it lists 
 
 ## Spending limit
 
-`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
+`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. A project's settings cannot change it. pib warns you once, when 80% is spent.
+
+When it is used up, everything **pauses** and nothing is lost. The line over the box says so:
+
+```
+▲ $5.00 of $5 used · Enter adds $5 and continues · /max-cost for another amount
+```
+
+Enter in an empty box adds the same amount again and lets everyone go on, in all your leaders. A higher `/max-cost`, or `/max-cost none`, does too. Only you can do it: the model has no way to raise the limit.
+
+- Each session goes on from where it was, without repeating what it had finished. A command that the limit cut short is marked as aborted, and the model is told to look at what it did before running it again. Reports that were ready are delivered, and so are messages that nobody had read yet.
+- A message you write to a thread during the pause is kept, and sent when you go on. One to the main session stays in the box.
+- You can leave it for another day. When you come back to the session with `--continue` or `/resume`, pib says what is waiting: Enter goes on and Esc leaves it as it is. If you write something else, the reports go with it and the threads keep waiting. A swarm that was cut comes back as separate threads. A [grind](threads.md#grinding) and [`delusional`](threads.md#delusional) do not go on after you quit: their report is kept.
+- With `-p` and `--mode json` nothing waits: pib ends with an error, and the session keeps what was left for later.
+
+Also:
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
+- A [project](#projects) can have a limit of its own, for the leaders in its folder. When it is used up, those pause and the rest go on. The line over the box then says `$2.00 of $2 for Shop used`, and Enter raises that limit, for this run of pib and for all of them; `/project edit` changes the one in the list. If both limits are used up, each Enter raises one. pib warns once for each limit at 80%. The one of a project counts in the interface only, not with `-p`, and pib warns when it can't be kept because the price of the model is not known.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.
 - The cost of a reply is only known when it ends, so the total can go over by the replies in progress, at most one per working session. A reply cut short counts only what the API had reported by then.
 - Costs come from list prices, not from your bill. OpenRouter says what each reply cost, and pib uses that. The model needs a known price: those in the catalog have one, others need `"cost"` in `models.json`. With `--engine pi`, prices are pi's.
+- With `--engine pi`, a plan is not told from a key: pib shows pi's prices as money.
+
+### With a plan
+
+A plan is not charged by the reply, but it has an end. So pib counts what the same reply would cost with a key, at list prices, and every limit works on that number: yours, the one of a project, and those of `zerg it`, `grind it` and `delusional`. Everywhere else it says `~$0.21 plan`:
+
+```
+▲ ~$5.12 of $5 used of your plan, not charged · Enter adds $5 and continues · /max-cost for another amount
+```
+
+It says nothing about how much of your plan is left: only its owner knows that. Look at what one task takes and choose from there. That is so for ChatGPT and [the plans with a key](providers.md#plans-that-work-with-a-key), except Z.AI's, which look like money.
+
+- Some plans have no prices. pib then takes those of who sells the same model by use, the highest if there are several. If nobody sells it, no limit can be kept, and pib says so before it starts: use another model, or say how many agents, as in `zerg it with 10`.
+- If you use a plan and a key in the same run, both count for the limit, and pib says `part plan`.
+
+**When the plan itself runs out** and there are threads at work, everything pauses as with a spending limit, and nothing is asked again by itself:
+
+```
+▲ The usage limit of your ChatGPT plan is reached · Enter tries again · /model for another model
+```
+
+- Enter goes on from the same place, once the plan has renewed. If it has not, it pauses again. You can quit and come back with `--continue`.
+- If you choose another model first, the threads that used that plan go on with it too, unless you quit in between. pib never does that by itself, because a key costs money.
+- `/max-cost` does not end this pause: more money is not what is missing.
+- With `-p` pib ends and says why. A session without threads just shows the error, and your next message tries again.
+- ChatGPT, OpenCode and Z.AI say clearly that a plan ran out. With the others, pib takes it from a "too many requests" that is still there after the last retry.
 
 ## Good to know
 

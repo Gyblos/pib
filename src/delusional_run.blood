@@ -1,0 +1,1235 @@
+/// `delusional:`, as the hub carries it out: stage by stage, so that whatever is measured is measured
+/// with nothing else at work, and one step at a time, so that nobody waits for it.
+///
+/// Everything happens in one checkout, the bench, and in a worktree for each prototype and each
+/// doubter. What works becomes a commit on a branch; what is broken loses it. The user's files, index
+/// and branch are never touched.
+namespace pib;
+
+/// Survivors that `grind it` goes on with, at most, and its tries in a row without a win.
+priv const GROUND_MOST: u64 = 3
+priv const GROUND_PATIENCE: u64 = 2
+
+@derive(Copy, Eq)
+enum DelusionStage {
+    /// The bench, and the check on the project as it is.
+    Opening,
+    Dreaming,
+    /// The session's turn.
+    Choosing,
+    /// Each measurement, before anything is built.
+    Gauging,
+    Building,
+    Judging,
+    Doubting,
+    /// What the doubters brought.
+    Proving,
+    Grinding,
+    Closing,
+    Over,
+}
+
+@derive(Copy, Eq)
+enum ErrandKind {
+    Open,
+    /// Puts the bench at a commit, with nothing left of what was there.
+    Aim,
+    /// Whether the files that a measurement names are there.
+    Look,
+    Check,
+    Measure,
+    Take,
+    Settle,
+    /// What an agent brings to show that it can't be done.
+    Evidence,
+    /// A doubter's proof, in the project as it was and with the change.
+    ProofBefore,
+    ProofAfter,
+    /// Takes worktrees away.
+    Clear,
+    /// Takes a branch away.
+    Drop,
+    Close,
+}
+
+/// Something to run at the bench for prototype `pick`, from 1, or for none.
+struct Errand {
+    kind: ErrandKind
+    pick: u64 = 0
+    /// The commit, the branch or the command.
+    what: str = ""
+}
+
+struct Delusion {
+    goal: str
+    check: str
+    files: Vec<str>
+    model: str = ""
+    funnel: Funnel
+    /// What the user gave for it, when it is less than the limit.
+    max_cost: Option<f64> = .None
+    /// The name of its worktrees, and the start of its branches.
+    name: str
+    branch: str
+    cwd: str
+    bench: str
+    /// The folder of the session within the repository, "" or ending in a slash.
+    inner: str = ""
+    order: SwarmOrder
+    stage: DelusionStage = .Opening
+    errands: Vec<Errand>
+    running: Errand = Errand { kind: .Open }
+    ran_at: u64 = 0
+    /// How long it took, once it has ended.
+    took: Option<u64> = .None
+    /// How long the check and the measurements took on the start, and may take from then on.
+    slowest_ms: u64 = 0
+    limit_ms: u64 = FIRST_LIMIT_MS
+    proof_limit_ms: u64 = FIRST_LIMIT_MS
+    /// The measurement has run once, and what it has given since.
+    warm: bool = false
+    runs: Vec<f64> = []
+    /// Commits: the user's, and the one that everything starts from.
+    from: str = ""
+    commit: str = ""
+    dirty: bool = false
+    begun: bool = false
+    /// The threads that bring ideas, in the order of the angles.
+    scouts: Vec<str> = []
+    ideas: Vec<Idea> = []
+    picks: Vec<Prototype> = []
+    /// The session has been reminded that it has to choose.
+    nudged: bool = false
+    /// The prototype that `grind it` is at, from 1, or 0.
+    grinding: u64 = 0
+    /// It went through all its stages.
+    complete: bool = false
+    ending: str = ""
+    refused: str = ""
+    again: bool = false
+    began_ms: u64
+    ended_ms: u64 = 0
+    spent: f64 = 0.0
+    paid: Paid = .Money
+    ledger: str = ""
+    summary: str = ""
+}
+
+fn Delusion.survivors(d: Delusion) -> u64 {
+    let n: u64 = 0
+    for p in d.picks {
+        if p.survives() { n += 1 }
+    }
+    n
+}
+
+fn Hub.dreaming(h: Hub) -> bool {
+    let n: u64 = h.delusions.len()
+    n > 0 && h.delusions[n - 1].stage != .Over
+}
+
+/// Whether it waits for the user to raise the spending limit. A command at the bench still ends, but
+/// what it gave is looked at later.
+fn Hub.dream_paused(h: Hub) -> bool {
+    if h.capped.len() == 0 || h.delusions[h.delusions.len() - 1].ending.len() > 0 { return false }
+    if h.grinding() { return h.grind_paused() }
+    if h.judge is .Some(job) { job.done } else { true }
+}
+
+/// Whether it goes on without the session, which only has to choose.
+fn Hub.dreaming_alone(h: Hub) -> bool { h.dreaming() && h.delusions[h.delusions.len() - 1].stage != .Choosing }
+
+/// Whether the files that follow are in the commit $2 of the repository of $1.
+priv const LOOK_SCRIPT: str = r#"
+into "$1" || no "the bench is no longer a git worktree"
+commit=$2; shift 2
+for file in "$@"; do git cat-file -e "$commit:$file" || no "$file is not in the last commit"; done
+printf 'there'
+"#
+
+/// Puts the bench $1 at the commit $2. What git ignores goes too: what one prototype built is not
+/// there for the next.
+priv const AIM_SCRIPT: str = r#"
+into "$1" || no "the bench is no longer a git worktree"
+git reset -q --hard; git clean -qffdx
+quiet checkout -q -f --detach "$2" && git clean -qffdx || no "git could not go to $2"
+printf 'aimed'
+"#
+
+priv const DROP_SCRIPT: str = r#"
+git -C "$1" branch -q -D "$2"
+exit 0
+"#
+
+// ---------------------------------------------------------------------------------------------
+// The ledger
+
+priv fn note_delusion(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let ledger: str = h.delusions[n].ledger.clone()
+    note_event(mut h, "delusional", ledger, move w, text)
+}
+
+priv fn delusion_line(h: Hub, n: u64, kind: str) -> std.json.Writer needs { std.sys.Clock } {
+    let w: std.json.Writer = open_line("delusional_$kind")
+    w.field_str("run", h.delusions[n].branch)
+    w
+}
+
+/// What says who did it.
+priv fn put_thread(mut w: std.json.Writer, h: Hub, id: str) {
+    w.field_str("thread", id)
+    if h.find(id) is .Some(i) {
+        w.field_str("model", h.threads[i].model)
+        w.field_str("thinking", h.threads[i].thinking)
+        w.field_str("sessionFile", h.threads[i].session_file)
+    }
+}
+
+priv fn put_words(mut w: std.json.Writer, name: str, words: Vec<str>) {
+    w.key(name)
+    w.begin_array()
+    for x in words { w.str(x) }
+    w.end_array()
+}
+
+priv fn put_numbers(mut w: std.json.Writer, name: str, numbers: Vec<u64>) {
+    w.key(name)
+    w.begin_array()
+    for x in numbers { w.f64(x.to_f64()) }
+    w.end_array()
+}
+
+priv fn note_opening(mut h: Hub, n: u64) needs { Sys } {
+    let d: view Delusion = h.delusions[n]
+    let f: view Funnel = d.funnel
+    let w: std.json.Writer = delusion_line(h, n, "start")
+    w.field_u64("version", 1)
+    w.field_str("goal", d.goal)
+    w.field_str("cwd", d.cwd)
+    w.field_str("check", d.check)
+    put_words(mut w, "files", d.files)
+    w.field_str("commit", d.commit)
+    w.field_u64("ideas", f.ideas)
+    w.field_u64("agents", f.scouts)
+    w.field_u64("tries", f.tries)
+    put_number(mut w, "maxCost", f.money)
+    if f.money is .Some(_) {
+        for (name, amount) in [("forIdeas", f.for_ideas), ("forPrototypes", f.for_tries), ("forDoubts", f.for_doubts), ("forGrind", f.for_grind)] { w.field_f64(name, amount) }
+    }
+    w.end_object()
+    let split: str = if f.money is .Some(all) { ". At most $$${money(all)}${if h.payer(h.threads[0].model) == .Plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)}, prototypes $$${money(f.for_tries)}, doubters $$${money(f.for_doubts)}, and grind it with what is left" } else { "" }
+    let text: str = "The check passes. ${f.ideas} ideas from ${f.scouts} agents, ${f.tries} prototypes, a doubter for each that works$split"
+    note_delusion(mut h, n, move w, text)
+}
+
+priv fn note_ideas(mut h: Hub, n: u64) needs { Sys } {
+    let wild: u64 = 0
+    for k in 0..h.delusions[n].ideas.len() {
+        let i: Idea = h.delusions[n].ideas[k].clone()
+        if i.wild { wild += 1 }
+        let w: std.json.Writer = delusion_line(h, n, "idea")
+        w.field_u64("idea", i.number)
+        w.field_str("angle", i.angle)
+        w.field_str("text", i.text)
+        w.field_str("gain", i.gain)
+        w.field_str("measure", i.measure)
+        w.field_bool("impossible", i.wild)
+        w.field_str("cannot", i.cannot)
+        w.field_str("measured", i.evidence)
+        w.field_bool("brushedOff", i.brushed_off)
+        w.field_f64("cost", i.cost)
+        put_thread(mut w, h, i.thread)
+        w.end_object()
+        let line: str = w.finish()
+        if h.delusions[n].ledger.len() > 0 { append_text(h.delusions[n].ledger, "$line\n") }
+    }
+    // Many lines for the record, and one for whoever watches.
+    let w: std.json.Writer = delusion_line(h, n, "ideas")
+    let count: u64 = h.delusions[n].ideas.len()
+    w.field_u64("ideas", count)
+    w.field_u64("impossible", wild)
+    w.field_f64("cost", h.spent - h.delusions[n].order.since)
+    w.end_object()
+    note_delusion(mut h, n, move w, "${how_many_of(count, "idea", "ideas")}, $wild of them sound impossible")
+}
+
+priv fn note_pick(mut h: Hub, n: u64, k: u64) needs { Sys } {
+    let p: Prototype = h.delusions[n].picks[k].clone()
+    let w: std.json.Writer = delusion_line(h, n, "pick")
+    w.field_u64("pick", p.number)
+    put_numbers(mut w, "ideas", p.ideas)
+    w.field_str("name", p.name)
+    w.field_str("why", p.why)
+    w.field_str("build", p.build)
+    w.field_str("givesUp", p.gives_up)
+    w.field_str("measure", p.plan.measure)
+    w.field_str("better", if !p.numbered() { "" } else if p.plan.higher { "higher" } else { "lower" })
+    w.field_str("unit", p.plan.unit)
+    put_words(mut w, "files", p.plan.files)
+    put_measured(mut w, p.before)
+    w.end_object()
+    note_delusion(mut h, n, move w, "picked ${p.number}, ${p.name}${if p.before is .Some(m) { ", ${p.plan.shown(m.number)} now" } else { ", without a number" }}${if p.why.len() > 0 { ": ${p.why}" } else { "" }}")
+}
+
+priv fn note_prototype(mut h: Hub, n: u64, k: u64) needs { Sys } {
+    let p: Prototype = h.delusions[n].picks[k].clone()
+    let w: std.json.Writer = delusion_line(h, n, "prototype")
+    w.field_u64("pick", p.number)
+    w.field_str("claim", p.claim)
+    w.field_bool("works", p.works)
+    w.field_str("reason", p.reason)
+    put_measured(mut w, p.after)
+    put_number(mut w, "before", if p.before is .Some(m) { .Some(m.number) } else { .None })
+    w.field_str("branch", p.branch)
+    w.field_str("commit", p.commit)
+    w.field_f64("cost", p.cost)
+    w.field_u64("ms", p.ms)
+    put_thread(mut w, h, p.thread)
+    w.end_object()
+    let gained: str = p.gained()
+    note_delusion(mut h, n, move w, "prototype ${p.number}, ${p.name}, ${if p.works { "works${if gained.len() > 0 { ", $gained" } else { "" }}" } else { "is out: ${p.reason}" }}")
+}
+
+priv fn note_doubt(mut h: Hub, n: u64, k: u64) needs { Sys } {
+    let p: Prototype = h.delusions[n].picks[k].clone()
+    let w: std.json.Writer = delusion_line(h, n, "doubt")
+    w.field_u64("pick", p.number)
+    w.field_str("verdict", p.verdict.text())
+    w.field_str("doubt", p.doubt)
+    w.field_str("proof", p.proof)
+    w.field_f64("cost", p.doubt_cost)
+    put_thread(mut w, h, p.doubter)
+    w.end_object()
+    note_delusion(mut h, n, move w, "doubter of ${p.number}, ${p.name}: ${p.doubt_text()}")
+}
+
+/// What became of every idea, one line each, and of it all. One that never began leaves no record.
+priv fn note_ending(mut h: Hub, n: u64) needs { Sys } {
+    if h.delusions[n].refused.len() > 0 && h.delusions[n].ending.len() == 0 { return }
+    if !h.delusions[n].begun { h.delusions[n].ledger = "" }
+    for k in 0..h.delusions[n].ideas.len() {
+        let i: Idea = h.delusions[n].ideas[k].clone()
+        let (fate, reason) = h.delusions[n].fate_of(i)
+        let cost: f64 = i.cost
+        if i.pick > 0 {
+            let p: view Prototype = h.delusions[n].picks[i.pick - 1]
+            cost += (p.cost + p.doubt_cost + p.grind_cost) / p.ideas.len().to_f64()
+        }
+        let w: std.json.Writer = delusion_line(h, n, "fate")
+        w.field_u64("idea", i.number)
+        w.field_u64("pick", i.pick)
+        w.field_str("fate", fate)
+        w.field_str("reason", reason)
+        w.field_f64("cost", cost)
+        w.end_object()
+        let line: str = w.finish()
+        if h.delusions[n].ledger.len() > 0 { append_text(h.delusions[n].ledger, "$line\n") }
+    }
+    let d: view Delusion = h.delusions[n]
+    let w: std.json.Writer = delusion_line(h, n, "end")
+    w.field_str("reason", d.ending)
+    w.field_bool("complete", d.complete)
+    w.field_u64("ideas", d.ideas.len())
+    w.field_u64("picks", d.picks.len())
+    w.field_u64("survived", d.survivors())
+    let branches: Vec<str> = []
+    for p in d.picks {
+        if p.survives() { branches.push(p.branch.clone()) }
+    }
+    put_words(mut w, "branches", branches)
+    w.field_f64("cost", d.spent)
+    w.field_u64("ms", d.ended_ms - d.began_ms)
+    w.end_object()
+    let text: str = d.outcome()
+    note_delusion(mut h, n, move w, text)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tools
+
+fn tool_delusional(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let order: SwarmOrder = match h.order {
+        .Some(o) if i == 0 && o.way == .Delusional => o.clone(),
+        _ => {
+            answer(mut h, i, call_id, "thread_delusional is for when the user writes \"delusional:\".", true)
+            return
+        },
+    }
+    // From here on it knows of it: if it gives up, what is wrong is for the user to hear.
+    order.reminded = true
+    h.order = .Some(order.clone())
+    let cwd: str = h.threads[0].cwd.clone()
+    let (goal, check, model): (str, str, str) = (from_here(j_str_or(args, "goal", "").trim(), cwd), from_here(j_str_or(args, "check", ""), cwd), j_str_or(args, "model", ""))
+    let files: Vec<str> = []
+    let problem: str = if goal.len() == 0 { "It needs goal: what the user wants" } else if check.trim().len() == 0 { "It needs check: the command that has to keep passing; without tests, one that builds or runs the program" } else { "" }
+    if args.get_view("files") is .Some(list) && list.is_array() {
+        for k in 0..list.len() {
+            if list.at_view(k) is .Some(v) && v.as_str() is .Some(file) {
+                match measured_file(file, cwd) {
+                    .Some(path) => files.push(path),
+                    .None => { problem = "\"$file\" is not a file inside $cwd: files has to name each one from there" },
+                }
+            }
+        }
+    }
+    let max_cost: Option<f64> = j_f64(args, "max_cost")
+    if max_cost is .Some(v) && !(v > 0.0) { max_cost = .None }
+    if problem.len() == 0 && max_cost is .None && money_unsaid(mut h, call_id) { return }
+    if problem.len() == 0 { problem = spawn_problem(h, 0, part_args("x", "x", model, false)) }
+    let of_agents: Option<Model> = h.pick_model(if model.len() > 0 { split_thinking(model).0 } else { h.threads[0].model.clone() })
+    let each: f64 = if of_agents is .Some(m) { h.cost_of_one(m) } else { 0.0 }
+    if problem.len() == 0 && max_cost is .Some(_) && !runs_pi(h.options) && of_agents is .Some(m) && !m.priced { problem = no_price(m) }
+    let funnel: Funnel = Funnel {}
+    if problem.len() == 0 {
+        let left: Option<f64> = if max_cost is .Some(most) { .Some(most - (h.spent - order.since)) } else { .None }
+        let wanted: u64 = j_u64_or(args, "tries", 0)
+        match h.plan_delusion(j_u64_or(args, "ideas", 0), if wanted > 0 { wanted } else { order.funnel_tries() }, each, left) {
+            .Ok(f) => { funnel = f },
+            .Err(why) => { problem = "$why. Tell the user" },
+        }
+    }
+    if problem.len() > 0 {
+        answer(mut h, i, call_id, "Nothing was started. $problem", true)
+        return
+    }
+    let mark: str = random_hex(3)
+    let name: str = "delusional-${std.sys.Process.pid()}-$mark"
+    let bench: str = std.path.join(std.path.join(h.config.dir, "worktrees"), name)
+    let ledger: str = ledger_path(h, "delusional", mark)
+    h.order = .None
+    h.delusions.push(Delusion {
+        goal, check, files, model, funnel, max_cost, name, branch: "pib/delusional-$mark", cwd, bench, order, began_ms: mono_ms(), ledger,
+        errands: [Errand { kind: .Open }, Errand { kind: .Check }],
+    })
+    hold_session(mut h, call_id)
+}
+
+/// The prototypes that the word itself asked for: `delusional 3:`.
+priv fn SwarmOrder.funnel_tries(o: SwarmOrder) -> u64 {
+    if said_word(o.said) is .Some(w) { w.count } else { 0 }
+}
+
+fn tool_pick(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let n: u64 = h.delusions.len()
+    if i != 0 || n == 0 || h.delusions[n - 1].stage != .Choosing || h.delusions[n - 1].ending.len() > 0 {
+        answer(mut h, i, call_id, "thread_pick is for choosing among the ideas that thread_delusional returns, once.", true)
+        return
+    }
+    n -= 1
+    let d: Delusion = h.delusions[n].clone()
+    let base: GrindPlan = GrindPlan { goal: d.goal, measure: "", check: d.check, higher: false, files: d.files.clone(), patience: GROUND_PATIENCE, model: d.model }
+    let (picks, rest): (Vec<Prototype>, Vec<(u64, str)>) = match read_picks(args, d.ideas, d.funnel.tries, base, d.cwd) {
+        .Ok(found) => found,
+        .Err(why) => {
+            answer(mut h, i, call_id, "Nothing was built. $why.", true)
+            return
+        },
+    }
+    unpick(mut h, n)
+    for p in picks {
+        for number in p.ideas { h.delusions[n].ideas[number - 1].pick = p.number }
+    }
+    for (number, why) in rest { h.delusions[n].ideas[number - 1].why = why.clone() }
+    let errands: Vec<Errand> = []
+    let asked: Vec<str> = []
+    let named: bool = false
+    for p in picks {
+        if p.plan.files.len() > d.files.len() { named = true }
+        if !p.numbered() || asked.contains(p.plan.measure) { continue }
+        asked.push(p.plan.measure.clone())
+        errands.push(Errand { kind: .Measure, pick: p.number })
+    }
+    let first: Vec<Errand> = []
+    if named { first.push(Errand { kind: .Look }) }
+    if errands.len() > 0 {
+        first.push(Errand { kind: .Aim, what: d.commit })
+        first.push(Errand { kind: .Check })
+    }
+    for e in errands { first.push(e.clone()) }
+    h.delusions[n].picks = picks
+    h.delusions[n].errands = first
+    h.delusions[n].stage = .Gauging
+    hold_session(mut h, call_id)
+}
+
+/// No idea is part of anything, before or after a choice.
+priv fn unpick(mut h: Hub, n: u64) {
+    for k in 0..h.delusions[n].ideas.len() {
+        h.delusions[n].ideas[k].pick = 0
+        h.delusions[n].ideas[k].why = ""
+    }
+}
+
+/// The session waits for the answer to this call.
+priv fn hold_session(mut h: Hub, call_id: str) needs { Sys } {
+    // A month: it has reasons of its own to end.
+    h.threads[0].wait = .Some(Wait { call_id: call_id.clone(), ids: [DELUSION_ID], deadline_ms: mono_ms() + 30 * 86400000 })
+    h.threads[0].status = .Waiting
+    announce(mut h, 0, "waiting")
+}
+
+/// Tells the session where it stands: as the answer to its call, or as a message when the user has
+/// interrupted that. `wrong` says that the call has failed.
+priv fn tell_session(mut h: Hub, text: str, wrong: bool) needs { Sys } {
+    let call_id: str = if h.threads[0].wait is .Some(w) && listed(w.ids, DELUSION_ID) { w.call_id.clone() } else { "" }
+    if call_id.len() == 0 {
+        h.threads[0].inbox.push(Note { from: DELUSION_ID, text: "[Message from pib]\n$text" })
+        // Stopped by the user while the session had nothing of its own to do: nothing else would end it.
+        if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
+        if h.capped.len() > 0 { record_kept(mut h, 0) }
+    } else if wrong {
+        h.threads[0].wait = .None
+        h.threads[0].status = .Running
+        answer(mut h, 0, call_id, text, true)
+    } else {
+        check_wait(mut h, 0, false)
+    }
+}
+
+/// The session has stopped without choosing: reminds it once. Returns whether it did.
+fn remind_pick(mut h: Hub, aborted: bool) -> bool needs { Sys } {
+    let n: u64 = h.delusions.len() - 1
+    // One that the spending limit stopped chooses when it goes on.
+    if h.delusions[n].stage != .Choosing || h.delusions[n].ending.len() > 0 || h.threads[0].on_hold() { return false }
+    if aborted || h.threads[0].error.len() > 0 {
+        h.delusions[n].ending = if aborted { "you stopped it" } else { "the session failed: ${brief(h.threads[0].error, 200)}" }
+        return false
+    }
+    if h.delusions[n].nudged {
+        h.delusions[n].ending = "the session did not choose any idea"
+        return false
+    }
+    h.delusions[n].nudged = true
+    let none: Vec<Block> = []
+    hub_prompt(mut h, 0, "[Message from pib]\nYou have not chosen among the ideas for \"delusional\". Call thread_pick now, or thread_stop with the id \"$DELUSION_ID\" if none of them is worth trying, and tell the user why.", "followUp", none)
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// The agents
+
+priv fn part_args(name: str, task: str, model: str, apart: bool) -> std.json.Value {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("name", name)
+    w.field_str("task", task)
+    w.field_str("model", model)
+    w.field_bool("worktree", apart)
+    w.end_object()
+    j_parse(w.finish()) ?? .Null
+}
+
+/// Starts an agent of a stage that has `amount` dollars for `count` of them. Those that change files
+/// work in `tree`, from the commit `base`; the others look around at the bench. Returns its id, or ""
+/// when it can't be, and then it ends it all.
+priv fn start_part(mut h: Hub, n: u64, part: str, name: str, task: str, amount: f64, count: u64, tree: str, base: str) -> str needs { Sys } {
+    let args: std.json.Value = part_args(name, task, h.delusions[n].model, tree.len() > 0)
+    let problem: str = spawn_problem(h, 0, args)
+    if problem.len() > 0 {
+        h.delusions[n].ending = problem
+        return ""
+    }
+    let i: u64 = enlist_thread(mut h, 0, args)
+    h.threads[i].of_grind = true
+    h.threads[i].part = part.clone()
+    h.threads[i].rush = true
+    if h.delusions[n].funnel.money is .Some(_) { h.threads[i].quota = .Some(amount / count.to_f64()) }
+    if tree.len() > 0 {
+        h.threads[i].worktree = tree.clone()
+        h.threads[i].branch = "pib/${last_part(tree)}"
+        h.threads[i].base = base.clone()
+    } else {
+        let folder: str = std.path.join(h.delusions[n].bench, h.delusions[n].inner)
+        h.threads[i].cwd = if folder.ends_with("/") { folder[0..folder.len() - 1].clone() } else { folder }
+        // It is the same project.
+        h.threads[i].trust = h.threads[0].trust.clone()
+        // To have an idea takes less thinking than to carry it out.
+        let level: str = h.threads[i].thinking.clone()
+        if level != "" && level != "off" && level != "minimal" && split_thinking(h.delusions[n].model).1.len() == 0 { h.threads[i].thinking = "low" }
+    }
+    let id: str = h.threads[i].id.clone()
+    settle_thread(mut h, i, 0, "", false)
+    id
+}
+
+/// Whether an agent has ended, with its process, which may still have something at work in its folder.
+priv fn part_over(mut h: Hub, id: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let i: u64 = h.find(id) ?? return true
+    if h.threads[i].status.unfinished() || h.threads[i].on_hold() || h.threads[i].preparing { return false }
+    if h.workers[i] is .None { return true }
+    if !h.threads[i].closing { shut_down(mut h, i) }
+    false
+}
+
+/// What went wrong with an agent, or "".
+priv fn part_problem(h: Hub, id: str) -> str {
+    let i: u64 = h.find(id) ?? return "its agent is gone"
+    if h.threads[i].status == .Stopped { return "it was stopped" }
+    if h.threads[i].status != .Done { return "its agent failed: ${brief(h.threads[i].error, 200)}" }
+    ""
+}
+
+priv fn part_cost(h: Hub, id: str) -> f64 { if h.find(id) is .Some(i) { h.threads[i].cost } else { 0.0 } }
+priv fn part_report(h: Hub, id: str) -> str { if h.find(id) is .Some(i) { h.threads[i].report.clone() } else { "" } }
+
+priv fn retire_part(mut h: Hub, n: u64, id: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let cwd: str = h.delusions[n].cwd.clone()
+    if h.find(id) is .Some(i) { retire_thread(mut h, i, cwd) }
+}
+
+priv fn start_scouts(mut h: Hub, n: u64) needs { Sys } {
+    h.delusions[n].stage = .Dreaming
+    let f: Funnel = h.delusions[n].funnel.clone()
+    let looks: Vec<Angle> = angles()
+    for k in 0..f.scouts {
+        let id: str = start_part(mut h, n, "scout", looks[k].name, scout_task(h.delusions[n].goal, looks[k], f.share), f.for_ideas, f.scouts, "", "")
+        if id.len() == 0 { return }
+        h.delusions[n].scouts.push(id)
+    }
+}
+
+priv fn start_builders(mut h: Hub, n: u64) needs { Sys } {
+    for k in 0..h.delusions[n].picks.len() { note_pick(mut h, n, k) }
+    h.delusions[n].stage = .Building
+    let f: Funnel = h.delusions[n].funnel.clone()
+    let (bench, base): (str, str) = (h.delusions[n].bench.clone(), h.delusions[n].commit.clone())
+    for k in 0..h.delusions[n].picks.len() {
+        let p: Prototype = h.delusions[n].picks[k].clone()
+        let tree: str = "$bench-try-${p.number}"
+        let id: str = start_part(mut h, n, "builder", p.name, p.task(h.delusions[n].goal), f.for_tries, f.tries, tree, base)
+        if id.len() == 0 { return }
+        h.delusions[n].picks[k].thread = id
+        h.delusions[n].picks[k].worktree = tree
+        h.delusions[n].picks[k].started_ms = mono_ms()
+    }
+}
+
+priv fn start_doubters(mut h: Hub, n: u64) needs { Sys } {
+    h.delusions[n].stage = .Doubting
+    let f: Funnel = h.delusions[n].funnel.clone()
+    let (bench, base): (str, str) = (h.delusions[n].bench.clone(), h.delusions[n].commit.clone())
+    for k in 0..h.delusions[n].picks.len() {
+        let p: Prototype = h.delusions[n].picks[k].clone()
+        if !p.works { continue }
+        let tree: str = "$bench-try-${p.number}-doubt"
+        let id: str = start_part(mut h, n, "doubter", "doubt ${p.name}", p.doubt_task(h.delusions[n].goal, base), f.for_doubts, f.tries, tree, p.commit)
+        if id.len() == 0 { return }
+        h.delusions[n].picks[k].doubter = id
+        h.delusions[n].picks[k].doubt_tree = tree
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step by step
+
+/// The files that a prototype may not change, from the root of the repository, where git wants them.
+priv fn Delusion.guarded(d: Delusion, files: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files { out.push("${d.inner}$f") }
+    out
+}
+
+/// Goes on with it, if there is one. Never waits. `grind it` uses the same bench command, so while it
+/// works nothing else does.
+fn step_delusion(mut h: Hub) needs { Sys } {
+    if !h.dreaming() || h.grinding() { return }
+    let n: u64 = h.delusions.len() - 1
+    match move std.mem.replace(mut h.judge, .None) {
+        .Some(running) => {
+            let job: BashJob = move running
+            job.step(0)
+            if job.done && h.delusions[n].took is .None { h.delusions[n].took = .Some(mono_ms() - h.delusions[n].ran_at) }
+            // What it gave may start agents, or be for the session: not during a pause.
+            if !job.done || h.capped.len() > 0 && h.delusions[n].ending.len() == 0 {
+                keep_judging(mut h, move job)
+                return
+            }
+            let done: BenchRun = bench_run(move job)
+            done.ms = h.delusions[n].took ?? 0
+            errand_done(mut h, n, done)
+        },
+        .None => {},
+    }
+    if h.judge is .None && h.dreaming() { delusion_rest(mut h, n) }
+}
+
+/// Starts the next thing at the bench.
+priv fn next_errand(mut h: Hub, n: u64) needs { Sys } {
+    let e: Errand = h.delusions[n].errands.remove(0) ?? return
+    h.delusions[n].running = e.clone()
+    h.delusions[n].ran_at = mono_ms()
+    h.delusions[n].took = .None
+    let d: Delusion = h.delusions[n].clone()
+    let folder: str = std.path.join(d.bench, d.inner)
+    let p: Prototype = if e.pick > 0 { d.picks[e.pick - 1].clone() } else { Prototype { ideas: [], name: "", plan: GrindPlan { goal: "", measure: "", check: "", higher: false } } }
+    match e.kind {
+        .Open => {
+            let args: Vec<str> = [d.cwd.clone(), d.bench.clone(), "delusional", "HEAD"]
+            for f in d.files { args.push(f.clone()) }
+            judge_git(mut h, d.cwd, OPEN_SCRIPT, args)
+        },
+        .Aim => judge_git(mut h, d.cwd, AIM_SCRIPT, [d.bench.clone(), e.what.clone()]),
+        .Look => {
+            let args: Vec<str> = [d.bench.clone(), d.commit.clone()]
+            for one in d.picks {
+                for f in d.guarded(one.plan.files) { args.push(f.clone()) }
+            }
+            judge_git(mut h, d.cwd, LOOK_SCRIPT, args)
+        },
+        .Check => judge_command(mut h, folder, d.limit_ms, d.check),
+        .Measure => judge_command(mut h, folder, d.limit_ms, p.plan.measure),
+        .Take => {
+            let args: Vec<str> = [p.worktree.clone(), d.commit.clone(), d.bench.clone()]
+            for f in d.guarded(p.plan.files) { args.push(f.clone()) }
+            judge_git(mut h, d.cwd, TAKE_SCRIPT, args)
+        },
+        .Settle => {
+            let message: str = "${p.name}\n\n${if p.gained().len() > 0 { "${p.gained()}, measured by pib." } else { "Not measured." }} A prototype of pib's \"delusional\"."
+            let args: Vec<str> = [d.bench.clone(), if p.reason.len() == 0 { "keep" } else { "drop" }, message, "${d.branch}-${p.number}", p.worktree.clone()]
+            for f in d.guarded(p.plan.files) { args.push(f.clone()) }
+            judge_git(mut h, d.cwd, SETTLE_SCRIPT, args)
+        },
+        .Evidence => judge_command(mut h, folder, d.limit_ms, e.what),
+        .ProofBefore => judge_command(mut h, folder, FIRST_LIMIT_MS, p.proof),
+        .ProofAfter => judge_command(mut h, folder, d.proof_limit_ms, p.proof),
+        .Clear => {
+            let args: Vec<str> = [d.cwd.clone()]
+            for one in d.picks {
+                if one.doubt_tree.len() > 0 { args.push(one.doubt_tree.clone()) }
+            }
+            judge_git(mut h, d.cwd, CLOSE_SCRIPT, args)
+        },
+        .Drop => judge_git(mut h, d.cwd, DROP_SCRIPT, [d.cwd.clone(), e.what.clone()]),
+        .Close => judge_git(mut h, d.cwd, CLOSE_SCRIPT, d.trees()),
+    }
+}
+
+/// The folder of the repository and every worktree that may still be there.
+priv fn Delusion.trees(d: Delusion) -> Vec<str> {
+    let out: Vec<str> = [d.cwd.clone(), d.bench.clone()]
+    for p in d.picks {
+        if p.worktree.len() > 0 { out.push(p.worktree.clone()) }
+        if p.doubt_tree.len() > 0 { out.push(p.doubt_tree.clone()) }
+    }
+    out
+}
+
+/// It can't start: takes the bench away and says why.
+priv fn refuse_delusion(mut h: Hub, n: u64, why: str, again: bool) {
+    h.delusions[n].refused = why.clone()
+    h.delusions[n].again = again
+    h.delusions[n].stage = .Closing
+    h.delusions[n].errands = [Errand { kind: .Close }]
+}
+
+/// The choice can't go on as it is: the session corrects it.
+priv fn refuse_picks(mut h: Hub, n: u64, why: str) needs { Sys } {
+    h.delusions[n].stage = .Choosing
+    h.delusions[n].errands = []
+    h.delusions[n].picks = []
+    unpick(mut h, n)
+    h.delusions[n].nudged = false
+    tell_session(mut h, "Nothing was built. $why\n\nCorrect it and call thread_pick again with all the picks.", true)
+}
+
+/// Prototype `k` does not work: its worktree goes, and what is on the bench.
+priv fn discard(mut h: Hub, n: u64, k: u64, why: str) {
+    h.delusions[n].picks[k].reason = why.clone()
+    h.delusions[n].errands = [Errand { kind: .Settle, pick: k + 1 }]
+}
+
+/// Goes on to measure prototype `pick` or, when it has no number, to keep it.
+priv fn after_check(mut h: Hub, n: u64, pick: u64) {
+    if h.delusions[n].stage != .Judging { return }
+    h.delusions[n].errands = [Errand { kind: if h.delusions[n].picks[pick - 1].numbered() { .Measure } else { .Settle }, pick }]
+}
+
+/// What comes after a command that has ended.
+priv fn errand_done(mut h: Hub, n: u64, done: BenchRun) needs { Sys } {
+    let e: Errand = h.delusions[n].running.clone()
+    if e.kind == .Close {
+        delusion_over(mut h, n)
+        return
+    }
+    // What git has done counts even when it is ending; the rest was only on its way to something.
+    if h.delusions[n].ending.len() > 0 && e.kind != .Open && e.kind != .Settle { return }
+    let said: str = if done.text.trim().len() > 0 { ending_of(done.text) } else { done.problem.clone() }
+    let judging: bool = h.delusions[n].stage == .Judging
+    if !judging && (e.kind == .Check || e.kind == .Measure) && done.ms > h.delusions[n].slowest_ms { h.delusions[n].slowest_ms = done.ms }
+    match e.kind {
+        .Open => {
+            let lines: Vec<str> = std.text.split(done.text, "\n")
+            if lines.len() < 5 || lines[0] != "open" {
+                refuse_delusion(mut h, n, said, done.code != 3)
+                return
+            }
+            h.delusions[n].from = lines[1].clone()
+            h.delusions[n].commit = lines[2].clone()
+            h.delusions[n].dirty = lines[3] == "1"
+            h.delusions[n].inner = lines[4].clone()
+        },
+        .Aim => {
+            if done.text != "aimed" { h.delusions[n].ending = "git failed at the bench: ${brief(said, 300)}" }
+        },
+        .Look => {
+            if done.text != "there" && !done.text.contains("is not in the last commit") {
+                h.delusions[n].ending = "git failed at the bench: ${brief(said, 300)}"
+            } else if done.text != "there" {
+                refuse_picks(mut h, n, "Of the files that no prototype may change, ${brief(said, 300)}")
+            }
+        },
+        .Check => {
+            if done.problem.len() == 0 {
+                if h.delusions[n].stage == .Opening {
+                    h.delusions[n].begun = true
+                    note_opening(mut h, n)
+                    start_scouts(mut h, n)
+                } else {
+                    after_check(mut h, n, e.pick)
+                }
+            } else if judging {
+                discard(mut h, n, e.pick - 1, "the check failed: ${done.problem}")
+            } else if h.delusions[n].stage == .Opening {
+                refuse_delusion(mut h, n, "The check does not pass on the last commit, before any change. ${done.problem}\n\n${ending_of(done.text)}", true)
+            } else {
+                h.delusions[n].ending = "the check, which passed at the start, failed the second time on the same commit: ${done.problem}"
+            }
+        },
+        .Measure => take_number(mut h, n, e, done),
+        .Take => {
+            if done.text == "taken" { return }
+            let k: u64 = e.pick - 1
+            let why: str = brief(said, 300)
+            let report: str = part_report(h, h.delusions[n].picks[k].thread)
+            let cannot: str = said_after(report, "can't")
+            if cannot.len() == 0 { cannot = said_after(report, "can’t") }
+            if why != "it changed nothing" || cannot.len() == 0 {
+                discard(mut h, n, k, why)
+                return
+            }
+            let script: str = last_script(report)
+            discard(mut h, n, k, "it gave up without a measurement, so it is not ruled out: $cannot")
+            if script.len() == 0 { return }
+            h.delusions[n].picks[k].doubt = cannot
+            h.delusions[n].errands = [Errand { kind: .Evidence, pick: e.pick, what: script }, Errand { kind: .Settle, pick: e.pick }]
+        },
+        .Evidence => {
+            let k: u64 = e.pick - 1
+            let cannot: str = std.mem.replace(mut h.delusions[n].picks[k].doubt, "")
+            let lines: Vec<str> = std.text.split(done.text.trim(), "\n")
+            let shown: str = brief(lines[lines.len() - 1], 200)
+            h.delusions[n].picks[k].reason = if done.problem.len() > 0 { "it gave up, and what should show why does not work (${done.problem}), so it is not ruled out: $cannot" } else if shown.len() == 0 { "it gave up, and what should show why prints nothing, so it is not ruled out: $cannot" } else { "it can't be done, it says: $cannot. Its measurement, run by pib, gives: $shown" }
+        },
+        .Settle => settle_prototype(mut h, n, e.pick - 1, done),
+        .ProofBefore => {
+            if done.problem.len() > 0 {
+                h.delusions[n].errands = []
+                close_doubt(mut h, n, e.pick - 1, .Unproven, "its proof does not pass without the change either, so it says nothing about the change")
+                return
+            }
+            h.delusions[n].proof_limit_ms = later_limit(done.ms)
+        },
+        .ProofAfter => {
+            let k: u64 = e.pick - 1
+            if done.problem.len() == 0 {
+                close_doubt(mut h, n, k, .Unproven, "its proof passes with the change too")
+                return
+            }
+            h.delusions[n].errands = [Errand { kind: .Drop, pick: e.pick, what: h.delusions[n].picks[k].branch.clone() }]
+            close_doubt(mut h, n, k, .Broken, "")
+        },
+        .Clear => {
+            for k in 0..h.delusions[n].picks.len() { h.delusions[n].picks[k].doubt_tree = "" }
+        },
+        _ => {},
+    }
+}
+
+/// One run of a measurement has ended.
+priv fn take_number(mut h: Hub, n: u64, e: Errand, done: BenchRun) needs { Sys } {
+    let k: u64 = e.pick - 1
+    let judging: bool = h.delusions[n].stage == .Judging
+    let p: Prototype = h.delusions[n].picks[k].clone()
+    let value: Result<f64, str> = if done.problem.len() > 0 { .Err(done.problem.clone()) } else { number_in(done.text) }
+    let got: f64 = match value {
+        .Ok(v) => v,
+        .Err(why) => {
+            h.delusions[n].warm = false
+            h.delusions[n].runs = []
+            if judging { discard(mut h, n, k, "the measurement failed: $why") } else { refuse_picks(mut h, n, "The measurement of \"${p.name}\" does not work in the project as it is: $why\n\n${ending_of(done.text)}") }
+            return
+        },
+    }
+    if h.delusions[n].warm { h.delusions[n].runs.push(got) }
+    h.delusions[n].warm = true
+    if h.delusions[n].runs.len() < (if done.ms > SLOW_MS { RUNS_IF_SLOW } else { RUNS }) {
+        let next: Vec<Errand> = [e.clone()]
+        for x in h.delusions[n].errands { next.push(x.clone()) }
+        h.delusions[n].errands = next
+        return
+    }
+    let all: Measured = measured(h.delusions[n].runs)
+    h.delusions[n].warm = false
+    h.delusions[n].runs = []
+    if !judging {
+        for j in 0..h.delusions[n].picks.len() {
+            if h.delusions[n].picks[j].plan.measure == p.plan.measure { h.delusions[n].picks[j].before = .Some(all.clone()) }
+        }
+        return
+    }
+    h.delusions[n].picks[k].after = .Some(all.clone())
+    h.delusions[n].errands = [Errand { kind: .Settle, pick: e.pick }]
+    if p.before is .Some(before) { h.delusions[n].picks[k].reason = p.plan.verdict(before, all) }
+}
+
+/// The bench is clean again: writes down what came of prototype `k`.
+priv fn settle_prototype(mut h: Hub, n: u64, k: u64, done: BenchRun) needs { Sys } {
+    let lines: Vec<str> = std.text.split(done.text, "\n")
+    let sound: bool = lines.len() >= 4 && lines[0] == "settled"
+    if !sound {
+        h.delusions[n].ending = "git failed at the bench: ${brief("${done.text} ${done.problem}", 300)}"
+        if h.delusions[n].picks[k].reason.len() == 0 { h.delusions[n].picks[k].reason = "git could not commit it" }
+    } else if h.delusions[n].picks[k].reason.len() == 0 && lines[3].len() > 0 {
+        h.delusions[n].picks[k].reason = lines[3].clone()
+    }
+    if h.delusions[n].picks[k].reason.len() == 0 {
+        h.delusions[n].picks[k].works = true
+        h.delusions[n].picks[k].commit = lines[1].clone()
+        h.delusions[n].picks[k].branch = lines[2].clone()
+    }
+    close_prototype(mut h, n, k, sound)
+}
+
+/// Closes the account of whoever built prototype `k`. `cleared` says that its worktree is gone.
+priv fn close_prototype(mut h: Hub, n: u64, k: u64, cleared: bool) needs { Sys } {
+    let id: str = h.delusions[n].picks[k].thread.clone()
+    let report: str = part_report(h, id)
+    let claim: str = said_after(report, "claim")
+    h.delusions[n].picks[k].claim = if claim.len() > 0 { claim } else { brief(gist(report), 200) }
+    h.delusions[n].picks[k].cost = part_cost(h, id)
+    h.delusions[n].picks[k].ms = if h.delusions[n].picks[k].started_ms > 0 { mono_ms() - h.delusions[n].picks[k].started_ms } else { 0 }
+    h.delusions[n].picks[k].judged = true
+    if cleared { h.delusions[n].picks[k].worktree = "" }
+    retire_part(mut h, n, id)
+    note_prototype(mut h, n, k)
+}
+
+priv fn close_doubt(mut h: Hub, n: u64, k: u64, verdict: Verdict, more: str) needs { Sys } {
+    h.delusions[n].picks[k].doubted = true
+    h.delusions[n].picks[k].verdict = verdict
+    if more.len() > 0 { h.delusions[n].picks[k].doubt.push(if h.delusions[n].picks[k].doubt.len() > 0 { " ($more)" } else { more }) }
+    if verdict == .Broken { h.delusions[n].picks[k].reason = h.delusions[n].picks[k].doubt.clone() }
+    note_doubt(mut h, n, k)
+}
+
+/// Nothing runs at the bench: takes the next errand, or goes on to the next prototype or stage.
+priv fn delusion_rest(mut h: Hub, n: u64) needs { Sys } {
+    let stage: DelusionStage = h.delusions[n].stage
+    if h.delusions[n].ending.len() > 0 && stage != .Closing {
+        end_parts(mut h, n)
+        return
+    }
+    if h.capped.len() > 0 && stage != .Closing { return }
+    if h.delusions[n].errands.len() > 0 {
+        next_errand(mut h, n)
+        return
+    }
+    match stage {
+        .Dreaming => gather_ideas(mut h, n),
+        .Gauging => start_builders(mut h, n),
+        .Building => {
+            let working: bool = false
+            for p in h.delusions[n].picks.clone() { working = !part_over(mut h, p.thread) || working }
+            if !working { h.delusions[n].stage = .Judging }
+        },
+        .Judging => judge_next(mut h, n),
+        .Doubting => {
+            let working: bool = false
+            for p in h.delusions[n].picks.clone() { working = p.works && !part_over(mut h, p.doubter) || working }
+            if working { return }
+            h.delusions[n].stage = .Proving
+            h.delusions[n].errands = [Errand { kind: .Clear }]
+        },
+        .Proving => prove_next(mut h, n),
+        .Grinding => grind_next_one(mut h, n),
+        _ => {},
+    }
+}
+
+/// The agents have looked: numbers their ideas and gives them to the session.
+priv fn gather_ideas(mut h: Hub, n: u64) needs { Sys } {
+    let working: bool = false
+    for id in h.delusions[n].scouts.clone() { working = !part_over(mut h, id) || working }
+    if working { return }
+    collect_ideas(mut h, n)
+    if h.delusions[n].ideas.len() == 0 {
+        let why: str = ""
+        for id in h.delusions[n].scouts { if why.len() == 0 { why = part_problem(h, id) } }
+        h.delusions[n].ending = "the agents brought no ideas${if why.len() > 0 { ": $why" } else { "" }}"
+        return
+    }
+    h.delusions[n].stage = .Choosing
+    let text: str = h.delusions[n].offer()
+    tell_session(mut h, text, false)
+}
+
+/// The ideas of the agents that have ended, also of those that were cut off.
+priv fn collect_ideas(mut h: Hub, n: u64) needs { Sys } {
+    let looks: Vec<Angle> = angles()
+    for k in 0..h.delusions[n].scouts.len() {
+        let id: str = h.delusions[n].scouts[k].clone()
+        let found: Vec<Idea> = read_ideas(part_report(h, id), looks[k].name, h.delusions[n].funnel.share * 2)
+        for idea in found {
+            let i: Idea = idea.clone()
+            i.number = h.delusions[n].ideas.len() + 1
+            i.thread = id.clone()
+            i.cost = part_cost(h, id) / found.len().to_f64()
+            h.delusions[n].ideas.push(i)
+        }
+        retire_part(mut h, n, id)
+    }
+    if h.delusions[n].ideas.len() > 0 { note_ideas(mut h, n) }
+}
+
+priv fn judge_next(mut h: Hub, n: u64) needs { Sys } {
+    for k in 0..h.delusions[n].picks.len() {
+        if h.delusions[n].picks[k].judged { continue }
+        let problem: str = part_problem(h, h.delusions[n].picks[k].thread)
+        if problem.len() > 0 {
+            discard(mut h, n, k, problem)
+            return
+        }
+        h.delusions[n].limit_ms = later_limit(h.delusions[n].slowest_ms)
+        h.delusions[n].errands = [Errand { kind: .Aim, what: h.delusions[n].commit.clone() }, Errand { kind: .Take, pick: k + 1 }, Errand { kind: .Check, pick: k + 1 }]
+        return
+    }
+    if h.delusions[n].survivors() == 0 {
+        finish_funnel(mut h, n)
+        return
+    }
+    start_doubters(mut h, n)
+}
+
+/// Looks at what the next doubter says, and at its proof.
+priv fn prove_next(mut h: Hub, n: u64) needs { Sys } {
+    for k in 0..h.delusions[n].picks.len() {
+        if !h.delusions[n].picks[k].works || h.delusions[n].picks[k].doubted { continue }
+        let id: str = h.delusions[n].picks[k].doubter.clone()
+        let problem: str = part_problem(h, id)
+        let (verdict, doubt, proof) = read_doubt(part_report(h, id))
+        h.delusions[n].picks[k].doubt_cost = part_cost(h, id)
+        h.delusions[n].picks[k].doubt = doubt
+        h.delusions[n].picks[k].proof = proof.clone()
+        retire_part(mut h, n, id)
+        if problem.len() > 0 {
+            h.delusions[n].picks[k].doubt = problem
+            close_doubt(mut h, n, k, .Unknown, "")
+        } else if verdict != .Broken {
+            close_doubt(mut h, n, k, verdict, "")
+        } else if proof.len() == 0 {
+            close_doubt(mut h, n, k, .Unproven, "it brought no proof")
+        } else {
+            h.delusions[n].errands = [Errand { kind: .Aim, what: h.delusions[n].commit.clone() }, Errand { kind: .ProofBefore, pick: k + 1 }, Errand { kind: .Aim, what: h.delusions[n].picks[k].commit.clone() }, Errand { kind: .ProofAfter, pick: k + 1 }]
+        }
+        return
+    }
+    if h.delusions[n].survivors() == 0 { finish_funnel(mut h, n) } else { h.delusions[n].stage = .Grinding }
+}
+
+priv fn finish_funnel(mut h: Hub, n: u64) {
+    h.delusions[n].complete = true
+    h.delusions[n].ending = "it went through every stage"
+}
+
+/// What the agents may still spend, or nothing when there is no limit.
+priv fn delusion_left(h: Hub, n: u64) -> Option<f64> {
+    let d: view Delusion = h.delusions[n]
+    let all: f64 = d.funnel.money ?? return .None
+    let left: f64 = all - (h.spent - d.order.since)
+    if h.tight_limit() is .Some(limit) && for_agents(limit - h.spent_in_all()) < left { left = for_agents(limit - h.spent_in_all()) }
+    .Some(if left > 0.0 { left } else { 0.0 })
+}
+
+/// Takes note of what `grind it` made of a survivor, and starts it with the next one: the one that
+/// improved most first, while another try fits in the money.
+priv fn grind_next_one(mut h: Hub, n: u64) needs { Sys } {
+    let at: u64 = std.mem.replace(mut h.delusions[n].grinding, 0)
+    if at > 0 { note_ground(mut h, n, at - 1) }
+    let (best, most, done, waiting): (Option<u64>, f64, u64, u64) = (.None, 0.0, 0, 0)
+    for k in 0..h.delusions[n].picks.len() {
+        let p: view Prototype = h.delusions[n].picks[k]
+        if p.ground { done += 1 }
+        if !p.survives() || p.ground { continue }
+        if p.before is .Some(before) && p.after is .Some(after) {
+            waiting += 1
+            let times: f64 = p.plan.times(before.number, after.number) ?? 1.0
+            if best is .None || times > most {
+                best = .Some(k)
+                most = times
+            }
+        }
+    }
+    let k: u64 = match best {
+        .Some(k) if done < GROUND_MOST => k,
+        _ => {
+            finish_funnel(mut h, n)
+            return
+        },
+    }
+    let turns: u64 = if waiting + done > GROUND_MOST { GROUND_MOST - done } else { waiting }
+    let left: Option<f64> = delusion_left(h, n)
+    if left is .Some(v) {
+        // One more try costs about what the first one did.
+        if !(v / turns.to_f64() > h.delusions[n].picks[k].cost) && !(v > h.delusions[n].picks[k].cost) || !(v > 0.0) {
+            finish_funnel(mut h, n)
+            return
+        }
+        if !(v / turns.to_f64() > h.delusions[n].picks[k].cost) { turns = 1 }
+    }
+    let d: Delusion = h.delusions[n].clone()
+    let plan: GrindPlan = d.picks[k].plan.clone()
+    plan.goal = "${d.goal}\n\nThis folder has a prototype of one idea for it: ${d.picks[k].name}. ${d.picks[k].build}${if d.picks[k].gives_up.len() > 0 { "\nIt gives up on purpose: ${d.picks[k].gives_up}" } else { "" }}\nTake that idea further."
+    plan.max_cost = if left is .Some(v) { .Some(v / turns.to_f64()) } else { .None }
+    h.delusions[n].grinding = k + 1
+    let order: SwarmOrder = SwarmOrder { way: .Grind, least: 1, most: 1, each: 0.0, since: h.spent }
+    grind_under(mut h, move plan, d.cwd, d.picks[k].commit, d.picks[k].branch, move order)
+}
+
+priv fn note_ground(mut h: Hub, n: u64, k: u64) needs { Sys } {
+    let g: Grind = h.grinds[h.grinds.len() - 1].clone()
+    h.delusions[n].picks[k].ground = true
+    h.delusions[n].picks[k].kept = g.kept()
+    h.delusions[n].picks[k].grind_cost = g.spent
+    if g.kept() > 0 {
+        h.delusions[n].picks[k].after = .Some(g.best.clone())
+        h.delusions[n].picks[k].commit = g.commit.clone()
+        h.delusions[n].picks[k].branch = g.branch.clone()
+    }
+    let p: Prototype = h.delusions[n].picks[k].clone()
+    let w: std.json.Writer = delusion_line(h, n, "grind")
+    w.field_u64("pick", p.number)
+    w.field_u64("tries", g.tries.len())
+    w.field_u64("kept", p.kept)
+    put_measured(mut w, if g.begun { .Some(g.best.clone()) } else { .None })
+    w.field_str("reason", if g.refused.len() > 0 { g.refused } else { g.ending })
+    w.field_str("branch", p.branch)
+    w.field_str("commit", p.commit)
+    w.field_str("record", g.ledger)
+    w.field_f64("cost", g.spent)
+    w.end_object()
+    note_delusion(mut h, n, move w, "grind it on ${p.number}, ${p.name}: ${if g.begun { g.outcome() } else { "it could not start" }}")
+}
+
+/// Stops the agents at work, and closes the bench once their processes are gone.
+priv fn end_parts(mut h: Hub, n: u64) needs { Sys } {
+    let threads: Vec<str> = h.delusions[n].at_work()
+    let waiting: bool = false
+    for id in threads {
+        if h.find(id) is .Some(i) && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) { let _ = h.stop(id) }
+        waiting = !part_over(mut h, id) || waiting
+    }
+    if waiting { return }
+    close_accounts(mut h, n, false)
+    h.delusions[n].stage = .Closing
+    h.delusions[n].errands = [Errand { kind: .Close }]
+}
+
+/// The agents whose work has not been looked at.
+priv fn Delusion.at_work(d: Delusion) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.stage == .Dreaming {
+        for id in d.scouts { out.push(id.clone()) }
+    }
+    for p in d.picks {
+        if p.thread.len() > 0 && !p.judged { out.push(p.thread.clone()) }
+        if p.doubter.len() > 0 && !p.doubted { out.push(p.doubter.clone()) }
+    }
+    out
+}
+
+/// Writes down what was not over when it ended.
+priv fn close_accounts(mut h: Hub, n: u64, cleared: bool) needs { Sys } {
+    if h.delusions[n].stage == .Dreaming && h.delusions[n].ideas.len() == 0 { collect_ideas(mut h, n) }
+    if h.delusions[n].grinding > 0 {
+        let k: u64 = h.delusions[n].grinding - 1
+        h.delusions[n].grinding = 0
+        note_ground(mut h, n, k)
+    }
+    for k in 0..h.delusions[n].picks.len() {
+        if !h.delusions[n].picks[k].judged {
+            h.delusions[n].picks[k].after = .None
+            h.delusions[n].picks[k].reason = "it was not over when this ended"
+            close_prototype(mut h, n, k, cleared)
+        } else if h.delusions[n].picks[k].works && !h.delusions[n].picks[k].doubted {
+            let id: str = h.delusions[n].picks[k].doubter.clone()
+            h.delusions[n].picks[k].doubt_cost = part_cost(h, id)
+            h.delusions[n].picks[k].doubt = "this ended before anybody could"
+            retire_part(mut h, n, id)
+            close_doubt(mut h, n, k, .Unknown, "")
+        }
+    }
+}
+
+/// Everything is put away: tells the session, and the user, how it went.
+priv fn delusion_over(mut h: Hub, n: u64) needs { Sys } {
+    h.delusions[n].stage = .Over
+    h.delusions[n].ended_ms = mono_ms()
+    h.delusions[n].spent = h.spent - h.delusions[n].order.since
+    h.delusions[n].paid = h.paid()
+    note_ending(mut h, n)
+    let refused: bool = h.delusions[n].refused.len() > 0 && h.delusions[n].ending.len() == 0
+    if h.delusions[n].again && refused {
+        // It can be corrected, and then the word of the user still counts.
+        h.order = .Some(h.delusions[n].order.clone())
+    }
+    let text: str = h.delusions[n].report()
+    h.delusions[n].summary = text.clone()
+    tell_session(mut h, text, refused)
+}
+
+/// Ends it, whatever it is doing. What it leaves is put away in the steps that follow.
+fn stop_delusion(mut h: Hub, why: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if !h.dreaming() { return }
+    let n: u64 = h.delusions.len() - 1
+    if h.delusions[n].ending.len() > 0 || h.delusions[n].stage == .Closing { return }
+    h.delusions[n].ending = why.clone()
+    if h.grinding() {
+        stop_grind(mut h, why)
+        return
+    }
+    // `git` is quick and has to end what it began; the project's own commands don't.
+    let kind: ErrandKind = h.delusions[n].running.kind
+    if kind != .Check && kind != .Measure && kind != .Evidence && kind != .ProofBefore && kind != .ProofAfter { return }
+    match move std.mem.replace(mut h.judge, .None) {
+        .Some(job) => { let _ = bench_run(move job) },
+        .None => {},
+    }
+}
+
+/// Puts it away with its account, for a hub that goes on without it or ends.
+fn abandon_delusion(mut h: Hub, why: str) needs { Sys } {
+    if !h.dreaming() { return }
+    let n: u64 = h.delusions.len() - 1
+    cut_off(mut h, h.delusions[n].at_work())
+    if h.delusions[n].ending.len() == 0 { h.delusions[n].ending = why.clone() }
+    let trees: Vec<str> = h.delusions[n].trees()
+    let _ = trees.remove(0) ?? ""
+    put_away(h.delusions[n].cwd, trees)
+    close_accounts(mut h, n, true)
+    h.delusions[n].stage = .Over
+    h.delusions[n].ended_ms = mono_ms()
+    h.delusions[n].spent = h.spent - h.delusions[n].order.since
+    h.delusions[n].paid = h.paid()
+    note_ending(mut h, n)
+}
+
+/// The same for a hub whose session may come back: if the limit held it back, what was found is kept
+/// for then.
+fn park_delusion(mut h: Hub, why: str) needs { Sys } {
+    if !h.dreaming() { return }
+    abandon_delusion(mut h, why)
+    if h.capped.len() == 0 { return }
+    let text: str = h.delusions[h.delusions.len() - 1].report()
+    h.threads[0].inbox.push(Note { from: DELUSION_ID, text: "[Message from pib]\n$text" })
+    record_kept(mut h, 0)
+}

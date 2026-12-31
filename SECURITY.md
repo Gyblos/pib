@@ -15,7 +15,8 @@ pib is a prototype maintained in spare time, so there is no guaranteed response 
 pib runs commands and edits files with your permissions, without a sandbox, because a model asks it to. That is how it works, as in pi, and not a vulnerability by itself. These would be:
 
 - A folder you have not trusted changes pib's settings or instructions, or runs something.
-- An API key ends up in a session file, a log, a message to the model or a server it does not belong to.
+- A [plugin](docs/plugins.md) runs that you did not allow, or a call runs that one of them blocked or could not judge.
+- An API key ends up in a session file, a log, a message to the model, a plugin or a server it does not belong to.
 - An `https` connection accepts a certificate it should not.
 - Text from a model, a file or a tool takes control of the interactive screen or of another session.
 - The `write` or `edit` tool changes one of the [protected configuration files](docs/usage.md#pibs-own-configuration).

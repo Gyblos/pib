@@ -1,0 +1,788 @@
+/// The spending limit as a pause: what is kept, who may make it go on, and what each session gets then.
+namespace pib;
+
+/// A hub that keeps a record, with a limit of a dollar and its main session at work.
+priv fn limited_hub() -> Hub needs { Sys } {
+    let h: Hub = test_hub()
+    h.folder = "${h.config.dir}/sessions"
+    h.threads[0].session_id = "s1"
+    h.limit = .Some(1.0)
+    h.step = 1.0
+    attach(mut h, 0)
+    h.threads[0].status = .Running
+    h
+}
+
+/// The same session in another run of pib, some other day.
+priv fn next_day(h: Hub) -> Hub needs { Sys } {
+    let next: Hub = test_hub()
+    next.folder = h.folder.clone()
+    next.threads[0].cwd = h.threads[0].cwd.clone()
+    attach(mut next, 0)
+    session_line(mut next, 0, r#"{"type":"response","id":"h-state","data":{"sessionId":"s1"}}"#)
+    next
+}
+
+/// The process of session `i` says that it has stopped, and what it had not heard yet.
+priv fn stops(mut h: Hub, i: u64, unheard: str) needs { Sys } {
+    session_line(mut h, i, "{\"type\":\"response\",\"id\":\"$HALT_QUEUE_ID\",\"success\":true,\"data\":{\"steering\":[$unheard],\"followUp\":[]}}")
+    session_line(mut h, i, r#"{"type":"agent_settled","aborted":true}"#)
+    session_line(mut h, i, "{\"type\":\"response\",\"id\":\"$HALT_DONE_ID\",\"success\":true}")
+}
+
+/// Enter, once the pause has been on the screen for a while.
+priv fn press_enter(mut h: Hub) -> bool needs { Sys } {
+    h.capped_at = 0
+    h.go_on()
+}
+
+priv fn heard(mut h: Hub, i: u64) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    for line in prompts(sent(mut h, i)) { out.push(said(line, "message")) }
+    out
+}
+
+priv fn dollars(amount: Option<f64>) -> f64 { amount ?? 0.0 }
+
+priv fn halts(h: Hub) -> str {
+    let out: Vec<str> = []
+    for t in h.threads { out.push(if t.halt == .Queued { "queued" } else if t.halt == .Running { "running" } else if t.halt == .Blocked { "blocked" } else if t.halt == .Waiting { "waiting" } else { "-" }) }
+    std.text.join(out, " ")
+}
+
+priv fn told_user(h: Hub, text: str) -> u64 {
+    let n: u64 = 0
+    for e in h.events {
+        if e.kind == "notice" && e.text.contains(text) { n += 1 }
+    }
+    n
+}
+
+test "the limit pauses every session, and Enter gives each what it had left" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        h.options.max_threads = 1
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let _ = add_thread(mut h, "t2", "main", .Done)
+        h.threads[0].inbox.push(Note { from: "t2", text: "the report of t2" })
+        h.spawned = 2
+        let (queued, _) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the task of t3"}"#)
+        assert queued.starts_with("Queued")
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+
+        reply(mut h, t1, "part", 1.0)
+        assert h.capped == "Spending limit reached: $$1.00 of $$1"
+        assert halts(h) == "blocked running - queued"
+        assert statuses(h) == "stopped done stopped"
+        assert told_user(h, "Nothing is lost: 2 threads are paused and 1 report waits. This is the limit you gave pib") == 1
+        stops(mut h, t1, "\"look at a.txt too\"")
+        stops(mut h, 0, "")
+        assert h.idle()
+        // Time changes nothing, and nor does the model.
+        let _ = h.step(0)
+        let _ = h.step(0)
+        let quiet: Vec<str> = sent(mut h, 0)
+        assert prompts(quiet).len() == 0
+        let (why, refused) = call_tool(mut h, 0, "thread_send", r#"{"to":"t1","message":"go on"}"#)
+        assert refused && why == h.capped
+        let _ = heard(mut h, t1)
+        assert halts(h) == "blocked running - queued"
+
+        // An Enter that was already on its way does not count.
+        assert !h.go_on()
+        assert h.capped.len() > 0
+        assert press_enter(mut h)
+        assert h.capped == ""
+        assert dollars(h.limit) == 2.0
+        assert halts(h) == "- - - -"
+        // The one at work goes on first, though there is room for one only.
+        assert statuses(h) == "running done queued"
+        let first: Vec<str> = heard(mut h, t1)
+        assert first.len() == 2
+        assert first[0].starts_with("[Message from pib]\nThe spending limit stopped you")
+        assert first[1] == "look at a.txt too"
+        // The main session hears of its threads when they are done.
+        assert h.threads[0].status == .Waiting
+        assert heard(mut h, 0).len() == 0
+
+        reply(mut h, t1, "t1 is done", 0.0)
+        finish_turn(mut h, t1)
+        start_queued(mut h)
+        assert heard(mut h, 3).len() == 1
+        reply(mut h, 3, "t3 is done", 0.0)
+        finish_turn(mut h, 3)
+        flush_inboxes(mut h)
+        let last: Vec<str> = heard(mut h, 0)
+        assert last.len() == 1
+        assert last[0].starts_with("[Message from pib]\nThe spending limit cut your wait short")
+        for part in ["the report of t2", "t1 is done", "t3 is done"] { assert last[0].contains(part) }
+        close_test_hub(move h)
+    }
+}
+
+test "what was paused comes back another day, and only the user lets it go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        h.options.max_threads = 1
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        // As it does when it starts.
+        hub_record(mut h, t1)
+        h.spawned = 1
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the task of t2"}"#)
+        let _ = add_thread(mut h, "t3", "main", .Done)
+        h.threads[0].inbox.push(Note { from: "t3", text: "the \"report\" of t3" })
+        reply(mut h, t1, "part", 1.0)
+        stops(mut h, t1, "\"look at a.txt too\"")
+        stops(mut h, 0, "\"and be quick\"")
+
+        let next: Hub = next_day(h)
+        assert halts(next) == "running running queued"
+        assert next.left_over()
+        assert next.idle()
+        let shown: str = std.text.join(pause_lines(next, 200), "")
+        assert shown.contains("2 threads are paused and 1 report waits · Enter goes on · Esc leaves it so")
+        let _ = next.step(0)
+        assert heard(mut next, 0).len() == 0
+        assert next.describe_threads().contains("[paused]")
+        // To look at one does not make it go on.
+        assert next.command("t1", r#"{"type":"get_messages"}"#)
+        assert prompts(sent(mut next, 1)).len() == 0
+        session_line(mut next, 1, r#"{"type":"response","command":"get_messages","success":true}"#)
+
+        assert next.go_on()
+        assert !next.left_over()
+        let main: Vec<str> = heard(mut next, 0)
+        assert main.len() == 2 && main[0].contains("The spending limit stopped you") && main[1] == "and be quick"
+        start_queued(mut next)
+        assert statuses(next) == "running running"
+        let first: Vec<str> = heard(mut next, 1)
+        assert first.len() == 2 && first[1] == "look at a.txt too"
+        let task: Vec<str> = heard(mut next, 2)
+        assert task.len() == 1 && task[0] == "the task of t2"
+        finish_turn(mut next, 1)
+        finish_turn(mut next, 2)
+        finish_turn(mut next, 0)
+        flush_inboxes(mut next)
+        assert std.text.join(heard(mut next, 0), "").contains("the \"report\" of t3")
+        let _ = next.step(0)
+
+        // What was delivered is not kept for a third day.
+        let third: Hub = next_day(next)
+        assert halts(third) == "- - -"
+        assert third.threads[0].inbox.len() == 0
+        assert !third.left_over() && !third.can_go_on()
+        close_test_hub(move third)
+        close_test_hub(move next)
+        close_test_hub(move h)
+    }
+}
+
+test "the user can leave what an earlier run had paused" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        h.threads[0].inbox.push(Note { from: "t9", text: "a report" })
+        reply(mut h, t1, "part", 1.0)
+        stops(mut h, 0, "")
+
+        let next: Hub = next_day(h)
+        assert halts(next) == "running running"
+        next.let_go()
+        assert halts(next) == "- -"
+        assert !next.left_over() && !next.go_on()
+        // The reports still follow the next message.
+        let none: Vec<Block> = []
+        assert next.prompt("main", "what was ready?", none, "steer")
+        finish_turn(mut next, 0)
+        flush_inboxes(mut next)
+        let said: Vec<str> = heard(mut next, 0)
+        assert said.len() == 2 && said[0] == "what was ready?" && said[1] == "a report"
+        let _ = next.step(0)
+        let third: Hub = next_day(next)
+        assert halts(third) == "- -" && third.threads[0].inbox.len() == 0
+        close_test_hub(move third)
+        close_test_hub(move next)
+        close_test_hub(move h)
+    }
+}
+
+test "a message given with the resumed session takes the kept reports along" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        h.threads[0].inbox.push(Note { from: "t9", text: "a report" })
+        reply(mut h, 0, "part", 1.0)
+        stops(mut h, 0, "\"unheard\"")
+
+        let next: Hub = test_hub()
+        next.folder = h.folder.clone()
+        attach(mut next, 0)
+        let none: Vec<Block> = []
+        // As in `pib -c "go on"`: it is sent before the session says who it is.
+        assert next.prompt("main", "go on", none, "followUp")
+        session_line(mut next, 0, r#"{"type":"response","id":"h-state","data":{"sessionId":"s1"}}"#)
+        assert halts(next) == "-"
+        finish_turn(mut next, 0)
+        flush_inboxes(mut next)
+        let said: Vec<str> = heard(mut next, 0)
+        assert said.len() == 3 && said[0] == "go on" && said[1] == "unheard" && said[2] == "a report"
+        close_test_hub(move next)
+        close_test_hub(move h)
+    }
+}
+
+test "a session that ends as the limit is reached is done, and its report is kept" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        finish_turn(mut h, 0)
+        assert h.threads[0].status == .Waiting
+        reply(mut h, t1, "the last word", 1.0)
+        assert halts(h) == "waiting running"
+        session_line(mut h, t1, r#"{"type":"agent_settled"}"#)
+        assert statuses(h) == "done"
+        assert halts(h) == "waiting -"
+        assert h.threads[0].inbox.len() == 1
+
+        let next: Hub = next_day(h)
+        assert statuses(next) == "done"
+        assert next.threads[0].inbox.len() == 1
+        assert next.threads[0].inbox[0].text.contains("the last word")
+        close_test_hub(move next)
+
+        assert press_enter(mut h)
+        assert h.threads[0].status == .Waiting
+        flush_inboxes(mut h)
+        let said: Vec<str> = heard(mut h, 0)
+        assert said.len() == 1 && said[0].starts_with("Report from thread \"name-t1\" (t1), done")
+        close_test_hub(move h)
+    }
+}
+
+test "a main session that ends by itself as the limit is reached has nothing to go on with" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        reply(mut h, 0, "the answer", 1.0)
+        session_line(mut h, 0, r#"{"type":"agent_settled"}"#)
+        assert h.threads[0].status == .Done && h.threads[0].error == ""
+        assert halts(h) == "-"
+        assert press_enter(mut h)
+        assert dollars(h.limit) == 2.0
+        assert heard(mut h, 0).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a limit that goes up with /max-cost makes it go on, and one that is still too low does not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        reply(mut h, 0, "part", 2.5)
+        stops(mut h, 0, "")
+        assert h.set_limit(.Some(2.0)) == ""
+        assert h.capped == "Spending limit reached: $$2.50 of $$2"
+        assert halts(h) == "running"
+        assert heard(mut h, 0).len() == 0
+        assert h.set_limit(.Some(4.0)) == ""
+        assert h.capped == ""
+        assert heard(mut h, 0).len() == 1
+        assert h.threads[0].status == .Running && h.threads[0].error == ""
+        close_test_hub(move h)
+    }
+}
+
+test "Enter adds what the user gave last, as often as it takes to go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.offer() is .None
+        reply(mut h, 0, "part", 1.0)
+        assert dollars(h.offer()) == 1.0
+        let line: str = without_codes(std.text.join(pause_lines(h, 100), "|"), "")
+        assert line.ends_with("$$1.00 of $$1 used · Enter adds $$1 and continues · /max-cost for another amount")
+        for part in pause_lines(h, 40) { assert text_width(without_codes(part, "")) <= 40 }
+        h.spent = 3.5
+        assert dollars(h.offer()) == 3.0
+        h.spent = 1.9999999
+        assert dollars(h.offer()) == 2.0
+        // Nobody can have given nothing.
+        h.step = 0.0
+        assert h.offer() is .None && !press_enter(mut h)
+        // More money is no answer to this one.
+        h.step = 1.0
+        h.capped = "pi reports no cost for p/m, so the spending limit cannot be kept"
+        assert h.offer() is .None && !h.can_go_on()
+        assert std.text.join(pause_lines(h, 200), "").contains("/max-cost changes the limit")
+        close_test_hub(move h)
+    }
+}
+
+test "the user is told once that the limit is near" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        reply(mut h, 0, "a", 0.79)
+        assert told_user(h, "is spent") == 0
+        reply(mut h, 0, "b", 0.02)
+        reply(mut h, 0, "c", 0.02)
+        assert told_user(h, "$$0.81 of $$1 is spent. At the limit everything pauses") == 1
+        assert told_user(h, "is spent") == 1
+        // A new limit gets a warning of its own, unless it is near from the start.
+        assert h.set_limit(.Some(0.9)) == ""
+        reply(mut h, 0, "d", 0.02)
+        assert told_user(h, "is spent") == 1
+        assert h.set_limit(.Some(2.0)) == ""
+        h.note_elsewhere(0.8, 0.0)
+        assert told_user(h, "$$1.65 of $$2 is spent") == 1
+        close_test_hub(move h)
+    }
+}
+
+test "a message to a thread during the pause is kept, and one that is stopped does not go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Done)
+        reply(mut h, t1, "part", 1.0)
+        stops(mut h, 0, "")
+        let none: Vec<Block> = []
+        assert h.prompt("t2", "one more thing", none, "steer")
+        assert halts(h) == "running running queued"
+        assert h.workers[t2] is .None
+        assert told_user(h, "your message is kept") == 1
+        assert h.stop("t1") == 1
+        assert halts(h) == "running - queued"
+
+        assert press_enter(mut h)
+        assert statuses(h) == "stopped queued"
+        start_queued(mut h)
+        let said: Vec<str> = heard(mut h, t2)
+        assert said.len() == 1 && said[0] == "one more thing"
+        close_test_hub(move h)
+    }
+}
+
+test "the end of what the limit cut does not end what goes on already" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        reply(mut h, t1, "part", 1.0)
+        assert press_enter(mut h)
+        assert h.threads[0].status == .Waiting && h.threads[t1].status == .Running
+        stops(mut h, 0, "")
+        stops(mut h, t1, "\"unheard\"")
+        assert h.threads[0].status == .Waiting && h.threads[t1].status == .Running
+        let said: Vec<str> = heard(mut h, t1)
+        assert said.len() == 2 && said[1] == "unheard"
+        // That one was a turn of before; this is the end of the new one.
+        finish_turn(mut h, t1)
+        assert h.threads[t1].status == .Done
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose process ends during the pause is not started again before its time" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let file: str = "${h.folder}/t1.jsonl"
+        append_text(file, "{}\n")
+        h.threads[t1].session_file = file
+        attach(mut h, t1)
+        reply(mut h, t1, "part", 1.0)
+        assert h.threads[t1].closing && h.threads[t1].halting
+        assert !h.idle()
+        stops(mut h, 0, "")
+        let until: u64 = mono_ms() + 20000
+        while h.workers[t1] is .Some(_) && mono_ms() < until { let _ = h.step(1000000) }
+        assert h.workers[t1] is .None
+        assert !h.threads[t1].halting && halts(h) == "running running"
+        assert h.idle()
+        // Its file brings it back.
+        assert press_enter(mut h)
+        assert h.workers[t1] is .Some(_)
+        assert heard(mut h, t1).len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "a worktree that was not ready when the limit came is made before its thread goes on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        tool_request(mut h, 0, "s", "thread_spawn", r#"{"task":"apart","worktree":true}"#)
+        reply(mut h, 0, "part", 1.0)
+        assert halts(h) == "running queued"
+
+        // Another day nobody is making it any more. There is no repository here, so it can't be made.
+        let next: Hub = next_day(h)
+        assert next.threads[1].preparing
+        let none: Vec<Block> = []
+        assert next.prompt("t1", "hurry", none, "steer")
+        assert next.threads[1].status == .Queued
+        start_queued(mut next)
+        assert next.workers[1] is .None
+        next.threads[1].halt = .Queued
+        assert next.go_on()
+        assert next.jobs.len() == 1
+        start_queued(mut next)
+        assert next.workers[1] is .None
+        let until: u64 = mono_ms() + 20000
+        while next.jobs.len() > 0 && mono_ms() < until { step_jobs(mut next) }
+        assert statuses(next) == "failed"
+        assert next.threads[1].error.starts_with("Cannot create a worktree")
+        assert next.workers[1] is .None
+        close_test_hub(move next)
+
+        // The same during the pause: it fails then, and does not go on in the folder of the project.
+        while h.jobs.len() > 0 && mono_ms() < until { step_jobs(mut h) }
+        assert statuses(h) == "failed" && halts(h) == "running -"
+        assert h.threads[0].inbox.len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "leaving for another session keeps what is paused for when this one is opened again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let _ = add_thread(mut h, "t2", "t1", .Queued)
+        reply(mut h, t1, "part", 1.0)
+        stops(mut h, 0, "")
+        h.forget_threads()
+        assert h.threads.len() == 1 && halts(h) == "-"
+        session_line(mut h, 0, r#"{"type":"response","id":"h-state","data":{"sessionId":"s2"}}"#)
+        let _ = h.step(0)
+        assert !path_exists("${h.folder}/threads/s2.jsonl")
+        assert halts(h) == "-"
+        h.forget_threads()
+        session_line(mut h, 0, r#"{"type":"response","id":"h-state","data":{"sessionId":"s1"}}"#)
+        assert halts(h) == "running running queued"
+        // The limit still holds, and Enter is for both.
+        assert !h.left_over() && h.can_go_on()
+        assert press_enter(mut h)
+        assert halts(h) == "- - -"
+        close_test_hub(move h)
+    }
+}
+
+test "without anybody to ask, the limit ends the run and says how to go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        h.headless = true
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        reply(mut h, t1, "a", 0.9)
+        assert told_user(h, "At the limit everything stops") == 1
+        reply(mut h, t1, "b", 0.1)
+        assert told_user(h, "raise it with --max-cost. What was left to do is kept: pib -c shows it") == 1
+        stops(mut h, 0, "")
+        assert h.idle()
+        assert h.threads[0].status == .Failed
+        close_test_hub(move h)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The limit of a project
+
+priv fn shop(most: f64, elsewhere: f64) -> Option<Quota> { .Some(Quota { project: "Shop", most, step: 1.0, elsewhere }) }
+
+test "the limit of a project pauses its leaders, and Enter raises that one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.Some(10.0)) == "" && h.note_quota(shop(1.0, 0.0)) == ""
+        reply(mut h, 0, "a", 0.85)
+        assert told_user(h, "$$0.85 of the $$1 for Shop is spent. At the limit its leaders pause") == 1
+        reply(mut h, 0, "b", 0.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.10 of $$1"
+        assert told_user(h, "is spent") == 1
+        assert told_user(h, "Nothing is lost. This is the limit you gave the project, not your balance with the provider") == 1
+        stops(mut h, 0, "")
+        assert heard(mut h, 0).len() == 0 && halts(h) == "running"
+        let line: str = without_codes(std.text.join(pause_lines(h, 120), "|"), "")
+        assert line.ends_with("$$1.10 of $$1 for Shop used · Enter adds $$1 and continues · /project edit for another amount")
+
+        assert press_enter(mut h)
+        let q: Quota = h.quota ?? Quota { project: "", most: 0.0 }
+        assert q.most == 2.0 && q.step == 1.0 && dollars(h.limit) == 10.0
+        assert h.capped == "" && heard(mut h, 0).len() == 1
+        // It gets a warning of its own.
+        reply(mut h, 0, "c", 0.6)
+        assert told_user(h, "$$1.70 of the $$2 for Shop is spent") == 1
+        close_test_hub(move h)
+    }
+}
+
+test "what another leader or the list of projects changes lets a project go on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.None) == "" && h.note_quota(shop(2.0, 1.5)) == ""
+        reply(mut h, 0, "part", 0.25)
+        // The other one spends the rest.
+        let _ = h.note_quota(shop(2.0, 1.75))
+        assert h.capped == "Spending limit of Shop reached: $$2.00 of $$2"
+        stops(mut h, 0, "")
+        // More, but not enough.
+        let _ = h.note_quota(shop(2.0, 2.5))
+        let _ = h.note_quota(shop(2.5, 2.5))
+        assert h.capped == "Spending limit of Shop reached: $$2.75 of $$2.50" && heard(mut h, 0).len() == 0
+        assert told_user(h, "Every session was stopped") == 1
+        let _ = h.note_quota(shop(3.0, 2.5))
+        assert h.capped == "" && heard(mut h, 0).len() == 1 && h.threads[0].status == .Running
+
+        // The same when the project has no limit any more.
+        reply(mut h, 0, "part", 0.5)
+        stops(mut h, 0, "")
+        assert h.capped.contains("of Shop") && halts(h) == "running"
+        let _ = h.note_quota(.None)
+        assert h.capped == "" && heard(mut h, 0).len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "with both limits used up, each Enter raises one and says which is left" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        let _ = h.note_quota(shop(1.0, 0.5))
+        reply(mut h, 0, "part", 1.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.75 of $$1"
+        stops(mut h, 0, "")
+        assert press_enter(mut h)
+        assert h.capped == "Spending limit reached: $$1.25 of $$1"
+        stops(mut h, 0, "")
+        assert halts(h) == "running" && heard(mut h, 0).len() == 0 && !h.go_on()
+        assert dollars(h.limit) == 1.0
+        assert press_enter(mut h)
+        assert h.capped == "" && dollars(h.limit) == 2.0 && heard(mut h, 0).len() == 1
+        // A project never waits for the limit of the run when that one has room, nor the other way around.
+        let _ = h.note_quota(shop(2.0, 0.75))
+        assert h.capped == "Spending limit of Shop reached: $$2.00 of $$2"
+        assert h.set_limit(.Some(100.0)) == "" && h.capped.contains("of Shop")
+        close_test_hub(move h)
+    }
+}
+
+test "a cost that is not known is the matter of the limit that there is" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = limited_hub()
+        assert h.set_limit(.None) == ""
+        let _ = h.note_quota(shop(1.0, 0.0))
+        h.capped = "pi reports no cost for p/m, so the spending limit cannot be kept"
+        assert h.offer() is .None && h.capped_advice().starts_with("/project edit")
+        assert std.text.join(pause_lines(h, 200), "").contains("/project edit changes the limit")
+        let _ = h.note_quota(shop(5.0, 0.0))
+        assert h.capped.len() > 0
+        let _ = h.note_quota(.None)
+        assert h.capped == ""
+        close_test_hub(move h)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// In the middle of `delusional`
+
+/// A hub whose session waits for the agents of a stage, with these at work.
+priv fn dreaming_hub(stage: DelusionStage, agents: Vec<str>, part: str) -> Hub needs { Sys } {
+    let h: Hub = limited_hub()
+    let d: Delusion = dream([])
+    d.stage = stage
+    d.complete = false
+    d.ending = ""
+    d.ideas = []
+    for id in agents {
+        let i: u64 = add_thread(mut h, id, "main", .Running)
+        h.threads[i].of_grind = true
+        h.threads[i].part = part.clone()
+        attach(mut h, i)
+        if part == "scout" { d.scouts.push(id.clone()) }
+    }
+    if stage != .Choosing {
+        h.threads[0].status = .Waiting
+        h.threads[0].wait = .Some(Wait { call_id: "c1", ids: [DELUSION_ID], deadline_ms: mono_ms() + 60000 })
+    }
+    h.delusions.push(d)
+    h
+}
+
+test "a pause in the middle of delusional keeps its agents and its place" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for of_project in [false, true] {
+            let h: Hub = dreaming_hub(.Dreaming, ["t1", "t2"], "scout")
+            if of_project { assert h.set_limit(.Some(100.0)) == "" && h.note_quota(shop(1.0, 0.0)) == "" }
+            reply(mut h, 1, "looking", 1.0)
+            assert h.capped.len() > 0 && halts(h) == "blocked running running" && h.held_by_quota() == of_project
+            for i in 0..3 { stops(mut h, i, "") }
+            // Nobody takes them for done, and nothing starts by itself.
+            for _ in 0..3 { step_delusion(mut h) }
+            assert h.delusions[0].stage == .Dreaming && h.delusions[0].ending == "" && h.delusions[0].ideas.len() == 0
+            assert h.dreaming() && h.dream_paused() && h.idle() && !h.tried(1)
+            assert without_codes(std.text.join(pause_lines(h, 200), ""), "").contains("/stop delusional ends it with what was found")
+            assert press_enter(mut h)
+            assert !h.dream_paused() && !h.idle() && h.threads[0].status == .Waiting
+            assert h.threads[1].status.unfinished() && h.threads[2].status.unfinished()
+            h.delusions[0].stage = .Over
+            close_test_hub(move h)
+        }
+    }
+}
+
+test "a session that was choosing when the limit came still has to choose" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for by_itself in [false, true] {
+            let none: Vec<str> = []
+            let h: Hub = dreaming_hub(.Choosing, none, "")
+            h.delusions[0].ideas = [Idea { number: 1, angle: "a", text: "x" }]
+            reply(mut h, 0, "hmm", 1.0)
+            // Its turn may end by itself just then.
+            if by_itself { session_line(mut h, 0, r#"{"type":"agent_settled","aborted":false}"#) } else { stops(mut h, 0, "") }
+            assert h.delusions[0].stage == .Choosing && h.delusions[0].ending == "" && halts(h) == "running" && h.idle()
+            assert press_enter(mut h)
+            assert heard(mut h, 0).len() == 1 && h.threads[0].status == .Running
+            h.delusions[0].stage = .Over
+            close_test_hub(move h)
+        }
+    }
+}
+
+test "delusional without anybody to let it go on ends at the limit" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = dreaming_hub(.Dreaming, ["t1"], "scout")
+        h.headless = true
+        reply(mut h, 1, "looking", 1.0)
+        assert h.delusions[0].ending == "the spending limit is used up" && !h.dream_paused() && !h.idle()
+        h.delusions[0].stage = .Over
+        close_test_hub(move h)
+    }
+}
+
+test "the money of delusional is that of the limit that comes first" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = dreaming_hub(.Dreaming, ["t1"], "scout")
+        assert h.set_limit(.Some(100.0)) == "" && h.note_quota(shop(2.0, 0.5)) == ""
+        // Its share is more than what the project has left.
+        h.threads[1].quota = .Some(5.0)
+        assert dollars(allowance(h, 1)) == 1.5
+        h.threads[1].quota = .Some(0.5)
+        assert dollars(allowance(h, 1)) == 0.5
+        match h.plan_delusion(0, 0, 10.0, .None) {
+            .Ok(_) => { assert false },
+            .Err(why) => { assert why.contains("$$1.50 are left of your limit. Raise it with /project edit") },
+        }
+        h.delusions[0].stage = .Over
+        close_test_hub(move h)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a plan pays
+
+priv const USED_UP: str = "The usage limit of your ChatGPT plan is reached: see https://chatgpt.com/settings/usage."
+
+/// A session at work on a plan gets this answer, which counted as `cost`.
+priv fn plan_reply(mut h: Hub, i: u64, cost: f64, error: str) needs { Sys } {
+    session_line(mut h, i, "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[],\"stopReason\":\"${if error.len() > 0 { "error" } else { "stop" }}\",\"errorMessage\":${j_quote(error)},\"usage\":{\"input\":1,\"output\":1,\"cost\":{\"input\":$cost},\"planCost\":$cost}}}")
+}
+
+priv fn hub_on_plan() -> Hub needs { Sys } {
+    let h: Hub = limited_hub()
+    for provider in ["openai", "kimi-coding"] {
+        h.config.models.push(Model { provider: provider.clone(), id: "m", name: "m", api: "openai-responses", base_url: "", plan: true, priced: true })
+    }
+    h.threads[0].model = "openai/m"
+    h
+}
+
+test "a limit counts what a plan pays, and says that it is not charged" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_on_plan()
+        plan_reply(mut h, 0, 0.85, "")
+        assert told_user(h, "~$$0.85 of $$1 is spent, of your plan.") == 1
+        plan_reply(mut h, 0, 0.25, "")
+        assert h.capped == "Spending limit reached: ~$$1.10 of $$1 plan"
+        assert told_user(h, "This is the limit you gave pib, not the one of your plan.") == 1
+        assert without_codes(std.text.join(pause_lines(h, 200), ""), "").contains("~$$1.10 of $$1 used of your plan, not charged · Enter adds $$1 and continues")
+        stops(mut h, 0, "")
+        assert press_enter(mut h) && dollars(h.limit) == 2.0
+        // The rest is money.
+        reply(mut h, 0, "a", 0.9)
+        assert h.capped == "Spending limit reached: $$2.00 of $$2, part plan"
+        assert near(h.spent, 2.0) && near(h.on_plan, 1.1)
+        close_test_hub(move h)
+    }
+}
+
+test "a plan with nothing left pauses what is at work, and only Enter tries again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_on_plan()
+        // Alone it is an error like others.
+        plan_reply(mut h, 0, 0.0, USED_UP)
+        assert h.capped == "" && !h.can_go_on()
+
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        h.threads[t1].model = "openai/m"
+        h.threads[t2].model = "kimi-coding/m"
+        attach(mut h, t2)
+        plan_reply(mut h, t1, 0.0, USED_UP)
+        assert h.plan_is_out() && h.can_go_on() && h.offer() is .None && !h.capped_by_quota()
+        assert halts(h) == "running running running"
+        assert without_codes(std.text.join(pause_lines(h, 200), ""), "").ends_with("The usage limit of your ChatGPT plan is reached · Enter tries again · /model for another model")
+        stops(mut h, 0, "")
+        // More money is not what is missing.
+        assert h.set_limit(.Some(5.0)) == "" && h.plan_is_out() && h.note_quota(shop(9.0, 0.0)) == ""
+        assert h.set_limit(.None) == "" && h.plan_is_out() && heard(mut h, 0).len() == 0
+        assert told_user(h, "Every session was stopped") == 1
+
+        // With another model for the main session, those that used the same plan take it too.
+        h.config.models.push(Model { provider: "p", id: "free", name: "free", api: "openai-completions", base_url: "" })
+        h.threads[0].model = "p/free"
+        assert press_enter(mut h) && h.capped == ""
+        assert h.threads[t1].model == "p/free" && h.threads[t2].model == "kimi-coding/m"
+        let said_to_main: Vec<str> = heard(mut h, 0)
+        assert said_to_main.len() == 1 && said_to_main[0].contains("The limit of the user's plan stopped you")
+        close_test_hub(move h)
+    }
+}
+
+test "threads keep their plan when the user only tries again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_on_plan()
+        // The main session is not on the plan: that was so before, and nobody asked for its model.
+        h.threads[0].model = "p/free"
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        h.threads[t1].model = "openai/m"
+        plan_reply(mut h, t1, 0.0, USED_UP)
+        stops(mut h, 0, "")
+        assert press_enter(mut h) && h.threads[t1].model == "openai/m"
+        close_test_hub(move h)
+    }
+}
+
+test "a plan that only says too many requests pauses after the last try, and one paid by use does not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for (model, pauses) in [("kimi-coding/m", true), ("p/free", false)] {
+            let h: Hub = hub_on_plan()
+            let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+            attach(mut h, t1)
+            h.threads[t1].model = model.clone()
+            plan_reply(mut h, t1, 0.0, "429 rate_limit_error: slow down")
+            // It may still try again.
+            assert h.capped == ""
+            session_line(mut h, t1, r#"{"type":"agent_settled","aborted":false}"#)
+            assert h.plan_is_out() == pauses
+            assert !pauses || h.capped.starts_with("The usage limit of your plan with kimi-coding is reached: 429 ")
+            close_test_hub(move h)
+        }
+    }
+}
+
+test "without anybody to ask, a plan with nothing left ends the run" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = dreaming_hub(.Dreaming, ["t1"], "scout")
+        h.headless = true
+        plan_reply(mut h, 1, 0.0, USED_UP)
+        assert h.delusions[0].ending == "the plan is used up" && told_user(h, "Every session was stopped. What was left to do is kept: pib -c") == 1
+        h.delusions[0].stage = .Over
+        close_test_hub(move h)
+    }
+}

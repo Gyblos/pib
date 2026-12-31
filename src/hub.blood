@@ -100,6 +100,8 @@ pub struct Thread {
     pub skills: Vec<str> = []
     pub context_tokens: u64 = 0
     pub cost: f64 = 0.0
+    /// How much of that a plan paid.
+    pub on_plan: f64 = 0.0
     /// Whether its folder may be loaded from: `yes`, `no`, or "" when it has nothing.
     pub trust: str = ""
     pub started_ms: u64 = 0
@@ -122,10 +124,16 @@ pub struct Thread {
     priv watched: Vec<i32> = []
     /// Its worktree is being made; it can't start before.
     priv preparing: bool = false
+    /// It asked for a worktree that could not be made.
+    no_worktree: bool = false
     /// It belongs to a swarm: it starts with the others, without waiting for its turn.
     priv rush: bool = false
     /// It is a try of `grind it`: the hub judges it, and its report goes to nobody else.
     priv of_grind: bool = false
+    /// What it does in `delusional`: `scout`, `builder` or `doubter`. The hub judges these as well.
+    priv part: str = ""
+    /// Dollars that it may spend in all, when it has a share of its own.
+    priv quota: Option<f64> = .None
     /// The commit its worktree starts from, or "" for the last one.
     priv base: str = ""
     /// Whether to read from its process without having been told to.
@@ -138,6 +146,14 @@ pub struct Thread {
     priv unanswered: u64 = 0
     /// Process groups of the commands it is running.
     priv groups: Vec<u64> = []
+    /// What the spending limit stopped it in, until the user lets it go on, and whether it is still
+    /// stopping.
+    priv halt: Halt = .Not
+    priv halting: bool = false
+    /// Its line in the record says that it had something left.
+    priv recorded: bool = false
+    /// It starts with the conversation of the session that asked for it.
+    priv fork: bool = false
 }
 
 struct Worker {
@@ -167,12 +183,39 @@ pub struct Hub {
     /// Dollars that this run, all its sessions included, may spend and has spent.
     pub limit: Option<f64> = .None
     pub spent: f64 = 0.0
-    /// Why the hub stopped every session, once it has.
+    /// How much of that a plan paid, and of what the other hubs of the terminal have spent.
+    pub on_plan: f64 = 0.0
+    priv elsewhere_on_plan: f64 = 0.0
+    /// The limit of its project, if it has one of its own.
+    pub quota: Option<Quota> = .None
+    /// The model that keeps it from counting, or "".
+    unkept: str = ""
+    /// Why the hub stopped every session, once it has, and since when.
     pub capped: str = ""
+    priv capped_at: u64 = 0
+    /// When a plan ran out: the model that asked for more, and the one of the main session then.
+    priv out_model: str = ""
+    priv out_main: str = ""
+    /// The limit as the user gave it last: Enter adds as much again.
+    priv step: f64 = 0.0
+    /// The user knows that the limit is near.
+    priv warned: bool = false
+    /// And that the one of the project is.
+    priv quota_warned: bool = false
+    /// Nobody is there to let it go on.
+    priv headless: bool = false
+    /// The session came with something left from an earlier run, that waits for the user.
+    priv held_over: bool = false
+    /// The session whose record has been read.
+    priv loaded: str = ""
     /// The swarm that the user asked for and the main session has not started.
     pub order: Option<SwarmOrder> = .None
+    /// The last one that it has started.
+    pub swarm: Option<StartedSwarm> = .None
     /// What `grind it` has done and, in the last one, does.
     pub grinds: Vec<Grind> = []
+    /// The same for `delusional`.
+    pub delusions: Vec<Delusion> = []
     /// Its command at work: `git`, the check or the measurement, never two at once.
     priv judge: Option<BashJob> = .None
     priv workers: Vec<Option<Worker>> = []
@@ -186,6 +229,12 @@ pub struct Hub {
     /// The generated pi extension with the thread tools, under `--engine pi`.
     priv extension: str = ""
     priv events: Vec<HubEvent> = []
+    /// Whether a user is there, and what the plugins ask them.
+    pub has_user: bool = false
+    priv questions: Vec<UserQuestion> = []
+    /// How long an agent that nobody may be looking at waits for an answer, and whether the last one got none.
+    patience_ms: u64 = 120000
+    priv away: bool = false
     priv spawned: u64 = 0
     priv requests: u64 = 0
     /// When the front end last asked a session for something.
@@ -243,7 +292,8 @@ pub fn tool_summary(name: str, args: std.json.Value) -> str {
         }
         return "$n agents"
     }
-    if name == "thread_grind" { return brief(j_str_or(args, "goal", ""), 80) }
+    if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
+    if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
     if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
     if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
     ""
@@ -270,7 +320,7 @@ pub fn Hub.find(h: Hub, name: str) -> Option<u64> {
 }
 
 fn busy_children(h: Hub, id: str) -> bool {
-    if id == "main" && h.grinding() { return true }
+    if id == "main" && (h.grinding() || h.dreaming_alone()) { return true }
     for t in h.threads {
         if t.parent == id && t.status.unfinished() { return true }
     }
@@ -341,8 +391,10 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
         let used: u64 = m.usage.total_tokens()
         if used > 0 { h.threads[i].context_tokens = used }
         h.threads[i].error = if m.stop_reason == "error" { m.error_message.clone() } else { "" }
-        charge(mut h, i, m.usage.cost_total())
-        if h.limit is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
+        charge(mut h, i, m.usage.cost_total(), m.usage.plan)
+        // With nobody else at work it is an error like others, and the user decides.
+        if h.capped.len() == 0 && plan_used_up(h.threads[i].error) && h.others_at_work(i) { plan_ran_out(mut h, i, h.threads[i].error.clone()) }
+        if h.tight_limit() is .Some(_) && h.capped.len() == 0 && runs_pi(h.options) && used > 0 && m.usage.cost_total() == 0.0 {
             cap(mut h, "pi reports no cost for ${h.threads[i].model}, so the spending limit cannot be kept")
         }
     } else if m.role == "user" {
@@ -361,9 +413,18 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     if id.starts_with("h-prompt") {
         if h.threads[i].unacked > 0 { h.threads[i].unacked -= 1 }
         if !j_bool_or(doc, "success", true) { warn(mut h, i, "Message refused: ${j_str_or(doc, "error", "")}") }
+        if doc.get_view("data") is .Some(data) && j_str_or(data, "disposition", "") == "handled" { plugin_settled(mut h, i, j_bool_or(data, "busy", false)) }
         return
     }
     if id == "h-cost" { return }
+    if id == HALT_QUEUE_ID {
+        keep_queue(mut h, i, doc)
+        return
+    }
+    if id == HALT_DONE_ID {
+        halted(mut h, i)
+        return
+    }
     if id == "h-state" {
         if doc.get_view("data") is .Some(data) {
             h.threads[i].session_file = j_str_or(data, "sessionFile", "")
@@ -382,8 +443,9 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     h.events.push(HubEvent { thread, kind: "response", data: doc })
 }
 
-/// What a summary cost: its usage is in the result, or beside it when there is none.
-fn compaction_cost(doc: std.json.Value) -> f64 {
+/// What a summary cost, and how much of it a plan paid: its usage is in the result, or beside it when
+/// there is none.
+fn compaction_cost(doc: std.json.Value) -> (f64, f64) {
     let usage: Option<std.json.Value> = match doc.get_view("result") {
         .Some(r) => match r.get_view("usage") {
             .Some(u) => .Some(u.to_owned()),
@@ -392,8 +454,8 @@ fn compaction_cost(doc: std.json.Value) -> f64 {
         .None => .None,
     }
     if usage is .None && doc.get_view("usage") is .Some(u) { usage = .Some(u.to_owned()) }
-    if usage is .Some(u) && u.get_view("cost") is .Some(c) { return j_f64(c, "total") ?? 0.0 }
-    0.0
+    if usage is .Some(u) && u.get_view("cost") is .Some(c) { return (j_f64(c, "total") ?? 0.0, j_f64(u, "planCost") ?? 0.0) }
+    (0.0, 0.0)
 }
 
 fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
@@ -420,7 +482,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         return
     }
     if kind == "agent_start" {
-        if h.threads[i].wait is .None { h.threads[i].status = .Running }
+        if h.threads[i].wait is .None && !(i > 0 && h.threads[i].on_hold()) { h.threads[i].status = .Running }
     } else if kind == "message_end" {
         if doc.get_view("message") is .Some(m) { session_message(mut h, i, parse_message(m)) }
     } else if kind == "tool_execution_start" {
@@ -437,7 +499,10 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         hub_log(mut h, i, "tool: $name $summary")
     } else if kind == "tool_execution_end" || kind == "compaction_end" {
         h.threads[i].activity = ""
-        if kind == "compaction_end" { charge(mut h, i, compaction_cost(doc)) }
+        if kind == "compaction_end" {
+            let (cost, on_plan) = compaction_cost(doc)
+            charge(mut h, i, cost, on_plan)
+        }
     } else if kind == "compaction_start" {
         h.threads[i].activity = "compacting"
     } else if kind == "auto_retry_start" {
@@ -541,6 +606,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     }
     step_jobs(mut h)
     step_grind(mut h)
+    step_delusion(mut h)
     let now: u64 = mono_ms()
     for p in 0..h.threads.len() {
         let due: bool = match h.threads[p].wait {
@@ -549,14 +615,20 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
         }
         if due { check_wait(mut h, p, true) }
     }
+    give_up_questions(mut h, now)
     flush_inboxes(mut h)
     start_queued(mut h)
     close_finished(mut h, now)
+    clear_kept(mut h)
     std.mem.replace(mut h.events, [])
 }
 
-/// Lets `step` return as soon as a key is pressed. False when the system can't do that.
-pub fn Hub.watch_keyboard(mut h: Hub) -> bool needs { std.sys.Poll } { h.watch.add_keyboard() }
+/// Lets `step` return as soon as a key is pressed. False when the system can't do that. Whoever has a
+/// keyboard can also answer questions.
+pub fn Hub.watch_keyboard(mut h: Hub) -> bool needs { std.sys.Poll } {
+    h.has_user = true
+    h.watch.add_keyboard()
+}
 
 /// The descriptors it watches, for another hub that waits for both, and how often they have changed.
 pub fn Hub.outlets(h: Hub) -> (Vec<i32>, u64) {
@@ -583,22 +655,23 @@ pub fn Hub.hear(mut h: Hub, outlets: Vec<i32>, version: u64) needs { std.sys.Pol
     h.heard_at = stamp
 }
 
-/// Whether nothing is left to do: the main session and every thread have finished.
+/// Whether nothing is left to do: the main session and every thread have finished, or are paused.
 pub fn Hub.idle(h: Hub) -> bool {
-    if h.grinding() { return false }
+    if h.grinding() && !h.grind_paused() || h.dreaming() && !h.dream_paused() { return false }
     for t in h.threads {
-        if t.status.unfinished() || t.unacked > 0 { return false }
-        if t.inbox.len() > 0 && !t.paused && t.status == .Done { return false }
+        if t.status.unfinished() || t.unacked > 0 && !t.on_hold() || t.halting && t.id != "main" { return false }
+        if t.inbox.len() > 0 && !t.paused && t.status == .Done && h.capped.len() == 0 { return false }
     }
     true
 }
 
 /// Ends every session process.
 pub fn Hub.close(move h: Hub) needs { Sys } {
-    abandon_grind(mut h, "pib was closed")
+    park_grind(mut h, "pib was closed")
+    park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },
@@ -654,7 +727,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
     allow_more_files()
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), watch: open_watch() }
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch() }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

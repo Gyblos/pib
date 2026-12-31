@@ -90,7 +90,7 @@ for (const k in pi) pi[k] = [...new Set(pi[k])];
 // ---- What pib has
 
 const sources = readdirSync(join(ROOT, "src")).filter((f) => f.endsWith(".blood")).map((f) => read(ROOT, "src", f)).join("\n");
-const tests = ["e2e.py", "e2e_tui.py", "rpc_shapes.mjs", "providers.mjs", "parity.py"].map((f) => read(ROOT, "tests", f)).join("\n");
+const tests = ["e2e.py", "e2e_tui.py", "e2e_login.py", "rpc_shapes.mjs", "providers.mjs", "parity.py"].map((f) => read(ROOT, "tests", f)).join("\n");
 const settingsCode = read(ROOT, "src/config.blood").split("fn load_settings")[1].split("fn load_config")[0];
 const quoted = (text, word) => text.includes(`"${word}"`) || text.includes(`\\"${word}\\"`);
 const empty = mkdtempSync(join(tmpdir(), "pib-inventory-"));
@@ -107,12 +107,13 @@ const has = {
     const texts = await Promise.all(all.map((f) => run(f, "1", "--help")));
     return all.filter((_, i) => !/unknown option/i.test(texts[i]));
   },
-  subcommands: async () => [],
+  subcommands: async (all) => all.filter((s) => read(ROOT, "src/main.blood").includes(`words[0] == "${s}"`)),
   commands: async (all) => all.filter((c) => read(ROOT, "src/tui_commands.blood").includes(`command == "${c}"`)),
   tools: async (all) => all.filter((t) => read(ROOT, "src/setup.blood").includes(`${t}_spec()`)),
   settings: async (all) => all.filter((s) => s.split(".").filter((p) => p !== "*").every((p) => quoted(settingsCode, p))),
-  // The routing fields go to the provider as they are.
-  models: async (all) => all.filter((m) => m.split(".").slice(2, m.includes("Routing.") ? m.split(".").findIndex((p) => p.endsWith("Routing")) + 1 : undefined).filter((p) => p !== "*").every((p) => quoted(sources, p))),
+  // The routing fields go to the provider as they are. "oauth" is in the code as a kind of account of
+  // `auth.json`, which is not this field.
+  models: async (all) => all.filter((m) => m !== "providers.*.oauth" && m.split(".").slice(2, m.includes("Routing.") ? m.split(".").findIndex((p) => p.endsWith("Routing")) + 1 : undefined).filter((p) => p !== "*").every((p) => quoted(sources, p))),
   keys: async (all) => all.filter((k) => quoted(tests, k)),
   rpc: async (all) => all.filter((c) => read(ROOT, "src/rpc.blood").includes(`kind == "${c}"`)),
   events: async (all) => all.filter((e) => quoted(read(ROOT, "src/events.blood") + read(ROOT, "src/rpc.blood"), e)),

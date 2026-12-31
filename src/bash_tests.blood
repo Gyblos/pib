@@ -123,3 +123,29 @@ test "several commands run at once" {
         assert out[2] == "2\n"
     }
 }
+
+test "the full log is never written through a link" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.create_dir_mode(root, 448)?
+        let mine = "$root/mine.txt"
+        std.sys.write_text(mine, "mine\n")?
+        std.sys.Fs.symlink(mine, "$root/first.log")?
+        let log: OutputLog = OutputLog { tail: std.bytes.Bytes.new(), file: "$root/first.log" }
+        append_file(mut log, "secret\n")
+        assert (read_text_file(mine) ?? "") == "mine\n"
+        assert log.file_error.len() > 0
+
+        // Nor when one takes its place later.
+        let next: OutputLog = OutputLog { tail: std.bytes.Bytes.new(), file: "$root/next.log" }
+        append_file(mut next, "one\n")
+        append_file(mut next, "two\n")
+        assert (read_text_file(next.file) ?? "") == "one\ntwo\n" && next.file_error == ""
+        std.sys.Fs.remove(next.file)?
+        std.sys.Fs.symlink(mine, next.file)?
+        append_file(mut next, "three\n")
+        assert (read_text_file(mine) ?? "") == "mine\n"
+        assert next.file_error.len() > 0
+        std.sys.Fs.remove_tree(root)?
+    }
+}

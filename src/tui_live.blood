@@ -58,6 +58,7 @@ fn ran_for(t: Thread, now: u64) -> u64 {
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
 fn thread_mark(h: Hub, t: Thread) -> str {
+    if h.needs_user(t.id) { return "$BOLD$WARN? $PLAIN" }
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED $PLAIN",
         .Done => "$GOOD$ICON_GOOD $PLAIN",
@@ -85,9 +86,10 @@ fn percent_full(used: u64, window: u64) -> str {
 
 /// What a thread is up to, in words.
 fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
+    if h.needs_user(t.id) { return "needs you" }
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
-    if t.status != .Running { return t.status.text() }
+    if t.status != .Running { return t.state() }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(ui, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
@@ -124,82 +126,11 @@ fn name_columns(h: Hub) -> u64 {
     widest
 }
 
-/// The threads at work under session `root`, a line each, with a strip of the last while. They hang
-/// from the line that says what `root` does.
-priv fn ui_crew(ui: Ui, h: Hub, root: u64, now: u64, width: u64) -> Vec<str> {
-    let marked: Vec<u64> = []
-    let (working, queued): (u64, u64) = (0, 0)
-    let from: u64 = now
-    for k in 1..h.threads.len() {
-        let t: view Thread = h.threads[k]
-        if t.status == .Queued && (root == 0 || is_ancestor(h, root, k)) { queued += 1 }
-        if (t.status != .Running && t.status != .Waiting) || !(root == 0 || is_ancestor(h, root, k)) { continue }
-        working += 1
-        if t.started_ms > 0 && t.started_ms < from { from = t.started_ms }
-        // With those between it and the root, even if they are done: a branch needs where to hang from.
-        let at: u64 = k
-        while at != root && !marked.contains(at) {
-            marked.push(at)
-            at = h.find(h.threads[at].parent) ?? root
-        }
-    }
-    let out: Vec<str> = []
-    if working + queued == 0 { return out }
-    let among: Vec<u64> = []
-    for k in 1..h.threads.len() {
-        if marked.contains(k) { among.push(k) }
-    }
-    let rows: Vec<(u64, u64)> = tree_order(h, root, among)
-    if rows.len() > 7 {
-        // Those nearest to the root first, so that every branch shows.
-        let kept: Vec<u64> = []
-        for deep in 1..rows.len() {
-            for (k, d) in rows {
-                if d == deep && kept.len() < 6 { kept.push(k) }
-            }
-        }
-        rows = tree_order(h, root, kept)
-    }
-    let depths: Vec<u64> = [0]
-    let (hidden, names): (u64, u64) = (working, 4)
-    for n in 1..rows.len() {
-        let t: view Thread = h.threads[rows[n].0]
-        depths.push(rows[n].1)
-        if t.status == .Running || t.status == .Waiting { hidden -= 1 }
-        let w: u64 = text_width(one_line(t.name)) + 2 * rows[n].1
-        if w > names { names = if w > 24 { 24 } else { w } }
-    }
-    let shown: u64 = depths.len()
-    let more: Vec<str> = []
-    if hidden > 0 { more.push("$hidden more at work") }
-    if queued > 0 { more.push("$queued in the queue") }
-    if more.len() > 0 { depths.push(1) }
-    // The last minute at most: the board has it all.
-    if now > from + 60000 { from = now - 60000 }
-    let cells: u64 = if width >= 72 { 16 } else { 0 }
-    for n in 1..shown {
-        let t: view Thread = h.threads[rows[n].0]
-        let took: str = elapsed_text(ran_for(t, now))
-        let used: u64 = names + cells + took.len() + 9
-        let deep: u64 = 2 * depths[n]
-        let line: str = "$FAINT${branch_lead(depths, n)}$PLAIN${thread_mark(h, t)}${thread_ink(t.id)}${padded(one_line(t.name), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
-        if cells > 0 { line.push("${strip_of(ui, t.id, from, now, cells)}  ") }
-        // Only a context that is running out is worth a word here; the board has them all.
-        let window: u64 = h.window_of(t.model)
-        let full: str = if window > 0 && t.context_tokens * 10 >= window * 7 { "  $WARN$ICON_WARNING ${percent_full(t.context_tokens, window)}$DIM of its context$PLAIN" } else { "" }
-        if full.len() > 0 { used += 24 }
-        let doing: str = cut_text(thread_doing(ui, h, t), if width > used + 8 { width - used } else { 8 })
-        line.push("${if t.status == .Running { shimmer(doing, ui.light + 3 * n) } else { "$DIM$doing" }}$DIM  $took$PLAIN$full")
-        out.push(line)
-    }
-    if more.len() > 0 { out.push("$FAINT${branch_lead(depths, shown)}$PLAIN$DIM… ${std.text.join(more, ", ")} · ${ui.bindings.shown("tui.input.tab")} for the board$PLAIN") }
-    out
-}
-
 /// What the session is doing, for the line that says so.
 priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
-    if i == 0 && t.status == .Waiting && h.grinding() { return h.grind_doing() }
+    if h.needs_user(t.id) { return "Needs you" }
+    if i == 0 && t.status == .Waiting && (h.grinding() || h.dreaming()) { return h.grind_doing() }
     if t.status == .Waiting {
         return "Waiting for ${threads_left(h, t.id)}"
     }
@@ -212,7 +143,8 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
 
 /// The line inside the box: the model and how much it thinks, then how full its context is, what
 /// everything cost and where it works. What does not fit goes from the end.
-priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
+priv fn ui_facts(ui: Ui, h: Hub, room: u64) -> str {
+    let width: u64 = room
     let i: u64 = h.find(ui.focus) ?? 0
     let t: view Thread = h.threads[i]
     let at: u64 = std.text.rfind(t.model, "/") ?? 0
@@ -223,18 +155,41 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
             .Err(why) => "$WARN${cut_text(why, width)}$PLAIN",
         }
     }
+    // Who gets what is typed, when it could be another one: whole, only its name, or nothing.
+    let to: str = ""
+    if ui.editor.text.starts_with("!") && width > 30 {
+        to = "$BOLD${GOOD}shell$PLAIN   "
+    } else if h.threads.len() > 1 || ui.cards.len() > 1 {
+        let hue: str = if i == 0 { leader_ink(ui.leader) } else { thread_ink(t.id) }
+        let name: str = "$BOLD$hue${cut_text(session_name(ui, h, i), 24)}$PLAIN"
+        for name in [if i == 0 { name.clone() } else { breadcrumb(ui, h, i) }, name] {
+            to = "${DIM}to $PLAIN$name   "
+            if text_width(without_codes(to, "")) + text_width(t.model) + t.thinking.len() + 2 <= width { break }
+            to = ""
+        }
+    }
+    width -= text_width(without_codes(to, ""))
     let left: str = if t.model.len() == 0 { "" } else if at > 0 { "$FAINT${t.model[0..at + 1]}$DIM${t.model[at + 1..]}$PLAIN" } else { "$DIM${t.model}$PLAIN" }
     if text_width(t.model) > width { left = "$DIM${cut_text(last_part(t.model), width)}$PLAIN" }
     if t.thinking.len() > 0 && t.thinking != "off" && text_width(t.model) + t.thinking.len() + 2 <= width { left.push("  ${level_ink(t.thinking)}${t.thinking}$PLAIN") }
+    let plan: str = plan_tag(h, t.model)
+    let tagged: bool = plan.len() > 0 && text_width(without_codes(left, "")) + plan.len() + 2 <= width
+    if tagged { left.push("  $GOOD$plan$PLAIN") }
     let used: u64 = text_width(without_codes(left, ""))
     let parts: Vec<str> = []
     if t.context_tokens > 0 {
         let window: u64 = h.window_of(t.model)
         parts.push(if window > 0 { "${short_amount(t.context_tokens)} of ${short_amount(window)}" } else { "${short_amount(t.context_tokens)} tokens" })
     }
-    let cost: f64 = 0.0
-    for k in 0..h.threads.len() { cost += h.threads[k].cost }
-    if h.limit is .Some(limit) { parts.push("$$${money(h.spent_in_all())} of $$${money_limit(limit)}") } else if cost >= 0.0005 { parts.push("$$${money(cost)}") }
+    let (cost, on_plan): (f64, f64) = (0.0, 0.0)
+    for t in h.threads {
+        cost += t.cost
+        on_plan += t.on_plan
+    }
+    let money_said: str = if h.purse() is .Some(p) { purse_text(p.0, p.1, h.purse_paid()) } else if cost >= 0.0005 { cost_text(cost, paid_by(cost, on_plan)) } else { "" }
+    // It says so at its left already.
+    if tagged && money_said.starts_with("~") && money_said.ends_with(" plan") { money_said = money_said[0..money_said.len() - 5].clone() }
+    if money_said.len() > 0 { parts.push(money_said) }
     let path: str = short_path(ui.cwd, ui.home)
     let branch: str = if ui.branch.len() > 0 { " $ICON_BRANCH ${ui.branch}" } else { "" }
     // The end of a path says more than its start.
@@ -247,14 +202,15 @@ priv fn ui_facts(ui: Ui, h: Hub, width: u64) -> str {
             right = std.text.join(parts, " · ")
         }
         let taken: u64 = used + text_width(right)
-        if right.len() > 0 && taken + 3 <= width { return "$left${std.text.repeat(" ", width - taken)}$DIM$right$PLAIN" }
+        if right.len() > 0 && taken + 3 <= width { return "$to$left${std.text.repeat(" ", width - taken)}$DIM$right$PLAIN" }
     }
-    left
+    "$to$left"
 }
 
 /// What to say in an empty box.
 priv fn ui_whisper(ui: Ui, h: Hub, busy: bool) -> str {
     if busy { return "Enter steers it · ${ui.bindings.shown("app.message.followUp")} waits for the end · ${ui.bindings.shown("app.interrupt")} stops it" }
+    if ui.focus != "main" { return "Write to it · /main goes back · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     if h.threads.len() > 1 { return "Ask for anything · ${ui.bindings.shown("tui.input.tab")} for the threads" }
     "Ask for anything · / commands · @ files · ! shell"
 }
@@ -279,27 +235,38 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let work: Vec<str> = []
     let place: CardPlace = ui_place(ui)
     for call in ui.running {
-        if call.name == "thread_wait" || call.name == "thread_spawn" || call.name == "thread_swarm" || call.name == "thread_grind" { continue }
+        if call.name == "thread_wait" || call.name == "thread_spawn" || starts_work(call.name) { continue }
         let took: u64 = if now > call.since { now - call.since } else { 0 }
         work.push(working_line(spinner(ui.spinner), card_title(call.name, j_parse(call.args) ?? .Null, place), if took >= 1000 { elapsed_text(took) } else { "" }, width, ui.light + work.len() * 3))
         if call.line.len() > 0 { work.push("  $FAINT│ $PLAIN$DIM${cut_text(call.line, width - 4)}$PLAIN") }
     }
     if work.len() > 0 && !(lines.len() == 0 && (ui.spaced || ui.compact)) { lines.push("") }
     for line in work { lines.push(line.clone()) }
-    let crew: Vec<str> = ui_crew(ui, h, i, now, width)
+    let crew: Vec<str> = crew_lines(ui, h, i, now, width)
     let state: Vec<str> = []
-    if busy {
+    let grinding: bool = i == 0 && (h.grinding() || h.dreaming())
+    let stage: Vec<str> = if i == 0 { stage_lines(ui, h, now, width) } else { [] }
+    if status == .Waiting && (stage.len() > 0 || !grinding && crew_heads(ui, h, i)) {
+        // The first line of the block says all that this one would.
+    } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
-    } else if crew.len() > 0 {
-        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads at work$PLAIN")
+    } else if crew.len() > 0 && !crew_heads(ui, h, i) {
+        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(ui.crew, h) { "paused" } else { "at work" }}$PLAIN")
+    }
+    if grinding {
+        for line in stage { state.push(line.clone()) }
+        for line in grind_lines(ui, h, now, width) { state.push(line.clone()) }
+        for line in h.grind_panel(width) { state.push(line.clone()) }
+        if crew.len() > 0 { state.push("") }
     }
     for line in crew { state.push(line.clone()) }
-    if i == 0 {
-        for line in h.grind_panel(width) { state.push(line.clone()) }
-    }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
-    for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(without_note(q)), width - 12)}$PLAIN") }
+    for line in if i == 0 { asking_lines(ui, h, width) } else { [] } { state.push(line.clone()) }
+    let queued: Vec<str> = queued_lines(ui, h, i, width)
+    if queued.len() > 0 && state.len() > 0 { state.push("") }
+    for line in queued { state.push(line.clone()) }
+    for line in pause_lines(h, width) { state.push(line.clone()) }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }
     if state.len() > 0 && !(lines.len() == 0 && ui.spaced) { lines.push("") }
     for line in state { lines.push(line.clone()) }
@@ -314,10 +281,6 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     let shell: bool = ui.editor.text.starts_with("!")
     let edge: str = if shell { GOOD.clone() } else if ui.focus == "main" { leader_ink(ui.leader) } else { thread_ink(ui.focus) }
     let margin: str = std.text.repeat(" ", ui.settings.editor_padding)
-    let label: str = if ui.focus != "main" { "${breadcrumb(ui, h, i)}$DIM  thread ${ui.focus} · /main to go back$PLAIN" } else if shell { "$edge${BOLD}shell$PLAIN" } else { "" }
-    // Room to breathe, where there is some.
-    let airy: bool = ui.height >= 20
-    if airy || label.len() > 0 { lines.push(box_line(edge, margin, label)) }
     let (rows, cursor_row, cursor_column) = ui.editor.drawn(ui.editor.width)
     if ui.word is .Some(w) {
         let spans: Vec<(u64, u64)> = []
@@ -332,7 +295,6 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         lines.push(box_line(edge, margin, if ui.editor.text.len() == 0 { "$FAINT${cut_text(ui_whisper(ui, h, busy), if width > 6 { width - 4 } else { 2 })}$PLAIN" } else { rows[k].clone() }))
     }
     let at_row: u64 = top + cursor_row - first
-    if airy { lines.push(box_line(edge, margin, "")) }
     let sides: u64 = 3 + 2 * ui.settings.editor_padding
     lines.push(box_line(edge, margin, ui_facts(ui, h, if width > sides + 8 { width - sides } else { 8 })))
     lines.push(context_line(h.threads[i].context_tokens, h.window_of(h.threads[i].model), width))
@@ -379,6 +341,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
             .None => .None,
         },
     }
+    if ui.shelf is .Some(s) { whole = .Some(shelf_lines(ui, s)) }
     if whole is .Some(screen) {
         // These have a screen of their own. What the chat has to print waits for them to close.
         let (lines, row, column) = screen

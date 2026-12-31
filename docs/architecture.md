@@ -26,17 +26,19 @@ flowchart LR
 - **The protocol is pi's RPC**, so the hub can also run pi itself (`--engine pi`).
 - **The hub waits for all of them at once**, and wakes up when there is something to read. `git` runs apart, so a slow one holds up nobody.
 - **Each leader has a hub of its own.** With [several in one terminal](usage.md#several-leaders), one loop serves them all: the hub on screen also listens for the others, and only the spending is shared.
+- **A [project](usage.md#projects) is only a name for a folder.** `projects` keeps the list, `project_facts` finds out the rest from git, the session files and the leaders, and returns it all as a `ProjectState`; `projects_view` draws that. Another view, such as a column, needs only `project_states`.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
 
 ### Inside a session
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line | `main` `cli` `setup` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `board` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
-| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `hub_tools` `watch` `swarm` `grind*` `thread_tools` `pi_engine` |
+| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `project*` `board` `crew` `testing` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
+| Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `watch` `swarm` `grind*` `delusional*` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
+| Plugins | [What the user adds](plugins.md): what is allowed, compiling it, and one program for each question | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
-| Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` |
+| Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` `accounts` `plans` `signin` `chatgpt` `rsa` |
 
 One turn: `agent` builds a request → the API's file writes it → `http` streams the reply → `assemble` puts it together → `agent` runs the tools it asks for and goes round again. Every step is also an event, a JSON line for whoever is listening.
 
@@ -57,6 +59,7 @@ One turn: `agent` builds a request → the API's file writes it → `http` strea
 | Twelve worktrees at once | They are made one by one, because `git` fails otherwise |
 | Hundreds of threads in one session | Up to 256 unfinished ones, and 2,000 in all |
 | The system allows few open files | pib asks for more. If it can't have them, the threads that don't fit wait their turn |
+| The spending limit is reached | Every session pauses, and [goes on where it was](usage.md#spending-limit) when you say so |
 | Resuming after a crash | Finished reports are still there |
 
 What the file lock does not solve: a thread can still decide on a change after reading a file that another has changed since, and commands run with `bash` don't use the lock. For threads that touch the same files, use worktrees.

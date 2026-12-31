@@ -1,0 +1,221 @@
+/// Plans that are used with a key: a fixed price, whatever the use, within the plan's limits.
+namespace pib;
+
+/// Per line: provider, the start of the keys that belong to the plan ("" when they all do), its
+/// name, and the page where its keys are.
+priv const KEY_PLANS: str = r#"kimi-coding||Kimi Code|https://www.kimi.com/code/console
+opencode-go||OpenCode Go|https://opencode.ai/auth
+qwen-token-plan||Qwen Token Plan|https://home.qwencloud.com/api-keys
+qwen-token-plan-individual||Qwen Token Plan|https://home.qwencloud.com/api-keys
+qwen-token-plan-cn||Qwen Token Plan|https://platform.qianwenai.com/home/api-keys
+qwen-token-plan-individual-cn||Qwen Token Plan|https://platform.qianwenai.com/home/api-keys
+xiaomi-token-plan-cn||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+xiaomi-token-plan-ams||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+xiaomi-token-plan-sgp||Xiaomi MiMo Token Plan|https://mimo.mi.com/platform/console/plan-manage
+minimax|sk-cp-|MiniMax plan|https://platform.minimax.io/console/plan
+minimax-cn|sk-cp-|MiniMax plan|https://platform.minimax.cn/console/plan
+fireworks|fpk_|Fire Pass|https://app.fireworks.ai/api-keys"#
+
+/// The routes that Fire Pass covers now (https://docs.fireworks.ai/firepass). Its keys are refused
+/// for any other model.
+priv const FIRE_PASS_MODELS: [str; 1] = ["accounts/fireworks/routers/kimi-fast-latest"]
+
+pub struct KeyPlan {
+    pub provider: str
+    pub mark: str
+    pub name: str
+    pub page: str
+}
+
+pub fn key_plans() -> Vec<KeyPlan> {
+    let out: Vec<KeyPlan> = []
+    for line in std.text.split(KEY_PLANS, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push(KeyPlan { provider: f[0].clone(), mark: f[1].clone(), name: f[2].clone(), page: f[3].clone() })
+    }
+    out
+}
+
+/// The plan that `key` belongs to, or "" when its use is charged. Z.AI is not here: the keys of
+/// its plan look like the others, so its prices are shown.
+fn key_plan(provider: str, key: str) -> str {
+    if key.len() == 0 { return "" }
+    for p in key_plans() {
+        if p.provider == provider && key.starts_with(p.mark) { return p.name.clone() }
+    }
+    ""
+}
+
+/// Whether this account can use `m`, a model of the catalog: a plan may have only some of them.
+fn Account.covers(a: Account, m: Model) -> bool {
+    if a.signed.len() > 0 { return a.offered.len() == 0 || a.offered.contains(m.id) }
+    m.provider != "fireworks" || key_plan(m.provider, a.key) == "" || FIRE_PASS_MODELS.any({ id => id == m.id })
+}
+
+/// Uses `key` for this run, whatever account the model had.
+fn Model.give_key(mut m: Model, key: str) {
+    m.api_key = key.clone()
+    m.signed = ""
+    m.set_plan(key)
+}
+
+/// Says whether a plan pays for `m` with `key`, and keeps to what the plan gives.
+fn Model.set_plan(mut m: Model, key: str) {
+    let plan: str = key_plan(m.provider, key)
+    m.plan = plan.len() > 0
+    if m.plan { m.find_price() }
+    // Its page gives this route less room than the catalog does.
+    if plan == "Fire Pass" {
+        m.context_window = std.num.min(m.context_window, 1040000)
+        m.max_tokens = std.num.min(m.max_tokens, 131072)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a plan pays, in dollars
+
+/// Gives a model that a plan pays a price to count with, if its provider has none: the highest that
+/// others ask for the same one, since a limit that comes early does less harm than one that comes
+/// late. Without any, its price is not known and no limit can be kept.
+fn Model.find_price(mut m: Model) {
+    if m.cost_input > 0.0 || m.cost_output > 0.0 { return }
+    let best: Option<Model> = .None
+    for other in models_called(m.id) {
+        if other.cost_output > (if best is .Some(b) { b.cost_output } else { 0.0 }) { best = .Some(other.clone_model()) }
+    }
+    m.priced = best is .Some(_)
+    if best is .Some(b) {
+        m.cost_input = b.cost_input
+        m.cost_output = b.cost_output
+        m.cost_cache_read = b.cost_cache_read
+        m.cost_cache_write = b.cost_cache_write
+        m.tiers = b.tiers.clone()
+    }
+}
+
+/// Who pays for something: the user for each use, a plan, or both a part.
+@derive(Copy, Eq)
+enum Paid {
+    Money,
+    Plan,
+    Both,
+}
+
+/// `plan` is how much of `cost` a plan paid.
+fn paid_by(cost: f64, plan: f64) -> Paid {
+    if !(plan > 0.0) { .Money } else if plan + 0.000001 >= cost { .Plan } else { .Both }
+}
+
+/// `$$0.21`, or `~$$0.21 plan`: short, since it is in many places. That nothing is charged is said where
+/// there is something to decide.
+fn cost_text(cost: f64, paid: Paid) -> str {
+    match paid {
+        .Money => "$$${money(cost)}",
+        .Plan => "~$$${money(cost)} plan",
+        .Both => "$$${money(cost)}, part plan",
+    }
+}
+
+/// The same for whoever asks what it cost.
+fn cost_in_full(cost: f64, paid: Paid) -> str {
+    match paid {
+        .Money => cost_text(cost, paid),
+        .Plan => "about $$${money(cost)} of your plan, not charged",
+        .Both => "$$${money(cost)}, partly of your plan, which is not charged",
+    }
+}
+
+/// `$$0.21 of $$5`, or `~$$0.21 of $$5 plan`.
+fn purse_text(spent: f64, most: f64, paid: Paid) -> str {
+    let sum: str = "$$${money(spent)} of $$${money_limit(most)}"
+    match paid {
+        .Money => sum,
+        .Plan => "~$sum plan",
+        .Both => "$sum, part plan",
+    }
+}
+
+/// What something has cost, and what it was expected to when it started.
+fn against_guess(cost: f64, guess: f64, paid: Paid) -> str {
+    let spent: str = cost_text(cost, paid)
+    if !(guess > 0.0) { return spent }
+    // Over it, "of" would make no sense.
+    if cost > guess { "$spent, $$${money(guess)} expected" } else if paid == .Money { "$spent of about $$${money(guess)}" } else { "$$${money(cost)} of about $$${money(guess)}${if paid == .Plan { " plan" } else { ", part plan" }}" }
+}
+
+test "what a plan pays is said as such" {
+    assert cost_text(0.21, paid_by(0.21, 0.0)) == "$$0.21" && cost_text(0.21, paid_by(0.21, 0.21)) == "~$$0.21 plan" && cost_text(0.3, .Both) == "$$0.30, part plan"
+    assert cost_in_full(0.21, paid_by(0.21, 0.21)) == "about $$0.21 of your plan, not charged"
+    assert cost_in_full(0.3, paid_by(0.3, 0.2)) == "$$0.30, partly of your plan, which is not charged"
+    assert purse_text(1.0, 5.0, .Money) == "$$1.00 of $$5" && purse_text(1.0, 5.0, .Plan) == "~$$1.00 of $$5 plan"
+    assert purse_text(1.0, 5.0, .Both) == "$$1.00 of $$5, part plan" && paid_by(0.0, 0.0) == .Money
+    assert against_guess(1.0, 2.15, .Money) == "$$1.00 of about $$2.15" && against_guess(1.0, 2.15, .Plan) == "$$1.00 of about $$2.15 plan"
+    assert against_guess(3.0, 2.15, .Money) == "$$3.00, $$2.15 expected" && against_guess(3.0, 2.15, .Plan) == "~$$3.00 plan, $$2.15 expected"
+    assert against_guess(3.0, 0.0, .Plan) == "~$$3.00 plan"
+}
+
+test "a plan without prices counts with the highest that others ask for the same model" {
+    provide { std.sys.Host } {
+        let unknown: Vec<str> = []
+        for p in key_plans() {
+            for m in catalog_models(p.provider) {
+                let model: Model = m.clone_model()
+                let _ = connect_model(mut model, Account { key: "${p.mark}1" }, "/nowhere")
+                assert model.plan && model.priced == (model.cost_output > 0.0)
+                if m.cost_output > 0.0 { assert model.cost_output == m.cost_output }
+                if !model.priced { unknown.push(model.id.clone()) }
+                if model.id == "mimo-v2.6-pro" { assert model.cost_output == 0.87 && no_price(model).contains("mimo-v2.6-pro") }
+            }
+        }
+        // What nobody else sells stays without a price, so a limit is refused.
+        assert unknown.len() > 0 && unknown.len() < 8 && unknown.contains("k3.2-flash")
+    }
+}
+
+test "a plan is known by its provider or by its key" {
+    assert key_plan("kimi-coding", "sk-kimi-1") == "Kimi Code" && key_plan("kimi-coding", "") == ""
+    assert key_plan("minimax", "sk-cp-1").len() > 0 && key_plan("minimax", "sk-api-1") == ""
+    assert key_plan("fireworks", "fpk_1") == "Fire Pass" && key_plan("fireworks", "fw_1") == ""
+    assert key_plan("zai", "k") == "" && key_plan("openai", "sk-1") == ""
+    for p in key_plans() { assert known_provider(p.provider) is .Some(_) && p.page.starts_with("https://") }
+}
+
+test "a Fire Pass key leaves only the models that it opens" {
+    provide { std.sys.Host } {
+        let left: Vec<str> = []
+        let pass: Account = Account { key: "fpk_1" }
+        for m in catalog_models("fireworks") {
+            let model: Model = m.clone_model()
+            if pass.covers(m) {
+                assert connect_model(mut model, pass, "/nowhere") && model.plan && model.priced
+                left.push(model.id.clone())
+            }
+        }
+        assert std.text.join(left, " ") == "accounts/fireworks/routers/kimi-fast-latest"
+        let usual: Model = catalog_models("fireworks")[0].clone_model()
+        assert Account { key: "fw_1" }.covers(usual) && connect_model(mut usual, Account { key: "fw_1" }, "/nowhere") && !usual.plan
+        assert !(Account { signed: "/a", offered: ["x"] }).covers(usual) && (Account { signed: "/a" }).covers(usual)
+    }
+}
+
+test "what a plan pays is counted, and marked" {
+    let m: Model = Model { provider: "kimi-coding", id: "k", name: "k", api: "openai-completions", base_url: "", cost_output: 10.0, priced: true, plan: true }
+    let reply: Message = Message { role: "assistant", usage: Usage { output: 1000000 } }
+    price_reply(m, mut reply)
+    // Twice: a reply is priced again as it arrives.
+    price_reply(m, mut reply)
+    assert reply.usage.cost_total() == 10.0 && reply.usage.plan == 10.0 && plan_notice(m).contains("nothing is charged")
+    let both: Usage = Usage { cost_output: 1.0 }
+    both.add(reply.usage)
+    assert both.cost_total() == 11.0 && both.plan == 10.0 && parse_usage(j_parse({
+        let w: std.json.Writer = std.json.Writer.new()
+        write_usage(mut w, both)
+        w.finish()
+    }) ?? .Null).plan == 10.0
+    m.give_key("k")
+    assert m.plan
+    m.provider = "moonshotai"
+    m.give_key("k")
+    price_reply(m, mut reply)
+    assert !m.plan && reply.usage.cost_total() == 10.0 && reply.usage.plan == 0.0 && plan_notice(m) == ""
+}

@@ -71,7 +71,7 @@ fn close_finished(mut h: Hub, now: u64) needs { Sys } {
     for i in 1..h.threads.len() {
         let t: view Thread = h.threads[i]
         if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { continue }
-        if t.inbox.len() > 0 || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
+        if t.inbox.len() > 0 && !t.on_hold() || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
         if path_exists(t.session_file) { shut_down(mut h, i) }
     }
 }
@@ -199,6 +199,8 @@ fn worker_env(h: Hub, i: u64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     // A try works alone: what its threads would leave could not be put away with it.
     env.push("PIB_DEPTH=${if h.threads[i].of_grind { h.options.max_depth } else { h.threads[i].depth }}")
     env.push("PIB_MAX_DEPTH=${h.options.max_depth}")
+    // Nor can a thread leave the plugins of the project behind by working in another folder.
+    if h.threads[0].trust == "yes" { env.push("$PLUGIN_HOME=${real_path(h.threads[0].cwd)}") }
     if i > 0 {
         env.push("PIB_THREAD_ID=${h.threads[i].id}")
         env.push("PIB_THREAD_NAME=${h.threads[i].name}")
@@ -262,7 +264,7 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
         }
     }
     let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
-    if h.threads[i].status == .Queued { return true }
+    if h.threads[i].status == .Queued || h.threads[i].on_hold() { return true }
     let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
     for line in held { let _ = tell(mut h, i, line) }
     true

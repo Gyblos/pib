@@ -257,7 +257,7 @@ test "a thread whose process cannot start waits while others run, and fails when
         let t2: u64 = add_thread(mut h, "t2", "main", .Queued)
         start_queued(mut h)
         assert h.threads[t2].status == .Queued
-        assert h.threads[t2].error == ""
+        assert h.threads[t2].error == "" && h.threads[t2].started_ms == 0
         // It is not tried again right away.
         assert h.full_until > 0
 

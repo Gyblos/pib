@@ -44,7 +44,7 @@ pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session n
     if o.session.len() > 0 {
         match look_up_session(o, config, cwd, o.session) {
             .Here { path } => {
-                if read_text_file(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
+                if session_text(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
                 fresh.file = path
                 return fresh
             },
@@ -123,10 +123,10 @@ pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
         if m.provider == wanted { connected = true }
     }
     if !connected && known_provider(wanted) is .Some(p) {
-        return "No API key for $wanted: set ${account_hint(p)}, or add it to ${config.dir}/auth.json"
+        return "No API key for $wanted: set ${account_hint(p)}, or connect it with `pib auth login $wanted` (/login)"
     }
     if pattern.len() == 0 && wanted.len() == 0 {
-        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or add it to ${config.dir}/auth.json"
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or connect one with `pib auth login <provider>`: chatgpt to use a ChatGPT plan"
     }
     if wanted.len() == 0 {
         let owners: Vec<str> = []
@@ -165,13 +165,15 @@ pub fn Config.use_key(mut c: Config, o: Options, used: str) needs { std.sys.Env,
     let present: bool = false
     for m in mut c.models {
         if m.provider != owner { continue }
-        m.api_key = key.clone()
+        m.give_key(key)
         present = true
     }
+    let given: Account = Account { key: key.clone() }
+    if present && key_plan(owner, key).len() > 0 { c.models.retain({ m => m.provider != owner || given.covers(m) }) }
     if present { return }
     for m in catalog_models(owner) {
         let model: Model = m.clone_model()
-        if connect_model(mut model, Account { key: key.clone() }, c.home) { c.models.push(model) }
+        if given.covers(m) && connect_model(mut model, given, c.home) { c.models.push(model) }
     }
 }
 
@@ -248,7 +250,7 @@ pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs
         .Ambiguous { .. } | .Missing => fail SetupError { message: missing_model(config, provider, pattern) },
     }
     let key: str = given_key(o)
-    if key.len() > 0 { model.api_key = key }
+    if key.len() > 0 { model.give_key(key) }
     if !speaks(model.api) { fail SetupError { message: "${model.provider}/${model.id} uses an API that pib does not speak: ${model.api}" } }
     model
 }
@@ -302,8 +304,21 @@ priv fn star_match(pattern: str, name: str) -> bool {
     true
 }
 
+/// What the same options say of the tools of plugins, which are there unless they are left out.
+fn wished_tools(o: Options, settings: Settings) -> ToolWish {
+    let wish: ToolWish = ToolWish { none: o.no_tools, excluded: comma_list(o.exclude_tools) }
+    for e in settings.default_tools ?? [] {
+        if e.starts_with("-") { wish.excluded.push(e[1..].clone()) }
+    }
+    for e in comma_list(o.tools) {
+        if e.starts_with("-") { wish.excluded.push(e[1..].clone()) } else if !e.starts_with("+") { wish.only.push(e.clone()) }
+    }
+    wish
+}
+
 /// The tools of a session: `--tools`, or the `defaultTools` setting, without `--exclude-tools`.
-pub fn chosen_tools(o: Options, settings: Settings) -> Vec<ToolSpec> fails { SetupError } {
+/// Those of its `plugins` can be named too, and are not among them.
+pub fn chosen_tools(o: Options, settings: Settings, plugins: PluginSet) -> Vec<ToolSpec> fails { SetupError } {
     let all: Vec<ToolSpec> = [read_spec(), bash_spec(), edit_spec(), write_spec(), grep_spec(), find_spec(), ls_spec()]
     let usual: Vec<str> = []
     if !o.no_tools && !o.no_builtin_tools {
@@ -328,6 +343,11 @@ pub fn chosen_tools(o: Options, settings: Settings) -> Vec<ToolSpec> fails { Set
     if changing > 0 && changing < asked.len() { fail SetupError { message: "--tools: tool names cannot be mixed with +name or -name entries" } }
     let known: Vec<str> = []
     for t in all { known.push(t.name.clone()) }
+    for p in plugins.list {
+        for one in p.offers {
+            if one.kind == "tool" { known.push(one.name.clone()) }
+        }
+    }
     for e in asked {
         let name: str = if changing > 0 { e[1..].clone() } else { e.clone() }
         if !name.contains("*") && !known.contains(name) { fail SetupError { message: "Unknown tool \"$name\" (available: ${std.text.join(known, ", ")})" } }
@@ -351,6 +371,29 @@ priv fn text_or_file(value: str, cwd: str, home: str) -> str needs { std.sys.Fs 
     if value.len() > 4096 || value.contains("\n") { return value.clone() }
     let path: str = resolve_tool_path(value, cwd, home)
     read_text_file(path) ?? value.clone()
+}
+
+/// Makes the paths among the options say where they are from anywhere: leaders, threads and resumed
+/// sessions may work in another folder, with files of the same names.
+fn keep_places(mut o: Options, home: str, cwd: str) needs { std.sys.Fs } {
+    o.system_prompt = kept_place(o.system_prompt, cwd, home)
+    let added: Vec<str> = []
+    for a in o.append_system_prompt { added.push(kept_place(a, cwd, home)) }
+    o.append_system_prompt = added
+    let skills: Vec<str> = []
+    for path in o.skills { skills.push(resolve_tool_path(path, cwd, home)) }
+    o.skills = skills
+    let templates: Vec<str> = []
+    for path in o.prompt_templates { templates.push(resolve_tool_path(path, cwd, home)) }
+    o.prompt_templates = templates
+    if o.session_dir.len() > 0 { o.session_dir = resolve_tool_path(o.session_dir, cwd, home) }
+}
+
+/// The full path of the file that `value` names, or `value` when it is a text.
+priv fn kept_place(value: str, cwd: str, home: str) -> str needs { std.sys.Fs } {
+    if value.len() == 0 || value.len() > 4096 || value.contains("\n") { return value.clone() }
+    let path: str = resolve_tool_path(value, cwd, home)
+    if read_text_file(path) is .Some(_) { path } else { value.clone() }
 }
 
 priv fn first_file(paths: Vec<str>) -> str needs { std.sys.Fs } {
@@ -447,6 +490,12 @@ pub fn spending_limit(o: Options, config: Config) -> Option<f64> {
     }
 }
 
+/// What a spending limit does with a plan, or "" when `m` is paid by its use.
+pub fn plan_notice(m: Model) -> str {
+    if !m.plan { return "" }
+    "Your plan pays for ${m.provider}/${m.id}: the limit counts about what the same would cost without a plan, and nothing is charged"
+}
+
 pub fn no_price(m: Model) -> str {
     "A spending limit needs the price of ${m.provider}/${m.id}: add its \"cost\" to models.json, or use --max-cost none"
 }
@@ -474,24 +523,29 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let thinking: str = starting_level(o, config, session, model)
     let max_cost: Option<f64> = spending_limit(o, config)
     if max_cost is .Some(_) && !model.priced { fail SetupError { message: no_price(model) } }
-    let tools: Vec<ToolSpec> = chosen_tools(o, config.settings)?
+    let plugins: PluginSet = plugins_for(config, cwd)
+    plugins.wants = wished_tools(o, config.settings)
+    let tools: Vec<ToolSpec> = chosen_tools(o, config.settings, plugins)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     if under_hub && !o.no_tools {
         for t in thread_specs() {
-            // Only the user asks for a swarm or a grind, and does so in the main session.
-            let word: bool = t.name == "thread_swarm" || t.name == "thread_grind"
+            // Only the user asks for these, with a word, and does so in the main session.
+            let word: bool = starts_work(t.name)
             if word && hub_depth("PIB_DEPTH", 0) > 0 { continue }
             if (can_spawn || t.name != "thread_spawn" && !word) && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
         }
     }
     let system: str = build_system_prompt(o, config, cwd, tools)
     let settings: Settings = config.settings.clone()
+    // A request already says what they do, and the prompt stays the same without them.
+    for t in plugins.tools() { tools.push(t.clone()) }
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
     if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
     if agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
+    agent.plugins = plugins
     agent.max_cost = max_cost
     agent.offline = o.offline
     agent.programs = std.path.join(config.dir, "bin")
@@ -502,7 +556,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
 priv fn chosen_names(o: Options, s: Settings) -> str {
     let out: Vec<str> = []
     try {
-        for t in chosen_tools(o, s)? { out.push(t.name.clone()) }
+        for t in chosen_tools(o, s, PluginSet {})? { out.push(t.name.clone()) }
     } catch {
         SetupError { message } => return message,
     }

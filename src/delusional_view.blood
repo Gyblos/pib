@@ -1,0 +1,245 @@
+/// What is seen of `delusional:`: the funnel while it goes on, a line for each thing that happens, and
+/// how it ended. Every number here was measured by the hub, and what the models only say is said to be
+/// theirs.
+namespace pib;
+
+/// What came of the doubts about a prototype.
+fn Prototype.doubt_text(p: Prototype) -> str {
+    match p.verdict {
+        .Unknown => "nobody doubted it: ${p.doubt}",
+        .Stands => "it stands${if p.doubt.len() > 0 { ", after ${p.doubt}" } else { "" }}",
+        .Unproven => "a doubt that was not proven: ${p.doubt}",
+        .Broken => "broken, and pib has seen it: ${p.doubt}",
+    }
+}
+
+/// How an idea ended, in a word or two, and why.
+fn Delusion.fate_of(d: Delusion, i: Idea) -> (str, str) {
+    if i.pick == 0 { return ("not picked", if i.why.len() > 0 { i.why } else if d.picks.len() == 0 { d.ending.clone() } else { "" }) }
+    let p: view Prototype = d.picks[i.pick - 1]
+    if p.survives() { return ("survived", p.gained()) }
+    if p.works { ("broken", p.reason.clone()) } else { ("did not work", p.reason.clone()) }
+}
+
+/// `2 of 6 prototypes survived, from 30 ideas`.
+fn Delusion.outcome(d: Delusion) -> str {
+    let from: str = "from ${how_many_of(d.ideas.len(), "idea", "ideas")}"
+    if d.ideas.len() == 0 { return "It ended before there were any ideas" }
+    if d.picks.len() == 0 { return "It ended before anything was built, $from" }
+    if d.survivors() == 0 { return "Nothing survived: 0 of ${how_many_of(d.picks.len(), "prototype", "prototypes")}, $from" }
+    "${d.survivors()} of ${how_many_of(d.picks.len(), "prototype", "prototypes")} survived, $from"
+}
+
+/// How it went, for the session that started it.
+fn Delusion.report(d: Delusion) -> str {
+    if d.refused.len() > 0 && d.ending.len() == 0 { return "Nothing was started. ${d.refused}" }
+    if !d.begun { return "It ended before the check had passed: ${d.ending}. Nothing was changed." }
+    let out: str = if d.complete { "It is over: ${d.outcome()}." } else { "It ended before its time: ${d.ending}. This is what was found so far. ${d.outcome()}." }
+    out.push(" It took ${elapsed_text(d.ended_ms - d.began_ms)}${if d.spent >= 0.0005 { " and cost ${cost_in_full(d.spent, d.paid)}, with what this session spent on it" } else { "" }}.")
+    if d.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
+    if d.survivors() > 0 {
+        out.push("\n\nSurvived, each on a branch of its own. The check passes with all of them:")
+        for p in d.picks {
+            if !p.survives() { continue }
+            let gained: str = p.gained()
+            out.push("\n- ${p.name}: ${if gained.len() > 0 { "$gained, measured by pib" } else { "it has no number, so how much it gains was not measured" }}. Branch ${p.branch}. ${sentence(p.doubt_text())}")
+            if p.kept > 0 { out.push(" grind it took it further, and what that added was checked and measured but not doubted.") }
+            if p.gives_up.len() > 0 { out.push(" It gives up on purpose: ${p.gives_up}") }
+            if p.claim.len() > 0 { out.push(" Its agent says: ${p.claim}") }
+        }
+        out.push("\nTo see one: git diff ${short_commit(d.from)} and its branch.")
+    } else if d.picks.len() > 0 {
+        out.push("\n\nNothing survived, so there is no branch. Say so plainly.")
+    }
+    let lost: Vec<str> = []
+    for p in d.picks {
+        if !p.survives() { lost.push("\n- ${p.name}: ${if p.works { "worked${if p.gained().len() > 0 { " (${p.gained()})" } else { "" }}, but ${p.doubt_text()}" } else { p.reason }}") }
+    }
+    if lost.len() > 0 { out.push("\n\nDiscarded, with their worktrees and branches:${std.text.join(lost, "")}") }
+    let left: u64 = 0
+    let best: Vec<str> = []
+    for i in d.ideas {
+        if i.pick > 0 { continue }
+        left += 1
+        // Cut short, the ideas are all there is.
+        if d.picks.len() == 0 { best.push("\n- ${i.text}${if i.gain.len() > 0 { " (hoped for: ${i.gain})" } else { "" }}") }
+    }
+    if best.len() > 0 { out.push("\n\nThe ideas, none of them tried:${std.text.join(best, "")}") } else if left > 0 { out.push("\n\n${how_many_of(left, "idea was", "ideas were")} not tried.") }
+    if d.ledger.len() > 0 { out.push("\nEvery idea and what became of it is in ${d.ledger}") }
+    out.push("\n\nNothing was merged and the user's files are as they were. Tell the user in a short list what survived with before and after, what was discarded and why, the branches and the cost, with these numbers and no others. Do not merge anything.")
+    out
+}
+
+/// With a capital and a full stop.
+priv fn sentence(text: str) -> str {
+    if text.len() == 0 || !text.is_char_boundary(1) { return text.clone() }
+    "${std.text.upper(text[0..1])}${text[1..]}${if text.ends_with(".") { "" } else { "." }}"
+}
+
+/// What to say on the way out about one that is cut short, or "".
+fn Hub.delusion_farewell(h: Hub) -> str {
+    if !h.dreaming() { return "" }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    let branches: Vec<str> = []
+    for p in d.picks {
+        if p.survives() { branches.push("${p.branch} (${p.name}${if p.gained().len() > 0 { ", ${p.gained()}" } else { "" }}${if p.doubted { "" } else { ", not doubted yet" }})") }
+    }
+    if branches.len() == 0 { return "" }
+    "delusional was cut short. What worked so far is on ${std.text.join(branches, " and ")}"
+}
+
+/// Where the session is told when it asks, or is asked for something else, meanwhile.
+fn Hub.delusion_state(h: Hub) -> str {
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Over { return d.summary.clone() }
+    if d.stage == .Choosing { return d.offer() }
+    "pib is still at it: ${h.delusion_doing()}. What comes next will come as a message. thread_stop with the id \"$DELUSION_ID\" ends it."
+}
+
+/// What it does right now, in few words.
+fn Hub.delusion_doing(h: Hub) -> str {
+    if h.delusions.len() == 0 { return "" }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Closing || d.ending.len() > 0 { return "Putting the prototypes away" }
+    let name: str = if d.running.pick > 0 && d.running.pick <= d.picks.len() { d.picks[d.running.pick - 1].name.clone() } else { "" }
+    match d.stage {
+        .Opening => if d.running.kind == .Check { "Checking the project as it is" } else { "Getting ready to dream" },
+        .Dreaming => "Dreaming",
+        .Choosing => "Choosing among the ideas",
+        .Gauging => if name.len() > 0 { "Measuring the start for $name" } else { "Checking the project as it is" },
+        .Building => "Building prototypes",
+        .Judging => if d.running.kind == .Measure { "Measuring $name" } else if name.len() > 0 { "Checking $name" } else { "Looking at the prototypes" },
+        .Doubting => "Doubting what works",
+        .Proving => if name.len() > 0 { "Trying the proof against $name" } else { "Looking at the doubts" },
+        .Grinding => "Grinding the survivors",
+        _ => "",
+    }
+}
+
+/// The agents of the stage it is at, while they are at work.
+fn Hub.stage_agents(h: Hub) -> Vec<str> {
+    let out: Vec<str> = []
+    if !h.dreaming() { return out }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Dreaming {
+        for id in d.scouts { out.push(id.clone()) }
+    }
+    for p in d.picks {
+        if d.stage == .Building && p.thread.len() > 0 { out.push(p.thread.clone()) }
+        if d.stage == .Doubting && p.doubter.len() > 0 { out.push(p.doubter.clone()) }
+    }
+    out
+}
+
+/// The stage as a step of the funnel, from 0.
+priv fn DelusionStage.step(s: DelusionStage) -> u64 {
+    match s {
+        .Opening => 0,
+        .Dreaming => 0,
+        .Choosing => 1,
+        .Gauging => 1,
+        .Building => 2,
+        .Judging => 2,
+        .Doubting => 3,
+        .Proving => 3,
+        _ => 4,
+    }
+}
+
+/// The funnel in one line, each stage with what came out of it: `28 ideas › 6 picked › 4 work › ...`. How many
+/// agents are done is in the block above; here is only how many pib has judged.
+fn Hub.delusion_panel(h: Hub, width: u64) -> Vec<str> {
+    if !h.dreaming() { return [] }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if !d.begun { return [] }
+    let at: u64 = d.stage.step()
+    let (judged, works, doubted): (u64, u64, u64) = (0, 0, 0)
+    for p in d.picks {
+        if p.judged { judged += 1 }
+        if p.works { works += 1 }
+        if p.works && p.doubted { doubted += 1 }
+    }
+    let steps: Vec<str> = [
+        if at == 0 { "${d.funnel.ideas} ideas" } else { how_many_of(d.ideas.len(), "idea", "ideas") },
+        if at <= 1 { "pick ${d.funnel.tries}" } else { "${d.picks.len()} picked" },
+        if at < 2 { "prototypes" } else if at == 2 && judged < d.picks.len() { if judged == 0 { "prototypes" } else { "prototypes $judged/${d.picks.len()}" } } else { "$works ${if works == 1 { "works" } else { "work" }}" },
+        if at < 3 { "doubters" } else if at == 3 && doubted < works { if doubted == 0 { "doubters" } else { "doubters $doubted/$works" } } else { "${d.survivors()} ${if d.survivors() == 1 { "stands" } else { "stand" }}" },
+        "grind it",
+    ]
+    let parts: Vec<str> = []
+    for k in 0..steps.len() { parts.push(if k == at { "$ROSE$BOLD${steps[k]}$PLAIN" } else if k < at { steps[k].clone() } else { "$FAINT${steps[k]}$PLAIN" }) }
+    let line: str = std.text.join(parts, " $FAINT›$PLAIN ")
+    let spent: f64 = h.spent - d.order.since
+    let cost: str = if d.funnel.money is .Some(all) { "   $DIM${purse_text(spent, all / SWARM_SHARE, h.paid())}$PLAIN" } else if spent >= 0.0005 { "   $DIM${cost_text(spent, h.paid())}$PLAIN" } else { "" }
+    if text_width(without_codes("$line$cost", "")) + 2 <= width { return ["  $line$cost"] }
+    if text_width(without_codes(line, "")) + 2 <= width { return ["  $line"] }
+    // Where it is, at least.
+    ["  ${parts[at]}"]
+}
+
+// ---------------------------------------------------------------------------------------------
+// What stays in the transcript
+
+/// The lines for something that has happened: `kind` is the one of the record.
+fn Hub.delusion_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<str> {
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if kind == "delusional_start" {
+        let f: view Funnel = d.funnel
+        let out: Vec<str> = [title_line("$ROSE$ICON_SWARM$PLAIN", [span(BOLD, "Delusional"), span("", "  ${f.ideas} ideas from ${f.scouts} agents, ${f.tries} prototypes, a doubter for each that works")], "", width)]
+        if f.money is .Some(all) { out.push("  $DIM${cut_text("at most $$${money(all)}${if h.payer(h.threads[0].model) == .Plan { " of your plan" } else { "" }}: ideas $$${money(f.for_ideas)} · prototypes $$${money(f.for_tries)} · doubters $$${money(f.for_doubts)} · grind it with what is left", width - 2)}$PLAIN") }
+        return out
+    }
+    if kind == "delusional_ideas" {
+        return [title_line("$ROSE$ICON_SWARM$PLAIN", [span(BOLD, how_many_of(d.ideas.len(), "idea", "ideas")), span(DIM, "  ${j_u64_or(data, "impossible", 0)} sound impossible")], "", width)]
+    }
+    if kind == "delusional_end" { return d.end_card(width) }
+    let n: u64 = j_u64_or(data, "pick", 0)
+    if n == 0 || n > d.picks.len() { return [] }
+    let p: view Prototype = d.picks[n - 1]
+    let name: Span = span(BOLD, "$n ${p.name}")
+    if kind == "delusional_pick" {
+        let now: str = if p.before is .Some(m) { "  ${p.plan.shown(m.number)} now" } else { "  no number" }
+        return [title_line("$FAINT·$PLAIN", [name, span("", now), span(DIM, if p.why.len() > 0 { "  ${one_line(p.why)}" } else { "" })], "", width)]
+    }
+    if kind == "delusional_prototype" {
+        if !p.works { return [title_line("$FAINT$ICON_BAD$PLAIN", [span(DIM, "$n ${p.name}  ${one_line(p.reason)}")], "", width)] }
+        return [title_line("$GOOD$ICON_GOOD$PLAIN", [name, span("", p.gained_short()), span(GOOD, p.times_short()), span(DIM, if p.claim.len() > 0 { "  ${one_line(p.claim)}" } else { "" })], "", width)]
+    }
+    if kind == "delusional_doubt" {
+        let (mark, look): (str, str) = if p.verdict == .Broken { ("$FAINT$ICON_BAD$PLAIN", DIM.clone()) } else if p.verdict == .Stands { ("$GOOD$ICON_GOOD$PLAIN", "") } else { ("$WARN$ICON_WARNING$PLAIN", "") }
+        return [title_line(mark, [span(if p.verdict == .Broken { DIM } else { BOLD }, "$n ${p.name}"), span(look, "  ${one_line(p.doubt_text())}")], "", width)]
+    }
+    []
+}
+
+/// `  412 ms → 40 ms`, or "".
+priv fn Prototype.gained_short(p: Prototype) -> str {
+    let before: Measured = p.before ?? return "  it works, without a number"
+    let after: Measured = p.after ?? return ""
+    "  ${p.plan.shown(before.number)} → ${p.plan.shown(after.number)}"
+}
+
+priv fn Prototype.times_short(p: Prototype) -> str {
+    let before: Measured = p.before ?? return ""
+    let after: Measured = p.after ?? return ""
+    let times: str = p.plan.times_text(before.number, after.number)
+    if times.len() > 0 { "  $times" } else { "" }
+}
+
+priv fn Delusion.end_card(d: Delusion, width: u64) -> Vec<str> {
+    let left: u64 = d.survivors()
+    let out: Vec<str> = [title_line(if left > 0 { "$GOOD$ICON_GOOD$PLAIN" } else { "$DIM$ICON_STOPPED$PLAIN" }, [
+        span(BOLD, if left > 0 { "$left of ${d.picks.len()} survived" } else if d.picks.len() > 0 { "Nothing survived" } else { "Nothing was built" }),
+        span("", if d.ideas.len() > 0 { "  from ${how_many_of(d.ideas.len(), "idea", "ideas")}" } else { "" }),
+    ], "", width)]
+    for p in d.picks {
+        if !p.survives() { continue }
+        out.push("  ${title_line("$GOOD●$PLAIN", [span(BOLD, p.name), span("", p.gained_short()), span("$GOOD$BOLD", p.times_short()), span(WARN, if p.verdict == .Stands { "" } else { "  not proven right or wrong" })], "", width - 2)}")
+        out.push("    $FAINT$ICON_BRANCH$PLAIN ${p.branch}")
+    }
+    let facts: Vec<str> = [elapsed_text(d.ended_ms - d.began_ms)]
+    if d.spent >= 0.0005 { facts.push(cost_text(d.spent, d.paid)) }
+    facts.push(if d.complete { "nothing was merged" } else { d.ending.clone() })
+    for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
+    out
+}

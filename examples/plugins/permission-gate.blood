@@ -1,0 +1,19 @@
+/// Asks you before the commands that can't be undone. With nobody to ask, they don't run.
+namespace plugin;
+
+const DANGEROUS: [str; 5] = ["rm -r", "rm -fr", "rm --recursive", "sudo ", " 777"]
+
+pub fn offers() -> Vec<Offer> { [before("bash")] }
+
+pub fn answer(ask: Ask) -> Answer {
+    // However many spaces there are between the words.
+    let words: Vec<str> = std.text.split(std.text.replace(std.text.lower(ask.text("command")), "\n", " "), " ")
+    let command: str = ""
+    for w in words {
+        if w.len() > 0 { command.push("$w ") }
+    }
+    for risky in DANGEROUS {
+        if command.contains(risky) { return ask_user("This has \"${risky.trim()}\". Let it run?") }
+    }
+    allow()
+}

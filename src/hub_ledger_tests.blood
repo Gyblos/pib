@@ -114,15 +114,15 @@ test "what the other leaders spend counts for the limit" {
         attach(mut h, 0)
         reply(mut h, 0, "mine", 0.25)
 
-        h.note_elsewhere(0.5)
+        h.note_elsewhere(0.5, 0.0)
         assert near(h.spent_in_all(), 0.75)
         let told: Vec<f64> = limits_told(sent(mut h, 0))
         // What this process spent, and the quarter that is left.
         assert told.len() == 1 && near(told[0], 0.5)
-        h.note_elsewhere(0.5)
+        h.note_elsewhere(0.5, 0.0)
         assert limits_told(sent(mut h, 0)).len() == 0
 
-        h.note_elsewhere(0.75)
+        h.note_elsewhere(0.75, 0.0)
         assert h.capped == "Spending limit reached: $$1.00 of $$1"
         close_test_hub(move h)
     }
@@ -371,6 +371,19 @@ test "a limit that is exactly what was spent is reached" {
     }
 }
 
+test "many small costs reach the limit when they should" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.limit = .Some(0.8)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        // Eight times 0.1 is a little less than 0.8, but no session would be allowed to go on.
+        for _ in 0..8 { reply(mut h, t1, "part", 0.1) }
+        assert h.spent < 0.8
+        assert h.capped == "Spending limit reached: $$0.80 of $$0.80"
+        close_test_hub(move h)
+    }
+}
+
 test "a reply that costs nothing tells the others nothing" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
@@ -390,10 +403,10 @@ test "the limit is reported once, however much is spent after it" {
         let h: Hub = test_hub()
         h.limit = .Some(1.0)
         attach(mut h, 0)
-        h.note_elsewhere(1.5)
+        h.note_elsewhere(1.5, 0.0)
         assert h.capped == "Spending limit reached: $$1.50 of $$1"
         let events: u64 = h.events.len()
-        h.note_elsewhere(3.0)
+        h.note_elsewhere(3.0, 0.0)
         assert h.events.len() == events
         assert h.capped == "Spending limit reached: $$1.50 of $$1"
         close_test_hub(move h)
@@ -412,8 +425,10 @@ test "a main session that waits for its threads when the limit is reached ends f
 
         reply(mut h, t1, "too much", 1.5)
         assert h.capped == "Spending limit reached: $$1.50 of $$1"
-        // What was waiting for it is gone: nothing may wake it after this.
-        assert h.threads[0].inbox.len() == 0
+        // What was waiting for it is kept, and doesn't wake it.
+        flush_inboxes(mut h)
+        assert h.threads[0].inbox.len() == 1
+        assert h.idle()
         // It was not aborted before it settled, yet it must not end as if all was well.
         session_line(mut h, 0, r#"{"type":"agent_settled"}"#)
         assert h.threads[0].status == .Failed
@@ -528,6 +543,40 @@ test "with the pi engine the sessions are not told their limit" {
         assert limits_told(sent(mut h, 0)).len() == 0
         assert h.set_limit(.Some(2.0)) == ""
         assert limits_told(sent(mut h, 0)).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a project has a limit of its own, which the one of the run can come before" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0 }))
+        reply(mut h, 0, "mine", 0.25)
+        let told: Vec<f64> = limits_told(sent(mut h, 0))
+        assert near(told[0], 1.0) && h.held_by_quota()
+        // Another leader of the same project.
+        h.note_elsewhere(5.0, 0.0)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0, elsewhere: 0.5 }))
+        let left: Vec<f64> = limits_told(sent(mut h, 0))
+        assert left.len() == 1 && near(left[0], 0.5)
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 1.0, elsewhere: 0.5 }))
+        assert limits_told(sent(mut h, 0)).len() == 0
+
+        // The one of the run is closer now.
+        assert h.set_limit(.Some(5.5)) == "" && !h.held_by_quota() && near(h.tight_limit() ?? 0.0, 5.5)
+        assert h.set_limit(.None) == "" && h.held_by_quota()
+
+        reply(mut h, 0, "the rest", 0.25)
+        assert h.capped == "Spending limit of Shop reached: $$1.00 of $$1" && h.capped_advice().contains("/project edit")
+        // The limit of the run has nothing to do with it, and it isn't said twice.
+        let said: u64 = h.events.len()
+        assert h.set_limit(.Some(50.0)) == ""
+        assert h.capped.contains("of Shop") && h.events.len() == said
+        let _ = h.note_quota(.Some(Quota { project: "Shop", most: 2.0, elsewhere: 0.5 }))
+        assert h.capped == ""
+        let _ = h.note_quota(.None)
+        assert near(h.tight_limit() ?? 0.0, 50.0)
         close_test_hub(move h)
     }
 }

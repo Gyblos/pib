@@ -16,6 +16,9 @@ pub struct Usage {
     pub reasoning: Option<u64> = .None
     /// What the provider said it charged, which counts more than the sum of the prices.
     pub billed: Option<f64> = .None
+    /// How much of the cost is not charged, because a plan pays for it. It is what the same tokens
+    /// would cost without one.
+    pub plan: f64 = 0.0
 }
 
 pub fn Usage.total_tokens(u: Usage) -> u64 {
@@ -31,6 +34,7 @@ pub fn Usage.add(mut u: Usage, v: Usage) {
     if u.billed is .Some(_) || v.billed is .Some(_) { u.billed = .Some(total) }
     if u.reasoning is .Some(_) || v.reasoning is .Some(_) { u.reasoning = .Some((u.reasoning ?? 0) + (v.reasoning ?? 0)) }
     if u.cache_write_1h is .Some(_) || v.cache_write_1h is .Some(_) { u.cache_write_1h = .Some((u.cache_write_1h ?? 0) + (v.cache_write_1h ?? 0)) }
+    u.plan += v.plan
     u.input += v.input
     u.output += v.output
     u.cache_read += v.cache_read
@@ -189,6 +193,7 @@ pub fn write_usage(mut w: std.json.Writer, u: Usage) {
     // Until the provider has counted something, nobody has set the price.
     if u.billed is .Some(_) || u.total_tokens() > 0 { w.field_bool("totalFromProvider", u.billed is .Some(_)) }
     w.end_object()
+    if u.plan > 0.0 { w.field_f64("planCost", u.plan) }
     w.end_object()
 }
 
@@ -308,6 +313,7 @@ fn parse_usage(v: std.json.Value) -> Usage {
         cache_write: j_u64_or(v, "cacheWrite", 0),
         cache_write_1h: j_u64(v, "cacheWrite1h"),
         reasoning: j_u64(v, "reasoning"),
+        plan: j_f64(v, "planCost") ?? 0.0,
     }
     if v.get_view("cost") is .Some(c) {
         u.cost_input = j_f64(c, "input") ?? 0.0

@@ -9,7 +9,11 @@ stop|<id or name>|stop a thread and the ones under it
 leader|[name or folder]|start another main session beside this one
 leaders||every leader of this terminal, as cards
 close||close this leader
+projects|[search]|your projects: what each one does, its changes and its chats
+project|[new, edit, remove or a name]|make a project, change it, take it off the list or open it
 model|[search]|choose the model
+login|[provider]|connect a provider: a key, or your plan
+logout|[provider]|forget the account of a provider
 scoped-models||choose the models to switch among
 thinking|[level]|choose how much it thinks
 settings||change the settings
@@ -26,6 +30,7 @@ import|<path.jsonl>|go on with a session file from elsewhere
 copy||copy the last reply
 share||upload the session as a secret gist
 max-cost|[dollars or none]|what this run may spend
+plugins|[allow or remove, and which]|the plugins that run, and those that don't
 trust|[yes or no]|whether this folder is trusted
 reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
@@ -38,13 +43,14 @@ priv const HELP_END: str = "!command runs in the shell; !!command keeps it out o
 Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.
 Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits. /hotkeys lists the rest."
 
-priv fn help_text(ui: Ui) -> str {
+priv fn help_text(ui: Ui, theirs: Vec<(str, str)>) -> str {
     let out: Vec<str> = []
     for line in std.text.split(COMMAND_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
         let start: str = if f[1].len() > 0 { "/${f[0]} ${f[1]}" } else { "/${f[0]}" }
         out.push("$start${std.text.repeat(" ", if start.len() < 28 { 28 - start.len() } else { 1 })}${f[2]}")
     }
+    for c in theirs { out.push("/${c.0}  ${c.1}") }
     for t in ui.templates { out.push("/${t.name}  ${t.description}") }
     for s in ui.skills { out.push("/skill:${s.name}  ${s.description}") }
     out.push(HELP_END.clone())
@@ -52,19 +58,20 @@ priv fn help_text(ui: Ui) -> str {
 }
 
 /// What Tab and the arrows offer after `/`.
-priv fn offered_commands(ui: Ui) -> Vec<(str, str)> {
+priv fn offered_commands(ui: Ui, theirs: Vec<(str, str)>) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for line in std.text.split(COMMAND_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
         out.push((f[0].clone(), f[2].clone()))
     }
+    for c in theirs { out.push(c.clone()) }
     for t in ui.templates { out.push((t.name.clone(), t.description.clone())) }
     for s in ui.skills { out.push(("skill:${s.name}", s.description.clone())) }
     out
 }
 
 /// What can follow a command.
-priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
+priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = []
     if command == "/model" {
         for m in h.config.models { out.push(("${m.provider}/${m.id}", m.name.clone())) }
@@ -74,12 +81,20 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> {
             if "${m.provider}/${m.id}" != h.threads[i].model { continue }
             for l in thinking_levels(m) { out.push((l.clone(), "")) }
         }
+    } else if command == "/login" || command == "/logout" {
+        for p in known_providers() { out.push((p.id.clone(), p.name.clone())) }
     } else if command == "/go" || command == "/stop" {
+        if command == "/stop" && h.dreaming() { out.push((DELUSION_ID, "all its agents")) }
         if command == "/stop" && h.grinding() { out.push((GRIND_ID, "all its tries")) }
         for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
+    } else if command == "/project" {
+        for offer in offered_projects(h.config.dir) { out.push(offer.clone()) }
     } else if command == "/trust" {
         out.push(("yes", ""))
         out.push(("no", ""))
+    } else if command == "/plugins" {
+        out.push(("allow", "have it run, after seeing what it does"))
+        out.push(("remove", "stop running it"))
     }
     out
 }
@@ -90,7 +105,7 @@ fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
     let text: str = ui.editor.text.clone()
     let cursor: u64 = ui.editor.cursor
     if text.starts_with("/") {
-        ui.menu = command_menu(text, cursor, offered_commands(ui))
+        ui.menu = command_menu(text, cursor, offered_commands(ui, plugin_commands(ui, h)))
         if ui.menu is .None {
             let space: u64 = find_at(text, " ", 0) ?? text.len()
             ui.menu = argument_menu(text, cursor, offered_arguments(ui, h, text[0..space]))
@@ -279,7 +294,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     let rest: str = line[at..].trim().clone()
     let focus: str = ui.focus.clone()
     if command == "/help" {
-        let text: str = help_text(ui)
+        let text: str = help_text(ui, plugin_commands(ui, h))
         ui_say(mut ui, DIM, "  ", text)
     } else if command == "/hotkeys" {
         let text: str = ui.bindings.describe()
@@ -290,6 +305,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         open_lobby(mut ui)
     } else if command == "/leader" {
         ui.wish = "new $rest"
+    } else if command == "/projects" {
+        open_shelf(mut ui, rest)
+    } else if command == "/project" {
+        project_command(mut ui, h, rest)
     } else if command == "/close" {
         ui.wish = "close ${ui.leader}"
     } else if command == "/threads" {
@@ -303,6 +322,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_focus(mut ui, mut h, 0)
     } else if command == "/stop" && rest == GRIND_ID && h.grinding() {
         stop_grind(mut h, "you stopped it")
+    } else if command == "/stop" && rest == DELUSION_ID && h.dreaming() {
+        stop_delusion(mut h, "you stopped it")
     } else if command == "/stop" {
         match h.find(rest) {
             .Some(i) => if i == 0 {
@@ -324,6 +345,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         }
         if exact is .None && runs_pi(h.options) && rest.contains("/") { exact = .Some(rest.clone()) }
         if exact is .Some(name) { use_model(ui, mut h, name) } else { open_model(mut ui, h, rest) }
+    } else if command == "/login" {
+        open_login(mut ui, h, rest)
+    } else if command == "/logout" {
+        open_logout(mut ui, mut h, rest)
     } else if command == "/scoped-models" {
         if runs_pi(h.options) { ui_say(mut ui, BAD, "", "pi can't be told which models to switch among: start with --models") } else { open_scope(mut ui, h) }
     } else if command == "/thinking" {
@@ -335,7 +360,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         h.forget_threads()
         ui.focus = "main"
         ui.pulses = []
-        ui.started = []
+        ui.crew = Crew { quiet_ms: ui.crew.quiet_ms }
+        ui.tries = Crew { quiet_ms: ui.crew.quiet_ms }
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)
@@ -375,6 +401,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         }
     } else if command == "/max-cost" {
         ui_max_cost(mut ui, mut h, rest)
+    } else if command == "/plugins" {
+        ui_plugins(mut ui, mut h, rest)
     } else if command == "/trust" {
         ui_trust(mut ui, mut h, rest)
     } else if command == "/session" {
@@ -387,14 +415,20 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
 
 priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
-    if ui.editor.text.trim().len() == 0 { return }
+    if ui.editor.text.trim().len() == 0 {
+        if !follow_up { ui_go_on(mut ui, mut h) }
+        return
+    }
     // Only where it was typed: what is pasted may say anything.
     let word: Option<SwarmWord> = if ui.focus == "main" { find_swarm(ui.editor.text) } else { .None }
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
     if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
-        if !ui_command(mut ui, mut h, text.trim()) { ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)") }
-        return
+        if ui_command(mut ui, mut h, text.trim()) { return }
+        if !calls_plugin(ui, h, text) {
+            ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)")
+            return
+        }
     }
     let focus: str = ui.focus.clone()
     if text.starts_with("!") {
@@ -407,7 +441,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     if h.capped.len() > 0 {
-        ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui_say(mut ui, WARN, "", "${h.capped}. ${if h.offer() is .Some(more) { "Enter in an empty box adds $$${money_limit(more)} and continues, " } else { "" }}${h.capped_advice()}")
         ui.editor.set(text)
         return
     }
@@ -429,7 +463,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
 priv const GLOBAL_ACTIONS: str = "clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
 
 /// Whether a queued message is a thread's rather than the user's.
-priv fn from_thread(text: str) -> bool {
+fn from_thread(text: str) -> bool {
     text.starts_with("Report from thread") || text.starts_with("[Message from")
 }
 
@@ -493,6 +527,9 @@ priv fn ui_escape(mut ui: Ui, mut h: Hub) needs { Sys } {
         ui_ask(mut h, focus, "u-stop", "abort_bash", [])
     } else if ui.editor.text.starts_with("!") {
         ui.editor.set("")
+    } else if ui.editor.text.trim().len() == 0 && h.left_over() {
+        h.let_go()
+        ui_say(mut ui, DIM, "  ", "Left as it is. What was ready follows your next message.")
     } else if ui.editor.text.trim().len() == 0 && ui.settings.double_escape != "none" {
         if since < 500 {
             let _ = ui_command(mut ui, mut h, if ui.settings.double_escape == "fork" { "/fork" } else { "/tree" })
@@ -597,6 +634,10 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
         lobby_key(mut ui, key)
         return
     }
+    if ui.shelf is .Some(_) {
+        shelf_key(mut ui, h, key)
+        return
+    }
     if ui.board is .Some(_) {
         if board_key(mut ui, mut h, key) is .Some(i) && h.threads[i].id != ui.focus { ui_focus(mut ui, mut h, i) }
         return
@@ -660,4 +701,12 @@ priv fn ui_tab(mut ui: Ui, h: Hub) needs { Sys } {
         .None => .None,
     }
     if only is .Some(m) { ui_apply(mut ui, h, m) }
+}
+
+/// Whether `/name` is one of these.
+fn own_command(name: str) -> bool {
+    for line in std.text.split(COMMAND_LIST, "\n") {
+        if line.starts_with("$name|") { return true }
+    }
+    false
 }

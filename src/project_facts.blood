@@ -1,0 +1,551 @@
+/// What there is to know of each project: its branch and changes, its chats, and what its leaders
+/// do. All of it is here and none of how it is drawn: `ProjectWatch` finds it out little by little
+/// while someone looks, and `project_states` returns everything that a list of projects shows.
+namespace pib;
+
+/// A chat of a project: one of the sessions of its folder.
+struct ProjectChat {
+    path: str
+    /// Its name, or what was asked first in it.
+    title: str = ""
+    /// Milliseconds.
+    used: u64
+    /// The leader that has it open.
+    leader: Option<u64> = .None
+}
+
+/// Everything that a list of projects shows of one of them.
+struct ProjectState {
+    id: str
+    name: str
+    folder: str
+    model: str = ""
+    limit: Option<f64> = .None
+    /// What it has spent in this run.
+    spent: f64 = 0.0
+    on_plan: f64 = 0.0
+    /// Its folder is not there.
+    gone: bool = false
+    branch: str = ""
+    /// `github.com/owner/name`, or "".
+    repo: str = ""
+    /// Lines that differ from the last commit, and files that git doesn't know, when they have been counted.
+    counted: bool = false
+    added: u64 = 0
+    removed: u64 = 0
+    unknown: u64 = 0
+    /// Its leaders, and how they are. Those at work count each thread.
+    leaders: Vec<u64> = []
+    asking: u64 = 0
+    working: u64 = 0
+    ready: u64 = 0
+    failed: u64 = 0
+    /// Held by a spending limit.
+    paused: u64 = 0
+    /// Its leader is the one on screen.
+    here: bool = false
+    /// The last used first: the first one is its main chat.
+    chats: Vec<ProjectChat> = []
+    chats_in_all: u64 = 0
+    /// When it was last used, in milliseconds; 0 if never.
+    used: u64 = 0
+}
+
+/// How many chats of a project are shown.
+const CHATS_SHOWN: u64 = 5
+/// How many times git runs at once, so that a slow folder doesn't hold up the rest.
+priv const COUNTS_AT_ONCE: u64 = 3
+/// How long the interface may be busy with this each time.
+priv const LOOK_MS: u64 = 8
+
+/// What was found out of the folder of a project, and when.
+priv struct FolderFacts {
+    folder: str
+    gone: bool = false
+    branch: str = ""
+    repo: str = ""
+    counted: bool = false
+    added: u64 = 0
+    removed: u64 = 0
+    unknown: u64 = 0
+    /// When git was last asked, and how long it took.
+    asked_at: u64 = 0
+    took: u64 = 0
+    chats: Vec<ProjectChat> = []
+    chats_in_all: u64 = 0
+    listed_at: u64 = 0
+}
+
+/// `git`, at work on a folder.
+priv struct FolderJob {
+    folder: str
+    since: u64
+    job: BashJob
+}
+
+/// What the user has added to the limit of a project since pib began.
+priv struct ProjectRaise {
+    id: str
+    /// The limit in the list then: another one starts anew.
+    from: f64
+    more: f64
+}
+
+/// Keeps up with the projects.
+struct ProjectWatch {
+    dir: str
+    list: ProjectList = ProjectList {}
+    /// The user's settings alone: a leader's have those of its project too. Read each time that the
+    /// projects are shown.
+    priv own: Option<Config> = .None
+    /// How the file of projects was when it was read, and when that was looked at.
+    priv stamp: str = ""
+    priv stamp_at: u64 = 0
+    /// The projects that have a leader, so that each opening is noted once.
+    priv open: Vec<str> = []
+    priv raises: Vec<ProjectRaise> = []
+    priv facts: Vec<FolderFacts> = []
+    priv jobs: Vec<FolderJob> = []
+    /// The title of each chat, with its time.
+    priv titles: Map<str, (u64, str)> = []
+    /// The folder of each session, when those of all projects are kept together.
+    priv homes: Map<str, str> = []
+    /// There is more to read right away.
+    reading: bool = false
+    priv cloning: Option<BashJob> = .None
+    /// The screen of projects was open the last time.
+    priv shown: bool = false
+}
+
+fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is .Some(_) }
+
+fn ProjectWatch.close(move w: ProjectWatch) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    drop_counts(mut w)
+    stop_clone(mut w)
+    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, raises: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _ } = move w
+    for j in move jobs { end_count(move j) }
+    match move cloning {
+        .Some(job) => { let _ = job.into_result() },
+        .None => {},
+    }
+}
+
+priv fn end_count(move j: FolderJob) needs { std.sys.Process } {
+    let FolderJob { folder: _, since: _, job } = move j
+    let _ = job.into_result()
+}
+
+priv fn drop_counts(mut w: ProjectWatch) needs { std.sys.Process } {
+    for j in move std.mem.replace(mut w.jobs, []) {
+        let k: u64 = w.facts_of(j.folder)
+        w.facts[k].asked_at = 0
+        end_count(move j)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// git
+
+/// What git says of the folder $1, a line for each thing. The repository may come from anyone, and
+/// its configuration can name programs: none of them is run, nothing is fetched and nothing written.
+priv const FOLDER_SCRIPT: str = r#"
+cd "$1" 2>/dev/null || { echo gone; exit 0; }
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none GIT_TERMINAL_PROMPT=0
+git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+echo "branch $(git symbolic-ref -q --short HEAD)"
+echo "url $(git config --get remote.origin.url)"
+own=$(git config --show-scope --name-only --get-regexp '^filter\..*\.(clean|process)$' 2>/dev/null)
+case $? in
+  0) printf '%s\n' "$own" | grep -Eq '^(local|worktree)' && exit 0 ;;
+  1) ;;
+  *) exit 0 ;;
+esac
+git -c core.fsmonitor=false diff --shortstat --no-ext-diff --no-textconv --ignore-submodules=all HEAD -- . 2>/dev/null || exit 0
+echo "unknown $(git -c core.fsmonitor=false ls-files --others --exclude-standard 2>/dev/null | head -999 | wc -l)"
+"#
+
+/// The number before `what` in a line such as ` 3 files changed, 48 insertions(+)`.
+priv fn number_before(line: str, what: str) -> u64 {
+    for part in std.text.split(line, ",") {
+        if !part.contains(what) { continue }
+        let words: Vec<str> = std.text.split(part.trim(), " ")
+        return std.text.parse_u64(words[0]) ?? 0
+    }
+    0
+}
+
+/// Takes what `FOLDER_SCRIPT` said.
+priv fn learn_folder(mut f: FolderFacts, said: str) {
+    f.gone = false
+    f.branch = ""
+    f.repo = ""
+    f.counted = false
+    f.added = 0
+    f.removed = 0
+    f.unknown = 0
+    for line in std.text.split(said, "\n") {
+        if line == "gone" { f.gone = true }
+        if line.starts_with("branch ") { f.branch = one_line(line[7..].trim()) }
+        if line.starts_with("url ") && line.trim().len() > 4 { f.repo = remote_name("[remote \"origin\"]\nurl = ${line[4..]}") }
+        if line.contains(" changed") && line.contains("file") {
+            f.added = number_before(line, "insertion")
+            f.removed = number_before(line, "deletion")
+        }
+        if line.starts_with("unknown ") {
+            f.unknown = std.text.parse_u64(line[8..].trim()) ?? 0
+            // It is the last one: git has got to the end.
+            f.counted = true
+        }
+    }
+}
+
+priv fn ProjectWatch.facts_of(mut w: ProjectWatch, folder: str) -> u64 {
+    for k in 0..w.facts.len() {
+        if w.facts[k].folder == folder { return k }
+    }
+    w.facts.push(FolderFacts { folder: folder.clone() })
+    w.facts.len() - 1
+}
+
+/// Asks git about the folders in `order`, some at once and the first ones first. Those in `lively`,
+/// where something may be changing, are asked again soon; the rest from time to time.
+priv fn count_folders(mut w: ProjectWatch, order: Vec<str>, lively: Vec<str>, hidden: Vec<str>, now: u64) needs { Sys } {
+    let jobs: Vec<FolderJob> = std.mem.replace(mut w.jobs, [])
+    for running in move jobs {
+        let FolderJob { folder, since, job } = move running
+        job.step(0)
+        if !job.done {
+            w.jobs.push(FolderJob { folder, since, job: move job })
+            continue
+        }
+        let output: ToolOutput = job.into_result()
+        let k: u64 = w.facts_of(folder)
+        w.facts[k].took = now - since
+        // One that took too long is left as it was.
+        if !output.is_error && output.content.len() > 0 { learn_folder(mut w.facts[k], output.content[0].text) }
+    }
+    for folder in order {
+        if w.jobs.len() >= COUNTS_AT_ONCE { break }
+        let k: u64 = w.facts_of(folder)
+        let rest: u64 = (if lively.contains(folder) { 5000 } else { 60000 }) + w.facts[k].took * 40
+        if w.facts[k].asked_at > 0 && now < w.facts[k].asked_at + rest { continue }
+        w.facts[k].asked_at = now
+        w.jobs.push(FolderJob { folder: folder.clone(), since: now, job: run_in_shell("", ["-c", FOLDER_SCRIPT, "pib", folder.clone()], w.dir, 20.0, [], hidden, std.sys.Stream.Null, "") })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chats
+
+priv fn start_of_line(text: str, at: u64) -> u64 { (std.text.rfind(text[0..at], "\n") ?? return 0) + 1 }
+
+/// What a chat is called: the name that the user gave it, or else what was asked first.
+priv fn chat_title(path: str) -> str needs { std.sys.Fs } {
+    let text: str = read_text_file(path) ?? return ""
+    // The last name counts, and it may be anywhere.
+    let end: u64 = text.len()
+    while end > 0 {
+        let at: u64 = std.text.rfind(text[0..end], "\"session_info\"") ?? break
+        let from: u64 = start_of_line(text, at)
+        let doc: std.json.Value = j_parse(text[from..find_at(text, "\n", at) ?? text.len()]) ?? .Null
+        if j_str_or(doc, "type", "") == "session_info" {
+            let name: str = one_line(j_str_or(doc, "name", "")).trim().clone()
+            if name.len() > 0 { return name }
+            break
+        }
+        end = from
+    }
+    let from: u64 = 0
+    while from < text.len() {
+        let stop: u64 = find_at(text, "\n", from) ?? text.len()
+        if find_at(text[from..stop], "\"role\":\"user\"", 0) is .Some(_) {
+            let doc: std.json.Value = j_parse(text[from..stop]) ?? .Null
+            if doc.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" && m.get_view("content") is .Some(content) {
+                let said: str = brief(one_line(without_note(content_said(content))), 200)
+                if said.trim().len() > 0 { return said }
+            }
+        }
+        from = stop + 1
+    }
+    ""
+}
+
+priv fn home_of_chat(file: str) -> str needs { std.sys.Fs } {
+    let head: std.json.Value = session_head(file) ?? return ""
+    j_str_or(head, "cwd", "")
+}
+
+/// The chats of `folder`, the last used first, without their titles: only the first ones, and how
+/// many there are.
+priv fn list_chats(mut w: ProjectWatch, o: Options, config: Config, folder: str) -> (Vec<ProjectChat>, u64) needs { std.sys.Fs, std.sys.Env } {
+    let place: SessionPlace = session_place(o, config, folder)
+    let found: Vec<ProjectChat> = []
+    for file in list_session_files(place.dir) {
+        if place.shared {
+            let home: str = w.homes.get(file) ?? home_of_chat(file)
+            w.homes.insert(file.clone(), home.clone())
+            if home != folder { continue }
+        }
+        found.push(ProjectChat { path: file.clone(), used: (written_at(file) / 1000000).to_u64() })
+    }
+    found.sort_by { a, b => b.used.cmp(a.used) }
+    let count: u64 = found.len()
+    let shown: Vec<ProjectChat> = []
+    for c in found {
+        if shown.len() < CHATS_SHOWN { shown.push(c.clone()) }
+    }
+    (shown, count)
+}
+
+/// Lists the chats of the folders in `order`, for no longer than a moment, and reads the titles of
+/// those of the first one.
+priv fn read_chats(mut w: ProjectWatch, o: Options, config: Config, order: Vec<str>, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    w.reading = false
+    if o.no_session { return }
+    let until: u64 = now + LOOK_MS
+    for n in 0..order.len() {
+        let k: u64 = w.facts_of(order[n])
+        if w.facts[k].listed_at == 0 || now >= w.facts[k].listed_at + (if n == 0 { 3000 } else { 30000 }) {
+            if mono_ms() >= until {
+                w.reading = true
+                return
+            }
+            let (chats, count) = list_chats(mut w, o, config, order[n])
+            w.facts[k].chats = chats
+            w.facts[k].chats_in_all = count
+            w.facts[k].listed_at = now
+        }
+        if n > 0 { continue }
+        for c in w.facts[k].chats.clone() {
+            if w.titles.get_view(c.path) is .Some(known) && known.0 == c.used { continue }
+            if mono_ms() >= until {
+                w.reading = true
+                return
+            }
+            w.titles.insert(c.path.clone(), (c.used, chat_title(c.path)))
+        }
+    }
+}
+
+/// The folders that already have sessions, the last used first.
+fn used_folders(o: Options, config: Config, cwd: str) -> Vec<(str, u64)> needs { std.sys.Fs, std.sys.Env } {
+    let files: Vec<str> = []
+    let place: SessionPlace = session_place(o, config, cwd)
+    if place.shared {
+        files = list_session_files(place.dir)
+    } else {
+        try {
+            for e in std.sys.Fs.list(std.path.join(config.dir, "sessions"))? {
+                // The names start with the time, so one is enough to know the folder.
+                for file in list_session_files(std.path.join(std.path.join(config.dir, "sessions"), e.name)) {
+                    files.push(file.clone())
+                    break
+                }
+            }
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+    let out: Vec<(str, u64)> = []
+    for file in files {
+        if out.len() >= 300 { break }
+        let head: std.json.Value = session_head(file) ?? continue
+        let folder: str = j_str_or(head, "cwd", "")
+        if folder.len() == 0 || out.any({ f => f.0 == folder }) || !is_folder(folder) { continue }
+        out.push((folder, (written_at(file) / 1000000).to_u64()))
+    }
+    out.sort_by { a, b => b.1.cmp(a.1) }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// All of it together
+
+/// What is known now of every project, in the order of the list. `cards` are the leaders of this
+/// terminal, the one on screen being `here`.
+fn project_states(w: ProjectWatch, cards: Vec<LeaderCard>, here: u64) -> Vec<ProjectState> {
+    let out: Vec<ProjectState> = []
+    for p in w.list.all {
+        let s: ProjectState = ProjectState { id: p.id.clone(), name: p.name.clone(), folder: p.folder.clone(), model: p.model.clone(), limit: p.limit }
+        for f in w.facts {
+            if f.folder != p.folder { continue }
+            s.gone = f.gone
+            s.branch = f.branch.clone()
+            s.repo = f.repo.clone()
+            s.counted = f.counted
+            s.added = f.added
+            s.removed = f.removed
+            s.unknown = f.unknown
+            s.chats_in_all = f.chats_in_all
+            for c in f.chats {
+                let chat: ProjectChat = c.clone()
+                if w.titles.get_view(c.path) is .Some(known) { chat.title = known.1.clone() }
+                for k in 0..cards.len() {
+                    if cards[k].file == c.path { chat.leader = .Some(k) }
+                }
+                if chat.used > s.used { s.used = chat.used }
+                s.chats.push(chat)
+            }
+        }
+        for k in 0..cards.len() {
+            let c: view LeaderCard = cards[k]
+            if c.folder != p.folder { continue }
+            s.leaders.push(k)
+            if k == here { s.here = true }
+            if c.busy { s.working += if c.working > 0 { c.working } else { 1 } }
+            if c.calls > 0 || c.news == "asks" { s.asking += 1 } else if c.news == "paused" { s.paused += 1 } else if c.news == "failed" { s.failed += 1 } else if c.news == "done" { s.ready += 1 }
+        }
+        out.push(s)
+    }
+    out
+}
+
+/// What each project has spent in this run: with its leaders, and with those that were closed.
+priv fn spent_in(all: Vec<Leader>, folder: str) -> (f64, f64) {
+    let (out, on_plan): (f64, f64) = (0.0, 0.0)
+    for l in all {
+        if l.ui.cwd == folder {
+            out += l.hub.spent
+            on_plan += l.hub.on_plan
+        }
+        for (place, cost, planned) in l.past {
+            if place != folder { continue }
+            out += cost
+            on_plan += planned
+        }
+    }
+    (out, on_plan)
+}
+
+/// Reads the list again if this pib or another one has changed it.
+priv fn refresh_list(mut w: ProjectWatch, now: u64) needs { std.sys.Fs } {
+    if w.stamp_at > 0 && now < w.stamp_at + 1000 { return }
+    w.stamp_at = now
+    let stamp: str = match identity(real_path(projects_path(w.dir))) {
+        .Some(s) => "${s.inode} ${s.modified.ns} ${s.len}",
+        .None => "none",
+    }
+    if stamp == w.stamp { return }
+    w.stamp = stamp
+    w.list = read_projects(w.dir)
+}
+
+/// The next look at the list reads it, without waiting.
+fn ProjectWatch.renew(mut w: ProjectWatch) { w.stamp_at = 0 }
+
+/// The limit of a project in this run: what the list says and what was added from any of its leaders,
+/// also from one that is closed now.
+fn ProjectWatch.most_for(w: ProjectWatch, p: Project) -> Option<f64> {
+    let most: f64 = p.limit ?? return .None
+    for r in w.raises {
+        if r.id == p.id && r.from == most { return .Some(most + r.more) }
+    }
+    .Some(most)
+}
+
+/// Takes note of what the leaders have let their projects spend: the folder and the limit of each one.
+priv fn note_raises(mut w: ProjectWatch, quotas: Vec<(str, Quota)>) {
+    let raises: Vec<ProjectRaise> = []
+    for p in w.list.all {
+        let from: f64 = p.limit ?? continue
+        let most: f64 = w.most_for(p) ?? from
+        for (folder, q) in quotas {
+            if folder == p.folder && q.project == p.name && q.step == from && q.most > most { most = q.most }
+        }
+        if most > from { raises.push(ProjectRaise { id: p.id.clone(), from, more: most - from }) }
+    }
+    w.raises = raises
+}
+
+/// Tells every leader the name and the limit of its project.
+priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
+    let quotas: Vec<(str, Quota)> = []
+    for l in all {
+        if l.hub.quota is .Some(q) { quotas.push((l.ui.cwd.clone(), q.clone())) }
+    }
+    note_raises(mut w, quotas)
+    let open: Vec<str> = []
+    for k in 0..all.len() {
+        let at: Option<u64> = w.list.of_folder(all[k].ui.cwd)
+        let name: str = ""
+        let quota: Option<Quota> = .None
+        if at is .Some(i) {
+            let p: view Project = w.list.all[i]
+            // The first one has the name of the project: others in the same folder keep theirs.
+            if !open.contains(p.id) {
+                name = p.name.clone()
+                open.push(p.id.clone())
+            }
+            if w.most_for(p) is .Some(most) {
+                let (spent, on_plan) = spent_in(all, p.folder)
+                quota = .Some(Quota { project: p.name.clone(), most, step: p.limit ?? most, elsewhere: spent - all[k].hub.spent, elsewhere_on_plan: on_plan - all[k].hub.on_plan })
+            }
+        }
+        if all[k].ui.project != name {
+            all[k].ui.project = name
+            all[k].ui.dirty = true
+        }
+        let why: str = all[k].hub.note_quota(quota)
+        if why.len() > 0 { ui_say(mut all[k].ui, WARN, "", why) }
+    }
+    for id in open {
+        if w.open.contains(id) { continue }
+        // Without this the list only loses its order.
+        let _ = note_opened(w.dir, id, now_ms())
+        w.renew()
+    }
+    w.open = open
+}
+
+/// Keeps up with the projects: their names and limits always, and the rest while leader `at` shows them.
+fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { Sys } {
+    let now: u64 = mono_ms()
+    let shown: bool = false
+    if all[at].ui.shelf is .Some(s) {
+        shown = true
+        if !s.known { w.renew() }
+    }
+    // What was changed there counts at once.
+    if w.shown && !shown { w.renew() }
+    w.shown = shown
+    refresh_list(mut w, now)
+    tell_leaders(mut w, mut all)
+    follow_clone(mut w, mut all, at, now)
+    if all[at].ui.shelf is .None {
+        w.reading = false
+        w.own = .None
+        if w.jobs.len() > 0 { drop_counts(mut w) }
+        if all[at].ui.projects.len() > 0 { all[at].ui.projects = [] }
+        return
+    }
+    let chosen: str = shelf_choice(all[at].ui)
+    let order: Vec<str> = []
+    for first in [true, false] {
+        for p in w.list.all {
+            if (p.id == chosen) == first { order.push(p.folder.clone()) }
+        }
+    }
+    let lively: Vec<str> = []
+    for k in 0..order.len() {
+        if k == 0 { lively.push(order[k].clone()) }
+        for l in all {
+            if l.ui.cwd == order[k] && l.busy { lively.push(order[k].clone()) }
+        }
+    }
+    count_folders(mut w, order, lively, all[at].hub.config.settings.hidden_env, now)
+    let own: Config = match w.own {
+        .Some(c) => c.clone(),
+        .None => Config { dir: w.dir.clone(), home: all[at].ui.home.clone(), settings: load_settings(w.dir), models: [] },
+    }
+    read_chats(mut w, all[at].hub.options, own, order, mono_ms())
+    w.own = .Some(own)
+    let states: Vec<ProjectState> = project_states(w, all[at].ui.cards, at)
+    for k in 0..states.len() {
+        let (spent, on_plan) = spent_in(all, states[k].folder)
+        states[k].spent = spent
+        states[k].on_plan = on_plan
+        states[k].limit = w.most_for(w.list.all[k])
+    }
+    shelf_news(mut all[at].ui, states, w.list.problem)
+}

@@ -173,7 +173,7 @@ pub fn event_json(e: Event) -> str {
             w.field_u64("attempt", attempt)
             if error.len() > 0 { w.field_str("finalError", error) }
         },
-        .ExternalCall { .. } | .Moved { .. } => return "",
+        .ExternalCall { .. } | .AskUser { .. } | .Moved { .. } => return "",
     }
     w.end_object()
     w.finish()

@@ -141,6 +141,24 @@ pub fn catalog_models(provider: str) -> Vec<Model> {
     out
 }
 
+/// The models called `id`, whoever sells them: some put a maker's name before it.
+fn models_called(id: str) -> Vec<Model> {
+    let out: Vec<Model> = []
+    let table: str = CATALOG_MODELS
+    let at: u64 = 0
+    while find_at(table, "$id\t", at) is .Some(found) {
+        at = found + id.len()
+        let before: str = if found > 0 { table[found - 1..found].clone() } else { "" }
+        if before != "\t" && before != "/" { continue }
+        let start: u64 = found
+        while start > 0 && table[start - 1..start] != "\n" { start -= 1 }
+        let line: str = table[start..find_at(table, "\n", found) ?? table.len()].clone()
+        let name: str = std.text.split(line, "\t")[1].clone()
+        if name == id || name.ends_with("/$id") { out.push(catalog_model(line)) }
+    }
+    out
+}
+
 /// The trimmed texts before and after the first `mark`.
 fn halves(text: str, mark: str) -> Option<(str, str)> {
     match find_at(text, mark, 0) {
@@ -164,6 +182,9 @@ pub struct Account {
     pub bearer: bool = false
     /// Settings stored with the key, such as the account number.
     pub env: Vec<(str, str)> = []
+    /// The `auth.json` with a ChatGPT sign-in, and the models that its plan offers.
+    pub signed: str = ""
+    pub offered: Vec<str> = []
 }
 
 /// Takes the provider's key from the environment when `a` has none.
@@ -178,7 +199,12 @@ pub fn Account.look_up(mut a: Account, p: Provider) needs { std.sys.Env } {
 /// Fills in what depends on the account: the key and the address. Returns whether the model can
 /// then be used.
 pub fn connect_model(mut m: Model, a: Account, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if a.signed.len() > 0 {
+        use_plan(mut m, a.signed)
+        return true
+    }
     if a.key.len() > 0 { m.api_key = a.key.clone() }
+    m.set_plan(a.key)
     if a.bearer { m.auth_header = true }
     for pair in a.env { m.env.push(pair.clone()) }
     if m.base_url.contains("{CLOUDFLARE_") {

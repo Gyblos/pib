@@ -3,8 +3,13 @@ namespace pib;
 
 /// What the process of session `i` may spend in all: its own cost so far and what is left.
 fn allowance(h: Hub, i: u64) -> Option<f64> {
+    if h.threads[i].quota is .Some(most) {
+        let left: f64 = most - h.threads[i].cost
+        if h.tight_limit() is .Some(limit) && limit - h.spent_in_all() < left { left = limit - h.spent_in_all() }
+        return .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
+    }
     if try_allowance(h, i) is .Some(left) { return .Some(h.threads[i].process_cost + left) }
-    match h.limit {
+    match h.tight_limit() {
         .Some(limit) => {
             let left: f64 = limit - h.spent_in_all()
             .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
@@ -16,17 +21,157 @@ fn allowance(h: Hub, i: u64) -> Option<f64> {
 /// What this run has spent, with the other hubs of the terminal.
 pub fn Hub.spent_in_all(h: Hub) -> f64 { h.spent + h.elsewhere }
 
-/// Takes note of what the other hubs of the terminal have spent.
-pub fn Hub.note_elsewhere(mut h: Hub, spent: f64) needs { Sys } {
-    if spent == h.elsewhere { return }
-    h.elsewhere = spent
-    let limit: f64 = h.limit ?? return
-    if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
-        let why: str = spending_text(h.spent_in_all(), limit)
+/// Who pays for what this hub has spent, and for what the run has.
+fn Hub.paid(h: Hub) -> Paid { paid_by(h.spent, h.on_plan) }
+fn Hub.paid_in_all(h: Hub) -> Paid { paid_by(h.spent_in_all(), h.on_plan + h.elsewhere_on_plan) }
+
+/// Who pays for what this session spends now, for what is only an estimate.
+fn Hub.payer(h: Hub, model: str) -> Paid {
+    for m in h.config.models {
+        if m.plan && "${m.provider}/${m.id}" == model { return .Plan }
+    }
+    .Money
+}
+
+fn Thread.paid(t: Thread) -> Paid { paid_by(t.cost, t.on_plan) }
+
+/// What the project of a hub may spend in one run of pib.
+struct Quota {
+    project: str
+    /// With what the user has added since pib began.
+    most: f64
+    /// The limit as it is in the list of projects: Enter adds as much again.
+    step: f64 = 0.0
+    /// What its other leaders have spent, those that were closed too.
+    elsewhere: f64 = 0.0
+    /// How much of that a plan paid.
+    elsewhere_on_plan: f64 = 0.0
+}
+
+/// The limit that is reached first, the one of the run or the one of the project, as a total of
+/// what the run has spent.
+fn Hub.tight_limit(h: Hub) -> Option<f64> {
+    let q: Quota = match h.quota {
+        .Some(own) => own.clone(),
+        .None => return h.limit,
+    }
+    let own: f64 = h.spent_in_all() + q.most - h.spent - q.elsewhere
+    if h.limit is .Some(limit) && limit <= own { .Some(limit) } else { .Some(own) }
+}
+
+/// Whether the limit of the project is reached before the one of the run.
+fn Hub.held_by_quota(h: Hub) -> bool {
+    if h.quota is .None { return false }
+    let tight: f64 = h.tight_limit() ?? return false
+    !(h.limit is .Some(limit) && limit <= tight)
+}
+
+/// What has been spent, and of how much, for the limit that is reached first.
+fn Hub.purse(h: Hub) -> Option<(f64, f64)> {
+    if h.held_by_quota() && h.quota is .Some(q) { return .Some((h.spent + q.elsewhere, q.most)) }
+    if h.limit is .Some(limit) { .Some((h.spent_in_all(), limit)) } else { .None }
+}
+
+/// Who pays for what that limit counts.
+fn Hub.purse_paid(h: Hub) -> Paid {
+    if h.held_by_quota() && h.quota is .Some(q) { paid_by(h.spent + q.elsewhere, h.on_plan + q.elsewhere_on_plan) } else { h.paid_in_all() }
+}
+
+/// Which limit is used up, or "".
+priv fn used_up(h: Hub) -> str {
+    let (spent, most) = h.purse() ?? return ""
+    if !reaches(spent, most) { return "" }
+    let why: str = spending_text(spent, most, h.purse_paid())
+    if h.held_by_quota() && h.quota is .Some(q) { std.text.replace(why, "Spending limit reached", "$QUOTA_OVER ${q.project} reached") } else { why }
+}
+
+const QUOTA_OVER: str = "Spending limit of"
+
+/// Whether it is a plan with nothing left that has stopped the sessions.
+fn Hub.plan_is_out(h: Hub) -> bool { plan_used_up(h.capped) }
+
+/// Whether a session other than `i` has something to do, or `i` is itself a thread.
+fn Hub.others_at_work(h: Hub, i: u64) -> bool {
+    if i > 0 || h.grinding() || h.dreaming() { return true }
+    for k in 1..h.threads.len() {
+        if h.threads[k].status.unfinished() { return true }
+    }
+    false
+}
+
+/// Whether it is the limit of the project that has stopped the sessions.
+fn Hub.capped_by_quota(h: Hub) -> bool {
+    if h.plan_is_out() { return false }
+    h.capped.starts_with(QUOTA_OVER) || h.capped.len() > 0 && !h.capped.starts_with("Spending limit") && h.limit is .None && h.quota is .Some(_)
+}
+
+/// What to do about the limit that has stopped the sessions.
+fn Hub.capped_advice(h: Hub) -> str {
+    if h.plan_is_out() { return "Enter in an empty box tries again." }
+    if h.capped_by_quota() { "/project edit changes the limit of the project." } else { "/max-cost <dollars> sets a new limit for this run, /max-cost none removes it." }
+}
+
+/// The model of a session that is open whose price is not known, so that no limit can be kept.
+priv fn Hub.unpriced(h: Hub) -> Option<Model> {
+    if runs_pi(h.options) { return .None }
+    for t in h.threads {
+        if t.id != "main" && !t.status.unfinished() && !t.on_hold() { continue }
+        for m in h.config.models {
+            if "${m.provider}/${m.id}" == t.model && !m.priced { return .Some(m.clone()) }
+        }
+    }
+    .None
+}
+
+/// Takes note of the limit of the project and of what its other leaders have spent, and lets go on
+/// what it had paused if there is room now. Returns why it can't be kept, once for each model.
+fn Hub.note_quota(mut h: Hub, quota: Option<Quota>) -> str needs { Sys } {
+    if h.quota is .None && quota is .Some(q) {
+        if h.unkept.len() > 0 && h.unkept == h.threads[0].model { return "" }
+        if h.unpriced() is .Some(m) {
+            h.unkept = h.threads[0].model.clone()
+            return "The limit of ${q.project} is not kept: the price of ${m.provider}/${m.id} is not known. Choose another model, or add its \"cost\" to models.json."
+        }
+    }
+    h.unkept = ""
+    match h.quota {
+        .Some(old) => if quota is .Some(q) && q.most == old.most && q.step == old.step && q.elsewhere == old.elsewhere && q.elsewhere_on_plan == old.elsewhere_on_plan && q.project == old.project { return "" },
+        .None => if quota is .None { return "" },
+    }
+    let same: bool = if h.quota is .Some(old) && quota is .Some(q) { q.most == old.most } else { false }
+    h.quota = quota.clone()
+    if !same { h.quota_warned = past_quota_warning(h) }
+    let why: str = used_up(h)
+    // More money is not what is missing.
+    if h.plan_is_out() { return "" }
+    if h.capped.len() > 0 {
+        // Such as a price that is not known: only without any limit does it not matter.
+        if !h.capped.starts_with("Spending limit") && h.tight_limit() is .Some(_) { return "" }
+        h.capped = why.clone()
+        if why.len() > 0 { return "" }
+        share_limit(mut h, .None)
+        release(mut h, false)
+    } else if why.len() > 0 {
         cap(mut h, why)
     } else {
         share_limit(mut h, .None)
+        note_nearly(mut h)
+    }
+    ""
+}
+
+/// Takes note of what the other hubs of the terminal have spent, and how much of it a plan paid.
+pub fn Hub.note_elsewhere(mut h: Hub, spent: f64, on_plan: f64) needs { Sys } {
+    h.elsewhere_on_plan = on_plan
+    if spent == h.elsewhere { return }
+    h.elsewhere = spent
+    if h.limit is .None || h.capped.len() > 0 { return }
+    let why: str = used_up(h)
+    if why.len() > 0 {
+        cap(mut h, why)
+    } else {
+        share_limit(mut h, .None)
+        note_nearly(mut h)
     }
 }
 
@@ -49,55 +194,46 @@ fn share_limit(mut h: Hub, except: Option<u64>) needs { std.sys.Process, std.sys
     }
 }
 
-/// Counts what session `i` spent, and stops everything when that uses up the limit.
-fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
+/// Counts what session `i` spent, `on_plan` of it paid by a plan, and stops everything when that uses up the limit.
+fn charge(mut h: Hub, i: u64, cost: f64, on_plan: f64) needs { Sys } {
     if !(cost > 0.0) { return }
     h.threads[i].cost += cost
     h.threads[i].process_cost += cost
     h.spent += cost
-    let limit: f64 = h.limit ?? return
-    if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
-        let why: str = spending_text(h.spent_in_all(), limit)
+    h.threads[i].on_plan += on_plan
+    h.on_plan += on_plan
+    if h.tight_limit() is .None || h.capped.len() > 0 { return }
+    let why: str = used_up(h)
+    if why.len() > 0 {
         cap(mut h, why)
     } else {
         share_limit(mut h, .Some(i))
+        note_nearly(mut h)
     }
 }
 
-/// Stops every session because of the spending limit.
-fn cap(mut h: Hub, why: str) needs { Sys } {
-    h.capped = why.clone()
-    // Whoever reads this may take it for the end of their credit.
-    let hint: str = if why.starts_with("Spending limit") { " This is the limit you gave pib, not your balance with the provider: raise it with /max-cost or --max-cost." } else { "" }
-    warn(mut h, 0, "$why. Every session was stopped.$hint")
-    h.threads[0].inbox = []
-    // Waiting without a request of its own: it would never hear about its threads.
-    if h.threads[0].status == .Waiting { h.threads[0].error = why.clone() }
-    h.abort("main")
-    let children: Vec<str> = []
-    for k in 1..h.threads.len() {
-        if h.threads[k].parent == "main" { children.push(h.threads[k].id.clone()) }
-    }
-    for id in children { let _ = h.stop(id) }
-}
-
-/// Changes the spending limit of the run. Returns why it could not, or "".
+/// Changes the spending limit of the run, and lets go on what it had paused if there is room now.
+/// Returns why it could not, or "".
 pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
-    if limit is .Some(_) && !runs_pi(h.options) {
-        for t in h.threads {
-            if t.id != "main" && !t.status.unfinished() { continue }
-            for m in h.config.models {
-                if "${m.provider}/${m.id}" == t.model && !m.priced { return no_price(m) }
-            }
-        }
-    }
+    if limit is .Some(_) && h.unpriced() is .Some(m) { return no_price(m) }
+    let paused: bool = h.capped.len() > 0
+    let waits: str = if h.plan_is_out() { h.capped.clone() } else { "" }
+    let by_quota: bool = h.capped.starts_with(QUOTA_OVER)
     h.limit = limit
+    h.step = limit ?? 0.0
     h.capped = ""
+    h.warned = past_warning(h)
     share_limit(mut h, .None)
-    if limit is .Some(v) && h.spent_in_all() >= v {
-        let why: str = spending_text(h.spent_in_all(), v)
+    let why: str = used_up(h)
+    if by_quota && why.starts_with(QUOTA_OVER) {
+        // It has nothing to do with this one, and was said already.
+        h.capped = why
+    } else if why.len() > 0 {
         cap(mut h, why)
+    } else if waits.len() > 0 {
+        h.capped = waits
+    } else if paused {
+        release(mut h, false)
     }
     ""
 }
@@ -131,12 +267,14 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("task", t.task)
     w.field_str("status", t.status.text())
     if t.of_grind { w.field_bool("grind", true) }
+    if t.part.len() > 0 { w.field_str("part", t.part) }
     w.field_str("cwd", t.cwd)
     w.field_str("model", t.model)
     w.field_str("thinking", t.thinking)
     w.field_str("sessionFile", t.session_file)
     w.field_str("worktree", t.worktree)
     w.field_str("branch", t.branch)
+    if t.no_worktree { w.field_bool("noWorktree", true) }
     w.field_str("report", t.report)
     w.field_str("error", t.error)
     w.field_u64("turns", t.turns)
@@ -147,9 +285,16 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("skills", std.text.join(t.skills, ","))
     w.field_u64("contextTokens", t.context_tokens)
     w.field_f64("cost", t.cost)
+    if t.on_plan > 0.0 { w.field_f64("planCost", t.on_plan) }
+    write_kept(mut w, t)
     w.end_object()
+    h.threads[i].recorded = t.on_hold() || t.inbox.len() > 0
+    append_record(path, w.finish())
+}
+
+fn append_record(path: str, line: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        append_private_line(path, w.finish())?
+        append_private_line(path, line)?
     } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
     }
@@ -176,8 +321,10 @@ priv fn recorded_tools(text: str) -> Vec<(str, u64)> {
 }
 
 /// Brings back the threads of a resumed session. None of them is running.
-fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
-    if h.threads.len() > 1 { return }
+fn load_record(mut h: Hub) needs { Sys } {
+    let session: str = h.threads[0].session_id.clone()
+    if h.threads.len() > 1 || h.loaded == session { return }
+    h.loaded = session
     let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         std.sys.Fs.read_into(record_path(h), mut bytes)?
@@ -191,6 +338,7 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             .None => continue,
         }
         let id: str = j_str_or(doc, "id", "")
+        if id == "main" { read_kept(mut h.threads[0], doc) }
         if !id.starts_with("t") { continue }
         let thread: Thread = Thread {
             id: id.clone(),
@@ -200,6 +348,7 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             task: j_str_or(doc, "task", ""),
             status: recorded_status(j_str_or(doc, "status", "")),
             of_grind: j_bool_or(doc, "grind", false),
+            part: j_str_or(doc, "part", ""),
             cwd: j_str_or(doc, "cwd", h.threads[0].cwd),
             model: j_str_or(doc, "model", ""),
             thinking: j_str_or(doc, "thinking", ""),
@@ -214,7 +363,11 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             skills: recorded_names(j_str_or(doc, "skills", "")),
             context_tokens: j_u64_or(doc, "contextTokens", 0),
             cost: j_f64(doc, "cost") ?? 0.0,
+            on_plan: j_f64(doc, "planCost") ?? 0.0,
         }
+        read_kept(mut thread, doc)
+        // Older versions only say so in the error.
+        thread.no_worktree = j_bool_or(doc, "noWorktree", false) || thread.error.starts_with(NO_WORKTREE)
         thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)
         try {
             let number: u64 = std.text.parse_u64(id[1..])?
@@ -230,4 +383,5 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             },
         }
     }
+    take_over(mut h)
 }

@@ -91,14 +91,15 @@ priv fn board_facts(ui: Ui, h: Hub, i: u64, width: u64) -> Vec<str> {
     let whole: Vec<str> = ["$FAINT$ICON_FOLDER$PLAIN $DIM$folder$PLAIN"]
     for part in place { whole.push(part.clone()) }
     out.push(fitting(whole, "  ", width))
-    let (under, open, cost): (u64, u64, f64) = (0, 0, t.cost)
+    let (under, open, cost, on_plan): (u64, u64, f64, f64) = (0, 0, t.cost, t.on_plan)
     for k in 1..h.threads.len() {
         if k == i || !is_ancestor(h, i, k) { continue }
         under += 1
         cost += h.threads[k].cost
+        on_plan += h.threads[k].on_plan
         if h.threads[k].status.unfinished() { open += 1 }
     }
-    if under > 0 { out.push("$ROSE$ICON_SWARM$PLAIN $under thread${if under == 1 { "" } else { "s" }} under it$DIM  ${if open > 0 { "$open not done" } else { "all done" }}${if cost >= 0.0005 { " · $$${money(cost)} in all" } else { "" }}$PLAIN") }
+    if under > 0 { out.push("$ROSE$ICON_SWARM$PLAIN $under thread${if under == 1 { "" } else { "s" }} under it$DIM  ${if open > 0 { "$open not done" } else { "all done" }}${if cost >= 0.0005 { " · ${cost_text(cost, paid_by(cost, on_plan))} in all" } else { "" }}$PLAIN") }
     out
 }
 
@@ -237,7 +238,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         if h.threads[order[k]].id == b.chosen { at = k }
     }
     let (from, to, lead, took_all) = board_span(h, now)
-    let spent: str = if h.spent >= 0.0005 { "$$${money(h.spent)}  " } else { "" }
+    let spent: str = if h.spent >= 0.0005 { "${cost_text(h.spent, h.paid())}  " } else { "" }
     let right: str = "$spent${elapsed_text(took_all)}"
     let sum: str = board_sum(h)
     let head: str = " $ROSE$ICON_SWARM$PLAIN ${BOLD}Threads$PLAIN   $sum"
@@ -281,7 +282,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let name: str = padded(one_line(if t.id == "main" { "main" } else { t.name }), if names > deep + 3 { names - deep } else { 3 })
         let strip: str = strip_of(ui, t.id, from, to, cells)
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
-        let cost: str = if t.cost >= 0.0005 { "$$${money(t.cost)}" } else { "" }
+        let cost: str = if t.cost >= 0.0005 { "${if t.on_plan > 0.0 { "~" } else { "" }}$$${money(t.cost)}" } else { "" }
         let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, h, t) }
         let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} $FAINT${branch_lead(depths, k)}$PLAIN${thread_mark(h, t)}${thread_ink(t.id)}$name$PLAIN ${if who > 0 { "${model_cell(t, who, levels)}  " } else { "" }}$strip "
         if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
@@ -376,7 +377,7 @@ fn board_key(mut ui: Ui, mut h: Hub, key: Press) -> Option<u64> needs { Sys } {
     } else if key.text == "m" {
         b.asking = "message"
         b.answer = Editor {}
-    } else if key.text == "s" && i > 0 && h.threads[i].status.unfinished() {
+    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
         b.asking = "stop"
     }
     ui.board = .Some(b)

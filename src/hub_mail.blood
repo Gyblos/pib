@@ -28,6 +28,12 @@ fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str
 fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
     let line: str = prompt_line(h.requests, text, behavior, images)
+    if h.threads[i].on_hold() {
+        // Whoever writes to it lets it go on, with what it had left.
+        h.threads[i].halt = .Not
+        h.threads[i].unacked = prompts_in(h.threads[i].held)
+        if h.threads[i].preparing { h.threads[i].status = .Queued }
+    }
     h.threads[i].unacked += 1
     if h.threads[i].status == .Queued {
         h.threads[i].held.push(line)
@@ -43,6 +49,8 @@ fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) 
         h.threads[i].held.push(line)
         if !h.threads[i].closing && !launch(mut h, i) { session_lost(mut h, i, "") }
     } else {
+        let before: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
+        for one in before { let _ = tell(mut h, i, one) }
         let _ = tell(mut h, i, line)
     }
 }
@@ -59,6 +67,14 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     if h.tried(i) { return false }
+    if h.homeless(i) {
+        warn(mut h, i, "Your message was not sent: $HOMELESS")
+        return true
+    }
+    if h.capped.len() > 0 {
+        hold_prompt(mut h, i, said, behavior, images)
+        return true
+    }
     h.threads[i].wakes = 0
     if h.threads[i].paused {
         // What was held back for this message is due with it, whatever is still at work.
@@ -112,7 +128,10 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
     }
     h.threads[i].paused = true
     h.threads[i].wait = .None
-    if i == 0 { stop_grind(mut h, if h.capped.len() > 0 { "the spending limit is used up" } else { "you stopped it" }) }
+    if i == 0 {
+        stop_grind(mut h, "you stopped it")
+        stop_delusion(mut h, "you stopped it")
+    }
     let _ = tell(mut h, i, r#"{"type":"clear_queue"}"#)
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
 }
@@ -131,6 +150,8 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
     }
     for child in children { count += h.stop(child) }
     let working: bool = h.threads[i].status.unfinished()
+    let paused: bool = h.threads[i].on_hold()
+    h.threads[i].halt = .Not
     h.threads[i].held = []
     h.threads[i].inbox = []
     h.threads[i].wait = .None
@@ -142,6 +163,9 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
         h.threads[i].ended_ms = mono_ms()
         hub_record(mut h, i)
         announce(mut h, i, "stopped")
+    } else if paused {
+        count += 1
+        hub_record(mut h, i)
     }
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
     shut_down(mut h, i)
@@ -151,7 +175,7 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
 
 fn report_text(h: Hub, i: u64) -> str {
     let t: view Thread = h.threads[i]
-    let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.status.text()}"
+    let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.state()}"
     if t.worktree.len() > 0 { head.push(", worktree ${t.worktree} on branch ${t.branch}") }
     let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
     if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
@@ -182,6 +206,7 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     let id: str = h.threads[i].id.clone()
     let note: Note = Note { from: id.clone(), text: report_text(h, i) }
     h.threads[p].inbox.push(note)
+    if h.capped.len() > 0 { record_kept(mut h, p) }
     if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
 }
 
@@ -215,6 +240,10 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             parts.push(h.grind_state())
             continue
         }
+        if id == DELUSION_ID && h.delusions.len() > 0 {
+            parts.push(h.delusion_state())
+            continue
+        }
         let j: u64 = match h.find(id) {
             .Some(j) => j,
             .None => continue,
@@ -240,7 +269,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
         .Some(w) => w.ids.clone(),
         .None => return,
     }
-    let all: bool = !(ids.contains(GRIND_ID) && h.grinding())
+    let all: bool = !(ids.contains(GRIND_ID) && h.grinding()) && !(ids.contains(DELUSION_ID) && h.dreaming_alone())
     for id in ids {
         if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
     }
@@ -252,27 +281,60 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
 }
 
 fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
-    if h.threads[i].unacked > 0 || h.threads[i].status == .Stopped { return }
+    drop_questions(mut h, i)
+    if h.threads[i].unacked > 0 { return }
+    // It has tried again as often as it may: not every plan says why it takes no more.
+    if h.capped.len() == 0 && !aborted && h.threads[i].error.starts_with("429 ") && h.payer(h.threads[i].model) == .Plan && h.others_at_work(i) {
+        plan_ran_out(mut h, i, "The usage limit of your plan with ${std.text.split(h.threads[i].model, "/")[0]} is reached: ${h.threads[i].error}")
+    }
+    if h.threads[i].on_hold() && h.capped.len() > 0 && !aborted && h.threads[i].error.len() == 0 {
+        halt_settled(mut h, i)
+        return
+    }
+    // The end of a turn that the limit cut, when the user has already let it go on.
+    if h.threads[i].halting && !h.threads[i].on_hold() && h.capped.len() == 0 { return }
+    if h.threads[i].status == .Stopped { return }
     h.threads[i].wait = .None
     h.threads[i].activity = ""
     if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
-    if !aborted && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
+    if !aborted && h.capped.len() == 0 && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
         h.threads[i].status = .Waiting
         announce(mut h, i, "waiting")
         return
     }
+    if i == 0 && h.dreaming() && remind_pick(mut h, aborted) { return }
     if i == 0 && h.order is .Some(_) {
-        if aborted || h.threads[0].error.len() > 0 { h.order = .None } else if remind_order(mut h) { return }
+        if h.threads[0].on_hold() {
+            // It has yet to start them when it goes on.
+        } else if aborted || h.threads[0].error.len() > 0 { h.order = .None } else if remind_order(mut h) { return }
     }
     finish(mut h, i, if aborted { .Stopped } else { .Done })
 }
 
+/// Gives thread `i`, which waits for its turn, a process for what somebody wants to know about it.
+/// Its messages stay where they are.
+priv fn ask_again(mut h: Hub, i: u64) needs { Sys } {
+    let (messages, questions): (Vec<str>, Vec<str>) = ([], [])
+    for line in h.threads[i].held {
+        if j_str_or(j_parse(line) ?? .Null, "type", "") == "prompt" { messages.push(line.clone()) } else { questions.push(line.clone()) }
+    }
+    if questions.len() == 0 || !launch(mut h, i) { return }
+    h.threads[i].held = messages
+    for line in questions {
+        h.threads[i].unanswered += 1
+        let _ = tell(mut h, i, line)
+    }
+}
+
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
+    drop_questions(mut h, i)
+    if halt_lost(mut h, i) { return }
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.
         h.threads[i].closing = false
+        if h.threads[i].status == .Queued { ask_again(mut h, i) }
         if h.threads[i].status == .Queued || h.threads[i].held.len() == 0 || launch(mut h, i) { return }
     }
     // One that waits for its turn gets another process when it comes.
@@ -306,6 +368,7 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
 
 /// Sends held reports to sessions that have stopped working.
 fn flush_inboxes(mut h: Hub) needs { Sys } {
+    if h.capped.len() > 0 { return }
     for p in 0..h.threads.len() {
         let status: ThreadStatus = h.threads[p].status
         if status != .Done && status != .Waiting { continue }
@@ -387,7 +450,7 @@ priv fn take_turn(mut h: Hub, i: u64) -> bool needs { Sys } {
 
 /// Starts queued threads while there is room, and those of a swarm all at once.
 fn start_queued(mut h: Hub) needs { Sys } {
-    if mono_ms() < h.full_until { return }
+    if h.capped.len() > 0 || mono_ms() < h.full_until { return }
     let (active, rushing) = at_work(h)
     for i in 1..h.threads.len() {
         if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing } else { active }) >= turn_limit(h, i) { continue }

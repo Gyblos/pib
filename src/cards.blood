@@ -16,6 +16,8 @@ struct ToolOutcome {
     text: str = ""
     details: str = ""
     failed: bool = false
+    /// The spending limit has stopped its session.
+    paused: bool = false
     ms: Option<u64> = .None
 }
 
@@ -40,7 +42,7 @@ fn near_path(path: str, cwd: str, home: str) -> str {
 }
 
 priv fn tool_verb(name: str) -> str {
-    for (tool, verb) in [("bash", "Run"), ("read", "Read"), ("edit", "Edit"), ("write", "Write"), ("grep", "Search"), ("find", "Find"), ("ls", "List"), ("thread_send", "Tell"), ("thread_read", "Look at"), ("thread_stop", "Stop"), ("thread_list", "List threads"), ("thread_spawn", "Start thread"), ("thread_wait", "Wait for threads"), ("thread_swarm", "Start a swarm"), ("thread_grind", "Grind")] {
+    for (tool, verb) in [("bash", "Run"), ("read", "Read"), ("edit", "Edit"), ("write", "Write"), ("grep", "Search"), ("find", "Find"), ("ls", "List"), ("thread_send", "Tell"), ("thread_read", "Look at"), ("thread_stop", "Stop"), ("thread_list", "List threads"), ("thread_spawn", "Start thread"), ("thread_wait", "Wait for threads"), ("thread_swarm", "Start a swarm"), ("thread_grind", "Grind"), ("thread_delusional", "Dream up"), ("thread_pick", "Try")] {
         if tool == name { return verb.clone() }
     }
     name.clone()
@@ -263,18 +265,25 @@ priv fn command_end(text: str) -> (str, str) {
     (trimmed, "")
 }
 
+priv const PAUSED_HERE: str = "paused by the spending limit"
+
 /// The card of a finished tool.
 fn tool_card(name: str, args: std.json.Value, o: ToolOutcome, place: CardPlace) -> Vec<str> {
     let title: Vec<Span> = card_title(name, args, place)
-    let mark: str = "${if o.failed { BAD } else { GOOD }}${if name == "read" && j_str_or(args, "path", "").ends_with("/SKILL.md") { ICON_SKILL } else { tool_icon(name) }}$PLAIN"
+    // It did not fail, and nothing of it is lost.
+    let paused: bool = o.paused && o.failed && (o.text.trim() == "Operation aborted" || o.text.trim_end().ends_with("Command aborted"))
+    let mark: str = "${if paused { WARN } else if o.failed { BAD } else { GOOD }}${if name == "read" && j_str_or(args, "path", "").ends_with("/SKILL.md") { ICON_SKILL } else { tool_icon(name) }}$PLAIN"
     let took: str = if o.ms is .Some(ms) && ms >= 100 { elapsed_text(ms) } else { "" }
     let text: str = o.text.trim_end()
     let body: Vec<str> = []
     let note: str = ""
     if name == "bash" {
         let (output, end) = command_end(text)
+        if paused { end = PAUSED_HERE.clone() }
         note = if end.len() > 0 && took.len() > 0 { "$end · $took" } else { "$end$took" }
         if output.trim().len() > 0 && output != "(no output)" { body = barred(output, 6, true, place, DIM) }
+    } else if paused {
+        note = PAUSED_HERE.clone()
     } else if o.failed {
         body = barred(text.trim(), 8, false, place, BAD)
     } else if name == "read" {
@@ -336,5 +345,9 @@ test "cards say how it went" {
     assert tool_doing("read /s/tidy/SKILL.md") == "Skill tidy" && tool_doing("bash make") == "Run make"
     assert card("grep", r#"{"pattern":"x"}"#, "a:1: x", false) == "/ Search /x/ in .  1 match\n  │ a:1: x"
     assert near_path("/w/src/a", "/w", "/h") == "src/a"
+    // What the spending limit stops has not failed.
+    let held: fn(str, str) -> str = { name, text => without_icons(without_codes(std.text.join(tool_card(name, .Null, ToolOutcome { text: text.clone(), failed: true, paused: true }, CardPlace { width: 60 }), "\n"), ""), false) }
+    assert held("thread_wait", "Operation aborted") == "◆ Wait for threads  paused by the spending limit"
+    assert held("bash", "one\n\nCommand aborted").ends_with("paused by the spending limit\n  │ one") && !held("read", "No such file").contains("paused")
     assert text_width(without_codes(title_line("●", [span("", std.text.repeat("x", 90))], "2 lines", 60), "")) <= 60
 }

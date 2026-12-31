@@ -21,7 +21,7 @@ priv fn list_models(config: Config, search: str) needs { std.sys.Stdio } {
     }
 }
 
-priv fn column(text: str, width: u64) -> str {
+fn column(text: str, width: u64) -> str {
     let out: str = text.clone()
     while out.len() < width { out.push(" ") }
     if out.len() == text.len() { out.push(" ") }
@@ -29,6 +29,9 @@ priv fn column(text: str, width: u64) -> str {
 }
 
 priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
+    if plugin_arguments(std.os.args()) { return run_plugins(std.os.args()) }
+    let words: Vec<str> = std.os.args()
+    if words.len() > 0 && words[0] == "auth" { return run_auth(words.slice(1, words.len())) }
     let o: Options = try {
         parse_args(std.os.args())?
     } catch {
@@ -60,6 +63,7 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     }
     if o.export.len() > 0 { return export_file(o.export, if o.messages.len() > 0 { o.messages[0].clone() } else { "" }, cwd) }
     let config: Config = load_config()
+    keep_places(mut o, config.home, cwd)
     // A session goes on where it was, whose settings and files count then.
     let place: str = session_home(o, config, cwd)
     if place != cwd {
@@ -68,6 +72,11 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
         o.files = files
         if names_path(o.session) { o.session = absolute(expand_home(o.session, config.home), cwd) }
         std.sys.Stdio.eprintln("Going on in $place, where this session was")
+        // Whoever wrote it had the folder in mind that they were in.
+        if o.approve is .Some(true) && real_path(place) != real_path(cwd) {
+            o.approve = .None
+            std.sys.Stdio.eprintln("--approve is only for the folder you start pib in, so it does not count there")
+        }
         cwd = place
     }
     let interactive: bool = o.mode.len() == 0 && !o.print && !o.list_models && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
@@ -90,9 +99,17 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
     if env_get("PIB_HUB") is .None {
         for w in warnings { std.sys.Stdio.eprintln("Warning: $w") }
     }
+    if !interactive && !o.list_models && env_get("PIB_HUB") is .None && !runs_pi(o) {
+        let left: str = plugin_notice(config, cwd)
+        if left.len() > 0 { std.sys.Stdio.eprintln(left) }
+    }
     if o.list_models {
         list_models(config, o.list_search)
         return 0
+    }
+    if !interactive && o.mode != "rpc" && spending_limit(o, config) is .Some(_) && select_model(config, o.provider, o.model) is .Some(m) {
+        let notice: str = plan_notice(m)
+        if notice.len() > 0 { std.sys.Stdio.eprintln(notice) }
     }
     let watcher: std.sys.SignalWatcher = try {
         std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?

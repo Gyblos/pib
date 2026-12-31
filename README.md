@@ -8,7 +8,7 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 
 [Quick start](#quick-start) · [Threads](#threads) · [Documentation](#documentation) · [Contributing](CONTRIBUTING.md)
 
-![pib with several threads at work: one line for each, with a strip that shows what it has been doing](docs/assets/threads.svg)
+![pib with ten threads at work: how many are ready, the time and the cost, and a line for each with a strip that shows what it has been doing](docs/assets/threads.svg)
 
 <sub>The real interface, driven by a scripted model.</sub>
 
@@ -19,15 +19,17 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in [Blood](https://g
 
 - **Swarms.** `swarm it 14` starts fourteen agents together, `zerg it` as many as your spending limit allows, and `megacook` has three of them solve the same thing and keeps the best ([how](docs/threads.md#starting-a-swarm)).
 - **Grinding.** `grind it: make startup 2x faster, stop at $5` tries one change after another, measures each, and keeps only what wins ([how](docs/threads.md#grinding)).
+- **Delusions.** `delusional: this app should feel instant everywhere` gets 30 wild ideas, builds the best 6, sends another agent to break each one, and shows what is left with numbers that pib measured ([how](docs/threads.md#delusional)).
 - **Threads.** The model can also start sessions on its own, up to four at once, each with its own context and, if you want, its own git worktree. You can step into any of them and talk to it.
-- **Several projects in one terminal.** Up to nine [main sessions](docs/usage.md#several-leaders) side by side. A line of tabs says who is working, who is done and who has a question for you.
+- **Several projects in one terminal.** Up to nine [main sessions](docs/usage.md#several-leaders) side by side. A line of tabs says who is working, who is done and who has a question for you, and [`/projects`](docs/usage.md#projects) keeps a list of your folders with their changes and chats.
 - **Light.** One 3 MB binary. Eight sessions at once take 20 MB, against 940 MB for pi ([measurements](docs/performance.md)).
 - **Your choice of model.** Claude, GPT, Gemini, and over a thousand more from [40 providers](docs/providers.md), or your own server.
 - **Careful with your money.** `--max-cost 2` stops everything, threads included, once a run has spent about 2 dollars.
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
+- **Plugins.** Ask for one, "make me a plugin that stops forced pushes", and allow it after seeing what it can reach ([how](docs/plugins.md)).
 - **At home with pi.** Same session files, settings, skills, prompt templates and JSON modes. It can also run your installed pi in every thread.
 
-If you want a mature agent with extensions, MCP or a subscription login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
+If you want a mature agent with extensions that change the screen, MCP or a GitHub Copilot login, use [pi](https://github.com/earendil-works/pi). See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
 
 ## Quick start
 
@@ -60,6 +62,8 @@ You need one of these:
    pib --max-cost 2
    ```
 
+   Or start pib without a key and type `/login`: it signs in with your ChatGPT plan or OpenRouter, or saves a key ([how](docs/providers.md#connecting-an-account)). The two sign-ins are new and nobody has tried them with a real account yet.
+
 No key at hand? You can [try it with the mock model](CONTRIBUTING.md#try-it-without-a-key).
 
 ## Everyday use
@@ -79,9 +83,9 @@ In the interface, `/help` lists the commands and Esc interrupts.
 
 Just ask: "use threads to check the tests, the docs and the error handling". The model decides how to split the work, and you can watch. To start a whole swarm at once, say `swarm it`, or `swarm it 14` for exactly fourteen agents ([more words](docs/threads.md#starting-a-swarm)).
 
-![A message that ends in "swarm it 6", the line under it with 6 agents and about what they cost, and then the six agents at work](docs/assets/swarm.svg)
+![A message that ends in "swarm it 6", the line under it with 6 agents and about what they cost, and then the six agents at work: how many are ready, and first the one that asks something](docs/assets/swarm.svg)
 
-<sub>Before and after Enter: how many agents start and about what they cost, then all six at work. More in [Swarms](docs/usage.md#swarms).</sub>
+<sub>Before and after Enter: how many agents start and about what they cost, then the six in one block, with whoever asks something first. More in [Swarms](docs/usage.md#swarms).</sub>
 
 | Command | What it does |
 |---|---|

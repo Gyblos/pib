@@ -1,0 +1,433 @@
+/// Connecting providers: what `/login`, `/logout` and `pib auth` have in common, and `pib auth`.
+namespace pib;
+
+/// The value that a provider needs besides the key: the variable that has it, and what to ask.
+pub struct LoginQuestion {
+    pub name: str
+    pub ask: str
+}
+
+/// What to ask for `provider` after its key. What the environment has already is not asked.
+fn login_questions(provider: str) -> Vec<LoginQuestion> needs { std.sys.Env } {
+    let out: Vec<LoginQuestion> = []
+    if provider == "azure" && (env_get("AZURE_OPENAI_BASE_URL") ?? "").len() == 0 {
+        out.push(LoginQuestion { name: "AZURE_OPENAI_RESOURCE_NAME", ask: "The name of your Azure resource, or its address" })
+    }
+    if provider.starts_with("cloudflare-") { out.push(LoginQuestion { name: "CLOUDFLARE_ACCOUNT_ID", ask: "Your Cloudflare account ID" }) }
+    if provider == "cloudflare-ai-gateway" { out.push(LoginQuestion { name: "CLOUDFLARE_GATEWAY_ID", ask: "The ID of the gateway" }) }
+    out.retain({ q => (env_get(q.name) ?? "").len() == 0 })
+    out
+}
+
+/// The provider that the user means: its id, its name, or what its plan is called.
+fn provider_named(text: str) -> Option<Provider> {
+    let wanted: str = std.text.lower(text.trim())
+    if known_provider(wanted) is .Some(p) { return .Some(p) }
+    let id: str = if wanted == "chatgpt" { "openai" } else if wanted == "firepass" { "fireworks" } else { "" }
+    for p in known_providers() {
+        if std.text.lower(p.name) == wanted { return .Some(p.clone()) }
+    }
+    for p in key_plans() {
+        if id.len() == 0 && std.text.lower(p.name) == wanted { id = p.provider.clone() }
+    }
+    known_provider(id)
+}
+
+/// The variable of the environment that gives `p` a key, or "".
+fn variable_in_use(p: Provider) -> str needs { std.sys.Env } {
+    for name in p.variables {
+        if (env_get(name) ?? "").len() > 0 { return name.clone() }
+    }
+    ""
+}
+
+/// The account of `p` as `auth.json` has it: `key`, `account`, or "".
+fn stored_kind(entry: std.json.Value, provider: str) -> str {
+    let kind: str = j_str_or(entry, "type", "")
+    if kind == "api_key" { return "key" }
+    if kind == "oauth" && signs_in(provider) { "account" } else { "" }
+}
+
+/// Which plan the key of `provider` is for, and what to know before pasting it.
+fn key_advice(p: Provider) -> str {
+    for plan in key_plans() {
+        if plan.provider != p.id { continue }
+        if plan.mark.len() == 0 { return "The key of your ${plan.name}: ${plan.page}" }
+        if p.id == "fireworks" { return "A key of Fireworks, or the fpk_ key of a Fire Pass, which is no longer sold: ${plan.page}" }
+        return "A key of ${p.name}. Those of its plan start with ${plan.mark}: ${plan.page}"
+    }
+    if p.id == "zai" || p.id == "zai-coding-cn" {
+        return "A key of the GLM Coding Plan or a usual one. Z.AI lets the plan be used only in the tools that it lists, and pib is not one of them yet: https://docs.z.ai/devpack/tool/others"
+    }
+    ""
+}
+
+/// What is wrong with a pasted key, or "".
+priv fn key_problem(key: str) -> str {
+    if key.len() == 0 { return "No key was given, so nothing has changed" }
+    // A command that prints the key may have spaces.
+    if key.starts_with("!") { return "" }
+    let b: [u8] = key
+    for c in b {
+        if c <= 32 || c >= 127 { return "That is not a key: it has spaces or strange characters. Nothing has changed" }
+    }
+    ""
+}
+
+/// Saves a key for `p` at `path`. Returns what to tell the user, or why it could not.
+pub fn save_key(path: str, p: Provider, pasted: str, extra: Vec<(str, str)>) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let key: str = pasted.trim()
+    let wrong: str = key_problem(key)
+    if wrong.len() > 0 { return .Err(wrong) }
+    let env: Vec<(str, str)> = []
+    for e in extra {
+        let value: str = e.1.trim()
+        if value.len() == 0 { return .Err("${e.0} is needed too, so nothing has changed") }
+        // An Azure address is as good as the name.
+        env.push((if e.0 == "AZURE_OPENAI_RESOURCE_NAME" && value.contains("://") { "AZURE_OPENAI_BASE_URL" } else { e.0.clone() }, value))
+    }
+    let was: str = ""
+    let lock: std.os.Fd = match move lock_accounts(path) {
+        .Ok(fd) => move fd,
+        .Err(why) => return .Err(why),
+    }
+    let before: std.json.Value = stored_entry(path, p.id)
+    was = stored_kind(before, p.id)
+    if env.len() == 0 && was == "key" && before.get_view("env") is .Some(old) && old is .Object { keys, values } {
+        for i in 0..keys.len() { env.push((keys.get(i).clone(), values.get(i).as_str() ?? "")) }
+    }
+    let problem: str = put_account(path, p.id, with_registration(key_entry(key, env), registration_of(before)))
+    std.sys.Fs.close_quiet(move lock)
+    if problem.len() > 0 { return .Err(problem) }
+    let said: str = "Saved the key of ${p.name} in $path."
+    let plan: str = key_plan(p.id, key)
+    if plan.len() > 0 { said.push(" It is of your $plan: its use costs nothing more, so pib counts no money for it.") }
+    if was == "account" && p.id == "openai" { said.push(" It takes the place of the ChatGPT sign-in. To end that one too, disconnect pib in ChatGPT's settings.") }
+    let variable: str = variable_in_use(p)
+    if variable.len() > 0 { said.push(" It goes before $variable, which is set too.") }
+    .Ok(said)
+}
+
+/// What a sign-out did, and the ChatGPT session that is left to end.
+struct LoggedOut {
+    said: str
+    tokens: PlanTokens = PlanTokens {}
+    account: Registration = Registration {}
+}
+
+/// Takes the account of `p` out of `path`.
+fn take_account(path: str, p: Provider) -> Result<LoggedOut, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let variable: str = variable_in_use(p)
+    let still: str = if variable.len() > 0 { " $variable is set, so ${p.name} goes on working with that key." } else { "" }
+    let lock: std.os.Fd = match move lock_accounts(path) {
+        .Ok(fd) => move fd,
+        .Err(why) => return .Err(why),
+    }
+    let entry: std.json.Value = stored_entry(path, p.id)
+    let kind: str = stored_kind(entry, p.id)
+    let problem: str = if kind.len() > 0 { put_account(path, p.id, signed_out_entry(registration_of(entry))) } else { "" }
+    std.sys.Fs.close_quiet(move lock)
+    if problem.len() > 0 { return .Err(problem) }
+    if kind.len() == 0 { return .Err("pib has nothing stored for ${p.name}.$still") }
+    if kind == "account" && p.id == "openai" {
+        return .Ok(LoggedOut { said: still, tokens: stored_tokens(entry), account: registration_of(entry) })
+    }
+    .Ok(LoggedOut { said: "Removed the key of ${p.name} from $path. It still works until you end it at the provider.$still" })
+}
+
+/// How `p` is connected now, in a few words, or "".
+fn connection(accounts: std.json.Value, p: Provider) -> str needs { std.sys.Env } {
+    let variable: str = variable_in_use(p)
+    let nothing: std.json.Value = .Null
+    let entry: view std.json.Value = accounts.get_view(p.id) ?? nothing
+    let kind: str = stored_kind(entry, p.id)
+    if kind == "account" && p.id == "openai" { return if stored_tokens(entry).refresh.len() > 0 { "ChatGPT plan" } else { "ChatGPT plan: sign in again" } }
+    if kind.len() > 0 {
+        let plan: str = key_plan(p.id, j_str_or(entry, "key", ""))
+        return if plan.len() > 0 { "key of your $plan" } else { "key in auth.json" }
+    }
+    if variable.len() > 0 { "key in $variable" } else { "" }
+}
+
+// --- The browser -----------------------------------------------------------------------------
+
+/// `PIB_BROWSER` names another program, as the tests do. The opener goes on by itself, so a slow
+/// browser holds nothing up.
+priv const OPEN_PAGE: str = r#"if [ -n "$PIB_BROWSER" ]; then set -- "$PIB_BROWSER" "$1"
+elif [ "$(uname)" = Darwin ]; then set -- open "$1"
+elif [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then set -- xdg-open "$1"
+else exit 1; fi
+command -v "$1" >/dev/null 2>&1 || exit 1
+"$@" </dev/null >/dev/null 2>&1 &"#
+
+/// Opens `url` in the user's browser. False when there is none here: over SSH it would open on the
+/// wrong machine.
+pub fn open_page(url: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if (env_get("PIB_BROWSER") ?? "").len() == 0 {
+        for name in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+            if (env_get(name) ?? "").len() > 0 { return false }
+        }
+    }
+    match run_quietly("sh", ["-c", OPEN_PAGE, "pib", url.clone()], 5) {
+        .Some(done) => done.0 == 0,
+        .None => false,
+    }
+}
+
+// --- pib auth --------------------------------------------------------------------------------
+
+priv const AUTH_HELP: str = "usage: pib auth                            what is connected
+       pib auth login <provider>           connect one: its sign-in, or a key
+           --api-key                       paste a key, where there is a sign-in too
+           --no-browser                    only print the page to open
+           --another                       another ChatGPT account than the one before
+       pib auth logout <provider>          forget its key or its sign-in
+
+A key can also come from a pipe: pass show openai | pib auth login openai --api-key
+"
+
+/// A line that is typed without being shown.
+priv struct HiddenLine {
+    bytes: Vec<u8> = []
+    /// 1 when it is complete, 2 when the user gave up.
+    ended: u8 = 0
+}
+
+priv fn HiddenLine.read(mut l: HiddenLine, wait_ns: u64) needs { std.os.Libc } {
+    let typed: std.bytes.Bytes = std.bytes.Bytes.new()
+    if !read_stdin(mut typed, wait_ns) { l.ended = 2 }
+    for c in typed.view_of() {
+        if l.ended > 0 { return }
+        if c == '\r' || c == '\n' {
+            l.ended = 1
+        } else if c == 3 || c == 4 || c == 27 {
+            l.ended = 2
+        } else if c == 21 {
+            l.bytes = []
+        } else if c == 127 || c == 8 {
+            if l.bytes.len() > 0 { l.bytes.truncate(l.bytes.len() - 1) }
+        } else {
+            l.bytes.push(c)
+        }
+    }
+}
+
+/// Takes what was typed, to start another line.
+priv fn HiddenLine.take(mut l: HiddenLine) -> str {
+    let text: str = std.text.from_utf8_lossy(l.bytes.view_of())
+    l.bytes = []
+    l.ended = 0
+    text
+}
+
+/// Stops the terminal from showing what is typed. `.None` when there is no terminal.
+priv fn hide_typing() -> Option<std.sys.TtyMode> needs { std.sys.Tty, std.sys.Stdio, std.os.Libc } {
+    if !std.sys.Stdio.is_tty(0) { return .None }
+    let term: std.os.Fd = std.os.from_raw(0)
+    let mode: Option<std.sys.TtyMode> = try {
+        Option.Some(std.sys.Tty.raw_mode(term)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let _ = std.os.into_raw(move term)
+    mode
+}
+
+priv fn show_typing(mode: Option<std.sys.TtyMode>) needs { std.sys.Tty, std.sys.Stdio, std.os.Libc } {
+    if mode is .Some(before) {
+        let term: std.os.Fd = std.os.from_raw(0)
+        try {
+            std.sys.Tty.restore(term, before)?
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+        let _ = std.os.into_raw(move term)
+        let _ = out_line("")
+    }
+}
+
+/// The first line of the standard input, which in a terminal is typed without being shown.
+priv fn hidden_answer() -> str needs { std.os.Libc, std.sys.Tty, std.sys.Stdio } {
+    let mode: Option<std.sys.TtyMode> = hide_typing()
+    let line: HiddenLine = HiddenLine {}
+    while line.ended == 0 && line.bytes.len() < 65536 { line.read(1_000_000_000) }
+    show_typing(mode)
+    // The end of a pipe ends the line too.
+    if line.ended == 2 && mode is .Some(_) { "" } else { line.take() }
+}
+
+priv fn auth_key(path: str, p: Provider) -> u8 needs { Sys, std.sys.Tty } {
+    let advice: str = key_advice(p)
+    if advice.len() > 0 { std.sys.Stdio.eprintln(advice) }
+    let tty: bool = std.sys.Stdio.is_tty(0)
+    if tty { let _ = out_text("Paste the key of ${p.name} and press Enter (it is not shown): ") }
+    let key: str = hidden_answer()
+    let extra: Vec<(str, str)> = []
+    if key_problem(key.trim()).len() == 0 {
+        for q in login_questions(p.id) {
+            if !tty {
+                std.sys.Stdio.eprintln("${q.name} is needed too: set it, or run this in a terminal")
+                return 1
+            }
+            let _ = out_text("${q.ask}: ")
+            let line: std.bytes.Bytes = std.bytes.Bytes.new()
+            let answer: Option<str> = .None
+            while answer is .None && read_stdin(mut line, 1_000_000_000) { answer = take_line(mut line) }
+            extra.push((q.name.clone(), answer ?? ""))
+        }
+    }
+    match save_key(path, p, key, extra) {
+        .Ok(said) => {
+            let _ = out_line(said)
+            0
+        },
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        },
+    }
+}
+
+/// Says how a sign-in ended. Returns the exit code.
+priv fn auth_end(move s: SignIn, more: str) -> u8 needs { Libcurl, std.sys.Net, std.sys.Stdio } {
+    let owned: SignIn = move s
+    let bad: bool = owned.problem.len() > 0
+    if bad { std.sys.Stdio.eprintln(owned.problem) } else { let _ = out_line("${owned.said}$more") }
+    owned.close()
+    if bad { 1 } else { 0 }
+}
+
+priv fn auth_sign_in(path: str, p: Provider, browser: bool, another: bool, proxy: str) -> u8 needs { Sys, std.sys.Tty } {
+    let s: SignIn = start_sign_in(p.id, path, another, proxy)
+    if s.over { return auth_end(move s, "") }
+    let opened: bool = browser && open_page(s.url)
+    let _ = out_line("${if opened { "Your browser is opening this page. Sign in there, and come back:" } else { "Open this page in your browser, sign in there, and come back:" }}\n\n${s.url}\n")
+    if std.sys.Stdio.is_tty(0) { let _ = out_line("If the browser is on another machine it can't come back by itself: copy the address\nthat it ends at, paste it here and press Enter (it is not shown). Ctrl+C gives up.") }
+    let mode: Option<std.sys.TtyMode> = hide_typing()
+    let line: HiddenLine = HiddenLine {}
+    while !s.over {
+        // Without a terminal nobody can paste anything.
+        if mode is .None {
+            s.step(100_000_000)
+            continue
+        }
+        s.step(0)
+        if !(s.stage is .Browser) {
+            s.step(100_000_000)
+            continue
+        }
+        line.read(50_000_000)
+        if line.ended == 2 {
+            s.end("Not signed in: nothing has changed", "")
+        } else if line.ended == 1 {
+            let wrong: str = s.paste(line.take())
+            if wrong.len() > 0 { std.sys.Stdio.eprintln("$wrong\r") }
+        }
+    }
+    show_typing(mode)
+    let variable: str = variable_in_use(p)
+    auth_end(move s, if variable.len() > 0 { " It goes before $variable, which is set too." } else { "" })
+}
+
+priv fn auth_log_out(path: str, p: Provider, proxy: str) -> u8 needs { Sys } {
+    match take_account(path, p) {
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            1
+        },
+        .Ok(done) => {
+            if done.tokens.refresh.len() == 0 {
+                let _ = out_line(if done.account.client.len() > 0 { "Signed out of ChatGPT.${done.said}" } else { done.said.clone() })
+                return 0
+            }
+            let s: SignIn = start_sign_out(path, done.tokens, done.account, proxy)
+            while !s.over { s.step(100_000_000) }
+            auth_end(move s, done.said)
+        },
+    }
+}
+
+/// `pib auth`: accounts from the command line. `args` are the words after it.
+pub fn run_auth(args: Vec<str>) -> u8 needs { Sys, std.sys.Tty } {
+    let home: str = absolute_here(env_get("HOME") ?? "/")
+    let dir: str = absolute_here(agent_dir(home))
+    let path: str = accounts_file(dir)
+    let flags: Vec<str> = []
+    let words: Vec<str> = []
+    for a in args {
+        if a.starts_with("-") { flags.push(a.clone()) } else { words.push(a.clone()) }
+    }
+    if flags.contains("--help") || flags.contains("-h") {
+        let _ = out_text(AUTH_HELP)
+        return 0
+    }
+    if words.len() == 0 && flags.len() == 0 {
+        let accounts: std.json.Value = match read_accounts(path) {
+            .Ok(v) => v,
+            .Err(why) => {
+                std.sys.Stdio.eprintln(why)
+                return 1
+            },
+        }
+        let any: bool = false
+        for p in known_providers() {
+            let how: str = connection(accounts, p)
+            if how.len() == 0 { continue }
+            any = true
+            let _ = out_line("${column(p.id, 32)}$how")
+        }
+        if !any { let _ = out_line("No provider is connected. Connect one with: pib auth login <provider>") }
+        return 0
+    }
+    let known: Vec<str> = ["--api-key", "--no-browser", "--another"]
+    let wrong: bool = words.len() != 2 || (words[0] != "login" && words[0] != "logout")
+    for f in flags {
+        // The key itself would be seen in the list of processes, and stay in the shell's history.
+        if !known.contains(f) || words.len() > 0 && words[0] == "logout" { wrong = true }
+    }
+    if wrong {
+        std.sys.Stdio.eprintln(AUTH_HELP.trim())
+        return 2
+    }
+    let p: Provider = match provider_named(words[1]) {
+        .Some(found) => found,
+        .None => {
+            let ids: Vec<str> = []
+            for k in known_providers() { ids.push(k.id.clone()) }
+            std.sys.Stdio.eprintln("pib knows no provider \"${words[1]}\". It knows: ${std.text.join(ids, ", ")}")
+            return 1
+        },
+    }
+    let proxy: str = load_settings(dir).network.proxy
+    if words[0] == "logout" { return auth_log_out(path, p, proxy) }
+    if signs_in(p.id) && !flags.contains("--api-key") { return auth_sign_in(path, p, !flags.contains("--no-browser"), flags.contains("--another"), proxy) }
+    auth_key(path, p)
+}
+
+test "a key is saved with what goes with it, and says what it takes the place of" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/pib-test-${random_hex(6)}"
+        let path = "$dir/auth.json"
+        let azure = provider_named("Azure") ?? known_providers()[0].clone()
+        assert save_key(path, azure, " k1 \n", [("AZURE_OPENAI_RESOURCE_NAME", "https://me.openai.azure.com")]) is .Ok(_)
+        assert (stored_entry(path, "azure").encode()).contains("\"AZURE_OPENAI_BASE_URL\":\"https://me.openai.azure.com\"")
+        // A new key keeps the rest.
+        assert save_key(path, azure, "k2", []) is .Ok(_)
+        assert (stored_entry(path, "azure").encode()).contains("me.openai.azure.com")
+        assert save_key(path, azure, "k3", [("AZURE_OPENAI_RESOURCE_NAME", " ")]) is .Err(_)
+        for bad in ["", "  ", "two words", "k\u{e9}y", "a\nb"] { assert save_key(path, azure, bad, []) is .Err(why) && !why.contains("two words") }
+        let fire = provider_named("fire pass") ?? azure.clone()
+        assert save_key(path, fire, "fpk_1", []) is .Ok(said) && said.contains("Fire Pass") && !said.contains("fpk_1")
+        assert take_account(path, azure) is .Ok(done) && done.said.contains("Removed")
+        assert take_account(path, azure) is .Err(_)
+        assert stored_entry(path, "azure").is_null() && !stored_entry(path, "fireworks").is_null()
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "providers are known by their names" {
+    for pair in [("ChatGPT", "openai"), ("z.ai", "zai"), ("Kimi Code", "kimi-coding"), ("firepass", "fireworks"), ("MiniMax CN", "minimax-cn")] {
+        assert (provider_named(pair.0) ?? known_providers()[0].clone()).id == pair.1
+    }
+    assert provider_named("nobody") is .None
+}

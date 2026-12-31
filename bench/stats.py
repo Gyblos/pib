@@ -3,15 +3,16 @@ import math
 import random
 
 
-def bootstrap(groups, statistic, rounds=4000, seed=1):
-    """(value, low, high): the statistic and its 95% interval. Resamples the groups and then the
+def bootstrap(groups, statistic, rounds=4000, seed=1, level=0.95):
+    """(value, low, high): the statistic and its interval, of 95% unless `level` says otherwise. Resamples the groups and then the
     items of each one, because runs of the same task look more alike than runs of different tasks."""
     rng = random.Random(seed)
     values = sorted(
         statistic([rng.choices(g, k=len(g)) for g in (rng.choices(groups, k=len(groups)) if len(groups) > 1 else groups)])
         for _ in range(rounds)
     )
-    return statistic(groups), values[int(rounds * 0.025)], values[int(rounds * 0.975) - 1]
+    tail = (1 - level) / 2
+    return statistic(groups), values[int(rounds * tail)], values[round(rounds * (1 - tail)) - 1]
 
 
 def success_interval(groups):

@@ -8,11 +8,11 @@ namespace pib;
 
 /// Runs of the measurement that count, after one that doesn't: the first is often slower. Fewer when
 /// one takes more than a minute.
-priv const RUNS: u64 = 5
-priv const RUNS_IF_SLOW: u64 = 3
-priv const SLOW_MS: u64 = 60000
+const RUNS: u64 = 5
+const RUNS_IF_SLOW: u64 = 3
+const SLOW_MS: u64 = 60000
 /// How long a command may take the first time. Later, ten times what it took then.
-priv const FIRST_LIMIT_MS: u64 = 600000
+const FIRST_LIMIT_MS: u64 = 600000
 
 @derive(Copy, Eq)
 enum GrindStep {
@@ -72,8 +72,11 @@ struct Grind {
     began_ms: u64
     ended_ms: u64 = 0
     spent: f64 = 0.0
+    paid: Paid = .Money
     ledger: str = ""
     summary: str = ""
+    /// It is the last stage of `delusional`, which tells how it went.
+    under: bool = false
 }
 
 fn Grind.kept(g: Grind) -> u64 {
@@ -89,18 +92,30 @@ fn Hub.grinding(h: Hub) -> bool {
     n > 0 && h.grinds[n - 1].step != .Over
 }
 
+/// Whether it waits for the user to raise the spending limit. What was at the bench still ends.
+fn Hub.grind_paused(h: Hub) -> bool { h.capped.len() > 0 && h.grinds[h.grinds.len() - 1].ending.len() == 0 && h.judge is .None }
+
 /// Whether thread `i` was a try that is over: its folder is gone.
-fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 }
+fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && (h.threads[i].status.unfinished() || h.threads[i].on_hold())) }
+
+/// Whether thread `i` asked for a worktree and has none. It has no folder to work in then: the one it
+/// was asked from belongs to others.
+fn Hub.homeless(h: Hub, i: u64) -> bool {
+    let t: view Thread = h.threads[i]
+    t.no_worktree || t.worktree.len() > 0 && !within(t.cwd, t.worktree) && !(t.preparing && (t.status == .Queued || t.on_hold()))
+}
 
 // ---------------------------------------------------------------------------------------------
 // Git. None of this touches the user's files, index or branches.
 
-/// What every script starts with. `shut` takes a worktree away, with the branch if it was of a try.
-priv const GIT_SHARED: str = r#"
+/// What every script starts with. `into` goes to a worktree, and fails when an agent has cut it loose:
+/// from there `git` would go to whatever repository is around it. `shut` takes a worktree away, with the branch if it was of a try.
+const GIT_SHARED: str = r#"
 exec 2>/dev/null
 export GIT_LITERAL_PATHSPECS=1 GIT_OPTIONAL_LOCKS=0
 [ -n "$(git config user.email)$GIT_AUTHOR_EMAIL" ] || export GIT_AUTHOR_NAME=pib GIT_AUTHOR_EMAIL=pib@localhost GIT_COMMITTER_NAME=pib GIT_COMMITTER_EMAIL=pib@localhost
 quiet() { git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }
+into() { cd "$1" && around=$(git rev-parse --show-prefix) && [ -z "$around" ]; }
 shut() {
   [ -n "$2" ] || return
   git -C "$1" worktree remove -f -f "$2" || { rm -rf "$2"; git -C "$1" worktree remove -f -f "$2"; }
@@ -109,17 +124,17 @@ shut() {
 no() { printf '%s' "$1"; exit "${2:-1}"; }
 "#
 
-/// Makes the bench $2 from the last commit of the repository of $1, with the files that follow as they
-/// are now. First it clears what a pib that was killed left behind.
-priv const OPEN_SCRIPT: str = r#"
+/// Makes the bench $2 from the commit $4 of the repository of $1, with the files that follow as they
+/// are now; $3 is the word that asked for it. First it clears what a pib that was killed left behind.
+const OPEN_SCRIPT: str = r#"
 cd "$1" || no "$1 is gone"
-bench=$2; shift 2
-git rev-parse --show-toplevel >/dev/null || no "This folder is not in a git repository. grind it needs one: every try works on a copy of the last commit" 3
-from=$(git rev-parse --verify -q HEAD) || no "This git repository has no commits yet. grind it needs one: every try works on a copy of the last commit" 3
+bench=$2; word=$3; start=$4; shift 4
+git rev-parse --show-toplevel >/dev/null || no "This folder is not in a git repository. $word needs one: every try works on a copy of the last commit" 3
+from=$(git rev-parse --verify -q "$start") || no "This git repository has no commits yet. $word needs one: every try works on a copy of the last commit" 3
 inner=$(git rev-parse --show-prefix)
 mkdir -p "${bench%/*}"
-for old in "${bench%/*}"/grind-*; do
-  pid=${old##*/grind-}; pid=${pid%%-*}
+for old in "${bench%/*}"/grind-* "${bench%/*}"/delusional-*; do
+  pid=${old##*/}; pid=${pid#*-}; pid=${pid%%-*}
   [ -d "$old" ] && ! kill -0 "$pid" || continue
   own=$(git -C "$old" rev-parse --path-format=absolute --git-common-dir) || own=$PWD
   shut "$own" "$old"
@@ -143,8 +158,8 @@ printf 'open\n%s\n%s\n%s\n%s' "$from" "$commit" "$clean" "$inner"
 
 /// Puts what was done in the worktree $1 since the commit $2 on the bench $3, as changes to commit.
 /// The files that follow may not be among them.
-priv const TAKE_SCRIPT: str = r#"
-cd "$1" || no "its folder is gone"
+const TAKE_SCRIPT: str = r#"
+into "$1" || no "its folder is no longer a git worktree"
 base=$2; bench=$3; shift 3
 said=$(git add -A 2>&1) || no "git could not take its changes: $said"
 tree=$(git write-tree) || no "git could not take its changes"
@@ -154,7 +169,7 @@ if [ $# -gt 0 ]; then
   [ -z "$touched" ] || no "it changed the measurement: $(printf '%s' "$touched" | tr '\n' ' ')"
 fi
 made=$(git commit-tree "$tree" -p "$base" -m try) || no "git could not take its changes"
-cd "$bench" || no "the bench is gone"
+into "$bench" || no "the bench is no longer a git worktree"
 quiet cherry-pick --no-commit "$made" >/dev/null || { git reset -q --hard; no "it clashes with what was kept meanwhile"; }
 if git diff --cached --quiet; then no "it did the same as one that was kept"; fi
 printf 'taken'
@@ -163,8 +178,8 @@ printf 'taken'
 /// Commits what is on the bench $1, if $2 is `keep`, and puts the branch $4 there; $3 is the message.
 /// Whatever is left over goes, and so does the worktree $5. A check may have changed the files that
 /// follow: then nothing is kept.
-priv const SETTLE_SCRIPT: str = r#"
-cd "$1" || no "the bench is gone"
+const SETTLE_SCRIPT: str = r#"
+into "$1" || no "the bench is no longer a git worktree"
 how=$2; message=$3; branch=$4; tree=$5; shift 5
 said=
 if [ "$how" = keep ]; then
@@ -183,7 +198,7 @@ printf 'settled\n%s\n%s\n%s' "$(git rev-parse HEAD)" "$branch" "$said"
 "#
 
 /// Takes all the worktrees that follow away, from the repository of $1.
-priv const CLOSE_SCRIPT: str = r#"
+const CLOSE_SCRIPT: str = r#"
 cd "$1" || exit 0
 shift
 for tree in "$@"; do last=$tree; shut "$PWD" "$tree"; done
@@ -201,7 +216,7 @@ struct BenchRun {
 }
 
 /// What a command gave, taking away the file that a long output leaves.
-priv fn bench_run(move job: BashJob) -> BenchRun needs { std.sys.Process, std.sys.Fs } {
+fn bench_run(move job: BashJob) -> BenchRun needs { std.sys.Process, std.sys.Fs } {
     let text: str = without_codes(std.text.from_utf8_lossy(job.log.tail.view_of()), "\t")
     let (file, code): (str, i64) = (job.log.file.clone(), job.exit_code ?? 1)
     let out: ToolOutput = job.into_result()
@@ -218,7 +233,7 @@ priv fn bench_run(move job: BashJob) -> BenchRun needs { std.sys.Process, std.sy
 }
 
 /// The end of what a command said, for a message.
-priv fn ending_of(text: str) -> str {
+fn ending_of(text: str) -> str {
     let lines: Vec<str> = std.text.split(text.trim(), "\n")
     let kept: Vec<str> = []
     for k in (if lines.len() > 12 { lines.len() - 12 } else { 0 })..lines.len() { kept.push(brief(lines[k], 300)) }
@@ -232,19 +247,35 @@ fn keep_judging(mut h: Hub, move job: BashJob) needs { std.sys.Process, std.sys.
     }
 }
 
-priv fn run_git(mut h: Hub, n: u64, script: str, args: Vec<str>) needs { Sys } {
+/// Starts one of the scripts above from the folder `cwd`.
+fn judge_git(mut h: Hub, cwd: str, script: str, args: Vec<str>) needs { Sys } {
     let all: Vec<str> = ["-c", "$GIT_SHARED$script", "sh"]
     for a in args { all.push(a.clone()) }
-    keep_judging(mut h, run_in_shell("", all, h.grinds[n].cwd, 300.0, [], [], std.sys.Stream.MergeStdout, ""))
+    keep_judging(mut h, run_in_shell("", all, cwd, 300.0, [], [], std.sys.Stream.MergeStdout, ""))
 }
 
-/// Runs a command of the plan at the bench, as `bash` would.
-priv fn run_at_bench(mut h: Hub, n: u64, command: str) needs { Sys } {
+/// Runs a command at a bench, as `bash` would.
+fn judge_command(mut h: Hub, folder: str, limit_ms: u64, command: str) needs { Sys } {
     let s: Settings = h.config.settings.clone()
+    keep_judging(mut h, start_bash("", s.shell_script(command), folder, limit_ms.to_f64() / 1000.0, [], s.hidden_env, expand_home(s.shell_path, h.config.home)))
+}
+
+/// How long a command may take, when it took at most `ms` on the start.
+fn later_limit(ms: u64) -> u64 {
+    let limit: u64 = ms * 10
+    if limit < 60000 { 60000 } else if limit > FIRST_LIMIT_MS { FIRST_LIMIT_MS } else { limit }
+}
+
+priv fn run_git(mut h: Hub, n: u64, script: str, args: Vec<str>) needs { Sys } {
+    let cwd: str = h.grinds[n].cwd.clone()
+    judge_git(mut h, cwd, script, args)
+}
+
+priv fn run_at_bench(mut h: Hub, n: u64, command: str) needs { Sys } {
     let g: view Grind = h.grinds[n]
-    let job: BashJob = start_bash("", s.shell_script(command), std.path.join(g.bench, g.inner), g.limit_ms.to_f64() / 1000.0, [], s.hidden_env, expand_home(s.shell_path, h.config.home))
+    let (folder, limit): (str, u64) = (std.path.join(g.bench, g.inner), g.limit_ms)
     h.grinds[n].ran_at = mono_ms()
-    keep_judging(mut h, move job)
+    judge_command(mut h, folder, limit, command)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -252,12 +283,24 @@ priv fn run_at_bench(mut h: Hub, n: u64, command: str) needs { Sys } {
 
 /// Writes a line of the record and tells the front end the same. `text` is it in words.
 priv fn note_grind(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let line: str = w.finish()
-    if h.grinds[n].ledger.len() > 0 { append_text(h.grinds[n].ledger, "$line\n") }
-    h.events.push(HubEvent { thread: "main", kind: "grind", data: j_parse(line) ?? .Null, text: text.clone() })
+    let ledger: str = h.grinds[n].ledger.clone()
+    note_event(mut h, "grind", ledger, move w, text)
 }
 
-priv fn open_line(kind: str) -> std.json.Writer needs { std.sys.Clock } {
+/// The same for any record; `kind` is how the front end knows what it is about.
+fn note_event(mut h: Hub, kind: str, ledger: str, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let line: str = w.finish()
+    if ledger.len() > 0 { append_text(ledger, "$line\n") }
+    h.events.push(HubEvent { thread: "main", kind: kind.clone(), data: j_parse(line) ?? .Null, text: text.clone() })
+}
+
+/// Where the record `kind` with this mark goes, next to the threads of the session, or "" without one.
+fn ledger_path(h: Hub, kind: str, mark: str) -> str {
+    let record: str = record_path(h)
+    if record.len() > 0 { "${record[0..record.len() - 6]}.$kind-$mark.jsonl" } else { "" }
+}
+
+fn open_line(kind: str) -> std.json.Writer needs { std.sys.Clock } {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_str("type", kind)
@@ -265,14 +308,14 @@ priv fn open_line(kind: str) -> std.json.Writer needs { std.sys.Clock } {
     w
 }
 
-priv fn put_number(mut w: std.json.Writer, name: str, value: Option<f64>) {
+fn put_number(mut w: std.json.Writer, name: str, value: Option<f64>) {
     match value {
         .Some(v) => w.field_f64(name, v),
         .None => w.field_null(name),
     }
 }
 
-priv fn put_measured(mut w: std.json.Writer, got: Option<Measured>) {
+fn put_measured(mut w: std.json.Writer, got: Option<Measured>) {
     put_number(mut w, "number", if got is .Some(m) { .Some(m.number) } else { .None })
     put_number(mut w, "spread", if got is .Some(m) { .Some(m.spread) } else { .None })
     w.key("runs")
@@ -361,7 +404,7 @@ priv fn note_end(mut h: Hub, n: u64) needs { Sys } {
 /// limit of the run. Nothing when there is no limit.
 priv fn grind_left(h: Hub, n: u64) -> Option<f64> {
     let g: view Grind = h.grinds[n]
-    let left: Option<f64> = if h.limit is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
+    let left: Option<f64> = if h.tight_limit() is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
     if g.plan.max_cost is .Some(most) {
         let own: f64 = most - (h.spent - g.order.since)
         if !(left is .Some(v) && v < own) { left = .Some(own) }
@@ -371,7 +414,7 @@ priv fn grind_left(h: Hub, n: u64) -> Option<f64> {
 
 /// What thread `i` may still spend, when it is a try: they never take all there is.
 fn try_allowance(h: Hub, i: u64) -> Option<f64> {
-    if !h.threads[i].of_grind || h.grinds.len() == 0 { return .None }
+    if !h.threads[i].of_grind || h.threads[i].part.len() > 0 || h.grinds.len() == 0 { return .None }
     let n: u64 = h.grinds.len() - 1
     let left: f64 = grind_left(h, n) ?? return .None
     .Some(if left > 0.0 { left * SWARM_SHARE / h.grinds[n].plan.at_once.to_f64() } else { 0.0 })
@@ -428,13 +471,7 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         },
     }
     // Said once: it may well not be a limit.
-    let named: str = dollars_in(order.said[std.text.rfind(order.said, "</file>\n") ?? 0..].clone())
-    if plan.max_cost is .None && named.len() > 0 {
-        order.said = ""
-        h.order = .Some(order)
-        answer(mut h, i, call_id, "Nothing was started. The user's message says $named and max_cost is 0. If that is a limit for this, give it as max_cost. If it is not, call thread_grind again as it was.", true)
-        return
-    }
+    if plan.max_cost is .None && money_unsaid(mut h, call_id) { return }
     let problem: str = spawn_problem(h, 0, try_args(plan, 1, "x"))
     if problem.len() == 0 && plan.max_cost is .Some(_) && !runs_pi(h.options) {
         if try_model(h, plan) is .Some(m) && !m.priced { problem = no_price(m) }
@@ -450,9 +487,8 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     let name: str = "grind-${std.sys.Process.pid()}-$mark"
     let branch: str = "pib/grind-$mark"
     let bench: str = std.path.join(std.path.join(h.config.dir, "worktrees"), name)
-    let record: str = record_path(h)
-    let ledger: str = if record.len() > 0 { "${record[0..record.len() - 6]}.grind-$mark.jsonl" } else { "" }
-    let files: Vec<str> = [cwd.clone(), bench.clone()]
+    let ledger: str = ledger_path(h, "grind", mark)
+    let files: Vec<str> = [cwd.clone(), bench.clone(), "grind it", "HEAD"]
     for f in plan.files { files.push(f.clone()) }
     h.order = .None
     h.grinds.push(Grind { plan, name, branch, cwd, bench, order, call_id: call_id.clone(), began_ms: mono_ms(), ledger })
@@ -462,6 +498,30 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     h.threads[0].status = .Waiting
     announce(mut h, 0, "waiting")
     run_git(mut h, n, OPEN_SCRIPT, files)
+}
+
+/// Starts one for `delusional`, from the commit `start` and onto the branch that is there. It answers
+/// to nobody: `delusional` looks at how it went.
+fn grind_under(mut h: Hub, move plan: GrindPlan, cwd: str, start: str, branch: str, move order: SwarmOrder) needs { Sys } {
+    let mark: str = random_hex(3)
+    let name: str = "grind-${std.sys.Process.pid()}-$mark"
+    let bench: str = std.path.join(std.path.join(h.config.dir, "worktrees"), name)
+    let ledger: str = ledger_path(h, "grind", mark)
+    h.grinds.push(Grind { plan, name, branch: branch.clone(), cwd: cwd.clone(), bench: bench.clone(), order, call_id: "", began_ms: mono_ms(), ledger, under: true })
+    run_git(mut h, h.grinds.len() - 1, OPEN_SCRIPT, [cwd.clone(), bench.clone(), "grind it", start.clone()])
+}
+
+/// Asks the session, once, about an amount in the user's message that it did not pass on. Returns
+/// whether it did.
+fn money_unsaid(mut h: Hub, call_id: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let order: SwarmOrder = h.order.clone() ?? return false
+    let named: str = dollars_in(order.said[std.text.rfind(order.said, "</file>\n") ?? 0..].clone())
+    if named.len() == 0 { return false }
+    order.said = ""
+    let tool: str = order.way.tool()
+    h.order = .Some(order)
+    answer(mut h, 0, call_id, "Nothing was started. The user's message says $named and max_cost is 0. If that is a limit for this, give it as max_cost. If it is not, call $tool again as it was.", true)
+    true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -609,8 +669,7 @@ priv fn take_run(mut h: Hub, n: u64, done: BenchRun) needs { Sys } {
         refuse_grind(mut h, n, "The start measures ${g.plan.shown(all.number)}, which already meets the target of ${g.plan.shown(to)}", true)
         return
     }
-    let limit: u64 = g.slowest_ms * 10
-    h.grinds[n].limit_ms = if limit < 60000 { 60000 } else if limit > FIRST_LIMIT_MS { FIRST_LIMIT_MS } else { limit }
+    h.grinds[n].limit_ms = later_limit(g.slowest_ms)
     h.grinds[n].start = all.clone()
     h.grinds[n].best = all
     h.grinds[n].begun = true
@@ -662,20 +721,28 @@ priv fn settled(mut h: Hub, n: u64, done: BenchRun) needs { Sys } {
     end_try(mut h, n, k, sound)
 }
 
+/// Thread `i` can still be read, but there is nowhere to go on with it.
+fn retire_thread(mut h: Hub, i: u64, cwd: str) needs { std.sys.Fs, std.sys.Stdio } {
+    h.threads[i].worktree = ""
+    h.threads[i].branch = ""
+    h.threads[i].cwd = cwd.clone()
+    h.threads[i].halt = .Not
+    h.threads[i].held = []
+    hub_record(mut h, i)
+}
+
 /// Closes the account of a try. `cleared` says that its worktree is gone.
 priv fn end_try(mut h: Hub, n: u64, k: u64, cleared: bool) needs { Sys } {
     h.grinds[n].tries[k].judged = true
     h.grinds[n].tries[k].ms = mono_ms() - h.grinds[n].tries[k].started_ms
     if h.find(h.grinds[n].tries[k].thread) is .Some(i) {
         h.grinds[n].tries[k].cost = h.threads[i].cost
-        // It can still be read, but there is nowhere to go on with it.
-        h.threads[i].worktree = ""
-        h.threads[i].branch = ""
-        h.threads[i].cwd = h.grinds[n].cwd.clone()
-        hub_record(mut h, i)
+        let cwd: str = h.grinds[n].cwd.clone()
+        retire_thread(mut h, i, cwd)
     }
     if cleared { h.grinds[n].tries[k].worktree = "" }
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     note_try(mut h, n, k)
 }
 
@@ -685,6 +752,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
         end_tries(mut h, n)
         return
     }
+    if h.capped.len() > 0 { return }
     let at_work: u64 = 0
     for k in 0..h.grinds[n].tries.len() {
         if h.grinds[n].tries[k].judged { continue }
@@ -718,7 +786,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
         // Those at work have not been paid for yet.
         let each: f64 = try_cost(h, n, at_work)
         if !try_fits(grind_left(h, n), each * (at_work + 1).to_f64()) {
-            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, does not fit in the spending limit" }
+            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, $NO_ROOM${if h.held_by_quota() && h.quota is .Some(q) { " of ${q.project}" } else { "" }}" }
             return
         }
         let why: str = start_try(mut h, n)
@@ -754,7 +822,7 @@ priv fn end_tries(mut h: Hub, n: u64) needs { Sys } {
     for t in h.grinds[n].tries.clone() {
         if t.judged { continue }
         let i: u64 = h.find(t.thread) ?? continue
-        if h.threads[i].status.unfinished() { let _ = h.stop(t.thread) }
+        if h.threads[i].status.unfinished() || h.threads[i].on_hold() { let _ = h.stop(t.thread) }
         if h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
         if h.workers[i] is .Some(_) || h.threads[i].preparing { waiting = true }
     }
@@ -774,7 +842,9 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
     h.grinds[n].step = .Over
     h.grinds[n].ended_ms = mono_ms()
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     if h.grinds[n].begun { note_end(mut h, n) }
+    if h.grinds[n].under { return }
     let refused: bool = h.grinds[n].refused.len() > 0
     if h.grinds[n].again && h.grinds[n].ending.len() == 0 {
         // It can be corrected, and then the word of the user still counts.
@@ -792,6 +862,7 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
         check_wait(mut h, 0, false)
     } else {
         h.threads[0].inbox.push(Note { from: GRIND_ID, text: "[Message from pib]\n$text" })
+        if h.capped.len() > 0 { record_kept(mut h, 0) }
         // Stopped by the user while the session had nothing of its own to do: nothing else would end it.
         if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
     }
@@ -811,13 +882,11 @@ fn stop_grind(mut h: Hub, why: str) needs { std.sys.Process, std.sys.Fs } {
     h.grinds[n].step = .Resting
 }
 
-/// Puts everything of a grind away at once, when its hub is about to go or to forget its threads.
-fn put_away(g: Grind) needs { Sys } {
+/// Takes worktrees away at once, when their hub is about to go or to forget its threads.
+fn put_away(cwd: str, trees: Vec<str>) needs { Sys } {
     let cmd: std.sys.Command = std.sys.command(shell_path())
-    for a in ["-c", "$GIT_SHARED$CLOSE_SCRIPT", "sh", g.cwd.clone(), g.bench.clone()] { std.sys.arg(mut cmd, a) }
-    for t in g.tries {
-        if t.worktree.len() > 0 { std.sys.arg(mut cmd, t.worktree.clone()) }
-    }
+    for a in ["-c", "$GIT_SHARED$CLOSE_SCRIPT", "sh", cwd.clone()] { std.sys.arg(mut cmd, a) }
+    for t in trees { std.sys.arg(mut cmd, t.clone()) }
     try {
         let _ = std.sys.Process.run(cmd)?
     } catch {
@@ -825,17 +894,16 @@ fn put_away(g: Grind) needs { Sys } {
     }
 }
 
-/// The same with its account, for a hub that goes on without it or ends.
-fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
-    if !h.grinding() { return }
-    let n: u64 = h.grinds.len() - 1
+/// Ends whatever is at the bench and these threads at once, with the worktrees that are being made for
+/// them.
+fn cut_off(mut h: Hub, threads: Vec<str>) needs { Sys } {
     match move std.mem.replace(mut h.judge, .None) {
         .Some(job) => { let _ = bench_run(move job) },
         .None => {},
     }
-    for t in h.grinds[n].tries.clone() {
-        let i: u64 = h.find(t.thread) ?? continue
-        if t.judged || i >= h.workers.len() { continue }
+    for id in threads {
+        let i: u64 = h.find(id) ?? continue
+        if i >= h.workers.len() { continue }
         match move std.mem.replace(mut h.workers[i], .None) {
             .Some(w) => {
                 unwatch(mut h, i)
@@ -848,9 +916,7 @@ fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
     // A worktree on its way would arrive after everything was put away.
     let jobs: Vec<SideJob> = std.mem.replace(mut h.jobs, [])
     for k in 0..jobs.len() {
-        let ours: bool = false
-        for t in h.grinds[n].tries { ours = ours || t.thread == jobs[k].thread }
-        if !ours {
+        if !listed(threads, jobs[k].thread) {
             h.jobs.push(SideJob { thread: jobs[k].thread.clone(), asker: jobs[k].asker.clone(), call_id: jobs[k].call_id.clone(), fork: jobs[k].fork })
         } else if k == 0 {
             match move std.mem.replace(mut h.making, .None) {
@@ -859,7 +925,19 @@ fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
             }
         }
     }
-    put_away(h.grinds[n])
+}
+
+/// Puts a grind away with its account, for a hub that goes on without it or ends.
+fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
+    if !h.grinding() { return }
+    let n: u64 = h.grinds.len() - 1
+    let (threads, trees): (Vec<str>, Vec<str>) = ([], [h.grinds[n].bench.clone()])
+    for t in h.grinds[n].tries {
+        if !t.judged { threads.push(t.thread.clone()) }
+        if t.worktree.len() > 0 { trees.push(t.worktree.clone()) }
+    }
+    cut_off(mut h, threads)
+    put_away(h.grinds[n].cwd, trees)
     h.grinds[n].ending = why.clone()
     for k in 0..h.grinds[n].tries.len() {
         if h.grinds[n].tries[k].judged { continue }
@@ -870,5 +948,6 @@ fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
     h.grinds[n].step = .Over
     h.grinds[n].ended_ms = mono_ms()
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
+    h.grinds[n].paid = h.paid()
     if h.grinds[n].begun { note_end(mut h, n) }
 }

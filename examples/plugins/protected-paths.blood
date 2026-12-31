@@ -1,0 +1,13 @@
+/// Keeps `write` and `edit` away from secrets, from git's own files and from what npm installs.
+namespace plugin;
+
+pub fn offers() -> Vec<Offer> { [before("write"), before("edit")] }
+
+pub fn answer(ask: Ask) -> Answer {
+    let path: str = ask.path("path")
+    for part in std.text.split(path, "/") {
+        let secret: bool = part.starts_with(".env") && part != ".env.example"
+        if secret || part == ".git" || part == "node_modules" { return block("$path is protected") }
+    }
+    allow()
+}

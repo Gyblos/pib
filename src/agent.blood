@@ -34,6 +34,8 @@ pub enum Event {
     /// The session went on from another point of its tree, or could not. `text` is the message
     /// that was there, to write it again; `summary` the entry with what the branch left behind.
     Moved { text: Option<str>, summary: str, aborted: bool, error: str },
+    /// A plugin wants the user to say if a call may run; `Agent.answer_user` takes the answer.
+    AskUser { id: str, plugin: str, text: str },
     /// A tool the host implements; it answers with `Agent.resolve`.
     ExternalCall { id: str, name: str, args: str },
 }
@@ -45,6 +47,8 @@ priv struct CallSlot {
     started_ms: u64
     /// Whether the tool ran, rather than the call being refused.
     ran: bool = false
+    /// The plugins that changed what it was called with.
+    changed: Vec<str> = []
     result: Option<Message> = .None
 }
 
@@ -97,11 +101,21 @@ pub struct Agent {
     /// Those programs may not be downloaded.
     pub offline: bool = false
     pub aborted: bool = false
+    /// The plugins that the user allowed, for this session.
+    pub plugins: PluginSet = PluginSet {}
+    /// The questions they are at, and whether those are about if the calls may run.
+    priv asks: Vec<PluginJob> = []
+    priv checking: bool = false
+    /// Whether there is a user to ask, and what waits for an answer.
+    pub has_user: bool = false
+    priv questions: Vec<UserAsk> = []
     /// Ends a run after this many model replies (0 means no limit).
     pub max_turns: u64 = 0
     /// Dollars this process may spend; no request starts once it has.
     pub max_cost: Option<f64> = .None
     pub spent: f64 = 0.0
+    /// How much of that a plan paid.
+    pub on_plan: f64 = 0.0
     /// Whether tools may be sent as strict; off once the provider has refused that.
     priv strict: bool = true
     /// What the server keeps of the conversation, and what the last request added to it.
@@ -167,7 +181,7 @@ pub fn Agent.retrying(a: Agent) -> bool {
 /// Whether the spending limit is used up.
 pub fn Agent.over_limit(a: Agent) -> bool {
     match a.max_cost {
-        .Some(limit) => a.spent >= limit,
+        .Some(limit) => reaches(a.spent, limit),
         .None => false,
     }
 }
@@ -260,9 +274,13 @@ fn sleep_ns(ns: u64) needs { std.sys.Clock } {
     std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
 }
 
+/// Whether nothing is left of `limit`. A sum of many small costs may fall short of what it should be
+/// by less than anybody could spend.
+fn reaches(spent: f64, limit: f64) -> bool { spent + 0.000001 >= limit }
+
 /// `Spending limit reached: $1.02 of $1.00`.
-pub fn spending_text(spent: f64, limit: f64) -> str {
-    "Spending limit reached: $$${money(spent)} of $$${money_limit(limit)}"
+fn spending_text(spent: f64, limit: f64, paid: Paid) -> str {
+    "Spending limit reached: ${purse_text(spent, limit, paid)}"
 }
 
 /// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.
@@ -327,6 +345,7 @@ priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
 }
 
 priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
+    a.refresh_plugins()
     a.events.push(.TurnStart)
     for m in incoming {
         let message: Message = m.clone_message()
@@ -344,7 +363,7 @@ priv fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
 
 /// Ends the run in place of a request that the spending limit forbids.
 priv fn refuse_request(mut a: Agent) needs { Sys } {
-    let why: str = spending_text(a.spent, a.max_cost ?? 0.0)
+    let why: str = spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))
     if a.attempt > 0 {
         a.events.push(.RetryEnd { success: false, attempt: a.attempt, error: why.clone() })
         a.attempt = 0
@@ -460,6 +479,7 @@ priv fn ask_without_thread(mut a: Agent, reply: Message, status: u64, code: str)
             a.spent -= cost
             return false
         }
+        a.on_plan += reply.usage.plan
         a.server.skip = true
     } else {
         a.server = thread_after_error(sent, a.server, status, code, reply.error_message, mono_ms()) ?? return false
@@ -471,6 +491,7 @@ priv fn ask_without_thread(mut a: Agent, reply: Message, status: u64, code: str)
 /// Adds a reply to the session and returns its entry id.
 priv fn record(mut a: Agent, reply: Message) -> str needs { Sys } {
     a.spent += reply.usage.cost_total()
+    a.on_plan += reply.usage.plan
     start_reply(mut a, reply)
     let id: str = a.session.append_message(reply)
     a.run_messages.push(reply.clone_message())
@@ -602,6 +623,7 @@ priv fn next_turn(mut a: Agent, had_tools: bool) needs { Sys } {
 priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sys } {
     a.slots = []
     a.phase = .Tools
+    a.refresh_plugins()
     for call in calls { a.slots.push(CallSlot { call: call.clone(), started_ms: mono_ms() }) }
     for i in 0..a.slots.len() {
         let call: Block = a.slots[i].call.clone()
@@ -613,10 +635,15 @@ priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sy
         }
         if move refused is .Some(why) { finish_call(mut a, i, why) }
     }
+    if !ask_first(mut a) { execute_all(mut a) }
+    maybe_finish_tools(mut a)
+}
+
+/// Runs the calls that nothing has refused, in order.
+priv fn execute_all(mut a: Agent) needs { Sys } {
     for i in 0..a.slots.len() {
         if a.slots[i].result is .None { execute(mut a, i) }
     }
-    maybe_finish_tools(mut a)
 }
 
 priv fn has_name(names: Vec<str>, name: str) -> bool {
@@ -664,7 +691,7 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
         finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
     } else if call.name == "grep" || call.name == "find" {
         run_search(mut a, i, args)
-    } else {
+    } else if !ask_tool(mut a, i) {
         finish_call(mut a, i, error_output("Tool ${call.name} not found"))
     }
 }
@@ -672,6 +699,8 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
 priv fn file_tool(name: str, args: std.json.Value, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let path: str = j_str(args, "path") ?? j_str(args, "file_path") ?? return missing_argument(name, "path")
     if name == "read" {
+        let refused: str = refused_read(path, existing_variant(resolve_tool_path(path, cwd, home)), home)
+        if refused.len() > 0 { return error_output(refused) }
         read_tool(path, j_u64(args, "offset"), j_u64(args, "limit"), cwd, home)
     } else if name == "write" {
         let content: str = j_str(args, "content") ?? return missing_argument(name, "content")
@@ -705,10 +734,20 @@ priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
         finish_call(mut a, i, missing_argument(tool, "pattern"))
         return
     }
+    if tool == "grep" {
+        let asked: str = j_str_or(args, "path", ".")
+        let refused: str = refused_read(asked, searched_path(args, a.cwd, a.home), a.home)
+        if refused.len() > 0 {
+            finish_call(mut a, i, error_output(refused))
+            return
+        }
+    }
     let planned: Result<FileSearch, str> = if tool == "grep" { plan_grep(args, a.cwd, a.home, a.programs) } else { .Ok(plan_find(args, a.cwd, a.home, a.programs)) }
     match move planned {
         .Err(why) => finish_call(mut a, i, error_output(why)),
-        .Ok(search) => {
+        .Ok(ready) => {
+            let search: FileSearch = move ready
+            if tool == "grep" { search.secrets = secrets_below(search.cwd, a.home) }
             let job: BashJob = start_search(a.slots[i].call.id, move search, a.offline, a.settings.hidden_env)
             a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
         },
@@ -723,6 +762,12 @@ priv fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { std.sys.Cl
     for b in output.content {
         content.push(b.clone())
         shown.push(b.clone())
+    }
+    if a.slots[i].ran && a.slots[i].changed.len() > 0 {
+        // The model still reads its own version of the call.
+        let note: Block = text_block(changed_note(a.slots[i]))
+        content.push(note.clone())
+        shown.push(note)
     }
     let took: Option<u64> = if a.slots[i].ran { .Some(mono_ms() - a.slots[i].started_ms) } else { .None }
     a.events.push(.ToolEnd {
@@ -756,11 +801,12 @@ priv fn slot_of(a: Agent, id: str) -> Option<u64> {
 pub fn Agent.command_groups(a: Agent) -> Vec<u64> {
     let groups: Vec<u64> = []
     for r in a.jobs { r.job.add_group(mut groups) }
+    for q in a.asks { q.add_group(mut groups) }
     groups
 }
 
 /// Whether all it waits for are answers from outside, as those of the thread tools.
-pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 }
+pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 && a.asks.len() == 0 }
 
 /// Collects the commands that finished.
 priv fn reap(mut a: Agent) needs { Sys } {
@@ -777,7 +823,13 @@ priv fn reap(mut a: Agent) needs { Sys } {
     }
 }
 
-priv fn step_tools(mut a: Agent, wait: u64) needs { Sys } {
+priv fn step_tools(mut a: Agent, wait_in: u64) needs { Sys } {
+    let wait: u64 = wait_in
+    if a.asks.len() > 0 {
+        wait = wait_in / (a.jobs.len() + a.asks.len())
+        step_asks(mut a, wait)
+        wait = wait * a.jobs.len()
+    }
     if a.jobs.len() > 0 {
         let share: u64 = wait / a.jobs.len()
         for r in mut a.jobs { r.job.step(share) }
@@ -843,7 +895,7 @@ priv fn step_retry(mut a: Agent, wait: u64) needs { Sys } {
 priv fn start_compaction(mut a: Agent, reason: str, next: u8, instructions: str) -> str needs { Sys } {
     let items: Vec<ContextItem> = a.session.context()
     let (_, keep_recent) = a.settings.compaction_sizes(a.model)
-    let planned: Result<CompactionPlan, str> = if a.over_limit() { .Err(spending_text(a.spent, a.max_cost ?? 0.0)) } else { plan_compaction(a.session, items, keep_recent) }
+    let planned: Result<CompactionPlan, str> = if a.over_limit() { .Err(spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))) } else { plan_compaction(a.session, items, keep_recent) }
     if reason == "manual" { a.events.push(.CompactionStart { reason: reason.clone() }) }
     match move planned {
         .Err(why) => {
@@ -917,7 +969,7 @@ pub fn Agent.navigate(mut a: Agent, chosen: str, summarize: bool, instructions: 
         finish_move(mut a, going, .None)
         return ""
     }
-    if a.over_limit() { return spending_text(a.spent, a.max_cost ?? 0.0) }
+    if a.over_limit() { return spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan)) }
     let window: u64 = if a.model.context_window > 0 { a.model.context_window } else { 128000 }
     let reserve: u64 = a.settings.branch_reserve
     let plan: CompactionPlan = plan_branch(a.session, left, if window > reserve { window - reserve } else { 0 })
@@ -1002,6 +1054,7 @@ priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
         .None => return,
     }
     a.spent += reply.usage.cost_total()
+    a.on_plan += reply.usage.plan
     p.usage.add(reply.usage)
     if reply.stop_reason == "error" && a.settings.retry && is_retryable(reply.error_message) && p.attempt < a.settings.max_retries {
         p.attempt += 1
@@ -1016,7 +1069,7 @@ priv fn take_summary(mut a: Agent, reply: Message) needs { Sys } {
     let why: str = summary_failure(reply, p.in_prefix)
     if why.len() == 0 && !p.in_prefix && p.plan.prefix.len() > 0 {
         if a.over_limit() {
-            why = spending_text(a.spent, a.max_cost ?? 0.0)
+            why = spending_text(a.spent, a.max_cost ?? 0.0, paid_by(a.spent, a.on_plan))
         } else {
             p.in_prefix = true
             p.before = reply.text()
@@ -1090,6 +1143,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
         },
         .Tools => {
             a.aborted = true
+            stop_asks(mut a)
             for r in mut a.jobs { r.job.kill("Command aborted") }
             reap(mut a)
             for i in 0..a.slots.len() {
@@ -1114,6 +1168,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
                 .None => {},
             }
             a.spent += usage.cost_total()
+            a.on_plan += usage.plan
             let next: u8 = 0
             if std.mem.replace(mut a.pending, .None) is .Some(p) {
                 next = p.next
@@ -1135,6 +1190,7 @@ pub fn Agent.drain(mut a: Agent) -> Vec<Event> {
 pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     let owned: Agent = a
     drop_stream(mut owned)
+    stop_asks(mut owned)
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
@@ -1142,7 +1198,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _,
-        max_turns: _, max_cost: _, spent: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        plugins: _, asks, checking: _, has_user: _, questions: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
     } = move owned
     match move stream {
@@ -1153,6 +1209,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
         .None => {},
     }
     close_spare(move spare)
+    for q in move asks { q.stop() }
     for r in move rest {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()

@@ -12,9 +12,11 @@
 //        | {"wait": 500, ...}                             (say nothing for that long, the first time)
 //        | {"cut": true}                                    (drop the connection mid-reply)
 //        | {"hangup": true}                                 (drop it unanswered, once)
+//        | {"echo": true}                                   (say what the last tool printed)
 //        | {"decline": true}                                (stop_reason "refusal" within a message thread)
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
-// A later user message without a script (a thread's report, a steer) is answered "noted".
+// A later user message without a script (a thread's report, a steer) is answered "noted". The one
+// that ends a pause of the spending limit is not: the script goes on.
 //
 // usage: node mock-llm.mjs [--port N] [--log FILE] [--bodies FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
 // (prints "listening <port>"). With a certificate it serves https: HTTP/2, or HTTP/1.1 only.
@@ -93,7 +95,8 @@ function plan(messages) {
 	let at = -1;
 	let script = null;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messages[i].role !== "user") continue;
+		// What pib tells may quote a request with its script: that isn't a new one.
+		if (messages[i].role !== "user" || messages[i].text.startsWith("[Message from pib]\n")) continue;
 		const found = messages[i].text.match(/<<SCN ([\s\S]*) SCN>>/);
 		if (found) {
 			at = i;
@@ -102,12 +105,16 @@ function plan(messages) {
 		}
 	}
 	const last = messages[messages.length - 1];
-	if (last && last.role === "user" && messages.length - 1 !== at) {
+	// What pib says when a pause of the spending limit ends: the script goes on where it was.
+	const goesOn = last && last.role === "user" && script && /^\[Message from pib\]\nThe (spending limit|limit of the user's plan)/.test(last.text);
+	if (last && !goesOn && last.role === "user" && messages.length - 1 !== at) {
 		return { step: { text: `noted: ${last.text.slice(0, 60)}` }, delay: 0, k: -1, key: "" };
 	}
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };
 	const k = messages.slice(at + 1).filter((m) => m.role === "assistant").length;
-	return { step: script.steps[k] ?? { text: "done" }, delay: script.delay ?? 0, k, key: messages[at].text };
+	const step = script.steps[k] ?? { text: "done" };
+	if (step.echo) step.text = (messages.findLast((m) => m.role === "tool") ?? last).text;
+	return { step, delay: script.delay ?? 0, k, key: messages[at].text };
 }
 
 function words(step) {
