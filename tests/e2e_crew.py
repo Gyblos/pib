@@ -47,9 +47,9 @@ def test_crew_swarm(box):
         box.write(n + ".py", "one\ntwo\nthree\n")
     # Each state lasts for a second or more: a fast machine must not go through one between two looks.
     jobs = {
-        "north": scn(call("bash", command="sleep 1"), edit("a.py", "two", "2\n2"), call("bash", command="npm test"), say("north is over")),
-        "south": scn(edit("b.py", "two", "2"), call("bash", command="npm test 2>&1"), call("bash", command="sleep 2.5"), say("south is over")),
-        "west": scn(edit("c.py", "two\n", ""), call("bash", command="sleep 4"), call("bash", command="npm test"), say("west is over")),
+        "north": scn(call("bash", command="sleep 2"), edit("a.py", "two", "2\n2"), call("bash", command="npm test"), say("north is over")),
+        "south": scn(edit("b.py", "two", "2"), call("bash", command="npm test 2>&1"), call("bash", command="sleep 5"), say("south is over")),
+        "west": scn(edit("c.py", "two\n", ""), call("bash", command="sleep 8"), call("bash", command="npm test"), say("west is over")),
     }
     t, see = start(box, cols=120)
     t.send(swarm(jobs, "All three are fixed.") + ENTER)
@@ -125,8 +125,8 @@ def test_crew_quiet(box):
 def test_crew_same_file(box):
     """Two threads that change the same file are named, unless each one has a copy of its own."""
     subprocess.run("git init -q -b trunk && echo 'one\ntwo\nthree' > a.py && git add . && git -c user.name=t -c user.email=t@example.com commit -qm start", shell=True, cwd=box.work, env=box.env, check=True)
-    first = scn(edit("a.py", "one", "1"), call("bash", command="sleep 2"), say("over"))
-    second = scn(call("bash", command="sleep 0.5"), edit("a.py", "three", "3"), call("bash", command="sleep 1"), say("over"))
+    first = scn(edit("a.py", "one", "1"), call("bash", command="sleep 5"), say("over"))
+    second = scn(call("bash", command="sleep 1"), edit("a.py", "three", "3"), call("bash", command="sleep 4"), say("over"))
     apart = scn(edit("a.py", "two", "2"), say("over"))
     main = scn({"parallel": [call("thread_spawn", task=first, name="hero"), call("thread_spawn", task=second, name="shop"), call("thread_spawn", task=apart, name="apart", worktree=True)]}, call("thread_wait"), say("Done."))
     t, see = start(box)
@@ -144,12 +144,12 @@ def test_crew_narrow(box):
     jobs = {
         "a-thread-with-a-long-name": scn(edit("a.py", "one", "1"), call("bash", command="npm test"), say("over")),
         "asks": scn(say("Should it be done in the way that it has always been done, or in another one?")),
-        "slow": scn(call("bash", command="sleep 2; echo this is a rather long command for so few columns"), say("over")),
+        "slow": scn(call("bash", command="sleep 3; echo this is a rather long command for so few columns"), say("over")),
     }
     for cols in (100, 60, 44, 30):
         t, see = start(box, cols=cols)
         t.send(swarm(jobs, "Done.") + ENTER)
-        text = see(r"1 of 3[\s\S]*├─\? asks [\s\S]*├─● slow [\s\S]*╰─✓ a-thre")
+        text = see(r"1 of 3[\s\S]*├─\? asks [\s\S]*├─● slow [\s\S]*╰─✓ a-thre[\s\S]*\n▌ ")
         block = text[text.rindex("swarm it"):].split("\n")
         assert ("░" in block[0]) == (cols >= 60), text
         assert ("⣿" in block[2]) == (cols >= 72), text
@@ -178,8 +178,8 @@ test_crew_many.sandbox = {"settings": {"retry": {"enabled": False}}}
 def test_crew_nested(box):
     """What a nested thread needs lifts the whole branch, and going into its parent shows only its own."""
     deep = scn(say("Which color?"))
-    lead = scn({"parallel": [call("thread_spawn", task=deep, name="deep"), call("thread_spawn", task=scn(call("bash", command="sleep 4")), name="other")]}, call("thread_wait"), say("lead is over"))
-    main = scn({"parallel": [call("thread_spawn", task=scn(call("bash", command="sleep 4")), name="first"), call("thread_spawn", task=lead, name="lead")]}, call("thread_wait"), say("Everyone is back."))
+    lead = scn({"parallel": [call("thread_spawn", task=deep, name="deep"), call("thread_spawn", task=scn(call("bash", command="sleep 9")), name="other")]}, call("thread_wait"), say("lead is over"))
+    main = scn({"parallel": [call("thread_spawn", task=scn(call("bash", command="sleep 9")), name="first"), call("thread_spawn", task=lead, name="lead")]}, call("thread_wait"), say("Everyone is back."))
     t, see = start(box)
     t.send(main + ENTER)
     see(r"4 threads .* 0 of 4   \? 1 asks .*\n├─◌ lead .*waiting for 1 thread .*\n│ ├─\? deep .*Which color\? .*\n│ ╰─● other .*\n╰─● first ")
