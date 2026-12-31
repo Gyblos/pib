@@ -247,7 +247,7 @@ Session
   --session <path|id>       open a specific session
   --session-id <id>         open the session with exactly this id, or start it
   --fork <path|id>          go on in a copy of a session, from any project
-  --export <file> [page]    turn a session file into an HTML page
+  --export <file>           turn a session file into an HTML page
   --session-dir <dir>       where session files live
   --no-session              keep the conversation in memory only
   -n, --name <name>         name the session
