@@ -194,5 +194,5 @@ pub fn list_plugins(config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys
         let why: str = if f.project.len() > 0 && !config.trusted() { "this folder is not trusted" } else { "/plugins allow ${plain_text(plugin_name(f.file))} shows what it does and asks you" }
         out.push("${plain_text(plugin_name(f.file))} does not run: $why\n  ${plain_text(short_path(f.file, config.home))}\n")
     }
-    if out.len() == 0 { "No plugins. Ask for one (\"make me a plugin that...\"), or put a file in ${short_path(std.path.join(config.dir, "plugins"), config.home)}: docs/plugins.md\n" } else { out }
+    if out.len() == 0 { "No plugins. Ask for one (\"make me a plugin that...\"), or put a file in ${short_path(std.path.join(config.dir, "plugins"), config.home)}. How: $DOCS/plugins.md\n" } else { out }
 }

@@ -1,0 +1,45 @@
+/// The first minute: pib without any account, until `/login` connects one.
+namespace pib;
+
+/// Tells the main session of an interface to start without a model. Its value says nothing.
+pub const AWAITS_ACCOUNT: str = "PIB_AWAITS_ACCOUNT"
+
+pub const NO_ACCOUNT: str = "connect a provider first, with /login"
+
+/// What stands for the model while there is none. Nothing is ever sent to it.
+fn no_model() -> Model {
+    // With a price, because a spending limit is no reason to stay out: it counts for the one that comes.
+    Model { provider: "", id: "", name: "", api: "", base_url: "", priced: true }
+}
+
+pub fn Model.is_missing(m: Model) -> bool { m.id.len() == 0 }
+
+/// Whether nothing can answer yet.
+fn lacks_account(h: Hub) -> bool { h.config.models.len() == 0 && !runs_pi(h.options) }
+
+/// What a new person reads.
+fn ui_welcome(mut ui: Ui) {
+    ui_line(mut ui, "  ${BOLD}Type /login to start$PLAIN$DIM: with your ChatGPT plan, OpenRouter or a key$PLAIN")
+    ui_say(mut ui, DIM, "  ", "Or set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY... and start pib again")
+    ui_say(mut ui, DIM, "  ", "No account? pib can use a model that runs on your computer, for example with Ollama:")
+    ui_say(mut ui, DIM, "  ", "$DOCS/providers.md")
+    ui_blank(mut ui)
+}
+
+/// Someone wrote a message too soon: it stays in the box while they choose a provider.
+fn ask_account(mut ui: Ui, h: Hub) needs { Sys } {
+    ui_say(mut ui, WARN, "  ", "Connect a provider first. Your message stays in the box: Enter sends it afterwards.")
+    open_login(mut ui, h, "")
+}
+
+/// The first account is there.
+fn ui_ready(mut ui: Ui, h: Hub) {
+    let m: Model = select_model(h.config, h.options.provider, h.options.model) ?? return
+    ui_say(mut ui, DIM, "  ", "Ready, with ${m.provider}/${m.id}. /model has the others.")
+}
+
+test "what stands for a missing model fits a spending limit and is not taken for one" {
+    let m: Model = no_model()
+    assert m.is_missing() && m.priced
+    assert !Model { provider: "p", id: "m", name: "", api: "", base_url: "" }.is_missing()
+}

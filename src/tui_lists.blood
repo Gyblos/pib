@@ -45,7 +45,7 @@ priv fn model_choices(h: Hub, chosen_only: bool, current: str) -> Vec<Choice> {
 
 fn open_model(mut ui: Ui, h: Hub, search: str) {
     if h.config.models.len() == 0 {
-        ui_say(mut ui, DIM, "  ", missing_model(h.config, "", ""))
+        ui_say(mut ui, DIM, "  ", if lacks_account(h) { "There are no models yet: $NO_ACCOUNT" } else { missing_model(h.config, "", "") })
         return
     }
     let i: u64 = h.find(ui.focus) ?? 0
@@ -117,7 +117,7 @@ priv fn scope_choices(ui: Ui, h: Hub) -> Vec<Choice> {
 
 fn open_scope(mut ui: Ui, h: Hub) {
     if h.config.models.len() == 0 {
-        ui_say(mut ui, DIM, "  ", missing_model(h.config, "", ""))
+        ui_say(mut ui, DIM, "  ", if lacks_account(h) { "There are no models yet: $NO_ACCOUNT" } else { missing_model(h.config, "", "") })
         return
     }
     ui.chosen_models = .None

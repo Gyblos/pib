@@ -964,6 +964,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         // `--resume` starts with nothing, until a session is chosen.
         let start: Options = o.clone()
         start.resume = false
+        start.awaits_account = true
         use_project_model(mut start, config.dir, cwd)
         start_hub(start, config, cwd)?
     } catch {
@@ -1002,12 +1003,13 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     }
     for problem in ui.bindings.problems { ui_say(mut ui, WARN, "", problem) }
     ui_plugin_notice(mut ui, hub)
+    if lacks_account(hub) { ui_welcome(mut ui) }
     for prompt in prompts {
         let images: Vec<Block> = []
         for b in prompt.content {
             if b.kind == "image" { images.push(b.clone()) }
         }
-        let problem: str = hub.swarm_problem(said_word(prompt.text()))
+        let problem: str = if lacks_account(hub) { NO_ACCOUNT } else { hub.swarm_problem(said_word(prompt.text())) }
         if problem.len() > 0 {
             ui_say(mut ui, WARN, "", problem)
             ui.editor.set(prompt.text())

@@ -1,7 +1,11 @@
 /// Command-line options, using pi's flag names.
 namespace pib;
 
+/// The only place that has it: `tools/release.sh` and the release workflow read this line.
 pub const VERSION: str = "0.1.0"
+
+/// Where the documentation is, for whoever has only the program.
+pub const DOCS: str = "https://github.com/Gyblos/pib/blob/main/docs"
 
 pub struct Options {
     pub provider: str = ""
@@ -55,6 +59,9 @@ pub struct Options {
     pub help: bool = false
     pub files: Vec<str> = []
     pub messages: Vec<str> = []
+    /// Set by the interface, not by an option: without any account the session starts all the same,
+    /// and waits for `/login`.
+    pub awaits_account: bool = false
 }
 
 pub struct UsageError {
@@ -231,7 +238,7 @@ Modes
   --mode rpc                drive the agent over JSON lines on stdin/stdout
 
 Model
-  --provider <name>         anthropic, openai, google... (docs/providers.md) or one from models.json
+  --provider <name>         anthropic, openai, google... or one from models.json
   --model <pattern>         model id, part of it, or provider/id
   --api-key <key>           key for the chosen provider
   --thinking <level>        off, minimal, low, medium, high, xhigh, max

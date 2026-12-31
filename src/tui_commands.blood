@@ -440,6 +440,11 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         ui_ask(mut h, focus, "u-shell", "bash", [("command", j_quote(script)), ("excludeFromContext", "$keep_out")])
         return
     }
+    if lacks_account(h) {
+        ui.editor.set(text)
+        ask_account(mut ui, h)
+        return
+    }
     if h.capped.len() > 0 {
         ui_say(mut ui, WARN, "", "${h.capped}. ${if h.offer() is .Some(more) { "Enter in an empty box adds $$${money_limit(more)} and continues, " } else { "" }}${h.capped_advice()}")
         ui.editor.set(text)
