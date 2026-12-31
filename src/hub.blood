@@ -171,6 +171,8 @@ pub struct Hub {
     pub capped: str = ""
     /// The swarm that the user asked for and the main session has not started.
     pub order: Option<SwarmOrder> = .None
+    /// The last one that it has started.
+    pub swarm: Option<StartedSwarm> = .None
     /// What `grind it` has done and, in the last one, does.
     pub grinds: Vec<Grind> = []
     /// Its command at work: `git`, the check or the measurement, never two at once.
@@ -598,7 +600,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     abandon_grind(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _, swarm: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },

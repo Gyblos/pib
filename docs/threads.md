@@ -18,6 +18,8 @@ While you type, the line under your message says how many agents will start and 
 
 The model divides the work, but pib counts: `thread_swarm` starts nothing until it gets as many tasks as you asked for. Then all of them start at once, whatever `--max-threads` says. Words inside code or quotes, or in text that you paste, start nothing. `-p` needs `--threads`.
 
+While they work, [one block](usage.md#the-threads-at-work) says how many are ready, what they have cost of the estimate, and which ones need something.
+
 ## Grinding
 
 `grind it` improves one number in a loop: try a change, measure it, keep it only if the number got better, and again.

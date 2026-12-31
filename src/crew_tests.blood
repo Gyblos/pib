@@ -1,0 +1,237 @@
+/// The block of the threads at work: who goes first, who asks, who is quiet, and what stays at the end.
+namespace pib;
+
+priv fn crew_ui(h: Hub, width: u64) -> Ui needs { Sys } {
+    let config: Config = h.config.clone()
+    let ui: Ui = new_ui(Options {}, config, h.config.dir, move new_theme(true, .None, false))
+    ui.width = width + 1
+    ui
+}
+
+/// The lines as they are read, without colors, and with single spaces.
+priv fn seen(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let words: Vec<str> = []
+        for w in std.text.split(without_icons(without_codes(line, ""), false), " ") {
+            if w.len() > 0 { words.push(w.clone()) }
+        }
+        out.push(std.text.join(words, " "))
+    }
+    out
+}
+
+priv fn same_lines(got: Vec<str>, want: Vec<str>) needs { std.test.Asserts } {
+    if got != want { std.test.assert_eq(std.text.join(got, "\n"), std.text.join(want, "\n"), "lines") }
+}
+
+/// A thread of the batch as if it had started at `at`.
+priv fn enlist(mut ui: Ui, mut h: Hub, id: str, parent: str, status: ThreadStatus, at: u64) -> u64 {
+    let i: u64 = add_thread(mut h, id, parent, status)
+    h.threads[i].name = id.clone()
+    h.threads[i].started_ms = at
+    ui.crew.join(h.threads[i], at)
+    i
+}
+
+/// A tool that thread `i` ran, as its events tell it.
+priv fn ran(mut ui: Ui, h: Hub, i: u64, name: str, args: str, output: str, details: str, failed: bool, at: u64) {
+    let start: std.json.Value = j_parse("{\"toolCallId\":\"c1\",\"toolName\":\"$name\",\"args\":$args}") ?? .Null
+    let end: std.json.Value = j_parse("{\"toolCallId\":\"c1\",\"isError\":$failed,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${j_quote(output)}}],\"details\":$details}}") ?? .Null
+    crew_event(mut ui.crew, h.threads[i], "tool_execution_start", start, "/home/me", at)
+    crew_event(mut ui.crew, h.threads[i], "tool_execution_end", end, "/home/me", at)
+}
+
+priv fn changes_two(mut ui: Ui, h: Hub, i: u64, path: str, at: u64) { ran(mut ui, h, i, "edit", "{\"path\":\"$path\"}", "ok", "{\"diff\":\"+ 1 a\\n+ 2 b\\n- 1 c\\n  3 d\"}", false, at) }
+
+priv fn over(mut ui: Ui, mut h: Hub, i: u64, status: ThreadStatus, report: str, at: u64) -> Vec<u64> {
+    h.threads[i].status = status
+    h.threads[i].report = report.clone()
+    h.threads[i].ended_ms = at
+    crew_over(mut ui.crew, h, i, at)
+}
+
+test "a question is what a report ends in" {
+    assert question_of("All done.\n\nRound the total **up or down?**\n") == "Round the total up or down?"
+    assert question_of("I left it. Up or down? (or neither?)") == "(or neither?"
+    assert question_of("# Report\n- Should it stop at 0?") == "Should it stop at 0?"
+    for text in ["", "Is it broken? No.", "Why?\nBecause.", "```\na ? b : c\n```", "Done"] { assert question_of(text) == "" }
+}
+
+test "whoever needs something goes first, and the finished ones stay" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        let a: u64 = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
+        let b: u64 = enlist(mut ui, mut h, "t2", "main", .Running, 1000)
+        let c: u64 = enlist(mut ui, mut h, "t3", "main", .Running, 1000)
+        let d: u64 = enlist(mut ui, mut h, "t4", "main", .Running, 1000)
+        let e: u64 = enlist(mut ui, mut h, "t5", "main", .Queued, 1000)
+        assert over(mut ui, mut h, a, .Done, "It is ready.", 3000).len() == 0
+        assert over(mut ui, mut h, b, .Done, "Up or down?", 3000).len() == 0
+        h.threads[c].error = "no such model"
+        let _ = over(mut ui, mut h, c, .Failed, "", 3000)
+        h.threads[d].activity = "bash make"
+        same_lines(seen(crew_lines(ui, h, 0, 11000, 60)), [
+            "5 threads ███░░░░░░░░░░░░ 1 of 5 ? 1 asks ✗ 1 10s", "├─? t2 Up or down? waits 8s", "├─✗ t3 no such model 2.0s", "├─● t4 Run make 10s", "├─◌ t5 waiting its turn", "╰─✓ t1 It is ready. 2.0s",
+        ])
+        // Without news for two minutes; any event is news, but not one of the hub.
+        crew_event(mut ui.crew, h.threads[d], "notice", .Null, "/", 130000)
+        assert seen(crew_lines(ui, h, 0, 121000, 60))[2] == "├─▲ t4 quiet for 2m · Run make 2m00s"
+        crew_event(mut ui.crew, h.threads[d], "message_update", .Null, "/", 121000)
+        assert seen(crew_lines(ui, h, 0, 122000, 60))[3] == "├─● t4 Run make 2m01s"
+        // The user has to answer only once the main session has stopped.
+        h.threads[0].status = .Stopped
+        assert seen(crew_lines(ui, h, 0, 11000, 60))[0].contains("? 1 needs you")
+        close_test_hub(move h)
+    }
+}
+
+test "what each thread changed, and how its tests went" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        ui.cwd = "/shop"
+        h.threads[0].status = .Waiting
+        for id in ["t1", "t2", "t3"] {
+            let i: u64 = enlist(mut ui, mut h, id, "main", .Running, 1000)
+            h.threads[i].cwd = "/shop"
+        }
+        changes_two(mut ui, h, 1, "cart.py", 10)
+        changes_two(mut ui, h, 1, "/shop/cart.py", 20)
+        ran(mut ui, h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
+        ran(mut ui, h, 1, "bash", "{\"command\":\"ls\"}", "ok", "null", false, 40)
+        let bad: str = "no\n\nCommand exited with code 1"
+        ran(mut ui, h, 2, "bash", "{\"command\":\"npm test\"}", bad, "null", true, 30)
+        ran(mut ui, h, 2, "edit", "{\"path\":\"cart.py\"}", "not found", "null", true, 35)
+        for k in 1..3 {
+            let _ = over(mut ui, mut h, k, .Done, "Done.", 2000)
+        }
+        let lines: Vec<str> = seen(crew_lines(ui, h, 0, 3000, 60))
+        same_lines(lines, ["3 threads ██████████░░░░░ 2 of 3 2.0s", "├─● t3 thinking 2.0s", "├─✓ t1 +4 -2 · tests pass 1.0s", "╰─✓ t2 tests fail 1.0s"])
+        // What they said was about the code as it was then.
+        changes_two(mut ui, h, 1, "cart.py", 50)
+        assert seen(crew_lines(ui, h, 0, 3000, 60))[2] == "├─✓ t1 +6 -3 1.0s"
+        // Two threads in the same file. In a worktree of its own it would be another file.
+        changes_two(mut ui, h, 3, "cart.py", 60)
+        assert seen(crew_lines(ui, h, 0, 3000, 60))[4] == "▲ t1 and t3 both changed cart.py"
+        h.threads[3].cwd = "/trees/t3"
+        ui.crew.members[2].files = []
+        changes_two(mut ui, h, 3, "cart.py", 70)
+        assert seen(crew_lines(ui, h, 0, 3000, 60)).len() == 4
+        close_test_hub(move h)
+    }
+}
+
+test "the card at the end" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        for id in ["t1", "t2", "t3"] {
+            let i: u64 = enlist(mut ui, mut h, id, "main", .Running, 0)
+            h.threads[i].cost = 0.25
+        }
+        h.swarm = .Some(StartedSwarm { way: .Swarm, each: 0.5, ids: ["t1", "t2", "t3"] })
+        assert seen(crew_lines(ui, h, 0, 5000, 90))[0] == "swarm it ░░░░░░░░░░░░░░░ 0 of 3 5.0s · $$0.75 of about $$1.50"
+        changes_two(mut ui, h, 1, "a.py", 10)
+        ran(mut ui, h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
+        changes_two(mut ui, h, 2, "b.py", 10)
+        assert over(mut ui, mut h, 1, .Done, "Fine.", 1000).len() == 0
+        assert over(mut ui, mut h, 2, .Done, "Fine.", 1000).len() == 0
+        // Another one starts before the last ends: the batch goes on.
+        let last: u64 = enlist(mut ui, mut h, "t4", "main", .Running, 1500)
+        assert over(mut ui, mut h, 3, .Done, "Keep it?", 2000).len() == 0
+        h.threads[last].error = "boom"
+        let some: Vec<u64> = over(mut ui, mut h, last, .Failed, "", 62000)
+        assert some.len() == 4
+        same_lines(seen(crew_card(ui, h, some, 62000)), ["✗ 4 threads 2 of 4 +4 -2 in 2 files · tests pass in 1 of 2 1m02s · $$0.75", "├─t1 t2 t3 t4 Tab opens their reports", "├─? t3 Keep it?", "╰─✗ t4 boom"])
+        for line in crew_card(ui, h, some, 62000) { assert text_width(without_codes(line, "")) <= 100 }
+        crew_close(mut ui.crew, h)
+        assert crew_lines(ui, h, 0, 63000, 90).len() == 0 && ui.crew.ready == 3
+        // It is for the user once the main session stops, unless that one asks too.
+        assert asking_lines(ui, h, 90).len() == 0
+        h.threads[0].status = .Done
+        same_lines(seen(asking_lines(ui, h, 90)), ["? t3 needs you Keep it? Tab opens it"])
+        h.threads[0].report = "Do you want to keep it?"
+        assert asking_lines(ui, h, 90).len() == 0 && crew_asking(ui.crew, h).len() == 0
+        h.threads[0].report = "Done."
+        // Someone answered it.
+        h.threads[3].status = .Running
+        assert asking_lines(ui, h, 90).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "nested threads stay under the one that started them, at any width" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        let _ = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
+        let _ = enlist(mut ui, mut h, "t2", "main", .Waiting, 1000)
+        let _ = enlist(mut ui, mut h, "t3", "t2", .Running, 1000)
+        let asks: u64 = enlist(mut ui, mut h, "t4", "t2", .Running, 1000)
+        let _ = over(mut ui, mut h, asks, .Done, "Which one?", 2000)
+        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), [
+            "4 threads ░░░░░░░░░░░░░░░ 0 of 4 ? 1 asks 2.0s", "├─◌ t2 waiting for 1 thread 2.0s", "│ ├─? t4 Which one? waits 1s", "│ ╰─● t3 thinking 2.0s", "╰─● t1 thinking 2.0s",
+        ])
+        // From inside the one that leads, only its own.
+        assert seen(crew_lines(ui, h, 2, 3000, 60))[0].starts_with("2 threads ") && crew_lines(ui, h, 2, 3000, 60).len() == 3
+        for k in 5..30 { let _ = enlist(mut ui, mut h, "t$k", "main", .Running, 1000) }
+        h.threads[20].status = .Failed
+        for width in [30u64, 44, 72, 100, 200] {
+            let lines: Vec<str> = crew_lines(ui, h, 0, 3000, width)
+            assert lines.len() == 8
+            for line in lines { assert text_width(without_codes(line, "")) <= width }
+        }
+        // The one that asks shows, however deep it is.
+        let lines: Vec<str> = seen(crew_lines(ui, h, 0, 3000, 100))
+        assert lines[1].starts_with("├─◌ t2") && lines[2].starts_with("│ ") && lines[2].contains("t4 ")
+        assert lines[7].starts_with("╰─… 23 more: 23 at work · Tab for the board")
+        close_test_hub(move h)
+    }
+}
+
+test "messages that wait say who reads them, and when" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        ui.queued = ["also this", "and that", "later", "Report from thread \"a\" (t1), done"]
+        ui.steering = 2
+        same_lines(seen(queued_lines(ui, h, 0, 90)), [
+            "↳ queued: Report from thread \"a\" (t1), done", "❯ also this", "❯ and that", "╰─main reads them at its next step · Alt+Up takes them back", "❯ later", "╰─main reads it when it ends · Alt+Up takes it back",
+        ])
+        close_test_hub(move h)
+    }
+}
+
+test "the time of day is that of the user, and only for today" {
+    assert (zone_minutes("+0530\n") ?? 0) == 330 && (zone_minutes("-0300") ?? 0) == 0 - 180 && zone_minutes("UTC") is .None
+    let at: u64 = 1_700_000_000_000 // 22:13 in London
+    let c: LocalClock = LocalClock { minutes: .Some(0), now: at + 60000 }
+    assert time_of_day(c, at) == "22:13" && time_of_day(c, at - 86400000) == "" && time_of_day(c, 0) == ""
+    let west: LocalClock = LocalClock { minutes: .Some(0 - 180), now: at }
+    assert time_of_day(west, at) == "19:13" && time_of_day(LocalClock { now: at }, at) == ""
+}
+
+test "the tries of a grind are not of the batch" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        let own: u64 = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
+        let try_one: u64 = add_thread(mut h, "t2", "main", .Running)
+        h.threads[try_one].of_grind = true
+        h.threads[try_one].started_ms = 1000
+        ui.tries.join(h.threads[try_one], 1000)
+        same_lines(seen(grind_lines(ui, h, 3000, 60)), ["╰─● name-t2 thinking 2.0s"])
+        same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["╰─● t1 thinking 2.0s"])
+        // Nor does the batch wait for it.
+        assert over(mut ui, mut h, own, .Done, "Fine.", 4000).len() == 1
+        h.threads[try_one].status = .Done
+        assert grind_lines(ui, h, 5000, 60).len() == 0
+        close_test_hub(move h)
+    }
+}

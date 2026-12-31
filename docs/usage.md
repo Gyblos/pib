@@ -70,7 +70,41 @@ The keys are pi's; `/hotkeys` lists them all.
 
 ### The box
 
-The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+The bar at its left has the color of the session that gets what you type. Under your text are the model, how much it thinks, the context in use, the cost and the folder, and, with threads or several leaders, who you are writing to: `to main`, or `to main › search` inside a thread. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+
+A message that you send while it works stays above the box until it is read, with a line that says who reads it, when, and that Alt+Up takes it back. Your messages of today have their time at the right.
+
+### The threads at work
+
+Threads that work at the same time are one block above the box, from when the first one starts until all have finished:
+
+```
+swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲ 1          2m10s · $0.21 of about $0.60
+├─? cart      ⣀⣤⣿⣿············  Round the total up or down?                    waits 20s
+├─▲ invoices  ⣀⣤⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿  quiet for 2m · Run sh check.sh                    2m10s
+├─● search    ⣀⣤⣿⣿⣶⣶⣿⣿⣶⣿⣿⣿⣿⣿⣿⣿  Run npm test                                       2m10s
+╰─✓ login     ⣀⣶⣶⣿⣿⣿··········  +27 -8 · tests pass                                  44s
+```
+
+| Mark | What it says |
+|---|---|
+| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped |
+| `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
+| `✗` | It failed |
+| `●` `◌` | It works; it waits for its own threads, or for its turn |
+| `✓` | It is ready: the lines it added and removed, and how its tests went |
+
+Those that need something go first. With more than seven, the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
+
+When all have finished, two lines stay in the chat, and one more for each that failed or asks:
+
+```
+? swarm it  5 of 6   +76 -18 in 6 files · tests pass                       3m02s · $0.58
+├─coupons  login  search  emails  invoices  cart   Tab opens their reports
+╰─? cart  Round the total up or down?
+```
+
+A thread that works alone leaves one line, with the start of its report.
 
 ### Several leaders
 
@@ -83,7 +117,7 @@ A leader is a main session, the kind you talk to. One terminal has room for nine
 /leader server ~/work/api
 ```
 
-With more than one, a line under the box shows them all: how many threads each has at work, `✓` when it ended while you were elsewhere, "asks you" when its last reply is a question, and "failed". To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
+With more than one, a line under the box shows them all: `●` and how many threads it has at work, `✓` when it ended while you were elsewhere, `?` and how many ask something, itself included, and `✗` when it failed. To change, press Left in an empty box, choose with the arrows and press Enter. What it did meanwhile comes under "while you were away". Alt+1 to Alt+9 are a shortcut; on macOS they need Option to work as Meta or Esc+, a setting of your terminal.
 
 Left in an empty box, or `/leaders`, shows a card for each one:
 
