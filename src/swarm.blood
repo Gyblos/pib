@@ -1,6 +1,7 @@
 /// `swarm it`, `zerg it` and `megacook`: words in a message that start several agents at once. How
 /// many start is not left to the model: it only divides the work, and the hub starts them all
-/// together once it has as many tasks as were asked for.
+/// together once it has as many tasks as were asked for. `grind it`, which is found and ordered in the
+/// same way, has files of its own.
 namespace pib;
 
 /// Agents that may work at once in a swarm.
@@ -10,7 +11,7 @@ priv const USUAL_MOST: u64 = 8
 priv const COOKS: u64 = 3
 /// How much of what is left of the limit the agents may take. The rest is for the session that
 /// started them, which still has to read what they did.
-priv const SHARE: f64 = 0.8
+const SWARM_SHARE: f64 = 0.8
 
 /// What an agent that changes some code takes, going by real runs: tokens written, read from the
 /// cache and put into it, in millions.
@@ -26,6 +27,8 @@ pub enum SwarmWay {
     Zerg,
     /// A few that do the same thing, each in its own way, with the most thinking there is.
     Cook,
+    /// One number, improved try by try.
+    Grind,
 }
 
 fn SwarmWay.name(w: SwarmWay) -> str {
@@ -33,8 +36,12 @@ fn SwarmWay.name(w: SwarmWay) -> str {
         .Swarm => "swarm it",
         .Zerg => "zerg it",
         .Cook => "megacook",
+        .Grind => "grind it",
     }
 }
+
+/// The tool that starts what a word asks for.
+fn SwarmWay.tool(w: SwarmWay) -> str { if w == .Grind { "thread_grind" } else { "thread_swarm" } }
 
 /// Where a message says one of the words, and how many agents it asks for (0 when it doesn't say).
 @derive(Copy)
@@ -56,6 +63,9 @@ pub struct SwarmOrder {
     pub level: str = ""
     /// Whether the session has been reminded of it.
     pub reminded: bool = false
+    /// What the user wrote, and what this run had spent by then.
+    pub said: str = ""
+    pub since: f64 = 0.0
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -110,8 +120,8 @@ pub fn find_swarm(text: str) -> Option<SwarmWord> {
     let code: bool = false
     for i in 0..b.len() {
         if b[i] == '`' { code = !code }
-        if code || b[i] != 's' && b[i] != 'z' && b[i] != 'm' { continue }
-        for (first, second, way) in [("swarm", "it", SwarmWay.Swarm), ("zerg", "it", SwarmWay.Zerg), ("mega", "cook", SwarmWay.Cook)] {
+        if code || b[i] != 's' && b[i] != 'z' && b[i] != 'm' && b[i] != 'g' { continue }
+        for (first, second, way) in [("swarm", "it", SwarmWay.Swarm), ("zerg", "it", SwarmWay.Zerg), ("mega", "cook", SwarmWay.Cook), ("grind", "it", SwarmWay.Grind)] {
             if !small[i..].starts_with(first) { continue }
             let at: u64 = i + first.len()
             if at < b.len() && (b[at] == ' ' || b[at] == '-') { at += 1 }
@@ -135,6 +145,8 @@ priv fn letter_ink(way: SwarmWay, k: u64, at: u64) -> str {
             let step: u64 = (k + at / 3) % 10
             ink(32 + (if step > 4 { 9 - step } else { step }))
         },
+        // A spark that goes along it.
+        .Grind => if (k + 1200000 - at / 2) % 12 == 0 { GLOW.clone() } else { ink(33) },
     }
 }
 
@@ -169,10 +181,12 @@ priv fn how_many(o: SwarmOrder) -> str {
 
 /// What goes after the user's message, so that the model divides the work at once.
 fn SwarmOrder.note(o: SwarmOrder) -> str {
+    if o.way == .Grind { return "$NOTE_START${grind_advice()}$NOTE_END" }
     let how: str = match o.way {
         .Swarm => "Divide the work into independent parts and call thread_swarm once, with ${how_many(o)} agents. Look at the project first only as much as you need to divide it well. If the work has fewer parts than agents, let the others review or test what the parts are about.",
         .Zerg => "Divide the work as finely as it makes sense and call thread_swarm once, with ${how_many(o)} agents: as many as the work can use. Look at the project first only as much as you need to divide it well.",
         .Cook => "Call thread_swarm once, with ${how_many(o)} agents that all do the whole task, each following a different idea that you describe in its task. Give each worktree: true if this is a git repository. When they are done, judge their results yourself: compare them, check the best one, and tell the user which one you chose, why, and where it is.",
+        .Grind => "",
     }
     "${NOTE_START}The user wrote \"${o.way.name()}\", which asks pib for a swarm of agents. $how They all start together and thread_swarm returns their reports. Until then, thread_spawn is not available.$NOTE_END"
 }
@@ -185,6 +199,7 @@ pub fn without_note(text: str) -> str {
 }
 
 fn SwarmOrder.reminder(o: SwarmOrder) -> str {
+    if o.way == .Grind { return "[Message from pib]\nThe user asked for \"grind it\" and you have not called thread_grind. Call it now, or tell the user what keeps this from being measured." }
     "[Message from pib]\nYou have not started the agents that the user asked for with \"${o.way.name()}\". Call thread_swarm now, with ${how_many(o)} agents."
 }
 
@@ -193,7 +208,7 @@ fn SwarmOrder.reminder(o: SwarmOrder) -> str {
 
 /// Dollars that an agent of the model `m` may cost: what those of this run did, once there are a
 /// few, or else what one usually takes.
-priv fn Hub.cost_of_one(h: Hub, m: Model) -> f64 {
+fn Hub.cost_of_one(h: Hub, m: Model) -> f64 {
     let sum: f64 = 0.0
     let n: u64 = 0
     for k in 1..h.threads.len() {
@@ -211,14 +226,15 @@ priv fn whole(v: f64) -> u64 {
     if !(v > 0.0) { 0 } else if v > 100000.0 { 100000 } else { v.to_u64() }
 }
 
-/// Whether the session may start agents at all.
-fn Hub.can_swarm(h: Hub) -> bool {
-    h.options.max_depth > 0 && !h.options.no_tools && !names_tool(comma_list(h.options.exclude_tools), "thread_swarm")
+/// Whether the session may start agents at all, with the tool that a word needs.
+fn Hub.can_swarm(h: Hub, tool: str) -> bool {
+    h.options.max_depth > 0 && !h.options.no_tools && !names_tool(comma_list(h.options.exclude_tools), tool)
 }
 
 /// What a word asks for, or why it can't be done.
 pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
-    if !h.can_swarm() { return .Err("${w.way.name()} needs the thread tools, which are off") }
+    if w.way == .Grind && h.grinding() { return .Err("It is grinding already: let it end, or stop it with /stop $GRIND_ID") }
+    if !h.can_swarm(w.way.tool()) { return .Err("${w.way.name()} needs the thread tools, which are off") }
     // Before the session says which one it uses, it is the one it was started with.
     let model: Option<Model> = if h.threads[0].model.len() > 0 { h.pick_model(h.threads[0].model) } else { select_model(h.config, h.options.provider, h.options.model) }
     let each: f64 = 0.0
@@ -234,7 +250,7 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     }
     let room: u64 = SWARM_LIMIT
     if h.limit is .Some(limit) && each > 0.0 {
-        let fit: u64 = whole((limit - h.spent_in_all()) * SHARE / each)
+        let fit: u64 = whole((limit - h.spent_in_all()) * SWARM_SHARE / each)
         if fit < room { room = fit }
     } else if w.way == .Zerg && each > 0.0 {
         return .Err("zerg it starts as many agents as your spending limit allows, so it needs one: /max-cost 10")
@@ -244,6 +260,9 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     if w.way == .Cook {
         least = if w.count > 0 { w.count } else { COOKS }
         most = least
+    } else if w.way == .Grind {
+        least = 1
+        most = 1
     } else if w.count > 0 {
         least = w.count
         most = w.count
@@ -254,11 +273,12 @@ pub fn Hub.plan_swarm(h: Hub, w: SwarmWord) -> Result<SwarmOrder, str> {
     if least > room {
         let limit: f64 = h.limit ?? 0.0
         let left: f64 = if limit > h.spent_in_all() { limit - h.spent_in_all() } else { 0.0 }
-        let enough: u64 = whole(h.spent_in_all() + each * wanted.to_f64() / SHARE) + 1
+        let enough: u64 = whole(h.spent_in_all() + each * wanted.to_f64() / SWARM_SHARE) + 1
+        if w.way == .Grind { return .Err("A try would cost about $$${money(each)} and $$${money(left)} are left of your limit. Raise it with /max-cost $enough.") }
         let fewer: str = if room >= 2 { ", or ask for $room" } else { "" }
         return .Err("$wanted agents would cost about $$${money(each * wanted.to_f64())} and $$${money(left)} are left of your limit. Raise it with /max-cost $enough$fewer.")
     }
-    .Ok(SwarmOrder { way: w.way, least, most, each, level })
+    .Ok(SwarmOrder { way: w.way, least, most, each, level, since: h.spent })
 }
 
 /// The word in a message, leaving out the files that go before it.
@@ -268,12 +288,16 @@ fn said_word(text: str) -> Option<SwarmWord> {
 }
 
 /// What stops a message with this word from being sent, or "".
-fn Hub.swarm_problem(h: Hub, word: Option<SwarmWord>) -> str {
+fn Hub.swarm_problem(h: Hub, word: Option<SwarmWord>) -> str needs { std.sys.Fs } {
+    if word is .Some(w) && w.way == .Grind && git_folder(h.threads[0].cwd).len() == 0 {
+        return "grind it needs a git repository, and ${h.threads[0].cwd} is not in one: every try works on a copy of the last commit. Make one with git init and a first commit."
+    }
     if word is .Some(w) && h.plan_swarm(w) is .Err(why) { why } else { "" }
 }
 
 /// `6 agents, about $2.70`.
 fn SwarmOrder.summary(o: SwarmOrder) -> str {
+    if o.way == .Grind { return if o.each > 0.0 { "one number, try by try, about $$${money(o.each)} each" } else { "one number, try by try" } }
     let count: str = if o.least == o.most { "${o.most} agents" } else { "up to ${o.most} agents" }
     if o.each > 0.0 { "$count, about $$${money(o.each * o.most.to_f64())}" } else { count }
 }
@@ -295,6 +319,7 @@ fn Hub.take_order(mut h: Hub, text: str, word: Option<SwarmWord>) -> str {
     match h.plan_swarm(asked) {
         .Ok(order) => {
             let note: str = order.note()
+            order.said = text.clone()
             h.order = .Some(order)
             "$text$note"
         },
@@ -306,7 +331,7 @@ fn Hub.take_order(mut h: Hub, text: str, word: Option<SwarmWord>) -> str {
 fn remind_order(mut h: Hub) -> bool needs { Sys } {
     let order: SwarmOrder = std.mem.replace(mut h.order, .None) ?? return false
     if order.reminded {
-        warn(mut h, 0, "The model did not start the agents you asked for")
+        warn(mut h, 0, if order.way == .Grind { "The model did not start to grind" } else { "The model did not start the agents you asked for" })
         return false
     }
     let text: str = order.reminder()
@@ -324,7 +349,7 @@ const REPORT_ADVICE: str = "\n\nYou are one of several agents that work at the s
 
 fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
     let (least, most, level): (u64, u64, str) = match h.order {
-        .Some(o) if i == 0 => (o.least, o.most, o.level.clone()),
+        .Some(o) if i == 0 && o.way != .Grind => (o.least, o.most, o.level.clone()),
         _ => {
             answer(mut h, i, call_id, "thread_swarm is for when the user asks for a swarm. Use thread_spawn.", true)
             return
@@ -382,6 +407,7 @@ test "the words are found where they are meant" {
     assert found("zerg it x12") == "zerg it 0-7 12"
     assert found("megacook the page") == "megacook 0-8 0"
     assert found("mega cook 4, the page") == "megacook 0-9 4"
+    assert found("Grind it: make startup 100x faster") == "grind it 0-8 0"
     // A number that is not one of agents.
     assert found("swarm it 404 errors") == "swarm it 0-8 0"
     assert found("swarm it 1 more time") == "swarm it 0-8 0"
@@ -390,7 +416,7 @@ test "the words are found where they are meant" {
 }
 
 test "the words are left alone where they are only named" {
-    for text in ["", "swarm", "swarm its queen", "aswarm it", "what does \"swarm it\" do?", "read `swarm it`", "`a swarm it b`", "open swarm-it.md", "docs/swarm-it", "/swarm it", "!echo swarm it", "megacooked", "zergit_now", "swarm  it"] {
+    for text in ["", "swarm", "swarm its queen", "aswarm it", "what does \"swarm it\" do?", "read `swarm it`", "`a swarm it b`", "open swarm-it.md", "docs/swarm-it", "/swarm it", "!echo swarm it", "megacooked", "zergit_now", "grind its teeth", "swarm  it"] {
         if found(text).len() > 0 { std.test.assert_eq(found(text), "", text) }
     }
 }

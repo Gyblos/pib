@@ -35,7 +35,7 @@ export default function (pi) {
   const limit = Number(process.env.PIB_MAX_DEPTH || 2);
   for (const tool of TOOLS) {
     if (tool.name === "thread_spawn" && depth >= limit) continue;
-    if (tool.name === "thread_swarm" && (depth > 0 || limit < 1)) continue;
+    if ((tool.name === "thread_swarm" || tool.name === "thread_grind") && (depth > 0 || limit < 1)) continue;
     pi.registerTool({
       ...tool,
       async execute(_id, params, signal, _update, ctx) {

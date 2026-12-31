@@ -1,0 +1,194 @@
+/// What is seen of `grind it`: the panel while it goes on, a line for each try, and how it ended. Every
+/// number here was measured by the hub.
+namespace pib;
+
+/// Rows of the chart.
+priv const CHART_ROWS: u64 = 4
+
+priv fn how_many_of(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+
+/// `412 ms → 152 ms, 2.7x better, in 12 tries of which 3 were kept`.
+fn Grind.outcome(g: Grind) -> str {
+    if !g.begun { return "It ended before the start was measured" }
+    let (tries, kept): (str, u64) = (how_many_of(g.tries.len(), "try", "tries"), g.kept())
+    if kept == 0 { return "Nothing was better than the start, ${g.plan.shown(g.start.number)}, in $tries" }
+    let times: str = g.plan.times_text(g.start.number, g.best.number)
+    "${g.plan.shown(g.start.number)} -> ${g.plan.shown(g.best.number)}${if times.len() > 0 { ", $times better" } else { "" }}, in $tries of which $kept ${if kept == 1 { "was" } else { "were" }} kept"
+}
+
+/// How it went, for the session that started it.
+fn Grind.report(g: Grind) -> str {
+    if g.refused.len() > 0 && g.ending.len() == 0 { return "Nothing was started. ${g.refused}" }
+    if !g.begun { return "The grind ended before the start was measured: ${g.ending}. Nothing was changed." }
+    let out: str = "The grind is over: ${g.ending}.\n\nMeasured by pib: ${g.outcome()}. It took ${elapsed_text(g.ended_ms - g.began_ms)}${if g.spent >= 0.0005 { " and cost $$${money(g.spent)}, with what this session spent on it" } else { "" }}."
+    if g.minimum is .Some(least) && !g.plan.meets(g.best.number, least) { out.push("\nThis falls short of the least that the user would accept, ${g.plan.shown(least)}. Say so.") }
+    if g.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
+    if g.kept() == 0 {
+        out.push("\nThere is no branch, because nothing was kept.")
+    } else {
+        out.push("\n\nKept:")
+        for t in g.tries {
+            if t.kept && t.got is .Some(m) { out.push("\n- ${if t.idea.len() > 0 { t.idea } else { "try ${t.number}" }}: ${g.plan.shown(t.before)} -> ${g.plan.shown(m.number)}") }
+        }
+        out.push("\n\nIt is on the branch ${g.branch}, a commit for each. Nothing was merged and the user's files are as they were. To see it: git diff ${short_commit(g.from)} ${g.branch}")
+    }
+    if g.ledger.len() > 0 { out.push("\nEvery try is written down in ${g.ledger}") }
+    out.push("\n\nTell the user how it went, with these numbers and no others. Do not merge it.")
+    out
+}
+
+priv fn short_commit(id: str) -> str { if id.len() > 10 { id[0..10].clone() } else { id.clone() } }
+
+/// What to say on the way out about a grind that is cut short, or "".
+fn Hub.grind_farewell(h: Hub) -> str {
+    if !h.grinding() { return "" }
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if g.kept() == 0 { "" } else { "grind it was cut short: ${g.outcome()}. It is on the branch ${g.branch}" }
+}
+
+/// Where the session is told when it asks, or is asked for something else, meanwhile.
+fn Hub.grind_state(h: Hub) -> str {
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if g.step == .Over { return g.summary.clone() }
+    "pib is still grinding: ${if g.begun { g.outcome() } else { "it is measuring the start" }}. How it ends will come as a message. thread_stop with the id \"$GRIND_ID\" ends it."
+}
+
+/// What it does right now, in few words.
+fn Hub.grind_doing(h: Hub) -> str {
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if g.step == .Closing || g.ending.len() > 0 { return "Putting the tries away" }
+    if !g.begun { return if g.step == .Measuring { "Measuring the start" } else if g.step == .Checking { "Checking the start" } else { "Getting ready to grind" } }
+    if g.step == .Checking { return "Grinding · checking try ${g.judging}" }
+    if g.step == .Measuring { return "Grinding · measuring try ${g.judging}" }
+    if g.step == .Resting { "Grinding" } else { "Grinding · looking at try ${g.judging}" }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The chart
+
+/// The row for a number, from the top. What is beyond the edges stays at them.
+priv fn chart_row(v: f64, low: f64, high: f64) -> u64 {
+    let last: u64 = CHART_ROWS - 1
+    let at: f64 = (high - v) / (high - low) * last.to_f64() + 0.5
+    if !(at > 0.0) { 0 } else if at >= last.to_f64() { last } else { at.to_u64() }
+}
+
+/// The best number after each try, in `CHART_ROWS` rows, with a mark for each try: `●` for the start
+/// and the ones that were kept, `·` for what others measured and `✗` for those without a number. The
+/// labels are the start and the best. When they don't all fit in `width`, the first ones go.
+fn Grind.chart(g: Grind, width: u64) -> Vec<str> {
+    let (low, high): (f64, f64) = (g.start.number, g.start.number)
+    if g.best.number < low { low = g.best.number }
+    if g.best.number > high { high = g.best.number }
+    let size: f64 = if g.start.number < 0.0 { 0.0 - g.start.number } else { g.start.number }
+    if !(high - low > size * 0.02) {
+        // Nothing much was won: the tries are seen around the start.
+        let around: f64 = if size > 0.0 { size * 0.1 } else { 1.0 }
+        low = low - around
+        high = high + around
+    }
+    let (first, last): (str, str) = (g.plan.shown(g.start.number), g.plan.shown(g.best.number))
+    let (top, bottom): (u64, u64) = (chart_row(g.start.number, low, high), chart_row(g.best.number, low, high))
+    let label: u64 = if text_width(first) > text_width(last) { text_width(first) } else { text_width(last) }
+    let room: u64 = if width > label + 6 { (width - label - 2) / 2 } else { 2 }
+    let judged: Vec<GrindTry> = []
+    for t in g.tries {
+        if t.judged { judged.push(t.clone()) }
+    }
+    let skip: u64 = if judged.len() + 1 > room { judged.len() + 1 - room } else { 0 }
+    let rows: Vec<str> = []
+    for r in 0..CHART_ROWS {
+        let name: str = if r == bottom { last.clone() } else if r == top { first.clone() } else { "" }
+        let line: str = "$DIM${std.text.repeat(" ", label - text_width(name))}$name$PLAIN  "
+        // The line of the best goes on under what was not kept.
+        let level: u64 = top
+        for k in 0..judged.len() + 1 {
+            let (mark, at): (str, u64) = if k == 0 {
+                ("$ROSE●", top)
+            } else if judged[k - 1].got is .Some(m) {
+                let kept: bool = judged[k - 1].kept
+                let place: u64 = chart_row(m.number, low, high)
+                if kept { level = place }
+                (if kept { "$ROSE●" } else { "$FAINT·" }, place)
+            } else {
+                ("$FAINT$ICON_BAD", level)
+            }
+            if k < skip { continue }
+            let more: str = if r == level { "$MAUVE─" } else { " " }
+            line.push(if r == at { "$mark$more" } else { "$more$more" })
+        }
+        rows.push("$line$PLAIN")
+    }
+    rows
+}
+
+/// The lines under what the main session does, while it grinds.
+fn Hub.grind_panel(h: Hub, width: u64) -> Vec<str> {
+    if !h.grinding() { return [] }
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if !g.begun { return [] }
+    let judged: u64 = 0
+    for t in g.tries {
+        if t.judged { judged += 1 }
+    }
+    let times: str = g.plan.times_text(g.start.number, g.best.number)
+    let spent: f64 = h.spent - g.order.since
+    let parts: Vec<str> = [if g.kept() > 0 { "$DIM${g.plan.shown(g.start.number)} → $PLAIN$BOLD${g.plan.shown(g.best.number)}$PLAIN${if times.len() > 0 { "  $GOOD$BOLD$times$PLAIN" } else { "" }}" } else { "$DIM from $PLAIN$BOLD${g.plan.shown(g.start.number)}$PLAIN" }]
+    parts.push("$DIM${how_many_of(judged, "try", "tries")}, ${g.kept()} kept$PLAIN")
+    if g.plan.max_cost is .Some(most) { parts.push("$DIM$$${money(spent)} of $$${money_limit(most)}$PLAIN") } else if spent >= 0.0005 { parts.push("$DIM$$${money(spent)}$PLAIN") }
+    if g.aim is .Some(to) { parts.push("${DIM}to ${g.plan.shown(to)}$PLAIN") }
+    let head: str = ""
+    for part in parts {
+        let next: str = if head.len() == 0 { part.clone() } else { "$head   $part" }
+        if text_width(without_codes(next, "")) + 2 > width { break }
+        head = next
+    }
+    let out: Vec<str> = ["  $head"]
+    if judged > 0 {
+        for row in g.chart(width - 4) { out.push("  $row") }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// What stays in the transcript
+
+/// The lines for something that has happened: `kind` is the one of the record.
+fn Hub.grind_card(h: Hub, kind: str, data: std.json.Value, width: u64) -> Vec<str> {
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    let p: view GrindPlan = g.plan
+    if kind == "grind_start" {
+        let about: Vec<str> = []
+        if g.start.spread > 0.0 { about.push("give or take ${p.shown(g.start.spread)}") }
+        if p.files.len() > 0 { about.push("guarded: ${one_line(std.text.join(p.files, ", "))}") }
+        return [title_line("$ROSE$ICON_SWARM$PLAIN", [span(BOLD, "Grinding"), span("", "  it starts at ${p.shown(g.start.number)}"), span(DIM, if about.len() > 0 { "  ${std.text.join(about, " · ")}" } else { "" })], "", width)]
+    }
+    if kind == "grind_try" {
+        let n: u64 = j_u64_or(data, "try", 1)
+        if n == 0 || n > g.tries.len() { return [] }
+        let t: view GrindTry = g.tries[n - 1]
+        let idea: str = one_line(t.idea)
+        if t.kept && t.got is .Some(m) {
+            let times: str = p.times_text(g.start.number, m.number)
+            return [title_line("$GOOD$ICON_GOOD$PLAIN", [span(BOLD, "try $n"), span("", "  ${p.shown(t.before)} → ${p.shown(m.number)}"), span(GOOD, if times.len() > 0 { "  $times" } else { "" }), span("", "  $idea")], "", width)]
+        }
+        return [title_line("$FAINT$ICON_BAD$PLAIN", [span(DIM, "try $n  ${one_line(t.reason)}"), span(FAINT, if idea.len() > 0 { "  $idea" } else { "" })], "", width)]
+    }
+    let times: str = p.times_text(g.start.number, g.best.number)
+    let kept: u64 = g.kept()
+    let out: Vec<str> = [title_line(if kept > 0 { "$GOOD$ICON_GOOD$PLAIN" } else { "$DIM$ICON_STOPPED$PLAIN" }, if kept > 0 {
+        [span(BOLD, "Done grinding"), span("", "  ${p.shown(g.start.number)} → ${p.shown(g.best.number)}"), span("$GOOD$BOLD", if times.len() > 0 { "  $times" } else { "" })]
+    } else {
+        [span(BOLD, "Nothing was better"), span("", "  it stays at ${p.shown(g.start.number)}")]
+    }, "", width)]
+    if g.tries.len() > 0 {
+        for row in g.chart(width - 4) { out.push("  $row") }
+    }
+    let facts: Vec<str> = ["${how_many_of(g.tries.len(), "try", "tries")}, $kept kept", elapsed_text(g.ended_ms - g.began_ms)]
+    if g.spent >= 0.0005 { facts.push("$$${money(g.spent)}") }
+    facts.push(g.ending.clone())
+    for line in wrap_text(one_line(std.text.join(facts, " · ")), if width > 12 { width - 2 } else { 10 }) { out.push("  $DIM$line$PLAIN") }
+    if g.minimum is .Some(least) && !p.meets(g.best.number, least) { out.push("  ${WARN}short of the least you would accept, ${p.shown(least)}$PLAIN") }
+    if kept > 0 { out.push("  $FAINT$ICON_BRANCH$PLAIN ${g.branch}$DIM  nothing was merged$PLAIN") }
+    out
+}

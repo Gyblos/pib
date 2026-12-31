@@ -479,9 +479,10 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     if under_hub && !o.no_tools {
         for t in thread_specs() {
-            // Only the user asks for a swarm, and does so in the main session.
-            if t.name == "thread_swarm" && hub_depth("PIB_DEPTH", 0) > 0 { continue }
-            if (can_spawn || t.name != "thread_spawn" && t.name != "thread_swarm") && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
+            // Only the user asks for a swarm or a grind, and does so in the main session.
+            let word: bool = t.name == "thread_swarm" || t.name == "thread_grind"
+            if word && hub_depth("PIB_DEPTH", 0) > 0 { continue }
+            if (can_spawn || t.name != "thread_spawn" && !word) && !names_tool(comma_list(o.exclude_tools), t.name) { tools.push(t.clone()) }
         }
     }
     let system: str = build_system_prompt(o, config, cwd, tools)
