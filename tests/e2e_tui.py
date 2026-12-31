@@ -616,13 +616,13 @@ def test_tui_board_models(box):
 
 
 def test_tui_many_threads(box):
-    """Twenty threads that start together never take more than eight lines, and two when they end."""
+    """Twenty threads that start together take seventeen lines of a tall window at most, and two when they end."""
     task = scn(call("bash", command="sleep 1"), say("fine"))
     main = scn({"parallel": [call("thread_spawn", task=task, name=f"job-{k}") for k in range(20)]}, call("thread_wait"), say("All of them."))
     t = box.term("--max-threads", "12", rows=60)
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send(main + ENTER)
-    assert t.wait_for(r"20 threads  ░+  0 of 20 .*\n├─● job-0 [\s\S]*╰─… 14 more: 6 at work, 8 in the queue · Tab for the board", 10), t.screen.text()
+    assert t.wait_for(r"20 threads  ░+  0 of 20 .*\n├─● job-0 [\s\S]*╰─… 5 more: 5 in the queue · Tab for the board", 10), t.screen.text()
     assert t.wait_for(r"\nAll of them\.", 20), t.screen.text()
     assert re.search(r"✓ 20 threads  20 of 20 .*\n╰─job-0  job-1  job-2  .*  \+\d+   Tab opens their reports *\n", t.screen.text()), t.screen.text()
     t.send("\x04")

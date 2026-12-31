@@ -191,6 +191,11 @@ test "nested threads stay under the one that started them, at any width" {
         let lines: Vec<str> = seen(crew_lines(ui, h, 0, 3000, 100))
         assert lines[1].starts_with("├─◌ t2") && lines[2].starts_with("│ ") && lines[2].contains("t4 ")
         assert lines[7].starts_with("╰─… 23 more: 23 at work · Tab for the board")
+        // A taller window shows more of them.
+        ui.height = 30
+        let taller: Vec<str> = seen(crew_lines(ui, h, 0, 3000, 100))
+        assert taller.len() == 14 && taller[13].starts_with("╰─… 17 more: 17 at work")
+        assert crew_rows(10) == 7 && crew_rows(24) == 7 && crew_rows(25) == 8 && crew_rows(33) == 16 && crew_rows(200) == 16
         close_test_hub(move h)
     }
 }

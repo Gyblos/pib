@@ -114,7 +114,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 | `■` | The [spending limit](#spending-limit) paused it, and it goes on when you do. Or it was stopped |
 | `✓` | It is ready: the lines it added and removed, and how its tests went |
 
-Those that need something go first. With more than seven, the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
+Those that need something go first. It shows seven, or up to sixteen in a taller window; the rest is a count, and Tab opens [the board](#the-board-of-threads). "tests pass" and "tests fail" come from the exit code of the last command that clearly ran tests, such as `npm test` or `pytest`. If its exit code doesn't tell (`npm test | tail`), or the thread changed a file afterwards, nothing is said. Lines are those of `edit` and `write`: what a command changes is not counted.
 
 The cost comes with the one expected at the start, as in `$0.21 of about $0.60`, or `$0.75, $0.60 expected` once it is over it. The [spending limit](#spending-limit) does not end the block: it says how many are paused, and after Enter it goes on with the same count. When all have finished, two lines stay in the chat, and one more for each that failed or asks:
 

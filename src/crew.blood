@@ -3,8 +3,11 @@
 /// does and no other was at work.
 namespace pib;
 
-/// Rows of threads in the block, at most.
+/// Rows of threads in the block, at most: the fewest that a small window has, and the most of a tall one.
 priv const CREW_ROWS: u64 = 7
+priv const CREW_ROWS_TALL: u64 = 16
+/// Lines of the window that are not for the threads: what was said, the head of the block and the box.
+priv const CREW_AROUND: u64 = 17
 /// Wider than this, what is at the right would be too far from its name.
 priv const CREW_WIDTH: u64 = 140
 
@@ -451,7 +454,7 @@ priv fn crew_strip(ui: Ui, t: Thread, since: u64, now: u64, cells: u64) -> str {
 }
 
 /// The rows to show under session `root`, with how deep each one is, and the threads left out.
-priv fn crew_tree(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64) -> (Vec<(u64, u64)>, Vec<u64>) {
+priv fn crew_tree(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64, most: u64) -> (Vec<(u64, u64)>, Vec<u64>) {
     // With those between each one and the root, even if they are not in the batch: a branch needs
     // where to hang from. A branch goes where the first of its threads would.
     let best: Vec<u64> = []
@@ -472,7 +475,7 @@ priv fn crew_tree(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64) -> (Vec<
     }
     let rows: Vec<(u64, u64)> = tree_order(h, root, among)
     let hidden: Vec<u64> = []
-    if rows.len() <= CREW_ROWS + 1 { return (rows, hidden) }
+    if rows.len() <= most + 1 { return (rows, hidden) }
     let kept: Vec<u64> = []
     // Whoever needs something, with those above; then the nearest to the root, so that every branch shows.
     for (k, _) in rows {
@@ -483,13 +486,13 @@ priv fn crew_tree(c: Crew, h: Hub, root: u64, some: Vec<u64>, now: u64) -> (Vec<
             if !kept.contains(at) { path.push(at) }
             at = h.find(h.threads[at].parent) ?? root
         }
-        if kept.len() + path.len() < CREW_ROWS {
+        if kept.len() + path.len() < most {
             for p in path { kept.push(p) }
         }
     }
     for deep in 1..rows.len() {
         for (k, d) in rows {
-            if d == deep && kept.len() + 1 < CREW_ROWS && !kept.contains(k) { kept.push(k) }
+            if d == deep && kept.len() + 1 < most && !kept.contains(k) { kept.push(k) }
         }
     }
     let shown: Vec<u64> = []
@@ -567,12 +570,17 @@ priv fn row_name(t: view Thread, stage: str) -> str {
     if stage.len() > 0 && t.part == "doubter" && name.starts_with("doubt ") { name[6..name.len()].clone() } else { name }
 }
 
+/// How many threads the block shows in a window of `height` lines.
+fn crew_rows(height: u64) -> u64 {
+    if height <= CREW_ROWS + CREW_AROUND { CREW_ROWS } else if height >= CREW_ROWS_TALL + CREW_AROUND { CREW_ROWS_TALL } else { height - CREW_AROUND }
+}
+
 priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u64, headed: bool, stage: str, now: u64, room: u64) -> Vec<str> {
     let width: u64 = if room > CREW_WIDTH { CREW_WIDTH } else { room }
     let out: Vec<str> = []
     if some.len() == 0 { return out }
     if headed { out.push(crew_head(c, h, root, some, since, stage, now, width)) }
-    let (rows, hidden) = crew_tree(c, h, root, some, now)
+    let (rows, hidden) = crew_tree(c, h, root, some, now, crew_rows(ui.height))
     let depths: Vec<u64> = []
     let names: u64 = 4
     // In a narrow window what they do matters as much as what they are called.

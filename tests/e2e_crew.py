@@ -164,7 +164,7 @@ def test_crew_many(box):
     jobs["job-10"] = scn(say("Keep the old one?"))
     jobs["job-11"] = scn({"status": 400, "times": 99})
     jobs["job-9"] = scn(say("over"))
-    t, see = start(box, cols=100)
+    t, see = start(box, cols=100, rows=24)
     t.send(swarm(jobs, "Done.") + ENTER)
     see(r"swarm it .* 1 of 12   \? 1 asks   ✗ 1 .*\n├─\? job-10 .*\n├─✗ job-11 .*\n├─● job-0 .*\n(├─● .*\n){3}╰─… 6 more: 5 at work, 1 ready · Tab for the board *\n\n▌")
     see(r"\n✗ swarm it  10 of 12 .*\n├─job-0  job-1 .*  \+\d   Tab opens their reports *\n├─\? job-10  Keep the old one\? *\n╰─✗ job-11  .*mock overload")
