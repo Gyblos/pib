@@ -316,6 +316,115 @@ test "messages to a queued thread are held and follow its task" {
     }
 }
 
+test "thread_send to a finished thread waits for its turn when --max-threads are at work" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        // One whose process is still there, one whose process has ended and one that is on its way out.
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t1)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Failed)
+        h.threads[t2].error = "it went wrong"
+        let t3: u64 = add_thread(mut h, "t3", "main", .Stopped)
+        attach(mut h, t3)
+        h.threads[t3].closing = true
+        for i in [t1, t2, t3] {
+            h.threads[i].started_ms = 5
+            h.threads[i].ended_ms = 7
+        }
+        let busy: u64 = add_thread(mut h, "t4", "main", .Running)
+        for id in ["t1", "t2", "t3"] {
+            let (text, is_error) = call_tool(mut h, 0, "thread_send", "{\"to\":\"$id\",\"message\":\"more for $id\"}")
+            assert !is_error
+            assert text == "Sent to \"name-$id\" ($id). At most 1 run at once, so it starts on it when another finishes."
+        }
+        start_queued(mut h)
+        assert statuses(h) == "queued queued queued running"
+        assert h.threads[t2].error == ""
+        assert prompts(sent(mut h, t1)).len() == 0
+        assert h.workers[t2] is .None
+        // Looking at one does not start it either.
+        assert h.command("t2", r#"{"type":"get_messages"}"#)
+        assert prompts(sent(mut h, t2)).len() == 0
+        session_line(mut h, t2, r#"{"type":"response","command":"get_messages","success":true}"#)
+        // The process that was closing ends: still not its turn.
+        session_lost(mut h, t3, "")
+        assert !h.threads[t3].closing
+        assert statuses(h) == "queued queued queued running"
+
+        finish_turn(mut h, busy)
+        for (i, id) in [(t1, "t1"), (t2, "t2"), (t3, "t3")] {
+            start_queued(mut h)
+            start_queued(mut h)
+            assert h.threads[i].status == .Running
+            let lines: Vec<str> = prompts(sent(mut h, i))
+            assert lines.len() == 1
+            assert said(lines[0], "message").ends_with("more for $id")
+            assert h.threads[i].held.len() == 0
+            assert h.threads[i].ended_ms == 0
+            finish_turn(mut h, i)
+            assert h.threads[i].status == .Done
+        }
+        close_test_hub(move h)
+    }
+}
+
+test "looking at a thread in the queue does not start it, nor keep it from starting" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"busy"}"#)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the task"}"#)
+        assert h.command("t2", r#"{"id":"h-state","type":"get_state"}"#)
+        assert prompts(sent(mut h, 2)).len() == 0
+        assert statuses(h) == "running queued"
+
+        // Its turn comes just then: the answer first, but not for ever.
+        finish_turn(mut h, 1)
+        start_queued(mut h)
+        assert statuses(h) == "done queued"
+        h.threads[2].used_at = 0
+        start_queued(mut h)
+        assert statuses(h) == "done running"
+        let lines: Vec<str> = prompts(sent(mut h, 2))
+        assert lines.len() == 1
+        assert said(lines[0], "message") == "the task"
+        close_test_hub(move h)
+    }
+}
+
+test "thread_send starts a finished thread at once when there is room, and an agent of a swarm apart" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 2
+        attach(mut h, 0)
+        let _ = add_thread(mut h, "t1", "main", .Running)
+        let _ = add_thread(mut h, "t2", "main", .Done)
+        let (text, _) = call_tool(mut h, 0, "thread_send", r#"{"to":"t2","message":"go on"}"#)
+        assert text == "Sent to \"name-t2\" (t2)."
+        assert statuses(h) == "running running"
+
+        // Now there is no room, but the agents of a swarm have their own.
+        let t3: u64 = add_thread(mut h, "t3", "main", .Done)
+        h.threads[t3].rush = true
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t3","message":"go on"}"#)
+        assert statuses(h) == "running running running"
+
+        // And theirs has an end too.
+        h.threads[t3].status = .Done
+        for n in 0..SWARM_LIMIT {
+            let k: u64 = add_thread(mut h, "a$n", "main", .Running)
+            h.threads[k].rush = true
+        }
+        let (full, _) = call_tool(mut h, 0, "thread_send", r#"{"to":"t3","message":"once more"}"#)
+        assert full.contains("At most $SWARM_LIMIT run at once")
+        assert h.threads[t3].status == .Queued
+        close_test_hub(move h)
+    }
+}
+
 test "a message to a thread whose process is closing is kept for the next one" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()

@@ -261,8 +261,10 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.
         h.threads[i].closing = false
-        if h.threads[i].held.len() == 0 || launch(mut h, i) { return }
+        if h.threads[i].status == .Queued || h.threads[i].held.len() == 0 || launch(mut h, i) { return }
     }
+    // One that waits for its turn gets another process when it comes.
+    if h.threads[i].status == .Queued { return }
     let status: ThreadStatus = h.threads[i].status
     h.threads[i].wait = .None
     h.threads[i].unacked = 0
@@ -319,27 +321,68 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
     }
 }
 
-/// Starts queued threads while there is room, and those of a swarm all at once. Threads blocked in
-/// a wait don't take a slot.
-fn start_queued(mut h: Hub) needs { Sys } {
-    if mono_ms() < h.full_until { return }
+/// How many threads are at work: those that take turns, and the agents of swarms. Threads blocked
+/// in a wait don't count.
+fn at_work(h: Hub) -> (u64, u64) {
     let (active, rushing): (u64, u64) = (0, 0)
     for i in 1..h.threads.len() {
         if h.threads[i].status == .Running {
             if h.threads[i].rush { rushing += 1 } else { active += 1 }
         }
     }
-    let limit: u64 = if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
+    (active, rushing)
+}
+
+/// How many like thread `i` may be at work at once.
+fn turn_limit(h: Hub, i: u64) -> u64 {
+    if h.threads[i].rush { SWARM_LIMIT } else if h.options.max_threads == 0 { 1 } else { h.options.max_threads }
+}
+
+/// Puts thread `i`, which has finished, back in the queue if it would be one too many at work.
+/// Returns whether it did.
+fn requeue(mut h: Hub, i: u64) -> bool {
+    if i == 0 || h.threads[i].status.unfinished() { return false }
+    let (active, rushing) = at_work(h)
+    if (if h.threads[i].rush { rushing } else { active }) < turn_limit(h, i) { return false }
+    h.threads[i].status = .Queued
+    h.threads[i].ended_ms = 0
+    h.threads[i].error = ""
+    true
+}
+
+/// Gives thread `i`, whose turn has come, what is held for it. One that has worked before may still
+/// have its process; one that hasn't gets it now, as its folder may not have been there earlier.
+priv fn take_turn(mut h: Hub, i: u64) -> bool needs { Sys } {
+    let again: bool = h.threads[i].started_ms > 0
+    h.threads[i].status = .Running
+    if !again { h.threads[i].started_ms = mono_ms() }
+    if h.workers[i] is .None { return launch(mut h, i) }
+    if !again {
+        unwatch(mut h, i)
+        return launch(mut h, i)
+    }
+    let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
+    for line in held { let _ = tell(mut h, i, line) }
+    true
+}
+
+/// Starts queued threads while there is room, and those of a swarm all at once.
+fn start_queued(mut h: Hub) needs { Sys } {
+    if mono_ms() < h.full_until { return }
+    let (active, rushing) = at_work(h)
     for i in 1..h.threads.len() {
-        if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing >= SWARM_LIMIT } else { active >= limit }) { continue }
-        h.threads[i].status = .Running
-        h.threads[i].started_ms = mono_ms()
-        if launch(mut h, i) {
+        if h.threads[i].status != .Queued || h.threads[i].preparing || (if h.threads[i].rush { rushing } else { active }) >= turn_limit(h, i) { continue }
+        let since: u64 = h.threads[i].started_ms
+        // Its last process has to end first. One that was only started to look at the thread is about
+        // to be replaced, so it gets a moment to answer.
+        if h.threads[i].closing || h.workers[i] is .Some(_) && since == 0 && h.threads[i].unanswered > 0 && mono_ms() < h.threads[i].used_at + LINGER_MS { continue }
+        if take_turn(mut h, i) {
             if h.threads[i].rush { rushing += 1 } else { active += 1 }
             announce(mut h, i, "started")
         } else if active + rushing > 0 {
             // Most likely there is no room for more processes: it can go when another one ends.
             h.threads[i].status = .Queued
+            h.threads[i].started_ms = since
             h.threads[i].error = ""
             h.full_until = mono_ms() + 500
             return
