@@ -67,7 +67,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, and `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), and `tests/e2e_plugins.py`, [plugins](docs/plugins.md).
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, and `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), and `tests/e2e_plugins.py` and `tests/e2e_plugin_events.py`, [plugins](docs/plugins.md).
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
@@ -93,7 +93,7 @@ interface or -p --threads
 | `src/llm.blood`, `src/assemble.blood`, `src/http.blood`, `src/curl.blood` | Sending a request, putting the reply together, HTTP and TLS |
 | `src/tools.blood`, `src/edit.blood`, `src/diff.blood`, `src/search.blood`, `src/bash.blood`, `src/truncate.blood` | Tools |
 | `src/guard.blood` | The files that `write` and `edit` leave alone |
-| `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood`, `src/hub_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, `pib plugins`, what they ask and tell the user, and their place in the agent loop |
+| `src/plugins.blood`, `src/plugin_*.blood`, `src/agent_plugins.blood`, `src/hub_plugins.blood` | [Plugins](docs/plugins.md): the ones that the user allowed, compiling and asking them, those that stay, `pib plugins`, what they ask and tell the user, and their place in the agent loop |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, and their tools |
