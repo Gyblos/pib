@@ -6,8 +6,8 @@ priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
-leaders||every leader of this terminal, as cards
 leader|[name or folder]|start another main session beside this one
+leaders||every leader of this terminal, as cards
 close||close this leader
 model|[search]|choose the model
 scoped-models||choose the models to switch among

@@ -82,6 +82,8 @@ def test_leaders_screen(box):
             t.pump(0.05)
         assert "second" not in t.screen.text(), t.screen.text()
         do(t, "\x1b", r"Closed second")
+        do(t, "/leader\r", r"2 work +\S*work|2 work")
+        assert "New leader" not in t.screen.text(), "/leader opened /leaders"
         end(t)
 
 
