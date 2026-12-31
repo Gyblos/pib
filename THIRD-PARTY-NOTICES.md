@@ -33,3 +33,7 @@ SOFTWARE.
 ## Roboto Mono and Hugeicons
 
 `fonts/` has Pib Mono, made from [Roboto Mono](https://github.com/googlefonts/robotomono), under the [SIL Open Font License](fonts/OFL.txt), and from icons of [Hugeicons](https://hugeicons.com), under the [MIT License](fonts/icons/LICENSE).
+
+## TinyASR and Silero VAD
+
+pib does not come with these. `voice/build.sh` fetches the source of [TinyASR](https://github.com/dkaraush/tinyasr), by dkaraush, to build `pib-ear` with it, and pib downloads its [models](https://huggingface.co/TelegramMessenger/TinyASR) when you ask for them. Both are under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). The models were trained mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3), by ESPnet, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). One of them is [Silero VAD](https://github.com/snakers4/silero-vad), under the MIT License.
