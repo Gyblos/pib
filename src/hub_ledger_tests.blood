@@ -81,7 +81,7 @@ test "reaching the limit stops every session and refuses more tools" {
         reply(mut h, t1, "part", 0.6)
         let _ = sent(mut h, 0)
         reply(mut h, t2, "the rest", 0.4)
-        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.00 of $$1"
         assert h.threads[t1].status == .Stopped
         assert h.threads[t2].status == .Stopped
         assert h.threads[t3].status == .Stopped
@@ -97,7 +97,7 @@ test "reaching the limit stops every session and refuses more tools" {
         // An answer that was on its way still counts.
         reply(mut h, 0, "late", 0.5)
         assert near(h.spent, 1.5)
-        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.00 of $$1"
         // Over the limit, it may spend nothing more than its own process has.
         assert started_with(h, 0) == "0.500000000"
         session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
@@ -123,7 +123,7 @@ test "what the other leaders spend counts for the limit" {
         assert limits_told(sent(mut h, 0)).len() == 0
 
         h.note_elsewhere(0.75)
-        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.00 of $$1"
         close_test_hub(move h)
     }
 }
@@ -136,7 +136,7 @@ test "the limit can be raised, lowered and removed during a run" {
         assert h.capped == ""
 
         assert h.set_limit(.Some(1.0)) == ""
-        assert h.capped == "Spending limit reached: $$2.000 of $$1.000"
+        assert h.capped == "Spending limit reached: $$2.00 of $$1"
         let _ = sent(mut h, 0)
 
         assert h.set_limit(.Some(3.0)) == ""
@@ -299,7 +299,7 @@ test "a limit that is exactly what was spent is reached" {
         attach(mut h, 0)
         reply(mut h, 0, "spent", 2.0)
         assert h.set_limit(.Some(2.0)) == ""
-        assert h.capped == "Spending limit reached: $$2.000 of $$2.000"
+        assert h.capped == "Spending limit reached: $$2.00 of $$2"
         close_test_hub(move h)
     }
 }
@@ -324,11 +324,11 @@ test "the limit is reported once, however much is spent after it" {
         h.limit = .Some(1.0)
         attach(mut h, 0)
         h.note_elsewhere(1.5)
-        assert h.capped == "Spending limit reached: $$1.500 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.50 of $$1"
         let events: u64 = h.events.len()
         h.note_elsewhere(3.0)
         assert h.events.len() == events
-        assert h.capped == "Spending limit reached: $$1.500 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.50 of $$1"
         close_test_hub(move h)
     }
 }
@@ -344,7 +344,7 @@ test "a main session that waits for its threads when the limit is reached ends f
         h.threads[0].inbox.push(Note { from: "t9", text: "a report" })
 
         reply(mut h, t1, "too much", 1.5)
-        assert h.capped == "Spending limit reached: $$1.500 of $$1.000"
+        assert h.capped == "Spending limit reached: $$1.50 of $$1"
         // What was waiting for it is gone: nothing may wake it after this.
         assert h.threads[0].inbox.len() == 0
         // It was not aborted before it settled, yet it must not end as if all was well.
