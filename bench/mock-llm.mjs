@@ -14,7 +14,8 @@
 //        | {"hangup": true}                                 (drop it unanswered, once)
 //        | {"decline": true}                                (stop_reason "refusal" within a message thread)
 // The k-th reply after the script's message runs steps[k]; past the end it answers "done".
-// A later user message without a script (a thread's report, a steer) is answered "noted".
+// A later user message without a script (a thread's report, a steer) is answered "noted". The one
+// that ends a pause of the spending limit is not: the script goes on.
 //
 // usage: node mock-llm.mjs [--port N] [--log FILE] [--bodies FILE] [--cert FILE --key FILE [--http1]] [--idle MS]
 // (prints "listening <port>"). With a certificate it serves https: HTTP/2, or HTTP/1.1 only.
@@ -102,7 +103,9 @@ function plan(messages) {
 		}
 	}
 	const last = messages[messages.length - 1];
-	if (last && last.role === "user" && messages.length - 1 !== at) {
+	// What pib says when a pause of the spending limit ends: the script goes on where it was.
+	const goesOn = last && last.role === "user" && script && /^\[Message from pib\]\nThe spending limit/.test(last.text);
+	if (last && !goesOn && last.role === "user" && messages.length - 1 !== at) {
 		return { step: { text: `noted: ${last.text.slice(0, 60)}` }, delay: 0, k: -1, key: "" };
 	}
 	if (!script) return { step: { text: "ok" }, delay: 0, k: -1, key: "" };

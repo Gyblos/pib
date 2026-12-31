@@ -167,7 +167,7 @@ pub fn Agent.retrying(a: Agent) -> bool {
 /// Whether the spending limit is used up.
 pub fn Agent.over_limit(a: Agent) -> bool {
     match a.max_cost {
-        .Some(limit) => a.spent >= limit,
+        .Some(limit) => reaches(a.spent, limit),
         .None => false,
     }
 }
@@ -259,6 +259,10 @@ fn sleep_ns(ns: u64) needs { std.sys.Clock } {
     let ms: u64 = ns / 1000000
     std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
 }
+
+/// Whether nothing is left of `limit`. A sum of many small costs may fall short of what it should be
+/// by less than anybody could spend.
+fn reaches(spent: f64, limit: f64) -> bool { spent + 0.000001 >= limit }
 
 /// `Spending limit reached: $1.02 of $1.00`.
 pub fn spending_text(spent: f64, limit: f64) -> str {

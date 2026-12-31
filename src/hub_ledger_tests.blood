@@ -371,6 +371,19 @@ test "a limit that is exactly what was spent is reached" {
     }
 }
 
+test "many small costs reach the limit when they should" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.limit = .Some(0.8)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        // Eight times 0.1 is a little less than 0.8, but no session would be allowed to go on.
+        for _ in 0..8 { reply(mut h, t1, "part", 0.1) }
+        assert h.spent < 0.8
+        assert h.capped == "Spending limit reached: $$0.80 of $$0.80"
+        close_test_hub(move h)
+    }
+}
+
 test "a reply that costs nothing tells the others nothing" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
@@ -412,8 +425,10 @@ test "a main session that waits for its threads when the limit is reached ends f
 
         reply(mut h, t1, "too much", 1.5)
         assert h.capped == "Spending limit reached: $$1.50 of $$1"
-        // What was waiting for it is gone: nothing may wake it after this.
-        assert h.threads[0].inbox.len() == 0
+        // What was waiting for it is kept, and doesn't wake it.
+        flush_inboxes(mut h)
+        assert h.threads[0].inbox.len() == 1
+        assert h.idle()
         // It was not aborted before it settled, yet it must not end as if all was well.
         session_line(mut h, 0, r#"{"type":"agent_settled"}"#)
         assert h.threads[0].status == .Failed

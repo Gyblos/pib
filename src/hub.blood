@@ -138,6 +138,14 @@ pub struct Thread {
     priv unanswered: u64 = 0
     /// Process groups of the commands it is running.
     priv groups: Vec<u64> = []
+    /// What the spending limit stopped it in, until the user lets it go on, and whether it is still
+    /// stopping.
+    priv halt: Halt = .Not
+    priv halting: bool = false
+    /// Its line in the record says that it had something left.
+    priv recorded: bool = false
+    /// It starts with the conversation of the session that asked for it.
+    priv fork: bool = false
 }
 
 struct Worker {
@@ -167,8 +175,19 @@ pub struct Hub {
     /// Dollars that this run, all its sessions included, may spend and has spent.
     pub limit: Option<f64> = .None
     pub spent: f64 = 0.0
-    /// Why the hub stopped every session, once it has.
+    /// Why the hub stopped every session, once it has, and since when.
     pub capped: str = ""
+    priv capped_at: u64 = 0
+    /// The limit as the user gave it last: Enter adds as much again.
+    priv step: f64 = 0.0
+    /// The user knows that the limit is near.
+    priv warned: bool = false
+    /// Nobody is there to let it go on.
+    priv headless: bool = false
+    /// The session came with something left from an earlier run, that waits for the user.
+    priv held_over: bool = false
+    /// The session whose record has been read.
+    priv loaded: str = ""
     /// The swarm that the user asked for and the main session has not started.
     pub order: Option<SwarmOrder> = .None
     /// The last one that it has started.
@@ -366,6 +385,14 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         return
     }
     if id == "h-cost" { return }
+    if id == HALT_QUEUE_ID {
+        keep_queue(mut h, i, doc)
+        return
+    }
+    if id == HALT_DONE_ID {
+        halted(mut h, i)
+        return
+    }
     if id == "h-state" {
         if doc.get_view("data") is .Some(data) {
             h.threads[i].session_file = j_str_or(data, "sessionFile", "")
@@ -422,7 +449,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         return
     }
     if kind == "agent_start" {
-        if h.threads[i].wait is .None { h.threads[i].status = .Running }
+        if h.threads[i].wait is .None && !(i > 0 && h.threads[i].on_hold()) { h.threads[i].status = .Running }
     } else if kind == "message_end" {
         if doc.get_view("message") is .Some(m) { session_message(mut h, i, parse_message(m)) }
     } else if kind == "tool_execution_start" {
@@ -554,6 +581,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     flush_inboxes(mut h)
     start_queued(mut h)
     close_finished(mut h, now)
+    clear_kept(mut h)
     std.mem.replace(mut h.events, [])
 }
 
@@ -585,19 +613,19 @@ pub fn Hub.hear(mut h: Hub, outlets: Vec<i32>, version: u64) needs { std.sys.Pol
     h.heard_at = stamp
 }
 
-/// Whether nothing is left to do: the main session and every thread have finished.
+/// Whether nothing is left to do: the main session and every thread have finished, or are paused.
 pub fn Hub.idle(h: Hub) -> bool {
-    if h.grinding() { return false }
+    if h.grinding() && !h.grind_paused() { return false }
     for t in h.threads {
-        if t.status.unfinished() || t.unacked > 0 { return false }
-        if t.inbox.len() > 0 && !t.paused && t.status == .Done { return false }
+        if t.status.unfinished() || t.unacked > 0 && !t.on_hold() || t.halting && t.id != "main" { return false }
+        if t.inbox.len() > 0 && !t.paused && t.status == .Done && h.capped.len() == 0 { return false }
     }
     true
 }
 
 /// Ends every session process.
 pub fn Hub.close(move h: Hub) needs { Sys } {
-    abandon_grind(mut h, "pib was closed")
+    park_grind(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _, swarm: _,
@@ -656,7 +684,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
     allow_more_files()
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), watch: open_watch() }
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch() }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

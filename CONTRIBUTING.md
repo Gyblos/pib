@@ -67,7 +67,7 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), and `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), and `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding).
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), and `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit).
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
@@ -95,7 +95,7 @@ interface or -p --threads
 | `src/guard.blood` | The files that `write` and `edit` leave alone |
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood` | Sessions and compaction |
-| `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, and their tools |
+| `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, and their tools |
 | `src/watch.blood` | Waiting for every session and the keyboard at once |
 | `src/thread_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |

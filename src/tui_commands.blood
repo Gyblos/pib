@@ -388,7 +388,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
 
 priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
-    if ui.editor.text.trim().len() == 0 { return }
+    if ui.editor.text.trim().len() == 0 {
+        if !follow_up { ui_go_on(mut ui, mut h) }
+        return
+    }
     // Only where it was typed: what is pasted may say anything.
     let word: Option<SwarmWord> = if ui.focus == "main" { find_swarm(ui.editor.text) } else { .None }
     let text: str = ui.editor.take()
@@ -408,7 +411,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     if h.capped.len() > 0 {
-        ui_say(mut ui, WARN, "", "${h.capped}. /max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
+        ui_say(mut ui, WARN, "", "${h.capped}. ${if h.offer() is .Some(more) { "Enter in an empty box adds $$${money_limit(more)} and continues, " } else { "" }}/max-cost <dollars> sets a new limit for this run, /max-cost none removes it.")
         ui.editor.set(text)
         return
     }
@@ -494,6 +497,9 @@ priv fn ui_escape(mut ui: Ui, mut h: Hub) needs { Sys } {
         ui_ask(mut h, focus, "u-stop", "abort_bash", [])
     } else if ui.editor.text.starts_with("!") {
         ui.editor.set("")
+    } else if ui.editor.text.trim().len() == 0 && h.left_over() {
+        h.let_go()
+        ui_say(mut ui, DIM, "  ", "Left as it is. What was ready follows your next message.")
     } else if ui.editor.text.trim().len() == 0 && ui.settings.double_escape != "none" {
         if since < 500 {
             let _ = ui_command(mut ui, mut h, if ui.settings.double_escape == "fork" { "/fork" } else { "/tree" })

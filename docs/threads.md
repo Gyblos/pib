@@ -35,6 +35,8 @@ grind it: make startup 100x faster, accept nothing under 2x, every test must pas
 
 It stops at the target, after 5 tries in a row without a win (or as many as you say), when another try does not fit in the money, or when you say so: Esc, or `/stop grind`. That an agent sees nothing left to improve does not stop it.
 
+If the [spending limit](usage.md#spending-limit) comes in the middle of a try, the grind pauses with everything else and goes on with that same try when you say so. If it ended because another try did not fit, the report says how to go on: raise the limit and ask again, from its branch.
+
 At the end you have the number before and after, what was kept, the cost and the branch. Nothing is merged, and your files, your index and your branch stay as they were.
 
 Good to know:
@@ -75,7 +77,7 @@ The model gets these tools:
 | `thread_wait` | Waits and returns the final reports (600 s by default) |
 | `thread_stop` | Stops a thread and the ones under it |
 
-- If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups.
+- If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups. At the [spending limit](usage.md#spending-limit) everything pauses, and the reports wait with the threads until you go on.
 - Limits: 4 threads at once (`--max-threads`; the agents of a swarm don't count), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot. A finished one that gets a message from another session waits for its turn too; when you write to it yourself, it starts at once.
 - With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.**
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
