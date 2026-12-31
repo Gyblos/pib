@@ -230,7 +230,15 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].worktree = ""
         h.threads[k].branch = ""
         h.threads[k].error = "Cannot create a worktree: $why"
-        if h.threads[k].status == .Queued { h.threads[k].status = .Failed }
+        if h.threads[k].status == .Queued {
+            if call_id.len() == 0 {
+                // Of a swarm: no call of its own is answered, so it reports like any other that fails.
+                finish(mut h, k, .Failed)
+                continue
+            }
+            h.threads[k].status = .Failed
+            hub_record(mut h, k)
+        }
         let problem: str = h.threads[k].error.clone()
         answer(mut h, i, call_id, problem, true)
         check_wait(mut h, i, false)
@@ -410,13 +418,15 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     let body: str = "[Message from $sender]\n$message"
     let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
     let none: Vec<Block> = []
+    let later: str = ""
     if h.threads[t].wait is .Some(_) {
         hub_prompt(mut h, t, body, "steer", none)
         end_wait(mut h, t, "A message arrived while you were waiting.")
     } else {
+        if requeue(mut h, t) { later = " At most ${turn_limit(h, t)} run at once, so it starts on it when another finishes." }
         hub_prompt(mut h, t, body, behavior, none)
     }
-    let text: str = "Sent to \"${h.threads[t].name}\" (${h.threads[t].id})."
+    let text: str = "Sent to \"${h.threads[t].name}\" (${h.threads[t].id}).$later"
     answer(mut h, i, call_id, text, false)
 }
 

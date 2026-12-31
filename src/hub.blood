@@ -26,6 +26,8 @@ pub struct HubEvent {
 struct Note {
     from: str
     text: str
+    /// An abort held it back: it goes with what the user says next, even if other threads go on.
+    overdue: bool = false
 }
 
 /// A `thread_wait` call that has not been answered.

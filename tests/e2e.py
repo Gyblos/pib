@@ -840,6 +840,18 @@ def test_session_permissions(box):
     assert found.pop(own) == 0o755 and list(found.values()) == [0o600], found
 
 
+def test_command_output_permissions(box):
+    """The full output of a long command is for the user alone, as the session that has part of it."""
+    folder = os.path.join(box.root, "tmp")
+    os.makedirs(folder)
+    box.env["TMPDIR"] = folder
+    box.pib("-p", "--no-session", scn(call("bash", command="umask 022; seq 1 3000"), say("done")))
+    found = {path: mode for path, mode in modes(folder).items() if "pi-bash-" in path}
+    assert list(found.values()) == [0o600], modes(folder)
+    with open(*found) as f:
+        assert f.read().split() == [str(n) for n in range(1, 3001)]
+
+
 def test_compaction_for_a_model(box):
     """`compaction.modelOverrides` changes when one model's conversation is summarized."""
     settings(box, compaction={"reserveTokens": 100, "keepRecentTokens": 500, "modelOverrides": {"mockant/mock-model": {"reserveTokens": 199_000}}})
@@ -1587,6 +1599,29 @@ def test_threads_queue(box):
     assert lines == ["1", "1", "2", "2", "3", "3"], lines
 
 
+def test_threads_message_waits_its_turn(box):
+    """A message to a finished thread doesn't start it beyond --max-threads, whether its process is still there or not."""
+    def job(n):
+        return scn(call("bash", command=f"echo {n} >> order.txt; sleep 0.5; echo {n} >> order.txt"), say(f"job {n}"))
+
+    main = scn(
+        {"parallel": [call("thread_spawn", task=scn(say("first")), name=name) for name in ("old", "new")]},
+        call("thread_wait"),
+        call("thread_send", to="new", message="just this"),
+        call("thread_wait"),
+        {"parallel": [call("thread_spawn", task=job(1), name="busy"), call("thread_send", to="new", message=job(2))]},
+        call("thread_wait"),
+        call("bash", command="sleep 1.5"),
+        {"parallel": [call("thread_spawn", task=job(3), name="busy again"), call("thread_send", to="old", message=job(4))]},
+        call("thread_wait"),
+        say("TURNS DONE"),
+    )
+    assert box.pib("-p", "--threads", "--max-threads", "1", main).stdout == "TURNS DONE\n"
+    lines = box.read("order.txt").split()
+    assert lines == ["1", "1", "2", "2", "3", "3", "4", "4"], lines
+    assert "starts on it when another finishes" in results(box.mock.requests())
+
+
 def test_threads_talk_and_stop(box):
     talk_and_stop(box)
 
@@ -1893,6 +1928,26 @@ def test_tui_switch_threads(box):
     assert queued, "the message typed to the thread never reached it"
     t.send("\x03")
     t.send("\x03")
+    assert t.close() == 0, t.status
+
+
+def test_tui_look_at_a_queued_thread(box):
+    """Going into a thread that waits for its turn doesn't start it, and shows it working when its turn comes."""
+    first = scn(call("bash", command="sleep 2.5"), say("alpha is over"))
+    second = scn(call("bash", command="echo turn-$((40 + 2))"), say("beta is over"))
+    main = scn({"parallel": [call("thread_spawn", task=first, name="alpha"), call("thread_spawn", task=second, name="beta")]}, call("thread_wait"), say("Both are."))
+    t = box.term("--max-threads", "1")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(main + "\r")
+    assert t.wait_for(r"alpha.*sleep", 10), t.screen.text()
+    t.send("/go beta\r")
+    assert t.wait_for(r"thread t2 · beta · queued", 10), t.screen.text()
+    t.pump(1)
+    assert "turn-42" not in t.screen.text(), t.screen.text()
+    assert t.wait_for(r"turn-42[\s\S]*beta is over\s*\n", 10), t.screen.text()
+    t.send("/main\r")
+    assert t.wait_for(r"Both are\.\s*\n", 10), t.screen.text()
+    t.send("\x04")
     assert t.close() == 0, t.status
 
 

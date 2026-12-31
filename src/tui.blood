@@ -708,7 +708,7 @@ priv fn sure_to_quit(mut all: Vec<Leader>, at: u64, now: u64) -> bool {
 }
 
 /// Does what leader `at` asked for about the others. Returns which one is on screen then.
-priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys } {
+priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options, origin: str) -> u64 needs { Sys } {
     let wish: str = std.mem.replace(mut all[at].ui.wish, "")
     let space: u64 = find_at(wish, " ", 0) ?? return at
     let what: str = wish[0..space].clone()
@@ -719,7 +719,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys
         show_leader(mut all, at, to)
         return to
     }
-    if what == "new" { return add_leader(mut all, at, o, rest) }
+    if what == "new" { return add_leader(mut all, at, o, origin, rest) }
     let gone: u64 = std.text.parse_u64(rest) ?? at
     if gone >= all.len() { return at }
     if all.len() == 1 {
@@ -747,7 +747,7 @@ priv fn grant_wish(mut all: Vec<Leader>, at: u64, o: Options) -> u64 needs { Sys
     here
 }
 
-priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
+priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, saved: std.sys.TtyMode, watcher: std.sys.SignalWatcher) -> u64 needs { Sys, std.sys.Signals, std.sys.Tty } {
     let idle_wait: u64 = 100000000
     let at: u64 = 0
     loop {
@@ -790,7 +790,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sy
         ui_follow_size(mut all[at].ui, term)
         let now: u64 = mono_ms()
         tick_leader(mut all[at], active, elsewhere, now)
-        if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o) }
+        if all[at].ui.wish.len() > 0 { at = grant_wish(mut all, at, o, origin) }
         follow_leaders(mut all, at, now)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
@@ -926,7 +926,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let watched: bool = hub.watch_keyboard()
     let all: Vec<Leader> = []
     all.push(Leader { ui, hub, watched })
-    let at: u64 = ui_loop(mut all, o, term, saved, watcher)
+    let at: u64 = ui_loop(mut all, o, cwd, term, saved, watcher)
     if all[at].ui.board is .Some(_) { close_board(mut all[at].ui) }
     if all[at].ui.lobby is .Some(_) { close_lobby(mut all[at].ui) }
     ui_clear_live(mut all[at].ui)
