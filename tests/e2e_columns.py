@@ -53,13 +53,13 @@ def test_columns_view(box):
     # Its report goes to the main session, whose words are told apart from the thread's.
     see(r"◆ work *│.*\n noted: Report from thread")
     t.send(COLUMNS)
-    text = see(r"◆ pib [\s\S]*\nnoted: hello[\s\S]*✓ hero [\s\S]*report of hero, for the main session[\s\S]*▌ to main ")
+    text = see(r" pib \d[\s\S]*\nnoted: hello[\s\S]*✓ hero [\s\S]*report of hero, for the main session[\s\S]*▌ to main ")
     assert "│" not in text and text.count("noted: hello") == 1, text
     t.send(COLUMNS)
     text = see(r"❯ hello [\s\S]*╰─✓ hero  answered in [\s\S]*The hero is ready\.[\s\S]*Ctrl\+N closes")
     end(t)
     text = t.screen.text()
-    assert "◆ pib" in text and "Threads" not in text and "Session saved" in text, text
+    assert " pib 0." in text and "Threads" not in text and "Session saved" in text, text
 
 
 def test_columns_direct(box):

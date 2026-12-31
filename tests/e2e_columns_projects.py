@@ -284,7 +284,7 @@ def test_columns_projects_quiet(box):
     t.send(ESC)
     t.pump(0.3)
     t.send("\x0e")
-    see(r"◆ pib \d")
+    see(r" pib \d")
     t.pump(0.5)
     asked = runs()
     t.pump(6)
