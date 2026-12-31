@@ -494,6 +494,25 @@ def test_plugins_ask_in_another_leader(box):
     assert t.close() == 0, t.status
 
 
+def test_plugins_ask_in_the_columns(box):
+    """In the view with columns the thread that waits for a yes is under "needs you", and the question is answered there."""
+    allow(box, script(box, "gate", HOOK, GATE))
+    t = box.term(cols=150, rows=44)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("\x0e")
+    assert t.wait_for(r"Ctrl\+N closes", 10), t.screen.text()
+    task = scn(call("bash", command=f"echo risky > {box.work}/seen"), say("The hero is ready."))
+    t.send(scn(call("thread_spawn", task=task, name="hero"), say("On its way.")) + ENTER)
+    assert t.wait_for(r"╰─\? hero  needs you ", 10) and t.wait_for(r"│ NEEDS YOU *\n.*│ \? hero .*\n.*│ │ Really do it\? *\n.*│ ╰─it goes on once you answer", 5), t.screen.text()
+    assert t.wait_for(r"\[t1 hero\] The plugin gate asks: Really do it\?[\s\S]*Let it run\?", 5), t.screen.text()
+    assert not os.path.exists(os.path.join(box.work, "seen"))
+    t.send("\x1b[A" + ENTER)
+    assert t.wait_for(r"╰─✓ hero  answered in [\s\S]*The hero is ready\.", 10), t.screen.text()
+    assert os.path.exists(os.path.join(box.work, "seen")) and "NEEDS YOU" not in t.screen.text(), t.screen.text()
+    t.send(CTRL_D)
+    assert t.close() == 0, t.status
+
+
 def test_plugins_see_the_tools_of_threads(box):
     """A look at `*` sees the calls that start and manage threads too, and those of the threads."""
     seen = os.path.join(box.root, "seen")

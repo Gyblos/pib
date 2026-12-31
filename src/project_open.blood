@@ -40,7 +40,7 @@ priv fn leader_in(all: Vec<Leader>, at: u64, folder: str) -> Option<u64> {
 }
 
 /// Goes to leader `to`, from the screen of projects or from the chat.
-priv fn go_from_shelf(mut all: Vec<Leader>, at: u64, to: u64) -> u64 needs { std.sys.Stdio, std.sys.Clock } {
+priv fn go_from_shelf(mut all: Vec<Leader>, at: u64, to: u64) -> u64 needs { Sys } {
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     show_leader(mut all, at, to)
     to
@@ -77,7 +77,7 @@ fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: s
         return at
     }
     if all.len() >= LEADER_LIMIT {
-        project_says(mut all[at].ui, "$LEADER_LIMIT leaders are open, and there is no room for another: go to one and /close it first")
+        project_says(mut all[at].ui, "$LEADER_LIMIT ${if all[at].ui.view { "chats" } else { "leaders" }} are open, and there is no room for another: go to one and /close it first")
         return at
     }
     let mine: Options = o.clone()

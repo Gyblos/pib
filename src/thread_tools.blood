@@ -11,10 +11,12 @@ pub const GROUPS_EVENT: str = "command_groups"
 
 pub fn thread_specs() -> Vec<ToolSpec> {
     [
+        // `question` is required because Anthropic takes few optional properties among all the strict
+        // tools: two more, and it refuses them all.
         ToolSpec {
             name: "thread_spawn",
             description: "Start a thread: a separate agent session that works on one task in parallel with you. Returns immediately with the thread id. Its final report arrives as a message when it finishes, or call thread_wait to block until then. The thread does not see this conversation unless context is \"fork\", so give it a complete, self-contained task. Use worktree: true when threads may edit the same files.",
-            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"What the thread must do, with all the context it needs"},"name":{"type":"string","description":"Short name shown in the UI"},"context":{"type":"string","enum":["fresh","fork"],"description":"fresh (default) starts from the task only; fork starts from a copy of this conversation"},"model":{"type":"string","description":"Model for the thread, optionally with a thinking level as in sonnet:high (default: the same as yours)"},"cwd":{"type":"string","description":"Working directory (default: yours)"},"worktree":{"type":"boolean","description":"Run in a new git worktree on its own branch"}},"required":["task"]}"#,
+            schema: r#"{"type":"object","properties":{"task":{"type":"string","description":"What the thread must do, with all the context it needs"},"name":{"type":"string","description":"Short name shown in the UI"},"context":{"type":"string","enum":["fresh","fork"],"description":"fresh (default) starts from the task only; fork starts from a copy of this conversation"},"model":{"type":"string","description":"Model for the thread, optionally with a thinking level as in sonnet:high (default: the same as yours)"},"cwd":{"type":"string","description":"Working directory (default: yours)"},"worktree":{"type":"boolean","description":"Run in a new git worktree on its own branch"},"question":{"type":"string","description":"The pib-route id of the user's question this is for; several with commas; \"\" if it has none"}},"required":["task","question"]}"#,
             snippet: "Start a parallel thread (a separate agent session) for one task",
             guidelines: [
                 "Use thread_spawn for independent subtasks that can run in parallel (investigating several areas, long test runs, separate changes). Do small things yourself.",
@@ -50,7 +52,7 @@ pub fn thread_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "thread_send",
             description: "Send a message to a thread (by id or name) or to your parent (\"parent\"). steer is delivered after its current tool calls, follow_up when it would stop; an idle thread starts on it right away.",
-            schema: r#"{"type":"object","properties":{"to":{"type":"string","description":"Thread id, thread name, or parent"},"message":{"type":"string"},"mode":{"type":"string","enum":["steer","follow_up"],"description":"Default: steer"}},"required":["to","message"]}"#,
+            schema: r#"{"type":"object","properties":{"to":{"type":"string","description":"Thread id, thread name, or parent"},"message":{"type":"string"},"mode":{"type":"string","enum":["steer","follow_up"],"description":"Default: steer"},"question":{"type":"string","description":"As in thread_spawn"}},"required":["to","message","question"]}"#,
             snippet: "Send a message to a thread or to your parent",
         },
         ToolSpec {

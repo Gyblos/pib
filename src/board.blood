@@ -326,13 +326,13 @@ fn open_board(mut ui: Ui, h: Hub) needs { std.sys.Stdio } {
     let chosen: str = if ui.focus != "main" || h.threads.len() < 2 { ui.focus.clone() } else { h.threads[1].id.clone() }
     ui.menu = .None
     ui.board = .Some(Board { chosen, answer: Editor {} })
-    full_screen(true)
+    whole_screen(mut ui, true)
     ui.dirty = true
 }
 
 fn close_board(mut ui: Ui) needs { std.sys.Stdio } {
     ui.board = .None
-    full_screen(false)
+    whole_screen(mut ui, false)
     ui.dirty = true
 }
 

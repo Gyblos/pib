@@ -30,13 +30,13 @@ fn open_shelf(mut ui: Ui, search: str) needs { std.sys.Stdio } {
     let s: Shelf = Shelf { list: new_picker("projects", "", [], "") }
     s.list.look_for(search)
     ui.shelf = .Some(s)
-    full_screen(true)
+    whole_screen(mut ui, true)
     ui.dirty = true
 }
 
 fn close_shelf(mut ui: Ui) needs { std.sys.Stdio } {
     ui.shelf = .None
-    full_screen(false)
+    whole_screen(mut ui, false)
     ui.dirty = true
 }
 
@@ -69,7 +69,9 @@ priv fn states_text(all: Vec<ProjectState>, now: u64) -> str {
 fn shelf_news(mut ui: Ui, states: Vec<ProjectState>, problem: str) needs { std.sys.Clock } {
     let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
     let now: u64 = now_ms()
-    if !s.known || states_text(states, now) != states_text(ui.projects, now) { ui.dirty = true }
+    // The column of the view keeps its order.
+    let all: Vec<ProjectState> = if ui.columns is .Some(_) { side_order(states, [], 0, ui.projects) } else { states.clone() }
+    if !s.known || states_text(all, now) != states_text(ui.projects, now) { ui.dirty = true }
     let list: Vec<Choice> = []
     for p in states { list.push(Choice { id: p.id.clone(), text: p.name.clone(), note: short_path(p.folder, ui.home), extra: "${p.branch} ${p.repo}" }) }
     let chosen: str = s.list.selected_id()
@@ -84,7 +86,7 @@ fn shelf_news(mut ui: Ui, states: Vec<ProjectState>, problem: str) needs { std.s
     s.known = true
     if problem != s.broken { ui.dirty = true }
     s.broken = problem.clone()
-    ui.projects = states.clone()
+    ui.projects = all
     ui.shelf = .Some(s)
 }
 

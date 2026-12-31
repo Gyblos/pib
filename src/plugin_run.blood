@@ -42,7 +42,7 @@ pub struct PluginJob {
 }
 
 /// What a plugin is asked.
-pub struct Question {
+pub struct PluginQuestion {
     pub event: str
     pub name: str = ""
     /// JSON, or "" for none.
@@ -52,7 +52,7 @@ pub struct Question {
     pub session: str = ""
 }
 
-pub fn Question.line_of(q: Question) -> str {
+pub fn PluginQuestion.line_of(q: PluginQuestion) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_u64("v", 1)
@@ -80,7 +80,7 @@ fn plugin_env(secrets: Vec<str>) -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Asks the plugin in `program`. One that can't be started has already failed.
-pub fn ask_plugin(name: str, program: str, index: u64, about: str, q: Question, limit_ms: u64, secrets: Vec<str>) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn ask_plugin(name: str, program: str, index: u64, about: str, q: PluginQuestion, limit_ms: u64, secrets: Vec<str>) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let job: PluginJob = PluginJob {
         plugin: name.clone(), index, about: about.clone(), event: q.event.clone(), limit_ms, deadline_ms: mono_ms() + limit_ms,
         input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(),
@@ -107,11 +107,11 @@ pub fn ask_check(wanted: str, agreed: str, cwd: str, trusted: bool, secrets: Vec
     }
     let cmd: std.sys.Command = std.sys.command(own_program())
     for a in ["plugins", "check", wanted.clone(), "--json", "--agreed=$agreed", if trusted { "--approve" } else { "--no-approve" }] { std.sys.arg(mut cmd, a) }
-    start_plugin(mut job, cmd, Question { event: "check", cwd: cwd.clone() }, secrets)
+    start_plugin(mut job, cmd, PluginQuestion { event: "check", cwd: cwd.clone() }, secrets)
     job
 }
 
-priv fn start_plugin(mut job: PluginJob, asked: std.sys.Command, q: Question, secrets: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn start_plugin(mut job: PluginJob, asked: std.sys.Command, q: PluginQuestion, secrets: Vec<str>) needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let cmd: std.sys.Command = asked.clone()
     if q.cwd.len() > 0 { cmd.cwd = q.cwd.clone() }
     cmd.env = .Some(plugin_env(secrets))
@@ -282,7 +282,7 @@ priv fn PluginJob.understood(job: PluginJob, exit: std.sys.Exit) -> PluginReply 
 }
 
 /// Asks and waits, for where nothing else happens meanwhile.
-pub fn ask_plugin_now(name: str, program: str, q: Question, limit_ms: u64, secrets: Vec<str>) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn ask_plugin_now(name: str, program: str, q: PluginQuestion, limit_ms: u64, secrets: Vec<str>) -> PluginReply needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let job: PluginJob = ask_plugin(name, program, 0, "", q, limit_ms, secrets)
     while !job.done() { job.step(50000000) }
     let reply: PluginReply = job.answer()
@@ -291,7 +291,7 @@ pub fn ask_plugin_now(name: str, program: str, q: Question, limit_ms: u64, secre
 }
 
 /// Asks plugin `index` of the set.
-pub fn PluginSet.ask(s: PluginSet, index: u64, about: str, q: Question, limit_ms: u64) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn PluginSet.ask(s: PluginSet, index: u64, about: str, q: PluginQuestion, limit_ms: u64) -> PluginJob needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     let p: view Plugin = s.list[index]
     ask_plugin(p.name, plugin_program(s.dir, p.sha), index, about, q, limit_ms, s.secrets)
 }
@@ -300,7 +300,7 @@ pub fn PluginSet.ask(s: PluginSet, index: u64, about: str, q: Question, limit_ms
 fn run_plugin_command(s: PluginSet, text: str, cwd: str, session: str, watcher: std.sys.SignalWatcher) -> Option<PluginReply> needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     let (name, line) = s.called(text) ?? return .None
     let (index, limit) = s.owner("command", name) ?? return .None
-    let job: PluginJob = s.ask(index, name, Question { event: "command", name: name.clone(), line, cwd: cwd.clone(), session: session.clone() }, limit)
+    let job: PluginJob = s.ask(index, name, PluginQuestion { event: "command", name: name.clone(), line, cwd: cwd.clone(), session: session.clone() }, limit)
     let stopped: bool = false
     while !job.done() && !stopped {
         job.step(50000000)

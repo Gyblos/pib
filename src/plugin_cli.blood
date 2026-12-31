@@ -108,7 +108,7 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
         .Some(a) => a.encode(),
         .None => if event == "command" { "" } else { "{}" },
     }
-    let q: Question = Question { event, name, args, line: j_str_or(doc, "line", ""), cwd: j_str_or(doc, "cwd", cwd), session: "try" }
+    let q: PluginQuestion = PluginQuestion { event, name, args, line: j_str_or(doc, "line", ""), cwd: j_str_or(doc, "cwd", cwd), session: "try" }
     let started: u64 = mono_ms()
     let reply: PluginReply = ask_plugin_now(p.name, plugin_program(config.dir, p.sha), q, ms, config.settings.secret_env)
     let took: u64 = mono_ms() - started

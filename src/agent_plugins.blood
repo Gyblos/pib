@@ -45,7 +45,7 @@ priv fn ask_next(mut a: Agent, i: u64, from: u64) needs { Sys } {
 }
 
 priv fn ask_about(mut a: Agent, call: Block, event: str, index: u64, limit: u64) needs { Sys } {
-    let q: Question = Question { event: event.clone(), name: call.name.clone(), args: call.text.clone(), cwd: a.cwd.clone(), session: a.session.id.clone() }
+    let q: PluginQuestion = PluginQuestion { event: event.clone(), name: call.name.clone(), args: call.text.clone(), cwd: a.cwd.clone(), session: a.session.id.clone() }
     a.asks.push(a.plugins.ask(index, call.id, q, limit))
 }
 

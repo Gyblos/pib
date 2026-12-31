@@ -383,7 +383,7 @@ def test_tui_files(box):
     ui.do("/copy\r", r"Copied last agent message")
     assert read(folder, "copied") == "noted: plant beans"
     ui.do("/name\r", r"This session has no name")
-    ui.do("/name Garden\r", r"Session named")
+    ui.do("/name Garden\r", r"Session named Garden *\n")
     ui.do("/name\r", r"Session name: Garden")
     ui.do('/export "my page.html"\r', r"Session exported to: my page\.html")
     assert "plant beans" in box.read("my page.html")

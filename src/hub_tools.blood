@@ -103,6 +103,10 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     }
     h.held_over = false
     h.loaded = ""
+    h.questions = []
+    h.reading = []
+    h.just_read = []
+    h.asides = []
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)
@@ -297,6 +301,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         return
     }
     let k: u64 = enlist_thread(mut h, i, args)
+    if i == 0 { question_taken(mut h, k, true, j_str_or(args, "question", "")) }
     settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
 }
 
@@ -382,6 +387,9 @@ fn settle_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { S
     begin_thread(mut h, k, i, call_id, fork)
 }
 
+/// How the task of a thread starts when it has the history of the session that asked for it.
+const FORK_START: str = "You are now a separate thread, forked from the conversation above. Your task:"
+
 /// Gives thread `k` its task, now that its folder is there, and tells session `i` about it.
 fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sys } {
     let id: str = h.threads[k].id.clone()
@@ -396,7 +404,7 @@ fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sy
     let forked: bool = fork && file.len() > 0 && h.threads[i].session_file.len() > 0 && fork_history(h.threads[i].session_file, file, cwd)
     let advice: str = if h.threads[k].rush { REPORT_ADVICE.clone() } else { "" }
     let first: str = if forked {
-        "You are now a separate thread, forked from the conversation above. Your task:\n\n${h.threads[k].task}$advice"
+        "$FORK_START\n\n${h.threads[k].task}$advice"
     } else {
         "${h.threads[k].task}$advice"
     }
@@ -465,6 +473,9 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     } else {
         "thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     }
+    if i == 0 { question_taken(mut h, t, false, j_str_or(args, "question", "")) }
+    // Whoever sent it waits for an answer, whatever the user is talking about with it.
+    h.threads[t].owes = true
     let body: str = "[Message from $sender]\n$message"
     let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
     let none: Vec<Block> = []

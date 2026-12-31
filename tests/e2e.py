@@ -2038,8 +2038,8 @@ def test_rpc_own_commands(box):
 
 def main():
     wanted = sys.argv[1:]
-    import e2e_crew, e2e_delusional, e2e_grind, e2e_leaders, e2e_login, e2e_pause, e2e_plan, e2e_plugins, e2e_projects, e2e_review, e2e_swarm, e2e_tui
-    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders), **vars(e2e_crew), **vars(e2e_grind), **vars(e2e_delusional), **vars(e2e_pause), **vars(e2e_projects), **vars(e2e_review), **vars(e2e_login), **vars(e2e_plan), **vars(e2e_plugins)}
+    import e2e_columns, e2e_columns_projects, e2e_crew, e2e_delusional, e2e_grind, e2e_leaders, e2e_login, e2e_pause, e2e_plan, e2e_plugins, e2e_projects, e2e_review, e2e_swarm, e2e_tui
+    found = {**globals(), **vars(e2e_tui), **vars(e2e_swarm), **vars(e2e_leaders), **vars(e2e_crew), **vars(e2e_grind), **vars(e2e_delusional), **vars(e2e_pause), **vars(e2e_projects), **vars(e2e_review), **vars(e2e_login), **vars(e2e_plan), **vars(e2e_plugins), **vars(e2e_columns), **vars(e2e_columns_projects)}
     tests = [(n[5:], f) for n, f in found.items() if n.startswith("test_") and callable(f)]
     if wanted:
         tests = [(n, f) for n, f in tests if n in wanted]

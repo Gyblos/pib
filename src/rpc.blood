@@ -34,6 +34,7 @@ priv struct Rpc {
     asks: Vec<PluginAsk> = []
     /// Whether the session has been told how plugins are made.
     told_plugins: bool = false
+    asides: Vec<Aside> = []
     /// Command output to add to the context once the agent is idle.
     notes: Vec<Message> = []
     /// Whether a hub is listening, and the commands it has been told of.
@@ -476,6 +477,29 @@ priv fn step_shells(mut r: Rpc, wait: u64) needs { Sys } {
     }
 }
 
+/// Answers the side questions that have their reply. What they cost counts for the limit.
+priv fn step_asides(mut r: Rpc, mut agent: Agent, wait: u64) needs { Sys } {
+    if r.asides.len() == 0 { return }
+    let asides: Vec<Aside> = std.mem.replace(mut r.asides, [])
+    for one in move asides {
+        let aside: Aside = one
+        let _ = aside.stream.poll(wait)
+        if !aside.stream.done {
+            r.asides.push(move aside)
+            continue
+        }
+        let Aside { id, stream } = move aside
+        let (reply, spare) = stream.finish()
+        close_spare(move spare)
+        agent.spent += reply.usage.cost_total()
+        agent.on_plan += reply.usage.plan
+        match aside_answer(reply) {
+            .Ok(data) => ok(mut r, id, "aside", data),
+            .Err(why) => refuse(mut r, id, "aside", why),
+        }
+    }
+}
+
 priv fn cancel_shells(mut r: Rpc) needs { Sys } {
     let shells: Vec<Shell> = std.mem.replace(mut r.shells, [])
     for s in move shells {
@@ -503,7 +527,7 @@ priv fn plugin_command(mut r: Rpc, mut agent: Agent, text: str, id: str, behavio
     agent.refresh_plugins()
     let (name, rest) = agent.plugins.called(text) ?? return false
     let (index, limit) = agent.plugins.owner("command", name) ?? return false
-    let q: Question = Question { event: "command", name: name.clone(), line: rest, cwd: r.cwd.clone(), session: agent.session.id.clone() }
+    let q: PluginQuestion = PluginQuestion { event: "command", name: name.clone(), line: rest, cwd: r.cwd.clone(), session: agent.session.id.clone() }
     r.asks.push(PluginAsk { job: agent.plugins.ask(index, name, q, limit), id: id.clone(), behavior: behavior.clone() })
     true
 }
@@ -885,6 +909,11 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
     } else if kind == "plugin_check" {
         // pib's own: it makes a plugin ready, for the user to be asked about it.
         r.asks.push(PluginAsk { job: ask_check(j_str_or(command, "plugin", ""), j_str_or(command, "agreed", ""), r.cwd, r.config.trusted(), r.config.settings.secret_env), id: id.clone() })
+    } else if kind == "aside" {
+        match move agent.ask_aside(j_str_or(command, "message", "")) {
+            .Ok(stream) => r.asides.push(Aside { id: id.clone(), stream }),
+            .Err(why) => refuse(mut r, id, kind, why),
+        }
     } else if kind == "get_commands" {
         agent.refresh_plugins()
         let skills: Vec<Skill> = []
@@ -1054,8 +1083,8 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let eof: bool = false
     while r.open && !eof {
-        let active: bool = agent.busy() || r.shells.len() > 0 || r.asks.len() > 0
-        let outside: bool = agent.waits_outside() && r.shells.len() == 0 && r.asks.len() == 0
+        let active: bool = agent.busy() || r.shells.len() > 0 || r.asks.len() > 0 || r.asides.len() > 0
+        let outside: bool = agent.waits_outside() && r.shells.len() == 0 && r.asks.len() == 0 && r.asides.len() == 0
         if !read_stdin(mut input, if active && !outside { 0 } else { 100000000 }) { eof = true }
         loop {
             match take_line(mut input) {
@@ -1068,6 +1097,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
         step_shells(mut r, 10000000)
         step_plugins(mut r, mut agent, 10000000)
+        step_asides(mut r, mut agent, if agent.busy() { 0 } else { 10000000 })
         if agent.busy() {
             publish(mut r, agent.step(if outside { 0 } else { 10000000 }))
         } else {
@@ -1093,7 +1123,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
 }
 
 priv fn finish_rpc(move r: Rpc) needs { Sys } {
-    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asks, told_plugins: _, notes: _, under_hub: _, told: _, open: _ } = move r
+    let Rpc { skills: _, templates: _, options: _, config: _, cwd: _, compacting: _, shells, asks, told_plugins: _, asides, notes: _, under_hub: _, told: _, open: _ } = move r
     for s in move shells {
         let Shell { job, id: _, command: _, exclude: _, seen: _ } = move s
         let _ = job.into_result()
@@ -1101,5 +1131,10 @@ priv fn finish_rpc(move r: Rpc) needs { Sys } {
     for q in move asks {
         let PluginAsk { job, id: _, behavior: _ } = move q
         job.stop()
+    }
+    for one in move asides {
+        let Aside { id: _, stream } = move one
+        let (_, spare) = stream.finish()
+        close_spare(move spare)
     }
 }

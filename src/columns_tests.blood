@@ -1,0 +1,300 @@
+/// The view with columns: who takes each question, what the main session hears of it, how the threads
+/// are grouped, and what part of the chat shows.
+namespace pib;
+
+/// The main session reads what the hub has sent it.
+priv fn reads(mut h: Hub) needs { Sys } {
+    for line in prompts(sent(mut h, 0)) { session_line(mut h, 0, "{\"type\":\"message_end\",\"message\":{\"role\":\"user\",\"content\":${j_quote(said(line, "message"))}}}") }
+}
+
+priv fn takers(h: Hub, id: str) -> str {
+    let out: Vec<str> = []
+    for one in h.questions[h.question(id) ?? return "gone"].takers { out.push("${one.thread}${if one.fresh { "+" } else { "" }}${if one.over > 0 { "." } else { "" }}") }
+    std.text.join(out, " ")
+}
+
+test "each question knows which thread took it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let first: str = h.ask_main("make it fast", "steer")
+        let second: str = h.ask_main("and translate it", "steer")
+        // Both are read at once: each thread is about the first one without any.
+        reads(mut h)
+        assert h.questions[0].read > 0 && h.questions[1].read > 0
+        reply(mut h, 0, "On it", 0.0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"words","task":"go"}"#)
+        assert takers(h, first) == "t1+" && takers(h, second) == "t2+"
+        finish_turn(mut h, 0)
+        assert h.questions[1].ended > 0
+        // One for a thread that is there.
+        let third: str = h.ask_main("is it ready?", "steer")
+        reads(mut h)
+        reply(mut h, 0, "I ask", 0.0)
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"hero","message":"ready?"}"#)
+        assert takers(h, third) == "t1"
+        reply(mut h, 1, "yes", 0.0)
+        finish_turn(mut h, 1)
+        assert takers(h, first) == "t1+." && takers(h, third) == "t1." && takers(h, second) == "t2+"
+        // What it does by itself later is about none of them.
+        finish_turn(mut h, 0)
+        session_line(mut h, 0, r#"{"type":"message_end","message":{"role":"user","content":"Report from thread"}}"#)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"more","task":"go"}"#)
+        assert takers(h, third) == "t1."
+        close_test_hub(move h)
+    }
+}
+
+test "the main session says which question a thread is for" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let first: str = h.ask_main("test it", "steer")
+        let second: str = h.ask_main("which port?", "steer")
+        let third: str = h.ask_main("fix the crash", "steer")
+        reads(mut h)
+        let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"fix\",\"task\":\"go\",\"question\":\"$third\"}")
+        let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"tests\",\"task\":\"go\",\"question\":\"$first, $third\"}")
+        assert takers(h, first) == "t2+" && takers(h, second) == "" && takers(h, third) == "t1+ t2+"
+        // An id that isn't one is as good as none: what counts is the order.
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"fix","message":"and this","question":"zz"}"#)
+        assert takers(h, second) == "t1"
+        // A thread that is also for another question goes on without the one that leaves.
+        assert h.move_question(first, "new") == "" && h.threads[2].status.unfinished()
+        close_test_hub(move h)
+    }
+}
+
+test "a question is answered when the main session has written an answer" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let port: str = h.ask_main("which port?", "steer")
+        reads(mut h)
+        session_line(mut h, 0, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{}}],"stopReason":"toolUse"}}"#)
+        let hero: str = h.ask_main("make it fast", "steer")
+        reads(mut h)
+        // It was only looking: the first one goes on, and the thread is not about it.
+        assert h.questions[0].ended == 0
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
+        assert takers(h, port) == "" && takers(h, hero) == "t1+"
+        reply(mut h, 0, "Port 80, and hero is on it.", 0.0)
+        assert h.questions[0].ended > 0 && h.questions[1].ended > 0
+        close_test_hub(move h)
+    }
+}
+
+test "a note for the main session stays when pib quits" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let t: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t)
+        assert h.tell_directly("t1", "smaller image", "steer")
+        reply(mut h, t, "60 kB now", 0.0)
+        finish_turn(mut h, t)
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        ready(mut resumed, "s1")
+        assert resumed.asides.len() == 1 && resumed.asides == h.asides
+        // Taken back before it is read, it waits for the next message; once it goes, it is not told again.
+        let text: str = "and now?${take_asides(mut resumed)}"
+        assert text.contains("60 kB now") && resumed.asides.len() == 0
+        return_asides(mut resumed, text)
+        assert resumed.asides == h.asides && "and now?${take_asides(mut resumed)}" == text
+        let last: Hub = test_hub()
+        last.folder = h.folder.clone()
+        ready(mut last, "s1")
+        assert last.asides.len() == 0
+        close_test_hub(move last)
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
+test "what the user has read is not told again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for watched in [true, false] {
+            let h: Hub = test_hub()
+            attach(mut h, 0)
+            h.watched = watched
+            let t: u64 = add_thread(mut h, "t1", "main", .Running)
+            attach(mut h, t)
+            h.threads[0].status = .Waiting
+            reply(mut h, t, "ready", 0.0)
+            finish_turn(mut h, t)
+            flush_inboxes(mut h)
+            let text: str = said(prompts(sent(mut h, 0))[0], "message")
+            assert text.contains("Don't repeat it") == watched && without_note(text).ends_with("ready")
+            close_test_hub(move h)
+        }
+    }
+}
+
+test "what the user agrees with a thread is a note for the main session, not a report" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t: u64 = add_thread(mut h, "t1", "main", .Done)
+        attach(mut h, t)
+        assert h.tell_directly("t1", "smaller image", "steer")
+        reply(mut h, t, "60 kB now", 0.0)
+        finish_turn(mut h, t)
+        assert h.threads[0].inbox.len() == 0
+        flush_inboxes(mut h)
+        assert h.idle() && sent(mut h, 0).len() == 0
+        let _ = h.ask_main("and now?", "steer")
+        let text: str = said(prompts(sent(mut h, 0))[0], "message")
+        assert text.contains("directly with thread \"name-t1\" (t1): smaller image\nIt ended with: 60 kB now") && without_note(text) == "and now?"
+        assert h.asides.len() == 0
+        // One that was at work for the main session still owes it a report.
+        h.threads[t].status = .Running
+        assert h.tell_directly("t1", "hurry", "steer")
+        reply(mut h, t, "all done", 0.0)
+        finish_turn(mut h, t)
+        assert h.threads[0].inbox.len() == 1 && h.asides.len() == 1 && !h.asides[0].contains("ended with")
+        close_test_hub(move h)
+    }
+}
+
+test "threads that the user starts have the same limits" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        assert h.open_thread("look at the first one") is .Ok(_)
+        assert h.open_thread("and the other") is .Ok(_)
+        assert statuses(h) == "running queued"
+        assert h.threads[1].name == "look at the first" && h.threads[1].parent == "main" && h.threads[1].depth == 1
+        h.threads[2].status = .Done
+        // Talking to one that has finished doesn't put one more to work either.
+        assert h.tell_directly("t2", "go on", "steer") && h.threads[2].status == .Queued
+        h.options.max_depth = 0
+        assert h.open_thread("one more") is .Err(_)
+        close_test_hub(move h)
+    }
+}
+
+test "a question changes hands" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t: u64 = add_thread(mut h, "t9", "main", .Done)
+        attach(mut h, t)
+        h.spawned = 9
+        let id: str = h.ask_main("make it fast", "steer")
+        reads(mut h)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
+        // The thread that was only for it stops, and the main session, which is still at it, leaves it.
+        assert h.move_question(id, "t9") == ""
+        assert h.threads[2].status == .Stopped && takers(h, id) == "t9"
+        assert said(prompts(sent(mut h, 0))[0], "message").starts_with("[Message from pib]\nThe user has given this to thread \"t9\", so leave it")
+        assert said(prompts(sent(mut h, t))[0], "message") == "make it fast"
+        // One with other things to do is told, and goes on.
+        assert h.move_question(id, "new") == ""
+        assert h.threads[t].status == .Running && said(prompts(sent(mut h, t))[0], "message").contains("a new thread, so leave it")
+        assert takers(h, id) == "t11+" && h.questions.len() == 1
+        assert h.move_question(id, "main") == "" && takers(h, id) == ""
+        assert route_of(said(prompts(sent(mut h, 0))[0], "message")) == id
+        assert h.move_question(id, "nobody").len() > 0 && h.move_question("none", "new").len() > 0
+        // One that waits in the queue of the main session comes out of it, and the others go back.
+        assert h.move_question(id, "t9") == ""
+        assert said(sent(mut h, 0)[0], "type") == "clear_queue"
+        session_line(mut h, 0, "{\"type\":\"response\",\"id\":\"h-take-$id\",\"command\":\"clear_queue\",\"success\":true,\"data\":{\"steering\":[\"other\",${j_quote("make it fast${route_note(id, true)}")}],\"followUp\":[\"later\"]}}")
+        let back: Vec<str> = sent(mut h, 0)
+        assert back.len() == 2 && said(back[0], "type") == "steer" && said(back[0], "message") == "other" && said(back[1], "type") == "follow_up"
+        close_test_hub(move h)
+    }
+}
+
+priv fn column_lines(ui: Ui, h: Hub, now: u64, height: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in seen(thread_column(ui, h, now, 44, height)) {
+        if line.len() > 0 { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn column_text(ui: Ui, h: Hub, now: u64, height: u64) -> str { std.text.join(column_lines(ui, h, now, height), "\n") }
+
+test "the threads are grouped by what the user can do about them" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 100)
+        h.threads[0].status = .Waiting
+        let asks: u64 = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
+        let lead: u64 = enlist(mut ui, mut h, "t2", "main", .Waiting, 1000)
+        let deep: u64 = enlist(mut ui, mut h, "t3", "t2", .Running, 1000)
+        let hand: u64 = enlist(mut ui, mut h, "t4", "t2", .Running, 1000)
+        let read: u64 = enlist(mut ui, mut h, "t5", "main", .Running, 1000)
+        let old: u64 = enlist(mut ui, mut h, "t6", "main", .Running, 1000)
+        let bad: u64 = enlist(mut ui, mut h, "t7", "main", .Running, 1000)
+        changes_two(mut ui, h, read, "/work/a.py", 2000)
+        h.threads[hand].activity = "bash make"
+        let _ = over(mut ui, mut h, asks, .Done, "Merge it?", 3000)
+        let _ = over(mut ui, mut h, deep, .Done, "over", 3000)
+        let _ = over(mut ui, mut h, read, .Done, "It is ready.", 4000)
+        let _ = over(mut ui, mut h, old, .Done, "Old news.", 2000)
+        h.threads[bad].error = "no such model"
+        let _ = over(mut ui, mut h, bad, .Failed, "", 5000)
+        ui.unread = ["t1", "t5", "t7"]
+        assert h.threads[lead].status == .Waiting
+        same_lines(column_lines(ui, h, 64000, 40), [
+            "Threads ? 1 ● 3 ✓ 2",
+            "NEEDS YOU",
+            "? t1 waits 1m",
+            "│ Merge it?",
+            "╰─y yes · n no · Enter talk to it",
+            "WORKING",
+            "◌ t2 waiting for 1 thread 1m",
+            "├─✓ t3 over 1m",
+            "╰─● t4 Run make 1m",
+            "READY TO READ",
+            "✗ t7 no such model 59s",
+            "✓ t5 It is ready. 1m",
+            "╰─+2 -1 · 1 file",
+            "IDLE",
+            "· t6 1m",
+        ])
+        // With less room, a line for each one; and never more lines than there are.
+        let short: str = column_text(ui, h, 64000, 16)
+        assert short.contains("? t1 Merge it? waits 1m") && !short.contains("Enter talk") && !short.contains("+2 -1")
+        assert thread_column(ui, h, 64000, 44, 9).len() == 9 && column_text(ui, h, 64000, 9).contains("more")
+        // Left for later, it only waits.
+        ui.left = ["t1"]
+        ui.unread = []
+        assert column_text(ui, h, 64000, 40).starts_with("Threads ● 3\nWORKING")
+        // While the main session works on what it was told, the question is for it.
+        ui.left = []
+        h.threads[0].status = .Running
+        assert !column_text(ui, h, 64000, 40).contains("NEEDS YOU")
+        close_test_hub(move h)
+    }
+}
+
+test "the chat shows its end, or stays where the user left it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let ui: Ui = crew_ui(h, 40)
+        for k in 0..20 { ui_line(mut ui, "line $k") }
+        let (tail, below) = page_window(ui, h, 5, 0)
+        assert tail[0] == "line 15" && tail[4] == "line 19" && below == 0
+        ui.scroll = .Some(3)
+        let (some, more) = page_window(ui, h, 5, 0)
+        assert some[0] == "line 3" && some[4] == "line 7" && more == 12
+        for k in 20..30 { ui_line(mut ui, "line $k") }
+        assert page_window(ui, h, 5, 0).0[0] == "line 3"
+        // A line that stands for two counts as two.
+        ui.scroll = .None
+        h.questions.push(Question { id: "q", text: "a", sent: 0, read: 1, takers: [Taker { thread: "t1", since: 0 }, Taker { thread: "t2", since: 0 }] })
+        let _ = add_thread(mut h, "t1", "main", .Queued)
+        let _ = add_thread(mut h, "t2", "main", .Queued)
+        ui_line(mut ui, "${RECEIPT}q")
+        let lines: Vec<str> = seen(page_window(ui, h, 3, 0).0)
+        assert lines[0] == "line 29" && lines[1] == "├─◌ name-t1 waits its turn" && lines[2] == "╰─◌ name-t2 waits its turn"
+        close_test_hub(move h)
+    }
+}

@@ -209,7 +209,7 @@ priv fn check_in(folder: str, found: PluginFound, view: [u8], config: Config, cw
         std.sys.IoError { kind, path } => return .Err("Cannot prepare the plugin: ${kind.message()} ($path)"),
     }
     // The first run of a new program takes longer on macOS, which looks at it: not later, but now.
-    let q: Question = Question { event: "offers", cwd: cwd.clone() }
+    let q: PluginQuestion = PluginQuestion { event: "offers", cwd: cwd.clone() }
     let answer: str = match ask_plugin_now(name, program, q, 20000, config.settings.secret_env) {
         .Result { text, .. } => text,
         .Failed { why } => return .Err("Asked what it offers, $why"),

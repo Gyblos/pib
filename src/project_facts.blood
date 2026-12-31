@@ -55,6 +55,8 @@ struct ProjectState {
 const CHATS_SHOWN: u64 = 5
 /// How many times git runs at once, so that a slow folder doesn't hold up the rest.
 priv const COUNTS_AT_ONCE: u64 = 3
+/// After how long without a key nobody is thought to be there.
+priv const AWAY_MS: u64 = 300000
 /// How long the interface may be busy with this each time.
 priv const LOOK_MS: u64 = 8
 
@@ -115,6 +117,14 @@ struct ProjectWatch {
     priv cloning: Option<BashJob> = .None
     /// The screen of projects was open the last time.
     priv shown: bool = false
+    /// When the last key came, and whether there was somebody to look the last time.
+    priv typed_at: u64 = 0
+    priv looked: bool = false
+    /// The folders where a leader works or has just worked, and when that was.
+    priv stirred: Vec<(str, u64)> = []
+    /// For the column of the view: when it was last told, and for which leader and project.
+    priv told_at: u64 = 0
+    priv told_for: str = ""
 }
 
 fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is .Some(_) }
@@ -122,7 +132,7 @@ fn ProjectWatch.busy(w: ProjectWatch) -> bool { w.jobs.len() > 0 || w.cloning is
 fn ProjectWatch.close(move w: ProjectWatch) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
     drop_counts(mut w)
     stop_clone(mut w)
-    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, raises: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _ } = move w
+    let ProjectWatch { dir: _, list: _, own: _, stamp: _, stamp_at: _, open: _, raises: _, facts: _, jobs, titles: _, homes: _, reading: _, cloning, shown: _, typed_at: _, looked: _, stirred: _, told_at: _, told_for: _ } = move w
     for j in move jobs { end_count(move j) }
     match move cloning {
         .Some(job) => { let _ = job.into_result() },
@@ -299,14 +309,14 @@ priv fn list_chats(mut w: ProjectWatch, o: Options, config: Config, folder: str)
 }
 
 /// Lists the chats of the folders in `order`, for no longer than a moment, and reads the titles of
-/// those of the first one.
-priv fn read_chats(mut w: ProjectWatch, o: Options, config: Config, order: Vec<str>, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+/// those of the first one. Those in `lively` are listed again soon.
+priv fn read_chats(mut w: ProjectWatch, o: Options, config: Config, order: Vec<str>, lively: Vec<str>, now: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     w.reading = false
     if o.no_session { return }
     let until: u64 = now + LOOK_MS
     for n in 0..order.len() {
         let k: u64 = w.facts_of(order[n])
-        if w.facts[k].listed_at == 0 || now >= w.facts[k].listed_at + (if n == 0 { 3000 } else { 30000 }) {
+        if w.facts[k].listed_at == 0 || now >= w.facts[k].listed_at + (if lively.contains(order[n]) { 3000 } else { 30000 }) {
             if mono_ms() >= until {
                 w.reading = true
                 return
@@ -362,6 +372,14 @@ fn used_folders(o: Options, config: Config, cwd: str) -> Vec<(str, u64)> needs {
 // ---------------------------------------------------------------------------------------------
 // All of it together
 
+/// Counts a leader among those of its project.
+fn tally(mut s: ProjectState, c: LeaderCard) {
+    if c.busy { s.working += if c.working > 0 { c.working } else { 1 } }
+    let asks: u64 = c.needs + c.calls
+    s.asking += if asks == 0 && c.news == "asks" { 1 } else { asks }
+    if c.news == "paused" { s.paused += 1 } else if c.news == "failed" { s.failed += 1 } else if c.news == "done" && asks == 0 { s.ready += 1 }
+}
+
 /// What is known now of every project, in the order of the list. `cards` are the leaders of this
 /// terminal, the one on screen being `here`.
 fn project_states(w: ProjectWatch, cards: Vec<LeaderCard>, here: u64) -> Vec<ProjectState> {
@@ -393,8 +411,7 @@ fn project_states(w: ProjectWatch, cards: Vec<LeaderCard>, here: u64) -> Vec<Pro
             if c.folder != p.folder { continue }
             s.leaders.push(k)
             if k == here { s.here = true }
-            if c.busy { s.working += if c.working > 0 { c.working } else { 1 } }
-            if c.calls > 0 || c.news == "asks" { s.asking += 1 } else if c.news == "paused" { s.paused += 1 } else if c.news == "failed" { s.failed += 1 } else if c.news == "done" { s.ready += 1 }
+            tally(mut s, c)
         }
         out.push(s)
     }
@@ -498,48 +515,101 @@ priv fn tell_leaders(mut w: ProjectWatch, mut all: Vec<Leader>) needs { Sys } {
     w.open = open
 }
 
-/// Keeps up with the projects: their names and limits always, and the rest while leader `at` shows them.
-fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { Sys } {
+/// Whether somebody may be looking at the screen: the terminal says when they go to another window,
+/// and where it doesn't, a while without a key and with nothing at work says the same.
+priv fn somebody_looks(front: bool, without_a_key: u64, busy: bool) -> bool { front && (busy || without_a_key < AWAY_MS) }
+
+/// The same for this moment. What was changed while nobody looked is asked about at once.
+priv fn ProjectWatch.watched(mut w: ProjectWatch, all: Vec<Leader>, at: u64, typed: bool, now: u64) -> bool {
+    if typed || w.typed_at == 0 { w.typed_at = now }
+    let looks: bool = somebody_looks(all[at].ui.looking, now - w.typed_at, all.any({ l => l.busy }))
+    if looks && !w.looked {
+        for k in 0..w.facts.len() {
+            if now >= w.facts[k].asked_at + 5000 { w.facts[k].asked_at = 0 }
+            w.facts[k].listed_at = 0
+        }
+    }
+    w.looked = looks
+    looks
+}
+
+/// The folders where something may be changing: a leader is at work or was a moment ago.
+priv fn ProjectWatch.stir(mut w: ProjectWatch, all: Vec<Leader>, now: u64) -> Vec<str> {
+    let kept: Vec<(str, u64)> = []
+    for l in all {
+        if l.busy && !kept.any({ k => k.0 == l.ui.cwd }) { kept.push((l.ui.cwd.clone(), now)) }
+    }
+    for s in w.stirred {
+        if now < s.1 + 6000 && !kept.any({ k => k.0 == s.0 }) { kept.push(s.clone()) }
+    }
+    w.stirred = kept
+    let out: Vec<str> = []
+    for s in w.stirred { out.push(s.0.clone()) }
+    out
+}
+
+/// Keeps up with the projects: their names and limits always, and the rest while leader `at` shows
+/// them, on their screen or in the view with columns.
+fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64, typed: bool) needs { Sys } {
     let now: u64 = mono_ms()
-    let shown: bool = false
+    let shelf: bool = false
     if all[at].ui.shelf is .Some(s) {
-        shown = true
+        shelf = true
         if !s.known { w.renew() }
     }
     // What was changed there counts at once.
-    if w.shown && !shown { w.renew() }
-    w.shown = shown
+    if w.shown && !shelf { w.renew() }
+    w.shown = shelf
     refresh_list(mut w, now)
     tell_leaders(mut w, mut all)
     follow_clone(mut w, mut all, at, now)
-    if all[at].ui.shelf is .None {
+    let many: bool = w.list.all.len() > 1
+    if all[at].ui.many != many {
+        all[at].ui.many = many
+        columns_many(mut all[at].ui, mut all[at].hub, many)
+    }
+    let column: bool = projects_shown(all[at].ui)
+    let looks: bool = w.watched(all, at, typed, now)
+    let lively: Vec<str> = w.stir(all, now)
+    if !shelf && !column {
         w.reading = false
         w.own = .None
+        w.told_for = ""
         if w.jobs.len() > 0 { drop_counts(mut w) }
-        if all[at].ui.projects.len() > 0 { all[at].ui.projects = [] }
+        if all[at].ui.projects.len() > 0 && all[at].ui.columns is .None { all[at].ui.projects = [] }
         return
     }
-    let chosen: str = shelf_choice(all[at].ui)
+    let chosen: str = if shelf { shelf_choice(all[at].ui) } else { side_choice(all[at].ui) }
+    let first: str = chosen.clone()
+    if first.len() == 0 {
+        // Without the keys the column shows the chats of the one on screen.
+        for p in w.list.all { if p.folder == all[at].ui.cwd { first = p.id.clone() } }
+    }
     let order: Vec<str> = []
-    for first in [true, false] {
+    for leading in [true, false] {
         for p in w.list.all {
-            if (p.id == chosen) == first { order.push(p.folder.clone()) }
+            if (p.id == first) == leading { order.push(p.folder.clone()) }
         }
     }
-    let lively: Vec<str> = []
-    for k in 0..order.len() {
-        if k == 0 { lively.push(order[k].clone()) }
-        for l in all {
-            if l.ui.cwd == order[k] && l.busy { lively.push(order[k].clone()) }
+    if chosen.len() > 0 && order.len() > 0 { lively.push(order[0].clone()) }
+    if shelf || looks || w.jobs.len() > 0 {
+        let none: Vec<str> = []
+        count_folders(mut w, if shelf || looks { order } else { none }, lively, all[at].hub.config.settings.hidden_env, now)
+    }
+    w.reading = false
+    if (shelf || looks) && order.len() > 0 {
+        let own: Config = match w.own {
+            .Some(c) => c.clone(),
+            .None => Config { dir: w.dir.clone(), home: all[at].ui.home.clone(), settings: load_settings(w.dir), models: [] },
         }
+        read_chats(mut w, all[at].hub.options, own, order, lively, mono_ms())
+        w.own = .Some(own)
     }
-    count_folders(mut w, order, lively, all[at].hub.config.settings.hidden_env, now)
-    let own: Config = match w.own {
-        .Some(c) => c.clone(),
-        .None => Config { dir: w.dir.clone(), home: all[at].ui.home.clone(), settings: load_settings(w.dir), models: [] },
-    }
-    read_chats(mut w, all[at].hub.options, own, order, mono_ms())
-    w.own = .Some(own)
+    // The column is there for hours: what others do can wait a moment.
+    let told: str = "$at $chosen"
+    if !shelf && told == w.told_for && now < w.told_at + 250 { return }
+    w.told_for = told
+    w.told_at = now
     let states: Vec<ProjectState> = project_states(w, all[at].ui.cards, at)
     for k in 0..states.len() {
         let (spent, on_plan) = spent_in(all, states[k].folder)
@@ -547,5 +617,5 @@ fn follow_projects(mut w: ProjectWatch, mut all: Vec<Leader>, at: u64) needs { S
         states[k].on_plan = on_plan
         states[k].limit = w.most_for(w.list.all[k])
     }
-    shelf_news(mut all[at].ui, states, w.list.problem)
+    if shelf { shelf_news(mut all[at].ui, states, w.list.problem) } else { side_news(mut all[at].ui, states, w.list.problem) }
 }

@@ -1,0 +1,442 @@
+/// The projects at the left of the view with columns: where each one is, which one needs the user,
+/// the chats of the chosen one, and what the keys do there. A chat in a folder that is no project is
+/// here too, so that everything that is open can be seen and reached.
+namespace pib;
+
+/// Who has the keys there and what is chosen.
+struct ProjectSide {
+    /// Whether the keys are for the projects.
+    on: bool = false
+    /// Whether the user has put them away.
+    hidden: bool = false
+    /// The search, and what fits it.
+    list: Picker
+    seeking: bool = false
+    /// The chosen chat of the chosen project, from 1; 0 is the project itself.
+    chat: u64 = 0
+    warning: str = ""
+    /// Why the list can't be read, or "".
+    broken: str = ""
+}
+
+/// What the user has put away, for when the view opens again.
+@derive(Copy, Eq)
+struct PutAway {
+    threads: bool = false
+    projects: bool = false
+}
+
+fn columns_away(ui: Ui) -> PutAway {
+    match ui.columns {
+        .Some(c) => PutAway { threads: c.hidden, projects: c.left.hidden },
+        .None => PutAway {},
+    }
+}
+
+fn new_side(hidden: bool) -> ProjectSide { ProjectSide { hidden, list: new_picker("projects", "", [], "") } }
+
+/// Whether the projects are on the screen now.
+fn projects_shown(ui: Ui) -> bool {
+    if ui.lobby is .Some(_) || ui.shelf is .Some(_) || ui.board is .Some(_) { return false }
+    if ui.columns is .Some(c) {
+        for place in columns_of(c) { if place.kind == "projects" { return true } }
+    }
+    false
+}
+
+/// Whether there is room for the projects to stay on screen, and several of them.
+priv fn side_stays(c: Columns) -> bool { c.many && columns_plan(c.wide, "", true, !c.hidden)[0].kind == "projects" }
+
+/// The project that has the keys, or "".
+fn side_choice(ui: Ui) -> str {
+    match ui.columns {
+        .Some(c) => if c.left.on { c.left.list.selected_id() } else { "" },
+        .None => "",
+    }
+}
+
+/// A chat whose folder is no project goes by the number of its leader.
+priv fn loose_leader(id: str) -> Option<u64> { if id.starts_with("@") { .Some(std.text.parse_u64(id[1..]) ?? return .None) } else { .None } }
+
+/// The projects and the chats that belong to none, in the order that they had: one that is opened
+/// doesn't move the others.
+priv fn side_order(states: Vec<ProjectState>, cards: Vec<LeaderCard>, here: u64, before: Vec<ProjectState>) -> Vec<ProjectState> {
+    let all: Vec<ProjectState> = states.clone()
+    for k in 0..cards.len() {
+        if states.any({ s => s.folder == cards[k].folder }) { continue }
+        let s: ProjectState = ProjectState { id: "@$k", name: cards[k].name.clone(), folder: cards[k].folder.clone(), leaders: [k], here: k == here }
+        tally(mut s, cards[k])
+        all.push(s)
+    }
+    let out: Vec<ProjectState> = []
+    for s in all { if !before.any({ b => b.id == s.id }) && loose_leader(s.id) is .None { out.push(s.clone()) } }
+    for b in before {
+        for s in all { if s.id == b.id && loose_leader(s.id) is .None { out.push(s.clone()) } }
+    }
+    for s in all { if loose_leader(s.id) is .Some(_) { out.push(s.clone()) } }
+    out
+}
+
+/// Takes what is known now of the projects.
+fn side_news(mut ui: Ui, states: Vec<ProjectState>, problem: str) needs { std.sys.Clock } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    let now: u64 = now_ms()
+    let all: Vec<ProjectState> = side_order(states, ui.cards, ui.leader, ui.projects)
+    if states_text(all, now) != states_text(ui.projects, now) || problem != c.left.broken { ui.dirty = true }
+    let chosen: str = c.left.list.selected_id()
+    let list: Vec<Choice> = []
+    for s in all {
+        // Without the keys, the chosen one is where the user is.
+        if s.here && (!c.left.on || !all.any({ one => one.id == chosen })) { chosen = s.id.clone() }
+        list.push(Choice { id: s.id.clone(), text: s.name.clone(), note: short_path(s.folder, ui.home), extra: "${s.branch} ${s.repo}" })
+    }
+    c.left.list.offer(list, chosen)
+    if c.left.list.selected_id() != chosen { c.left.chat = 0 }
+    c.left.broken = problem.clone()
+    ui.projects = all
+    ui.columns = .Some(c)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// The chats of a project, first its main one: that of its first leader, or else the last one used.
+priv fn side_chats(ui: Ui, s: ProjectState) -> Vec<ProjectChat> {
+    let open: Vec<ProjectChat> = []
+    for k in s.leaders {
+        if k >= ui.cards.len() { continue }
+        let one: ProjectChat = ProjectChat { path: "", title: ui.cards[k].name.clone(), used: 0, leader: .Some(k) }
+        for c in s.chats { if c.path == ui.cards[k].file { one = c.clone() } }
+        one.leader = .Some(k)
+        open.push(one)
+    }
+    for c in s.chats {
+        if open.len() < CHATS_SHOWN && !open.any({ o => o.path == c.path }) { open.push(c.clone()) }
+    }
+    open
+}
+
+/// How a project is for the user. Of the one on screen the threads count, as in their own column.
+priv fn side_counts(ui: Ui, h: Hub, s: ProjectState) -> ProjectState {
+    let sums: ProjectState = ProjectState { id: "", name: "", folder: "" }
+    for k in s.leaders {
+        if k >= ui.cards.len() { continue }
+        if k != ui.leader {
+            tally(mut sums, ui.cards[k])
+            continue
+        }
+        let before: u64 = sums.working + sums.paused
+        for (g, i, _) in column_order(ui, h) {
+            match g {
+                .Needs => sums.asking += 1,
+                .Working => sums.working += 1,
+                .Paused => sums.paused += 1,
+                .Ready => if h.threads[i].status == .Failed { sums.failed += 1 } else { sums.ready += 1 },
+                .Idle => {},
+            }
+        }
+        // The main session, when it works alone.
+        if sums.working + sums.paused == before && !h.idle() { sums.working += 1 }
+        if sums.working + sums.paused == before && h.capped.len() > 0 { sums.paused += 1 }
+    }
+    sums
+}
+
+/// `? 1 ● 2 ✓ 1`, or since when it is quiet. In `room` columns goes what matters most.
+priv fn side_mood(s: ProjectState, sums: ProjectState, now: u64, room: u64) -> str {
+    let parts: Vec<str> = []
+    if s.gone { parts.push("$BAD$ICON_BAD no folder$PLAIN") }
+    for (n, mark) in [(sums.asking, "$BOLD$WARN?"), (sums.working, "$ROSE●"), (sums.paused, "$WARN$ICON_STOPPED"), (sums.failed, "$BAD$ICON_BAD"), (sums.ready, "$GOOD$ICON_GOOD")] {
+        if n > 0 { parts.push("$mark $n$PLAIN") }
+    }
+    if parts.len() == 0 {
+        if s.here { return "" }
+        let quiet: str = if s.used == 0 { "" } else { "${FAINT}quiet ${age_text(s.used, now)}$PLAIN" }
+        return if quiet.ends_with("quiet now$PLAIN") { "${FAINT}quiet$PLAIN" } else if shown_width(quiet) <= room { quiet } else { "" }
+    }
+    let out: str = ""
+    for part in parts {
+        let next: str = if out.len() == 0 { part.clone() } else { "$out $part" }
+        if shown_width(next) <= room { out = next }
+    }
+    out
+}
+
+/// What there is under a project: only where it is, or with `whole` also what changed and its chats,
+/// of which number `chat` is chosen.
+priv fn side_details(ui: Ui, s: ProjectState, whole: bool, chat: u64, now: u64, width: u64) -> Vec<str> {
+    let room: u64 = if width > 4 { width - 2 } else { 2 }
+    let place: str = project_place(s, ui.home, room)
+    if place.len() == 0 { place = "$DIM${cut_text(last_part(s.folder), room)}$PLAIN" }
+    let rows: Vec<str> = [place]
+    if !whole { return ["$FAINT$ICON_BEND$ICON_REACH$PLAIN${rows[0]}"] }
+    if loose_leader(s.id) is .Some(_) { rows.push("${DIM}no project yet$PLAIN") }
+    let facts: Vec<str> = []
+    let changes: str = project_changes(s)
+    if changes.len() > 0 { facts.push(changes) }
+    if s.limit is .Some(most) { facts.push("$DIM${purse_text(s.spent, most, paid_by(s.spent, s.on_plan))}$PLAIN") } else if s.spent >= 0.0005 { facts.push("$DIM${cost_text(s.spent, paid_by(s.spent, s.on_plan))}$PLAIN") }
+    if s.repo.len() > 0 { facts.push("$DIM${last_part(s.repo)}$PLAIN") }
+    let line: str = ""
+    for fact in facts {
+        let next: str = if line.len() == 0 { fact.clone() } else { "$line$DIM · $PLAIN$fact" }
+        if shown_width(next) <= room { line = next }
+    }
+    if line.len() > 0 { rows.push(line) }
+    let chats: Vec<ProjectChat> = if loose_leader(s.id) is .Some(_) { [] } else { side_chats(ui, s) }
+    let more: u64 = if s.chats_in_all > chats.len() { s.chats_in_all - chats.len() } else { 0 }
+    let out: Vec<str> = []
+    for k in 0..rows.len() { out.push("$FAINT${if k + 1 == rows.len() && chats.len() == 0 { "$ICON_BEND$ICON_REACH" } else { "$ICON_TRUNK " }}$PLAIN${rows[k]}") }
+    for k in 0..chats.len() {
+        let c: view ProjectChat = chats[k]
+        let last: bool = k + 1 == chats.len() && more == 0
+        let right: str = if c.used > 0 { age_text(c.used, now) } else { "new" }
+        let state: str = if s.leaders.len() > 1 && c.leader is .Some(n) && n != ui.leader { leader_state(ui.cards[n]) } else { "" }
+        if state.len() > 0 { right = "$state $DIM$right" }
+        let taken: u64 = shown_width(right) + 4
+        let title: str = cut_text(if k == 0 { "Main chat" } else if c.title.len() > 0 { one_line(c.title) } else { "(no messages)" }, if width > taken + 4 { width - taken } else { 4 })
+        let here: bool = s.here && if c.leader is .Some(n) { n == ui.leader } else { false }
+        let row: str = both_ends("$FAINT${if last { ICON_BEND } else { ICON_FORK }}$ICON_REACH$PLAIN${if here { "$BOLD${leader_ink(ui.leader)}" } else if k > 0 { DIM.clone() } else { "" }}$title$PLAIN", "$DIM$right$PLAIN", width)
+        out.push(if chat == k + 1 { "$CHOSEN_BAND${std.text.replace(row, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { row })
+    }
+    if more > 0 { out.push("$FAINT$ICON_BEND$ICON_REACH$PLAIN$DIM${cut_text("$more more in /resume", room)}$PLAIN") }
+    out
+}
+
+/// The whole column, `height` lines, and the column of the cursor in its third line when there is
+/// something to type.
+fn project_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> (Vec<str>, u64) {
+    let c: view Columns = match ui.columns {
+        .Some(open) => open,
+        .None => return ([], 0),
+    }
+    let left: view ProjectSide = c.left
+    let projects: u64 = 0
+    for s in ui.projects { if loose_leader(s.id) is .None { projects += 1 } }
+    let brand: str = "$ACCENT$ICON_DROP$PLAIN $BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN"
+    let head: str = both_ends(brand, "$DIM${plural(projects, "project")}$PLAIN", width)
+    let hue: str = if left.on { ACCENT.clone() } else { DIM.clone() }
+    let out: Vec<str> = [if head.len() > 0 { head } else { brand }, "", both_ends("$hue+$PLAIN New project", "${FAINT}n$PLAIN", width)]
+    let cursor: u64 = 0
+    if left.seeking || left.list.search.text.len() > 0 {
+        let (typed, column) = field_part(left.list.search, left.seeking, if width > 6 { width - 3 } else { 3 })
+        out.push("$ACCENT/$PLAIN $typed")
+        if left.seeking { cursor = column + 2 }
+    } else { out.push(both_ends("$hue/$PLAIN Search", "$FAINT/$PLAIN", width)) }
+    let feet: Vec<str> = []
+    let warning: str = if left.broken.len() > 0 { left.broken.clone() } else { left.warning.clone() }
+    if warning.len() > 0 { for line in wrap_text(warning, width) { feet.push("$WARN$line$PLAIN") } }
+    if left.on {
+        let loose: bool = loose_leader(left.list.selected_id()) is .Some(_)
+        let help: Vec<str> = ["↑↓ choose · Enter opens it"]
+        if left.seeking { help.push("Esc ends the search") } else if left.chat > 0 { help.push("Esc back to the projects") } else {
+            for part in if loose { ["e makes it a project", "x closes it · n new"] } else { ["Tab its chats · / search", "n new · e edit · x remove"] } { help.push(part.clone()) }
+            help.push(if !side_stays(c) { "Esc back" } else if left.hidden { "w keeps this · Esc back" } else { "w hides this · Esc back" })
+        }
+        if feet.len() > 0 { feet.push("") }
+        for part in help { for line in wrap_text(part, width) { feet.push("$DIM$line$PLAIN") } }
+    }
+    if left.list.shown.len() == 0 {
+        out.push("")
+        for line in wrap_text(if left.list.search.text.len() > 0 { "No project fits." } else { "A project is a name for a folder and its chats. n makes the first one." }, if width > 4 { width - 2 } else { 2 }) { out.push("  $DIM$line$PLAIN") }
+    }
+    let room: u64 = if height > feet.len() + out.len() + 1 { height - feet.len() - out.len() } else { 1 }
+    let body: Vec<str> = []
+    let (at, tall): (u64, u64) = (0, 1)
+    // First with all there is to say; if it doesn't fit, a line for each one that is not chosen.
+    for whole in [true, false] {
+        body = []
+        for k in 0..left.list.shown.len() {
+            let s: ProjectState = state_of(ui, left.list.choices[left.list.shown[k]].id) ?? continue
+            let chosen: bool = k == left.list.at
+            let banded: bool = left.on && chosen && left.chat == 0
+            if whole || chosen || k == 0 { body.push("") }
+            if chosen { at = body.len() }
+            let name: str = if s.here { "$BOLD${leader_ink(ui.leader)}" } else if s.gone { DIM.clone() } else if s.leaders.len() > 0 { leader_ink(s.leaders[0]) } else { "" }
+            let mood: str = side_mood(s, side_counts(ui, h, s), now, if width > 12 { width - 8 } else { 4 })
+            let line: str = both_ends("$name${cut_text(s.name, if width > shown_width(mood) + 6 { width - shown_width(mood) - 2 } else { 4 })}$PLAIN", mood, width)
+            body.push(if banded { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
+            if !whole && !chosen { continue }
+            for row in side_details(ui, s, chosen, if left.on && chosen { left.chat } else { 0 }, now, width) { body.push(row.clone()) }
+            if chosen {
+                tall = body.len() - at
+                if left.on && left.chat > 0 { tall += 1 }
+                if !whole { body.push("") }
+            }
+        }
+        if body.len() <= room { break }
+    }
+    for line in window_on(body, at, tall, room) { out.push(line.clone()) }
+    while out.len() + feet.len() < height { out.push("") }
+    for line in feet { out.push(line.clone()) }
+    (out, cursor)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Keys
+
+/// Gives the keys to the projects.
+fn projects_take_keys(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.left.on = true
+    c.side = false
+    c.asking = ""
+    ui.columns = .Some(c)
+    ui.dirty = true
+    fit_if_changed(mut ui, mut h)
+}
+
+/// Opens what is chosen: another project, or one of its chats.
+priv fn side_open(mut ui: Ui, mut h: Hub, left: ProjectSide) needs { Sys } {
+    let id: str = left.list.selected_id()
+    let s: ProjectState = state_of(ui, id) ?? return
+    let to: Option<u64> = loose_leader(id)
+    let file: str = ""
+    if to is .None && left.chat > 0 {
+        let chats: Vec<ProjectChat> = side_chats(ui, s)
+        if left.chat > chats.len() { return }
+        to = chats[left.chat - 1].leader
+        file = chats[left.chat - 1].path.clone()
+    } else if to is .None && s.here { to = .Some(ui.leader) }
+    if to is .Some(k) {
+        if k == ui.leader { columns_go(mut ui, mut h, "main") } else { ui.wish = "go $k" }
+    } else { ui.wish = "project $id -${if file.len() > 0 { " $file" } else { "" }}" }
+}
+
+/// A question or the form about a project, on its own screen. The view is there again after it.
+priv fn side_asks(mut ui: Ui, h: Hub, id: str, key: str) needs { Sys } {
+    let list: ProjectList = read_projects(h.config.dir)
+    if list.problem.len() > 0 { return }
+    if key == "n" {
+        open_shelf(mut ui, "")
+        show_form(mut ui, h, new_form(ui, h, list, "", ""), true)
+        return
+    }
+    if loose_leader(id) is .Some(k) {
+        if key == "e" && k < ui.cards.len() {
+            open_shelf(mut ui, "")
+            show_form(mut ui, h, new_form(ui, h, list, "", short_path(ui.cards[k].folder, ui.home)), true)
+        }
+        return
+    }
+    for p in list.all {
+        if p.id != id { continue }
+        open_shelf(mut ui, "")
+        if key == "x" { ask_to_forget(mut ui, p, true) } else { show_form(mut ui, h, edit_form(ui, h, p), true) }
+        break
+    }
+}
+
+/// A key while the projects have the keys. False when it is for the interface as ever.
+fn projects_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
+    if key.key.len() == 0 && !key.pasted && key.text.len() > 1 && !key.text.contains("\u{1b}") {
+        // Keys that came together, such as `/` and what to look for.
+        for ch in key.text.chars() {
+            let one: str = ""
+            std.text.push_char(mut one, ch)
+            let there: bool = if ui.columns is .Some(c) { c.left.on } else { false }
+            if there && ui.shelf is .None { let _ = projects_key(mut ui, mut h, Press { key: one.clone(), text: one }) }
+        }
+        return true
+    }
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return false
+    let b: view Bindings = ui.bindings
+    let left: ProjectSide = c.left.clone()
+    left.warning = ""
+    let id: str = left.list.selected_id()
+    let k: str = key.key.clone()
+    let word: str = if left.seeking || key.pasted { "" } else { key.text.clone() }
+    let chats: u64 = if loose_leader(id) is .Some(_) { 0 } else if state_of(ui, id) is .Some(s) { side_chats(ui, s).len() } else { 0 }
+    let (mine, open, asks): (bool, bool, bool) = (true, false, false)
+    if b.has("tui.select.confirm", k) {
+        open = id.len() > 0
+    } else if b.has("tui.select.cancel", k) {
+        if left.chat > 0 { left.chat = 0 } else if left.seeking || left.list.search.text.len() > 0 {
+            left.seeking = false
+            let all: Vec<Choice> = left.list.choices.clone()
+            left.list.look_for("")
+            left.list.offer(all, id)
+        } else { left.on = false }
+    } else if left.chat > 0 && b.has("tui.select.up", k) {
+        left.chat -= 1
+    } else if left.chat > 0 && b.has("tui.select.down", k) {
+        if left.chat < chats { left.chat += 1 }
+    } else if b.has("tui.select.up", k) || b.has("tui.select.down", k) || b.has("tui.select.pageUp", k) || b.has("tui.select.pageDown", k) {
+        left.chat = 0
+        let _ = left.list.press(b, key)
+    } else if b.has("tui.input.tab", k) {
+        left.chat = if left.chat == 0 && chats > 0 { 1 } else { 0 }
+    } else if left.seeking {
+        let _ = left.list.press(b, key)
+        left.chat = 0
+        mine = key.pasted || key.text.len() > 0 || b.action("app.", k).len() == 0
+    } else if b.has("tui.editor.cursorRight", k) {
+        left.on = false
+    } else if b.has("tui.editor.cursorLeft", k) {
+        left.chat = 0
+    } else if word == "/" {
+        left.seeking = true
+    } else if word == "w" {
+        left.on = false
+        if side_stays(c) { left.hidden = !left.hidden }
+    } else if word == "x" && loose_leader(id) is .Some(n) {
+        if ui.cards.len() < 2 { left.warning = "It is the only chat that is open. Ctrl+D in an empty box quits." } else if n < ui.cards.len() && ui.cards[n].busy { left.warning = "It is still at work: go there and stop it first." } else { ui.wish = "close $n" }
+    } else if (word == "e" || word == "x") && id.len() > 0 || word == "n" {
+        asks = left.broken.len() == 0
+    } else {
+        mine = key.pasted || b.action("app.", k).len() == 0
+    }
+    let chosen: ProjectSide = left.clone()
+    if open {
+        // What was looked for has been found.
+        left.on = false
+        left.seeking = false
+        left.chat = 0
+        left.list.look_for("")
+    }
+    c.left = left
+    ui.columns = .Some(c)
+    fit_if_changed(mut ui, mut h)
+    if open { side_open(mut ui, mut h, chosen) }
+    if asks { side_asks(mut ui, h, id, word) }
+    mine
+}
+
+test "a project that is opened stays where it was" {
+    let named: fn(str) -> ProjectState = { id => ProjectState { id: id.clone(), name: id.clone(), folder: "/$id" } }
+    let ids: fn(Vec<ProjectState>) -> str = { all =>
+        let out: str = ""
+        for s in all { out.push("${s.id} ") }
+        out
+    }
+    let cards: Vec<LeaderCard> = [LeaderCard { name: "a", folder: "/a" }, LeaderCard { name: "lab", folder: "/lab", busy: true, working: 2 }]
+    let first: Vec<ProjectState> = side_order([named("a"), named("b"), named("c")], cards, 1, [])
+    assert ids(first) == "a b c @1 " && first[3].here && first[3].working == 2 && first[3].name == "lab"
+    // The list has the last opened first; a new one goes on top.
+    assert ids(side_order([named("n"), named("c"), named("b"), named("a")], cards, 0, first)) == "n a b c @1 "
+    // One that left the list is a chat like any other while it is open.
+    assert ids(side_order([named("c"), named("b")], cards, 0, first)) == "b c @0 @1 "
+}
+
+test "how a project is, in what room there is" {
+    let s: ProjectState = ProjectState { id: "a", name: "a", folder: "/a", used: 1000 }
+    let sums: ProjectState = s.clone()
+    let mood: fn(ProjectState, ProjectState, u64) -> str = { p, n, room => std.text.replace(std.text.replace(without_codes(side_mood(p, n, 1000 + 3 * 86400000, room), ""), ICON_GOOD, "v"), ICON_STOPPED, "#") }
+    assert mood(s, sums, 20) == "quiet 3d" && mood(s, sums, 5) == ""
+    tally(mut sums, LeaderCard { name: "x", busy: true, working: 2, needs: 1 })
+    tally(mut sums, LeaderCard { name: "y", news: "done", ready: 3 })
+    tally(mut sums, LeaderCard { name: "z", news: "paused" })
+    assert mood(s, sums, 20) == "? 1 ● 2 # 1 v 1" && mood(s, sums, 8) == "? 1 ● 2"
+    // A question of its threads is not one more of its own.
+    let one: ProjectState = s.clone()
+    tally(mut one, LeaderCard { name: "x", news: "asks", needs: 1 })
+    tally(mut one, LeaderCard { name: "y", news: "done", needs: 1 })
+    assert one.asking == 2 && one.ready == 0
+    s.here = true
+    assert mood(s, s, 20) == ""
+}
+
+test "git is not asked for nobody" {
+    assert somebody_looks(true, 1000, false) && !somebody_looks(false, 1000, true)
+    // A terminal that never says it.
+    assert !somebody_looks(true, 300000, false) && somebody_looks(true, 300000, true)
+}

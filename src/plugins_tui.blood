@@ -54,7 +54,7 @@ fn plugin_checked(mut ui: Ui, h: Hub, asked: str, data: std.json.Value) needs { 
 
 /// Does what the user chose about a program that has not run, or about a call that waits.
 fn plugin_choice(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
-    if p.kind == "question" {
+    if p.kind == "call" {
         h.answer_question(p.about, yes)
         ui_say(mut ui, DIM, "  ", if yes { "You said yes" } else { "You said no" })
     } else if yes {
@@ -67,9 +67,9 @@ fn plugin_choice(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
 /// Asks the user what the plugins of the sessions want to know, one question at a time. It never takes
 /// the place of what is being written, nor of another list.
 fn ui_questions(mut ui: Ui, mut h: Hub) needs { std.sys.Stdio } {
-    let next: Option<UserQuestion> = h.question()
+    let next: Option<UserQuestion> = h.plugin_question()
     if ui.picker is .Some(p) {
-        if p.kind != "question" { return }
+        if p.kind != "call" { return }
         if next is .Some(q) && q.id == p.about { return }
         // Its session stopped.
         ui.picker = .None
@@ -78,13 +78,13 @@ fn ui_questions(mut ui: Ui, mut h: Hub) needs { std.sys.Stdio } {
     let i: u64 = h.find(q.thread) ?? return
     let writing: bool = ui.editor.text.len() > 0
     if !q.told {
-        h.questions[0].told = true
+        h.plugin_questions[0].told = true
         ui_write("\u{7}")
         ui_say(mut ui, WARN, "", "${if q.thread == ui.focus { "" } else { "[${ui_thread_name(h, i)}] " }}${plain_text(q.title)}: ${plain_text(q.text)}")
         if writing { ui_say(mut ui, DIM, "  ", "You can answer once you send or delete what you are writing") }
     }
     if writing { return }
-    let p: Picker = new_picker("question", "Let it run?", [
+    let p: Picker = new_picker("call", "Let it run?", [
         Choice { id: "yes", text: "Run it", note: "this once" },
         Choice { id: "no", text: "Don't run it" },
     ], "no")

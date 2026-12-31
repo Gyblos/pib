@@ -1,0 +1,719 @@
+/// The view with columns: the projects at the left, the chat of a session in the middle and its
+/// threads at the right, on a screen of their own. The chat is the same interface as ever, drawn as wide as its column, with a
+/// transcript that pib scrolls itself: a full screen has no scrollback.
+namespace pib;
+
+/// Narrower than this there is room for one column only.
+priv const COLUMNS_ROOM: u64 = 100
+/// With less than this for the chat, there is no room for the projects too.
+priv const CHAT_LEAST: u64 = 64
+/// Lines of a transcript to keep; the older ones are in `/tree`.
+priv const PAGE_LIMIT: u64 = 6000
+/// Lines of a thread's answer in the main chat. The whole of it is in its own chat.
+priv const ANSWER_LINES: u64 = 12
+/// Starts the line of a transcript that stands for those under a question, which change.
+const RECEIPT: str = "\u{1}"
+
+/// To the screen of the view and back. The wheel moves the arrows (1007), so that the mouse stays the
+/// terminal's: selecting and copying work as ever.
+priv const VIEW_ON: str = "\u{1b}[?1049h\u{1b}[?7l\u{1b}[>1u\u{1b}[?1007h\u{1b}[H\u{1b}[J"
+priv const VIEW_OFF: str = "\u{1b}[?1007l\u{1b}[<u\u{1b}[?7h\u{1b}[?1049l"
+
+/// A transcript and what is going on at its end. The one on screen is in `Ui`; the others wait here.
+struct Page {
+    focus: str = "main"
+    width: u64
+    view: bool = false
+    above: Vec<str> = []
+    spaced: bool = true
+    compact: bool = false
+    printed: u64 = 0
+    told: Vec<(str, u64)> = []
+    partial: str = ""
+    musing: bool = false
+    flow: MarkdownFlow = MarkdownFlow {}
+    running: Vec<ToolCall> = []
+    turn: Turn = Turn {}
+    queued: Vec<str> = []
+    steering: u64 = 0
+    busy_since: u64 = 0
+    replaying: bool = false
+    last_tool: Option<(ToolCall, ToolOutcome)> = .None
+    scroll: Option<u64> = .None
+    speaker: str = ""
+    missed: bool = false
+}
+
+/// Something in the main chat that the main session didn't say nor hear.
+struct Extra {
+    /// `question` for what the user said to a thread, `answer` or `failure` for what a thread reports,
+    /// and `aside` or `lost` for what came of a side question.
+    kind: str
+    at: u64
+    /// The question or the thread.
+    id: str
+    text: str
+    /// What it had been asked.
+    asked: str = ""
+}
+
+struct Columns {
+    /// The pages behind: first that of the present screen.
+    away: Vec<Page> = []
+    /// The projects, and whether there are several.
+    left: ProjectSide
+    many: bool = false
+    /// How wide the terminal is.
+    wide: u64
+    /// Who gets what is typed: "" for the chat on screen, `new`, or a thread.
+    to: str = ""
+    /// Whether the keys are for the threads.
+    side: bool = false
+    /// Whether the user has put them away.
+    hidden: bool = false
+    chosen: str = ""
+    /// What the line under the threads asks: `stop` or "".
+    asking: str = ""
+    /// When it was opened, and which columns are on the terminal.
+    since: u64 = 0
+    shape: str = ""
+    /// What is on the terminal: a row after another, each one with its columns.
+    frame: Vec<str> = []
+    /// The row and the column of the cursor.
+    row: u64 = 0
+    column: u64 = 0
+    entered: bool = false
+}
+
+/// A column: `projects`, `chat` or `threads`, where it starts and how wide it is.
+struct ColumnPlace {
+    kind: str
+    from: u64
+    width: u64
+}
+
+/// The columns for a terminal of `wide` columns. `keys` says who has the keys: `projects`, `threads`
+/// or "" for the chat. `projects` and `threads` say which ones stay when they don't. With less room
+/// the projects go first and then the threads, and those that take the keys come back.
+fn columns_plan(wide: u64, keys: str, projects: bool, threads: bool) -> Vec<ColumnPlace> {
+    if wide < COLUMNS_ROOM { return [ColumnPlace { kind: if keys.len() > 0 { keys.clone() } else { "chat" }, from: 0, width: wide }] }
+    let right: u64 = if !threads && keys != "threads" { 0 } else if wide >= 148 { 47 } else { 38 + (wide - COLUMNS_ROOM) * 9 / 48 }
+    let left: u64 = if !projects && keys != "projects" { 0 } else if wide >= 148 { 31 } else { 28 }
+    if left > 0 && wide < left + right + CHAT_LEAST {
+        // They take the place of the threads, and the chat keeps its text: it only gets a line at its left.
+        if keys == "projects" { return [ColumnPlace { kind: "projects", from: 0, width: right - 1 }, ColumnPlace { kind: "chat", from: right - 1, width: wide - right + 1 }] }
+        left = 0
+    }
+    let out: Vec<ColumnPlace> = []
+    if left > 0 { out.push(ColumnPlace { kind: "projects", from: 0, width: left }) }
+    out.push(ColumnPlace { kind: "chat", from: left, width: wide - left - right })
+    if right > 0 { out.push(ColumnPlace { kind: "threads", from: wide - right, width: right }) }
+    out
+}
+
+/// The columns of the view as it is now.
+fn columns_of(c: Columns) -> Vec<ColumnPlace> { columns_plan(c.wide, if c.left.on { "projects" } else if c.side { "threads" } else { "" }, c.many && !c.left.hidden, !c.hidden) }
+
+/// The columns of text in the chat, even while it is behind the threads or the projects.
+priv fn chat_room(c: Columns) -> u64 {
+    let width: u64 = c.wide
+    for place in columns_plan(c.wide, if c.left.on { "projects" } else { "" }, c.many && !c.left.hidden, !c.hidden) {
+        // One more goes for the line at its left.
+        if place.kind == "chat" { width = if place.from > 0 { place.width - 1 } else { place.width } }
+    }
+    if width > 12 { width - 2 } else { 10 }
+}
+
+/// Wraps the chat again if its column is not as wide as it was.
+fn fit_if_changed(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let width: u64 = match ui.columns {
+        .Some(c) => chat_room(c) + 1,
+        .None => return,
+    }
+    if width != ui.width { columns_fit(mut ui, mut h) }
+}
+
+/// How wide the terminal is, whatever part of it the chat has.
+fn screen_width(ui: Ui) -> u64 {
+    match ui.columns {
+        .Some(c) => c.wide,
+        .None => ui.width,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pages
+
+/// Puts page `p` where the interface works, and what was there in `p`.
+fn swap_page(mut ui: Ui, mut p: Page) {
+    p.focus = std.mem.replace(mut ui.focus, std.mem.replace(mut p.focus, ""))
+    p.above = std.mem.replace(mut ui.above, std.mem.replace(mut p.above, []))
+    p.told = std.mem.replace(mut ui.told, std.mem.replace(mut p.told, []))
+    p.partial = std.mem.replace(mut ui.partial, std.mem.replace(mut p.partial, ""))
+    p.flow = std.mem.replace(mut ui.flow, std.mem.replace(mut p.flow, MarkdownFlow {}))
+    p.running = std.mem.replace(mut ui.running, std.mem.replace(mut p.running, []))
+    p.turn = std.mem.replace(mut ui.turn, std.mem.replace(mut p.turn, Turn {}))
+    p.queued = std.mem.replace(mut ui.queued, std.mem.replace(mut p.queued, []))
+    p.last_tool = std.mem.replace(mut ui.last_tool, std.mem.replace(mut p.last_tool, .None))
+    p.speaker = std.mem.replace(mut ui.speaker, std.mem.replace(mut p.speaker, ""))
+    p.scroll = std.mem.replace(mut ui.scroll, std.mem.replace(mut p.scroll, .None))
+    p.width = std.mem.replace(mut ui.width, p.width)
+    p.view = std.mem.replace(mut ui.view, p.view)
+    p.spaced = std.mem.replace(mut ui.spaced, p.spaced)
+    p.compact = std.mem.replace(mut ui.compact, p.compact)
+    p.printed = std.mem.replace(mut ui.printed, p.printed)
+    p.musing = std.mem.replace(mut ui.musing, p.musing)
+    p.steering = std.mem.replace(mut ui.steering, p.steering)
+    p.busy_since = std.mem.replace(mut ui.busy_since, p.busy_since)
+    p.replaying = std.mem.replace(mut ui.replaying, p.replaying)
+    p.missed = std.mem.replace(mut ui.missed, p.missed)
+}
+
+/// Brings the page behind number `k` to the front, or takes it back: twice is as it was.
+fn turn_page(mut ui: Ui, k: u64) {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    swap_page(mut ui, mut c.away[k])
+    ui.columns = .Some(c)
+}
+
+/// The pages behind that show session `id`.
+fn pages_of(ui: Ui, id: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if ui.columns is .Some(c) {
+        for k in 0..c.away.len() {
+            if c.away[k].focus == id { out.push(k) }
+        }
+    }
+    out
+}
+
+/// Asks for the history of the page, which comes in place of what it has.
+priv fn fill_page(mut ui: Ui, mut h: Hub) needs { Sys } {
+    ui.missed = ui_busy(ui, h)
+    ui_replay(mut ui, mut h)
+}
+
+/// Shows the chat of session `id` in the view.
+fn columns_go(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.to = ""
+    c.side = false
+    c.left.on = false
+    c.asking = ""
+    if id != "main" { c.chosen = id.clone() }
+    forget_unread(mut ui, id)
+    ui.menu = .None
+    ui.dirty = true
+    if ui.focus == id {
+        ui.columns = .Some(c)
+        return
+    }
+    // The main chat stays at hand; that of a thread is read again when it comes back.
+    let at: u64 = c.away.len()
+    for k in 1..c.away.len() {
+        if c.away[k].focus == id { at = k }
+    }
+    let fresh: bool = at == c.away.len()
+    if fresh { c.away.push(Page { focus: id.clone(), width: ui.width, view: true }) }
+    swap_page(mut ui, mut c.away[at])
+    if c.away[at].focus != "main" { let _ = c.away.remove(at) ?? return }
+    ui.columns = .Some(c)
+    if fresh { fill_page(mut ui, mut h) }
+}
+
+/// Opens the view on session `id`, without the columns that the user has put away.
+fn open_columns(mut ui: Ui, mut h: Hub, id: str, away: PutAway) needs { Sys } {
+    if ui.columns is .Some(_) { return }
+    let c: Columns = Columns { wide: ui.width, many: ui.many, hidden: away.threads, left: new_side(away.projects), since: mono_ms() }
+    let first: Page = Page { width: chat_room(c) + 1, view: true }
+    swap_page(mut ui, mut first)
+    c.away.push(first)
+    ui.columns = .Some(c)
+    h.watched = true
+    let (wide, height): (u64, u64) = (screen_width(ui), ui.height)
+    ui_measure(mut ui, wide, height)
+    fill_page(mut ui, mut h)
+    if id != "main" && h.find(id) is .Some(_) { columns_go(mut ui, mut h, id) }
+    ui.dirty = true
+}
+
+/// Leaves the view: the present screen is as it was, with what has happened since. Returns whose chat
+/// was open.
+fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return ""
+    h.watched = false
+    let at: str = ui.focus.clone()
+    swap_page(mut ui, mut c.away[0])
+    if c.entered { ui_write(VIEW_OFF) }
+    let (wide, height): (u64, u64) = (c.wide, ui.height)
+    ui_measure(mut ui, wide, height)
+    if h.find(ui.focus) is .None { ui.focus = "main" }
+    ui.menu = .None
+    ui.dirty = true
+    at
+}
+
+/// The view has to be drawn whole: something else was on its screen.
+fn columns_again(mut ui: Ui) {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.frame = []
+    ui.columns = .Some(c)
+    ui.dirty = true
+}
+
+/// Says on the present screen, which is behind, what has happened to the main session, and shows its
+/// history there when it comes.
+fn tell_present(mut ui: Ui, text: str, history: bool) {
+    if ui.columns is .None { return }
+    turn_page(mut ui, 0)
+    ui_blank(mut ui)
+    ui_say(mut ui, DIM, "  ", text)
+    ui.replaying = history
+    turn_page(mut ui, 0)
+}
+
+/// The main session starts from nothing or goes on with another one.
+fn columns_anew(mut ui: Ui) {
+    ui.extras = []
+    ui.unread = []
+    ui.left = []
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.to = ""
+    c.chosen = ""
+    c.away[0].focus = "main"
+    if ui.focus != "main" {
+        for k in 1..c.away.len() {
+            if c.away[k].focus == "main" { swap_page(mut ui, mut c.away[k]) }
+        }
+    }
+    let present: Page = c.away.remove(0) ?? return
+    c.away = [present]
+    clear_page(mut ui)
+    ui.columns = .Some(c)
+}
+
+fn clear_page(mut ui: Ui) {
+    ui.above = []
+    ui.spaced = true
+    ui.compact = false
+    ui.scroll = .None
+    ui.speaker = ""
+}
+
+/// There are several projects now, or no longer.
+fn columns_many(mut ui: Ui, mut h: Hub, many: bool) needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    c.many = many
+    ui.columns = .Some(c)
+    ui.dirty = true
+    fit_if_changed(mut ui, mut h)
+}
+
+/// The same size, with another part of it for the chat.
+fn columns_fit(mut ui: Ui, mut h: Hub) needs { Sys } {
+    let (wide, rows): (u64, u64) = (screen_width(ui), ui.height)
+    columns_measure(mut ui, mut h, wide, rows)
+}
+
+/// Takes a new size, and writes again what was wrapped for another one.
+fn columns_measure(mut ui: Ui, mut h: Hub, wide: u64, rows: u64) needs { Sys } {
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    let before: u64 = ui.width
+    c.wide = wide
+    c.frame = []
+    c.away[0].width = wide
+    let width: u64 = chat_room(c) + 1
+    for k in 1..c.away.len() { c.away[k].width = width }
+    ui.columns = .Some(c)
+    ui_measure(mut ui, wide, rows)
+    if before == width { return }
+    fill_page(mut ui, mut h)
+    if ui.focus != "main" {
+        for k in pages_of(ui, "main") {
+            if k == 0 { continue }
+            turn_page(mut ui, k)
+            fill_page(mut ui, mut h)
+            turn_page(mut ui, k)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is only in the main chat
+
+fn forget_unread(mut ui: Ui, id: str) {
+    let rest: Vec<str> = []
+    for one in ui.unread {
+        if one != id { rest.push(one.clone()) }
+    }
+    ui.unread = rest
+}
+
+/// Adds something to the main chat, on its page if it is open.
+fn add_extra(mut ui: Ui, h: Hub, e: Extra) {
+    ui.extras.push(e.clone())
+    if ui.extras.len() > PAGE_LIMIT { let _ = ui.extras.remove(0) ?? return }
+    if ui.view && ui.focus == "main" && !ui.replaying { say_extra(mut ui, h, e) }
+    for k in pages_of(ui, "main") {
+        if k == 0 { continue }
+        turn_page(mut ui, k)
+        if !ui.replaying { say_extra(mut ui, h, e) }
+        turn_page(mut ui, k)
+    }
+    ui.dirty = true
+}
+
+fn say_extra(mut ui: Ui, h: Hub, e: Extra) {
+    if e.kind == "question" {
+        let m: Message = user_message(e.text, e.at)
+        ui_echo_user(mut ui, m)
+        ui_receipt(mut ui, e.id)
+        return
+    }
+    let i: u64 = h.find(e.id) ?? return
+    let room: u64 = ui_room(ui)
+    if e.kind == "aside" || e.kind == "lost" {
+        ui_flush(mut ui)
+        ui_blank(mut ui)
+        ui_line(mut ui, "$MAUVE$ICON_MESSAGE by the way$PLAIN  $DIM${cut_text(one_line(e.asked), if room > 20 { room - 14 } else { 6 })}$PLAIN")
+        let said: Vec<str> = if e.kind == "lost" { say_spans([span(BAD, plain_text(e.text))], "", "", room) } else { markdown_lines(plain_text(e.text), room, ui.urls) }
+        for line in said { ui_line(mut ui, line) }
+        ui_line(mut ui, "$FAINT$ICON_BEND$ICON_REACH$PLAIN${DIM}not in the conversation$PLAIN")
+        ui_blank(mut ui)
+        ui.speaker = "aside"
+        return
+    }
+    let mark: str = if e.kind == "failure" { "$BAD$ICON_BAD" } else if question_of(e.text).len() > 0 { "$BOLD$WARN?" } else { "${thread_ink(e.id)}$ICON_THREAD" }
+    let name: str = one_line(h.threads[i].name)
+    let used: u64 = text_width(name) + 4
+    ui_flush(mut ui)
+    ui_blank(mut ui)
+    ui_line(mut ui, "$mark $PLAIN$BOLD${thread_ink(e.id)}$name$PLAIN  $DIM${cut_text(one_line(without_note(e.asked)), if room > used + 4 { room - used } else { 4 })}$PLAIN")
+    let lines: Vec<str> = if e.kind == "failure" { say_spans([span(BAD, plain_text(e.text))], "", "", room) } else { markdown_lines(plain_text(e.text.trim()), room, ui.urls) }
+    let shown: u64 = if lines.len() > ANSWER_LINES + 2 { ANSWER_LINES } else { lines.len() }
+    for k in 0..shown { ui_line(mut ui, lines[k]) }
+    if shown < lines.len() { ui_line(mut ui, "$DIM… ${lines.len() - shown} more lines: → opens it$PLAIN") }
+    ui_blank(mut ui)
+    ui.speaker = e.id.clone()
+}
+
+/// The line that stands for where question `id` went, right under it.
+fn ui_receipt(mut ui: Ui, id: str) {
+    if ui.spaced && ui.above.len() > 0 { let _ = ui.above.pop() ?? return }
+    ui_line(mut ui, "$RECEIPT$id")
+    ui_blank(mut ui)
+}
+
+/// What a thread that has ended tells in the main chat: only those that answer to it.
+fn thread_told(mut ui: Ui, h: Hub, i: u64) needs { std.sys.Clock } {
+    let t: view Thread = h.threads[i]
+    let id: str = t.id.clone()
+    if t.status == .Stopped { return }
+    let watching: bool = ui.view && ui.focus == id
+    if !watching && !ui.unread.contains(id) { ui.unread.push(id.clone()) }
+    let asked: str = t.task.clone()
+    let mine: bool = t.parent == "main"
+    for q in h.questions {
+        for one in q.takers {
+            if one.thread == id {
+                asked = q.text.clone()
+                mine = true
+            }
+        }
+    }
+    if watching || !mine { return }
+    add_extra(mut ui, h, Extra { kind: if t.status == .Failed { "failure" } else { "answer" }, at: now_ms(), id, text: if t.status == .Failed { if t.error.len() > 0 { t.error.clone() } else { "failed" } } else { t.report.clone() }, asked })
+}
+
+/// `12s`: nobody takes less than one.
+priv fn took_text(ms: u64) -> str { elapsed_text(ms) }
+
+/// Where question `id` went, for under it: a line for each thread that took it.
+fn receipt_lines(ui: Ui, h: Hub, id: str, now: u64, width: u64) -> Vec<str> {
+    let q: view Question = h.questions[h.question(id) ?? return []]
+    let rows: Vec<(str, str)> = []
+    let main: str = "${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 18)}$PLAIN"
+    if q.takers.len() == 0 {
+        if q.ended == 0 && h.threads[0].on_hold() { rows.push(("$WARN$ICON_STOPPED $main$DIM  paused, it goes on with this$PLAIN", "")) } else if q.read == 0 { rows.push(("$FAINT$ICON_QUEUED $PLAIN$main$DIM  reads it at its next step$PLAIN", "")) } else if q.ended == 0 { rows.push(("${leader_ink(ui.leader)}● $main$DIM  is on it$PLAIN", whole_time(now - q.read))) } else { rows.push(("$GOOD$ICON_GOOD $main$DIM  answered in ${took_text(q.ended - q.read)}$PLAIN", "")) }
+    }
+    if q.takers.len() > 4 {
+        let (over, failed): (u64, u64) = (0, 0)
+        for one in q.takers {
+            if one.over > 0 { over += 1 }
+            if one.over > 0 && one.outcome == .Failed { failed += 1 }
+        }
+        rows.push(("${if over == q.takers.len() { "$GOOD$ICON_GOOD" } else { "$ROSE●" }} $PLAIN${q.takers.len()} threads$DIM  $over ready${if failed > 0 { ", $failed failed" } else { "" }}$PLAIN", whole_time(now - q.takers[0].since)))
+    } else {
+        for one in q.takers {
+            let t: view Thread = h.threads[h.find(one.thread) ?? continue]
+            let name: str = "${thread_ink(t.id)}${cut_text(one_line(t.name), 18)}$PLAIN"
+            let how: str = if one.fresh { "new thread · " } else { "" }
+            if h.needs_user(t.id) { rows.push(("$BOLD$WARN? $name$WARN  needs you$PLAIN", whole_time(now - one.since))) } else if one.over > 0 {
+                let took: str = took_text(one.over - one.since)
+                rows.push(match one.outcome {
+                    .Failed => ("$BAD$ICON_BAD $name$BAD  failed after $took$PLAIN", ""),
+                    .Stopped => ("$DIM$ICON_STOPPED $name$DIM  stopped$PLAIN", ""),
+                    _ => if wants_user(ui, h, h.find(t.id) ?? 0) { ("$BOLD$WARN? $name$DIM  asks something$PLAIN", "") } else { ("$GOOD$ICON_GOOD $name$DIM  answered in $took$PLAIN", "") },
+                })
+            } else if t.on_hold() { rows.push(("$WARN$ICON_STOPPED $name$DIM  ${how}paused$PLAIN", "")) } else if t.status == .Queued { rows.push(("$FAINT$ICON_QUEUED $name$DIM  ${how}waits its turn$PLAIN", "")) } else {
+                let mark: str = if t.status == .Waiting { "$DIM$ICON_QUEUED $PLAIN" } else { "${thread_ink(t.id)}●$PLAIN " }
+                rows.push(("$mark$name$DIM  $how${thread_doing(ui, h, t)}$PLAIN", whole_time(now - one.since)))
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for k in 0..rows.len() {
+        let left: str = clip_line("$FAINT${if k + 1 < rows.len() { ICON_FORK } else { ICON_BEND }}$ICON_REACH$PLAIN${rows[k].0}", if width > 10 { width - 6 } else { width })
+        let line: str = both_ends(left, "$DIM${rows[k].1}$PLAIN", width)
+        out.push(if line.len() > 0 { line } else { left })
+    }
+    out
+}
+
+/// Whether the user started thread `id`, and not the main session.
+priv fn started_by_user(h: Hub, id: str) -> bool {
+    for q in h.questions {
+        for one in q.takers { if one.thread == id && one.fresh { return q.direct } }
+    }
+    false
+}
+
+/// What to call a session in the view: the main one by its name, or else by its folder.
+fn chat_name(ui: Ui, h: Hub, i: u64) -> str {
+    if i > 0 { return one_line(h.threads[i].name) }
+    if ui.project.len() > 0 { return one_line(ui.project) }
+    if ui.cards.len() > 1 && ui.leader < ui.cards.len() { return ui.cards[ui.leader].name.clone() }
+    if h.threads[0].title.len() > 0 { one_line(h.threads[0].title) } else { last_part(ui.cwd) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing
+
+/// `line`, which has colors, in `width` columns at most.
+fn clip_line(line: str, width: u64) -> str {
+    if text_width(without_codes(line, "")) <= width { return line.clone() }
+    let out: str = ""
+    let used: u64 = 0
+    let state: u8 = 0
+    for ch in line.chars() {
+        let c: u32 = ch
+        if state > 0 || c == 27 {
+            std.text.push_char(mut out, ch)
+            state = if c == 27 { 1 } else if state == 1 { 2 } else if c >= 64 && c <= 126 { 0 } else { 2 }
+            continue
+        }
+        let w: u64 = char_width(c)
+        if used + w + 1 > width { break }
+        used += w
+        std.text.push_char(mut out, ch)
+    }
+    "$out…$PLAIN"
+}
+
+/// `line` in exactly `width` columns, with its band up to the end if it has one.
+fn fit_cell(line: str, width: u64) -> str {
+    let band: bool = line.contains(FILL)
+    let text: str = clip_line(if band { std.text.replace(line, FILL, "") } else { line.clone() }, width)
+    let used: u64 = text_width(without_codes(text, ""))
+    let rest: str = std.text.repeat(" ", if width > used { width - used } else { 0 })
+    if band { "$text$rest$PLAIN" } else { "$text$PLAIN$rest" }
+}
+
+/// The lines of the transcript from line `k` on, with what stands for others in its place.
+priv fn page_rows(ui: Ui, h: Hub, k: u64, now: u64) -> Vec<str> {
+    if ui.above[k] == "$RECEIPT@" { return ["${leader_ink(ui.leader)}$ICON_LEADER $PLAIN$BOLD${leader_ink(ui.leader)}${chat_name(ui, h, 0)}$PLAIN"] }
+    if ui.above[k] == "$RECEIPT!" {
+        let t: view Thread = h.threads[h.find(ui.focus) ?? return []]
+        let parent: u64 = h.find(t.parent) ?? 0
+        let by: bool = parent == 0 && started_by_user(h, t.id)
+        let who: str = if by { "${DIM}You asked: $PLAIN" } else { "${if parent == 0 { leader_ink(ui.leader) } else { thread_ink(t.parent) }}${chat_name(ui, h, parent)}$PLAIN$DIM asked: $PLAIN" }
+        let lines: Vec<str> = wrap_text("${without_codes(who, "")}${one_line(t.task)}", ui_room(ui))
+        let out: Vec<str> = []
+        for n in 0..(if lines.len() > 4 { 4 } else { lines.len() }) { out.push(if n == 0 { "$who${lines[0][without_codes(who, "").len()..]}" } else if n == 3 && lines.len() > 4 { "${cut_text(lines[n], ui_room(ui) - 1)}…" } else { lines[n].clone() }) }
+        return out
+    }
+    if ui.above[k].starts_with(RECEIPT) { receipt_lines(ui, h, ui.above[k][1..].clone(), now, ui_room(ui)) } else { [ui.above[k].clone()] }
+}
+
+/// The first line of the transcript on screen when its end shows in `rows` rows, and how many rows of
+/// it are left out.
+priv fn page_end(ui: Ui, h: Hub, rows: u64, now: u64) -> (u64, u64) {
+    let (k, count): (u64, u64) = (ui.above.len(), 0)
+    while k > 0 && count < rows {
+        k -= 1
+        count += page_rows(ui, h, k, now).len()
+    }
+    (k, if count > rows { count - rows } else { 0 })
+}
+
+/// The part of the transcript to show, and how many lines are below it.
+priv fn page_window(ui: Ui, h: Hub, rows: u64, now: u64) -> (Vec<str>, u64) {
+    let (end, cut) = page_end(ui, h, rows, now)
+    let out: Vec<str> = []
+    let from: u64 = end
+    let skip: u64 = cut
+    if ui.scroll is .Some(at) && at < end {
+        from = at
+        skip = 0
+    }
+    let k: u64 = from
+    while k < ui.above.len() && out.len() < rows + skip {
+        for line in page_rows(ui, h, k, now) { out.push(line.clone()) }
+        k += 1
+    }
+    let shown: Vec<str> = []
+    for n in 0..rows { shown.push(if n + skip < out.len() { out[n + skip].clone() } else { "" }) }
+    (shown, ui.above.len() - k)
+}
+
+/// Moves the transcript `count` lines, or to its end when that is where it gets.
+fn scroll_page(mut ui: Ui, h: Hub, count: u64, up: bool) needs { std.sys.Clock } {
+    let (end, _) = page_end(ui, h, page_height(ui, h), mono_ms())
+    let at: u64 = ui.scroll ?? end
+    let to: u64 = if !up { at + count } else if at > count { at - count } else { 0 }
+    ui.scroll = if to >= end { .None } else { .Some(to) }
+    ui.dirty = true
+}
+
+/// The rows that the transcript has now.
+fn page_height(ui: Ui, h: Hub) -> u64 needs { std.sys.Clock } {
+    let (live, _, _) = ui_live(ui, h)
+    if ui.height > live.len() + 2 { ui.height - 2 - live.len() } else { 0 }
+}
+
+/// The line at the top of the chat.
+priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
+    let i: u64 = h.find(ui.focus) ?? 0
+    let t: view Thread = h.threads[i]
+    let main: str = "$BOLD${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 24)}$PLAIN"
+    if i == 0 {
+        let state: str = if h.needs_user("main") { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else if t.on_hold() || h.capped.len() > 0 { "$WARN$ICON_STOPPED $PLAIN${DIM}paused by the limit$PLAIN" } else if t.status == .Running { "$ROSE● $PLAIN${DIM}working, you can keep asking$PLAIN" } else { "$GOOD● $PLAIN${DIM}free, you can keep asking$PLAIN" }
+        let cost: str = if h.purse() is .Some(p) { purse_text(p.0, p.1, h.purse_paid()) } else if h.spent >= 0.0005 { cost_text(h.spent, h.paid()) } else { "" }
+        // Without the column at its side, the count of the threads is here.
+        let counts: str = if alone { column_counts(column_order(ui, h)) } else { "" }
+        let right: str = "$counts${if counts.len() > 0 && cost.len() > 0 { "$DIM · " } else { DIM.clone() }}$cost$PLAIN"
+        for left in ["$main  $state", main.clone()] {
+            let line: str = both_ends(left, right, width)
+            if line.len() > 0 { return line }
+        }
+        return main
+    }
+    let word: str = if h.needs_user(t.id) { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else { match t.status {
+        .Running => "${thread_ink(t.id)}● $PLAIN${DIM}working$PLAIN",
+        .Queued => "$FAINT$ICON_QUEUED $PLAIN${DIM}waits its turn$PLAIN",
+        .Waiting => "$DIM$ICON_QUEUED waits for ${threads_left(h, t.id)}$PLAIN",
+        .Failed => "$BAD$ICON_BAD failed$PLAIN",
+        .Stopped => if t.on_hold() { "$WARN$ICON_STOPPED $PLAIN${DIM}paused by the limit$PLAIN" } else { "$DIM$ICON_STOPPED stopped$PLAIN" },
+        .Done => if thread_asks(t).len() > 0 { "$BOLD$WARN?$PLAIN$WARN asks you$PLAIN" } else { "$GOOD$ICON_GOOD $PLAIN${DIM}ready$PLAIN" },
+    } }
+    let window: u64 = h.window_of(t.model)
+    let facts: Vec<str> = []
+    if window > 0 && t.context_tokens > 0 { facts.push("${percent_full(t.context_tokens, window)}$DIM of its context") }
+    if t.cost >= 0.0005 { facts.push(cost_text(t.cost, t.paid())) }
+    let name: str = "$BOLD${thread_ink(t.id)}${cut_text(one_line(t.name), 24)}$PLAIN"
+    for left in ["$main$FAINT › $PLAIN$name  $word", "$name  $word"] {
+        let line: str = both_ends(left, "$DIM${std.text.join(facts, " · ")}$PLAIN", width)
+        if line.len() > 0 { return line }
+    }
+    name
+}
+
+/// Draws what has changed since the last time, and nothing if nothing has.
+fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
+    let now: u64 = mono_ms()
+    let (plan, side): (Vec<ColumnPlace>, bool) = match ui.columns {
+        .Some(c) => (columns_of(c), c.side || c.left.on),
+        .None => return,
+    }
+    let shape: str = ""
+    for place in plan { shape.push("${place.kind}${place.width} ") }
+    if ui.above.len() > PAGE_LIMIT + 1000 {
+        let cut: u64 = ui.above.len() - PAGE_LIMIT
+        let kept: Vec<str> = []
+        for k in cut..ui.above.len() { kept.push(ui.above[k].clone()) }
+        ui.above = kept
+        if ui.scroll is .Some(at) { ui.scroll = .Some(if at > cut { at - cut } else { 0 }) }
+    }
+    let cells: Vec<Vec<str>> = []
+    let cursor: (u64, u64) = (0, 0)
+    let threads: bool = plan.any({ p => p.kind == "threads" })
+    for place in plan {
+        let lines: Vec<str> = []
+        let inner: u64 = if place.width > 3 { place.width - 2 } else { 1 }
+        if place.kind == "chat" {
+            let (live, row, column) = ui_live(ui, h)
+            let rows: u64 = if ui.height > live.len() + 2 { ui.height - 2 - live.len() } else { 0 }
+            let (body, below) = page_window(ui, h, rows, now)
+            lines.push(chat_head(ui, h, if place.from > 0 { inner - 1 } else { inner }, !threads))
+            lines.push("")
+            for line in body { lines.push(line.clone()) }
+            for line in live { lines.push(line.clone()) }
+            if below > 0 && rows > 0 { lines[1 + rows] = "$ROSE↓ $PLAIN$DIM${plural(below, "more line")} below: End goes there$PLAIN" }
+            if column > 0 && !side { cursor = (2 + rows + row, place.from + (if place.from > 0 { 2 } else { 1 }) + column) }
+        } else if place.kind == "projects" {
+            let (rows, column) = project_column(ui, h, now_ms(), if place.from > 0 { inner - 1 } else { inner }, ui.height)
+            lines = rows
+            if column > 0 { cursor = (3, place.from + 1 + column) }
+        } else {
+            lines = thread_column(ui, h, now, if place.from > 0 { inner - 1 } else { inner }, ui.height)
+        }
+        let edge: str = if place.from > 0 { "$FAINT│$PLAIN" } else { "" }
+        let cell: Vec<str> = []
+        for r in 0..ui.height { cell.push("$edge ${fit_cell(if r < lines.len() { lines[r].clone() } else { "" }, if place.from > 0 { inner - 1 } else { inner })} ") }
+        cells.push(cell)
+    }
+    let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let whole: bool = !c.entered || c.shape != shape || c.frame.len() != ui.height * plan.len()
+    if !c.entered { out.push_str(VIEW_ON) } else if whole { out.push_str("\u{1b}[H\u{1b}[J") }
+    let frame: Vec<str> = []
+    for r in 0..ui.height {
+        for k in 0..plan.len() {
+            let n: u64 = frame.len()
+            if whole || c.frame[n] != cells[k][r] {
+                out.push_str("\u{1b}[${r + 1};${plan[k].from + 1}H")
+                out.push_str(ui.theme.paint(cells[k][r]))
+            }
+            frame.push(cells[k][r].clone())
+        }
+    }
+    let moved: bool = out.len() > 0 || cursor != (c.row, c.column) || title.len() > 0
+    if moved { ui_write("\u{1b}[?2026h\u{1b}[?25l$title${out.to_str() ?? ""}${if cursor.1 > 0 { "\u{1b}[${cursor.0 + 1};${cursor.1 + 1}H\u{1b}[?25h" } else { "" }}\u{1b}[?2026l") }
+    c.entered = true
+    c.shape = shape
+    c.frame = frame
+    c.row = cursor.0
+    c.column = cursor.1
+    ui.columns = .Some(c)
+}
+
+/// `projects 31, chat 72, threads 47`
+priv fn plan_text(plan: Vec<ColumnPlace>) -> str {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for p in plan {
+        out.push("${p.kind} ${p.width}${if p.from != at { " at ${p.from}" } else { "" }}")
+        at = p.from + p.width
+    }
+    std.text.join(out, ", ")
+}
+
+test "the columns share the window" {
+    // With one project, or with the projects put away.
+    assert plan_text(columns_plan(150, "", false, true)) == "chat 103, threads 47" && plan_text(columns_plan(100, "", false, true)) == "chat 62, threads 38"
+    assert plan_text(columns_plan(150, "", false, false)) == "chat 150" && plan_text(columns_plan(150, "threads", false, false)) == "chat 103, threads 47"
+    assert plan_text(columns_plan(150, "projects", false, true)) == "projects 31, chat 72, threads 47"
+    // With several.
+    assert plan_text(columns_plan(150, "", true, true)) == "projects 31, chat 72, threads 47"
+    assert plan_text(columns_plan(136, "", true, true)) == "projects 28, chat 64, threads 44" && plan_text(columns_plan(135, "", true, true)) == "chat 91, threads 44"
+    assert plan_text(columns_plan(110, "projects", true, true)) == "projects 38, chat 72" && plan_text(columns_plan(110, "threads", true, true)) == "chat 71, threads 39"
+    assert plan_text(columns_plan(110, "", true, false)) == "projects 28, chat 82"
+    for keys in ["", "threads", "projects"] { assert plan_text(columns_plan(99, keys, true, true)) == "${if keys.len() > 0 { keys } else { "chat" }} 99" }
+}
+
+test "a cell is as wide as its column" {
+    assert without_codes(fit_cell("${GOOD}one$PLAIN", 6), "") == "one   "
+    assert without_codes(fit_cell("${GOOD}one two$PLAIN", 6), "") == "one t…"
+    assert fit_cell("${USER_BAND}a$FILL", 3) == "${USER_BAND}a  $PLAIN"
+    assert clip_line("${GOOD}añ日本", 5) == "${GOOD}añ日…$PLAIN" && clip_line("abc", 3) == "abc"
+}

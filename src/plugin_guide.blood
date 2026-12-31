@@ -116,6 +116,7 @@ fn names_plugins(text: str) -> bool {
 }
 
 priv const TELL_START: str = "\n\n<pib-note>\n"
+priv const TELLING: str = "If this is about a plugin for pib, the program that you run in,"
 priv const TELL_END: str = "\n</pib-note>"
 
 /// Adds to a message of the user that names plugins how they are made. Returns whether it did.
@@ -124,15 +125,13 @@ fn tell_of_plugins(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
     for t in tools {
         if t.name == "bash" { can = true }
     }
-    if !can || m.content.len() == 0 || m.content[0].kind != "text" || without_note(m.content[0].text) != m.content[0].text || !names_plugins(m.content[0].text) { return false }
-    m.content[0].text.push("${TELL_START}If this is about a plugin for pib, the program that you run in, first run ${shell_word(pib)} plugins guide: it says how to write and try one. If it is about other plugins, this changes nothing.$TELL_END")
+    if !can || m.content.len() == 0 || m.content[0].kind != "text" { return false }
+    let said: str = without_note(m.content[0].text)
+    let rest: str = m.content[0].text[said.len()..].clone()
+    // What the hub added stays the last, where it looks for it when the message comes back.
+    if rest.contains(TELLING) || !names_plugins(said) { return false }
+    m.content[0].text = "$said$TELL_START$TELLING first run ${shell_word(pib)} plugins guide: it says how to write and try one. If it is about other plugins, this changes nothing.$TELL_END$rest"
     true
-}
-
-/// `text` without what `tell_of_plugins` added.
-fn without_telling(text: str) -> str {
-    if !text.ends_with(TELL_END) { return text.clone() }
-    text[0..std.text.rfind(text, TELL_START) ?? text.len()].clone()
 }
 
 priv fn shell_word(text: str) -> str { "'${std.text.replace(text, "'", "'\\''")}'" }
@@ -145,6 +144,10 @@ test "only a message about plugins brings where the guide is" {
     assert tell_of_plugins(mut m, [bash_spec()], "/x/my pib") && m.text().contains("run '/x/my pib' plugins guide")
     assert without_note(m.text()) == "make me a plugin"
     assert !tell_of_plugins(mut m, [bash_spec()], "/x/my pib")
+    let asked: str = "make me a plugin${route_note("ab12", true)}"
+    let routed: Message = user_message(asked, 1)
+    assert tell_of_plugins(mut routed, [bash_spec()], "/x/my pib") && routed.text().ends_with("</pib-route>")
+    assert route_of(routed.text()) == "ab12" && without_note(routed.text()) == "make me a plugin"
     let other: Message = user_message("fix the build", 1)
     assert !tell_of_plugins(mut other, [bash_spec()], "/x/my pib") && other.text() == "fix the build"
 }
