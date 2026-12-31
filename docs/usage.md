@@ -231,6 +231,19 @@ A light goes over the tools and threads that are working, and leaves them in the
 
 When a long turn ends and you are in another window, the terminal rings. Its title says what pib is doing.
 
+### Effects
+
+Blood flows in the branches of the threads that work, with a beat now and then; those that have ended have gray ones. A swarm also appears with an effect, which takes two and a half seconds and only draws over its lines: the agents have started already, and every key works. It is seen once, and gives way at once to an agent that asks something.
+
+| Setting | Values, the first one if you say nothing |
+|---|---|
+| `swarmEffect` | `veins`: blood goes down from each letter to an agent. `swarm`: dots fly and become the text |
+| `zergEffect` | `plague`: it covers everything and leaves the agents behind. `stampede`: a herd runs by |
+| `megacookEffect` | `fire`: the agents are there when it goes out. `charge`: it gathers in the word and explodes |
+| `effects` | `on`, or `off` for none of this, blood included |
+
+Each of the first three can be `off` too. `/settings` has them all. There are none without at least 256 colors.
+
 ## Without the interface
 
 ```sh
@@ -289,6 +302,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
 | `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark` or `light`; whether your font has the icons; the light over what is working |
+| `effects`, `swarmEffect`, `zergEffect`, `megacookEffect` | Blood in the branches, and [how a swarm appears](#effects) |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
 `PI_CACHE_RETENTION=long` asks the provider to keep its cache for longer: an hour with Claude, where writing to it costs more. It pays off when you take more than five minutes between messages.

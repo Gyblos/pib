@@ -274,6 +274,8 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
     let cells: u64 = if free > doing + 6 { free - doing } else { 6 }
     lines.push("${std.text.repeat(" ", names + 6)}$FAINT${if who > 0 { padded("model", gap) } else { "" }}${padded(time_scale(to - from, lead, cells), cells)}${if wide { "${std.text.repeat(" ", doing + 1)}  context  tools    time    cost" } else { "" }}$PLAIN")
     let room: u64 = if order.len() + 17 <= height { order.len() } else if height > 22 { height / 2 - 3 } else { height / 3 }
+    let works: Vec<bool> = []
+    for i in order { works.push(h.threads[i].status == .Running || h.threads[i].status == .Waiting) }
     let first: u64 = if at < room / 2 || order.len() <= room { 0 } else if at + (room - room / 2) >= order.len() { order.len() - room } else { at - room / 2 }
     for k in first..first + room {
         if k >= order.len() { break }
@@ -284,7 +286,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "${if t.on_plan > 0.0 { "~" } else { "" }}$$${money(t.cost)}" } else { "" }
         let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, h, t) }
-        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} $FAINT${branch_lead(depths, k)}$PLAIN${thread_mark(h, t)}${thread_ink(t.id)}$name$PLAIN ${if who > 0 { "${model_cell(t, who, levels)}  " } else { "" }}$strip "
+        let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${if blood_flows(ui) { flowing_lead(depths, k, works, now) } else { "$FAINT${branch_lead(depths, k)}$PLAIN" }}${thread_mark(h, t)}${thread_ink(t.id)}$name$PLAIN ${if who > 0 { "${model_cell(t, who, levels)}  " } else { "" }}$strip "
         if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
         if wide {
             let (full, tools): (str, str) = (percent_full(t.context_tokens, h.window_of(t.model)), if t.tool_calls > 0 { "${t.tool_calls}" } else { "" })

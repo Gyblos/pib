@@ -20,15 +20,22 @@ priv const HEAT_INK: u64 = 85
 priv const HOTTEST: u64 = 14
 priv const GLINT_INK: u64 = 74
 
+/// The same with 256 colors, the heat and then the six: the closest ones to the dark reds are purple.
+priv const FEWER_HEAT: [str; 2] = ["52 52 88 88 124 124 160 203 203 209 209 215 216 222 230 210 217 217 224 224 231", "224 224 217 217 210 167 167 160 160 166 166 130 94 88 52 124 124 88 88 52 52"]
+
 /// The colors of all this, for a theme.
 fn effect_codes(mut codes: Vec<str>, dark: bool, depth: Depth) {
     let first: u64 = if dark { 0 } else { 7 }
-    for k in 0..HOTTEST + 1 {
-        let at: u64 = k * 60 / HOTTEST
-        let n: u64 = if at == 60 { 5 } else { at / 10 }
-        codes[HEAT_INK + k] = color_code(depth, between(HEAT[first + n], HEAT[first + n + 1], at - n * 10), "91", false)
+    let fewer: Vec<str> = std.text.split(FEWER_HEAT[if dark { 0 } else { 1 }], " ")
+    for k in 0..HOTTEST + 7 {
+        let glints: bool = k > HOTTEST
+        // How far it is from one color of `HEAT` to the next, in tenths.
+        let at: u64 = if glints { (k - HOTTEST) * 10 / 6 } else { k * 60 / HOTTEST }
+        let n: u64 = if glints { 0 } else if at == 60 { 5 } else { at / 10 }
+        let (from, to): (str, str) = if glints { (HEAT[first + 3].clone(), HEAT[first + 6].clone()) } else { (HEAT[first + n].clone(), HEAT[first + n + 1].clone()) }
+        let number: u64 = if glints { GLINT_INK + k - HOTTEST - 1 } else { HEAT_INK + k }
+        codes[number] = if depth == .Many { "38;5;${fewer[k]}" } else { color_code(depth, between(from, to, at - n * 10), "91", false) }
     }
-    for k in 0..6 { codes[GLINT_INK + k] = color_code(depth, between(HEAT[first + 3], HEAT[first + 6], (k + 1) * 10 / 6), "97", false) }
 }
 
 priv fn unit(v: f64) -> f64 { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
