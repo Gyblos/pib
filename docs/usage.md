@@ -1,6 +1,6 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
 
@@ -18,6 +18,7 @@
 | `/copy`, `/share` | Copy the last reply; upload the session as a secret gist. It asks first and needs [GitHub's `gh`](https://cli.github.com/) |
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
 | `/settings`, `/reload` | Change the usual settings; read settings, keys, skills and prompts again |
+| `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help`, `/quit` | |
 | `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
@@ -33,6 +34,8 @@ The keys are pi's; `/hotkeys` lists them all.
 | Enter, Alt+Enter | Send. While the agent works: after the current tool calls, or when it stops |
 | Shift+Enter, Ctrl+J, `\` and Enter | Add a line |
 | Tab, in an empty box | The [board of threads](#the-board-of-threads), once there are some |
+| Left, in an empty box | The screen of [leaders](#several-leaders) |
+| Alt+1 to Alt+9 | Go to that leader |
 | Esc | Stop. What was waiting to be sent comes back to the box. Twice in an empty box: `/tree` |
 | Alt+Up | Take back what is waiting |
 | Ctrl+C twice, Ctrl+D, Ctrl+Z | Quit, quit when the box is empty, go to the shell until `fg` |
@@ -49,6 +52,33 @@ The keys are pi's; `/hotkeys` lists them all.
 ### The box
 
 The bar at its left has the color of the session that gets what you type. Inside are the model, how much it thinks, the context in use, the cost and the folder. The line below fills as the context does: it turns gold at 70% and orange at 90%.
+
+### Several leaders
+
+A leader is a main session, the kind you talk to. One terminal has room for nine, each with its own conversation, folder, model and threads. `/leader` starts another:
+
+```
+/leader                  in this folder
+/leader docs             the same, with a name
+/leader ~/work/api       in another folder
+/leader server ~/work/api
+```
+
+With more than one, a line under the box shows them all: how many threads each has at work, `✓` when it ended while you were elsewhere, "asks you" when its last reply is a question, and "failed". Alt and its number takes you there. What it did meanwhile comes under "while you were away". On macOS, Alt+1 needs Option to work as Meta or Esc+, a setting of your terminal; the screen of leaders works without it.
+
+Left in an empty box, or `/leaders`, shows a card for each one:
+
+![Four leaders as cards: what each was asked, what it does now, its context, threads, cost and folder](assets/leaders.svg)
+
+| Key | What it does |
+|---|---|
+| Arrows, Enter | Choose one and go to it |
+| 1 to 9 | Go straight to that one |
+| `n` | Start another |
+| `x` | Close it. It asks first if it is at work. `/resume` goes on with its session |
+| Tab, Esc, `q` | Back to the chat |
+
+Leaders do not know of each other. Two in the same folder can write over each other's changes, and pib says so when you start the second. A folder that you have not [trusted](#project-trust) is used without its instructions and settings. The [spending limit](#spending-limit) is one for the whole terminal. Quitting while others work asks twice.
 
 ### The board of threads
 
@@ -182,7 +212,7 @@ The first time you start pib in a folder that has files for the agent, it lists 
 
 ## Spending limit
 
-`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: the main session, all its threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
+`--max-cost <dollars>`, or `"maxCost"` in your `settings.json`, limits what one run of pib may spend: all its leaders, their threads and the summaries. When it is used up, every session stops. A project's settings cannot change it.
 
 - `/max-cost` shows what the run has spent, `/max-cost 5` sets a new limit and `/max-cost none` removes it.
 - It counts from when pib starts: resuming a session does not add its earlier cost, and `/new` does not reset it.

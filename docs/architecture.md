@@ -25,6 +25,7 @@ flowchart LR
 - **Sessions never talk to each other.** A thread tool, such as `thread_spawn`, is a request to the hub, which answers it. The hub never calls a model.
 - **The protocol is pi's RPC**, so the hub can also run pi itself (`--engine pi`).
 - **The hub waits for all of them at once**, and wakes up when there is something to read. `git` runs apart, so a slow one holds up nobody.
+- **Each leader has a hub of its own.** With [several in one terminal](usage.md#several-leaders), one loop serves them all: the hub on screen also listens for the others, and only the spending is shared.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
 
 ### Inside a session
