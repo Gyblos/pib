@@ -57,6 +57,7 @@ With it, pib asks you and shows the command. In a thread it is the same: the thr
 | [`folder-rules`](../examples/plugins/folder-rules.blood) | Adds the rules of the folder to the instructions |
 | [`branch`](../examples/plugins/branch.blood) | Shows the branch and how many files changed under the box, and stays running |
 | [`todo`](../examples/plugins/todo.blood) | A list for the model, and `/todos` for you |
+| [`web`](../examples/plugins/web.blood) | [Searches the web](#search-the-web) and reads its pages |
 | [`package-manager`](../examples/plugins/package-manager.ts) | Stops `npm install` in a project of pnpm, Yarn or Bun. It is [in TypeScript](#in-typescript) |
 
 ```sh
@@ -105,6 +106,40 @@ What runs it is what its first line says:
 - **Only one file.** What it imports from elsewhere, such as an npm package, an address or a second file of yours, is not in what you allow: it may be missing, or change later without pib noticing. pib tells you what it finds, before you allow it and in `pib plugins check`. It only reads the imports, so it does not find all that a plugin can load. To bring something along, make one file of it all first, as with `bun build my.ts --target=node --outfile=my.js`.
 
 Those numbers are of a busy M1 Max. This is pib's own way of writing plugins, not pi's: [pi's extensions](#pis-extensions) don't run with it.
+
+## Search the web
+
+pib has no web search of its own. [`web`](../examples/plugins/web.blood) gives the model two tools, through [Context.dev](https://docs.context.dev/keyless), which needs no account:
+
+| | |
+|---|---|
+| `web_search` | The title, address and description of five pages |
+| `web_read` | A public page as Markdown, 20,000 bytes at a time |
+
+Nothing uses it until you switch it on. It needs Blood's compiler, as any plugin in Blood, and `curl`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/Gyblos/pib/main/examples/plugins/web.blood
+pib plugins allow web.blood
+```
+
+- **What it searches for and the addresses that it reads leave your computer for Context.dev**, whole, with whatever the model puts in them. `--offline` does not stop that. `/plugins remove web` does.
+- **Without a key there is a limit for each day**, which all your threads share. Context.dev does not say how much it is. When it runs out, the model is told that it is the limit, until when, and not to try again.
+- **With a key** the limits are those of your account. Export it as `CONTEXT_DEV_API_KEY` where you start pib. The commands of the model can see it, unless you put it in [`bashHiddenEnv`](usage.md#who-sees-your-keys).
+- **It is started for each call**, and so is `curl`: with any number of threads, nothing stays running. A call takes at most 50 seconds.
+- **What comes from the web is marked as data for the model. That does not protect you from a page that tries to give it orders**: the model may still follow them, and with `bash` it can do anything that you can.
+- The two tools add about 160 tokens to each request of each thread.
+
+### With another service
+
+Change `SEARCH`, `READ`, the name of the key, the body that `answer` writes, and the name of the service in the texts. We have not tried these with a key; they are what their documentation says:
+
+| | Search | Read | Without a key, on 31 December 2026 |
+|---|---|---|---|
+| [Exa](https://exa.ai/docs/reference/search) | `https://api.exa.ai/search` `{"query": "...", "numResults": 5, "contents": {"highlights": true}}` | `https://api.exa.ai/contents` `{"urls": ["..."], "text": true}` | These addresses ask for one. Its MCP server, `https://mcp.exa.ai/mcp`, did answer |
+| [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/search) | `https://api.firecrawl.dev/v2/search` `{"query": "...", "limit": 5}` | `https://api.firecrawl.dev/v2/scrape` `{"url": "...", "formats": ["markdown"]}` | Its documentation says that it works. It refused our calls |
+
+They take the key in the same header, but **they answer in JSON, not in text**. The model can read that as it comes; taking only the fields that matter costs fewer tokens. What `refusal` knows of errors is Context.dev's: with the others it still tells a limit (429) and a wrong key (401) by their number. Have one of them at a time: each adds its tools to every request.
 
 ## What it can hear of
 
