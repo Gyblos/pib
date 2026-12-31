@@ -214,6 +214,8 @@ pub struct FileSearch {
     priv root: str
     priv limit: u64
     priv context: u64 = 0
+    /// Files whose matches are not shown.
+    pub secrets: Vec<str> = []
     priv shown: Listing = Listing {}
     priv matches: u64 = 0
     /// There is more than the limit lets through.
@@ -430,7 +432,7 @@ priv fn FileSearch.take_event(mut s: FileSearch, line: str) {
     let data: view std.json.Value = event.get_view("data") ?? return
     let file: str = event_text(data, "path")
     let number: u64 = j_u64(data, "line_number") ?? return
-    if file.len() == 0 { return }
+    if file.len() == 0 || is_secret(file, s.secrets) { return }
     let text: str = event_text(data, "lines")
     if s.matches < s.limit {
         s.push_line(file, number, text, is_match)

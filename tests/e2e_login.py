@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 import base64, hashlib, json, os, re, stat, subprocess, threading, time, urllib.request
 
-from e2e import PIB, call, descendants, say, scn, script_of
+from e2e import PIB, call, descendants, program, say, scn, script_of
 
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 
@@ -405,6 +405,39 @@ def test_logout_chatgpt(box):
     server.no_revoke = True
     got = box.pib("auth", "logout", "openai")
     assert "did not confirm" in got.stdout and "access" not in account(box), got
+
+
+def test_login_is_hidden_from_the_model(box):
+    """`read`, `grep`, `write` and `edit` don't reach the keys and tokens, nor do the variables of a command."""
+    connect(box)
+    box.pib("auth", "login", "chatgpt")
+    before = account(box)
+    box.write("project/auth.json", '{"note": "of the project"}')
+    os.symlink(box.agent, os.path.join(box.work, "folder"))
+    path = os.path.join(box.agent, "auth.json")
+    refused = [call("read", path=path), call("read", path="folder/auth.json"), call("grep", pattern="refresh", path=path),
+               call("write", path=path, content="{}"), call("edit", path="folder/auth.json", edits=[{"oldText": "oauth", "newText": "x"}])]
+    allowed = [call("grep", pattern="note|refresh", path=box.root), call("grep", pattern="of the project", path="."),
+               call("read", path="project/auth.json"), call("bash", command="env | grep -i token")]
+    page = os.path.join(box.root, "session.html")
+    # As ripgrep answers for the lines of every file below where it runs.
+    program(box, "rg", """for f in $(find . -name auth.json); do
+  printf '{"type":"match","data":{"path":{"text":"%s"},"line_number":1,"lines":{"text":"found: %s"}}}\\n' "$f" "$(head -c 60 "$f" | tr -d '\\n"')"
+done""")
+    box.pib("--provider", "mock", "--tools", "read,grep,write,edit,bash", "-p", scn({"parallel": refused + allowed}, say("done")))
+    said = [r["text"] for r in box.mock.requests()[-1]["toolResults"]]
+    assert len(said) == 9, said
+    assert all(re.match(r"Refusing to (read|write) ", text) for text in said[:5]), said
+    assert re.findall(r"\S*auth\.json", said[5]) == ["work/project/auth.json"], said[5]
+    assert "of the project" in said[6] and "of the project" in said[7], said
+    kept = everything_written(box)
+    sessions = [os.path.join(at, f) for at, _, files in os.walk(os.path.join(box.agent, "sessions")) for f in files if f.endswith(".jsonl")]
+    box.pib("--export", sessions[0], page)
+    with open(page) as f:
+        kept += f.read()
+    for token in (before["access"], before["refresh"]):
+        assert token not in "".join(said) + kept
+    assert account(box) == before
 
 
 def test_login_openrouter(box):
