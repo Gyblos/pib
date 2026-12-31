@@ -49,9 +49,10 @@ def faster_half(values):
     return statistics.mean(sorted(values)[: (len(values) + 1) // 2])
 
 
-# metric -> (name, unit, how to sum up the runs, least change worth a verdict, whether a busy machine changes it)
+# metric -> (name, unit, how to sum up the runs, least change worth a verdict, whether a busy machine changes it).
+# Instructions change by up to 2% when any other code does, because the compiler arranges things differently.
 METRICS = {
-    "instructions_m": ("instructions", "M", faster_half, 0.01, False),
+    "instructions_m": ("instructions", "M", faster_half, 0.03, False),
     "peak_footprint_mb": ("memory, at most", "MB", statistics.median, 0.05, False),
     "footprint_mb": ("memory", "MB", statistics.median, 0.05, False),
     "wakeups_s": ("wakeups each second", "", faster_half, 0.10, False),

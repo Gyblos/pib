@@ -132,7 +132,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - Add a test that fails without your change. For behavior people can see, that is usually one in `tests/e2e.py`.
 - pib behaves like pi unless there is a reason not to. If yours differs, say why and note it in `docs/`.
 - Run `blood test` and `python3 tests/e2e.py` before you send it.
-- Run `python3 bench/compare.py origin/main bin/pib` too. It takes about a minute and says whether your change makes pib [heavier](docs/performance.md#does-a-change-make-pib-heavier). Put what it calls `HEAVIER` in the pull request, with the reason why it is worth it.
+- With your branch up to date with `main`, run `python3 bench/compare.py origin/main bin/pib` too. It takes about a minute and says whether your change makes pib [heavier](docs/performance.md#does-a-change-make-pib-heavier). Put what it calls `HEAVIER` in the pull request, with the reason why it is worth it.
 - Code, comments, commits and issues are in English.
 
 ## Reporting bugs
