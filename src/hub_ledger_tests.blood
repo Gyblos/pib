@@ -1,0 +1,288 @@
+/// The spending limit that all sessions share, and the record of threads.
+namespace pib;
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+/// The limit each `set_max_cost` among `lines` sets.
+priv fn limits_told(lines: Vec<str>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for line in lines {
+        if said(line, "type") == "set_max_cost" { out.push(j_f64(j_parse(line) ?? .Null, "maxCost") ?? -1.0) }
+    }
+    out
+}
+
+/// What `--max-cost` session `i` would be started with.
+priv fn started_with(h: Hub, i: u64) -> str {
+    let args: Vec<str> = worker_args(h, i)
+    for k in 0..args.len() {
+        if args[k] == "--max-cost" { return args[k + 1].clone() }
+    }
+    ""
+}
+
+test "all sessions draw on one budget, and the others are told what is left" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.limit = .Some(1.0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, 0)
+        attach(mut h, t1)
+        attach(mut h, t2)
+
+        reply(mut h, t1, "part", 0.25)
+        assert near(h.spent, 0.25)
+        assert near(h.threads[t1].cost, 0.25)
+        // Each may spend what its process has spent already, and what is left.
+        let main_told: Vec<f64> = limits_told(sent(mut h, 0))
+        let other_told: Vec<f64> = limits_told(sent(mut h, t2))
+        assert main_told.len() == 1 && near(main_told[0], 0.75)
+        assert other_told.len() == 1 && near(other_told[0], 0.75)
+        // The one that spent it counts it itself.
+        assert limits_told(sent(mut h, t1)).len() == 0
+
+        reply(mut h, t2, "part", 0.5)
+        assert near(h.spent, 0.75)
+        let t1_told: Vec<f64> = limits_told(sent(mut h, t1))
+        assert t1_told.len() == 1 && near(t1_told[0], 0.5)
+        assert h.capped == ""
+        assert started_with(h, t1) == "0.500000000"
+        assert started_with(h, t2) == "0.750000000"
+        close_test_hub(move h)
+    }
+}
+
+test "a new process starts with only what is left" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        assert started_with(h, t1) == "none"
+        h.limit = .Some(1.0)
+        reply(mut h, t1, "part", 0.25)
+        assert started_with(h, t1) == "1.000000000"
+        // Its earlier spending is in the total, not in the new process.
+        attach(mut h, t1)
+        assert near(h.threads[t1].cost, 0.25)
+        assert started_with(h, t1) == "0.750000000"
+        close_test_hub(move h)
+    }
+}
+
+test "reaching the limit stops every session and refuses more tools" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.limit = .Some(1.0)
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "t1", .Running)
+        let t3: u64 = add_thread(mut h, "t3", "main", .Queued)
+
+        reply(mut h, t1, "part", 0.6)
+        let _ = sent(mut h, 0)
+        reply(mut h, t2, "the rest", 0.4)
+        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        assert h.threads[t1].status == .Stopped
+        assert h.threads[t2].status == .Stopped
+        assert h.threads[t3].status == .Stopped
+        let main_told: Vec<str> = sent(mut h, 0)
+        assert said(main_told[main_told.len() - 1], "type") == "abort"
+        assert started_with(h, 0) == "0.000000000"
+
+        let (why, is_error) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"more"}"#)
+        assert is_error
+        assert why == h.capped
+        assert h.threads.len() == 4
+
+        // An answer that was on its way still counts.
+        reply(mut h, 0, "late", 0.5)
+        assert near(h.spent, 1.5)
+        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+        assert h.threads[0].status == .Failed
+        assert h.idle()
+        close_test_hub(move h)
+    }
+}
+
+test "what the other leaders spend counts for the limit" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.limit = .Some(1.0)
+        attach(mut h, 0)
+        reply(mut h, 0, "mine", 0.25)
+
+        h.note_elsewhere(0.5)
+        assert near(h.spent_in_all(), 0.75)
+        let told: Vec<f64> = limits_told(sent(mut h, 0))
+        // What this process spent, and the quarter that is left.
+        assert told.len() == 1 && near(told[0], 0.5)
+        h.note_elsewhere(0.5)
+        assert limits_told(sent(mut h, 0)).len() == 0
+
+        h.note_elsewhere(0.75)
+        assert h.capped == "Spending limit reached: $$1.000 of $$1.000"
+        close_test_hub(move h)
+    }
+}
+
+test "the limit can be raised, lowered and removed during a run" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        reply(mut h, 0, "spent", 2.0)
+        assert h.capped == ""
+
+        assert h.set_limit(.Some(1.0)) == ""
+        assert h.capped == "Spending limit reached: $$2.000 of $$1.000"
+        let _ = sent(mut h, 0)
+
+        assert h.set_limit(.Some(3.0)) == ""
+        assert h.capped == ""
+        let told: Vec<f64> = limits_told(sent(mut h, 0))
+        assert told.len() == 1 && near(told[0], 3.0)
+
+        assert h.set_limit(.None) == ""
+        let lines: Vec<str> = sent(mut h, 0)
+        assert lines.len() == 1
+        assert lines[0].contains(r#""maxCost":null"#)
+        close_test_hub(move h)
+    }
+}
+
+test "a limit needs the price of every model at work" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let free: Model = Model { provider: "p", id: "free", name: "free", api: "openai-completions", base_url: "http://localhost" }
+        h.config.models.push(free)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        h.threads[t1].model = "p/free"
+        assert h.set_limit(.Some(1.0)).starts_with("A spending limit needs the price of p/free")
+        assert h.limit is .None
+
+        // A thread that has finished spends nothing.
+        h.threads[t1].status = .Done
+        assert h.set_limit(.Some(1.0)) == ""
+
+        attach(mut h, 0)
+        let (why, is_error) = call_tool(mut h, 0, "thread_spawn", r#"{"task":"x","model":"p/free"}"#)
+        assert is_error
+        assert why.starts_with("A spending limit needs the price of p/free")
+        close_test_hub(move h)
+    }
+}
+
+test "summaries count as spending" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        session_line(mut h, 0, r#"{"type":"compaction_end","result":{"usage":{"cost":{"total":0.25}}}}"#)
+        session_line(mut h, 0, r#"{"type":"compaction_end","usage":{"cost":{"total":0.5}}}"#)
+        session_line(mut h, 0, r#"{"type":"compaction_end","aborted":true}"#)
+        assert near(h.spent, 0.75)
+        assert near(h.threads[0].cost, 0.75)
+        close_test_hub(move h)
+    }
+}
+
+/// The main session says which conversation it is, which is when its threads are brought back.
+priv fn ready(mut h: Hub, session_id: str) needs { Sys } {
+    session_line(mut h, 0, "{\"type\":\"response\",\"id\":\"h-state\",\"data\":{\"sessionId\":\"$session_id\"}}")
+}
+
+priv fn record_of(h: Hub) -> str needs { Sys } {
+    read_text_file("${h.folder}/threads/s1.jsonl") ?? ""
+}
+
+test "threads are recorded and brought back when the session is resumed" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"review it","name":"reviewer"}"#)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"still going"}"#)
+        session_line(mut h, 1, r#"{"type":"tool_execution_start","toolName":"read","args":{"path":"a.txt"}}"#)
+        session_line(mut h, 1, r#"{"type":"tool_execution_start","toolName":"bash","args":{"command":"ls"}}"#)
+        session_line(mut h, 1, r#"{"type":"tool_execution_start","toolName":"read","args":{"path":"b.txt"}}"#)
+        session_line(mut h, 1, r#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"tidy\" location=\"/s\">"}]}}"#)
+        reply(mut h, 1, "looks \"good\"\nto me", 0.125)
+        finish_turn(mut h, 1)
+        let file: str = h.threads[1].session_file.clone()
+        assert file.starts_with("${h.folder}/threads/")
+
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        resumed.threads[0].cwd = h.threads[0].cwd.clone()
+        ready(mut resumed, "s1")
+        assert resumed.threads.len() == 3
+        assert resumed.workers.len() == 3
+        let t: view Thread = resumed.threads[1]
+        assert t.id == "t1" && t.name == "reviewer" && t.parent == "main" && t.depth == 1
+        assert t.task == "review it"
+        assert t.status == .Done
+        assert t.report == "looks \"good\"\nto me"
+        assert t.session_file == file
+        assert t.cwd == h.threads[1].cwd
+        assert t.turns == 1 && t.tool_calls == 3 && t.context_tokens == 15
+        assert t.tools.len() == 2 && t.tools[0].0 == "read" && t.tools[0].1 == 2 && t.tools[1].1 == 1
+        assert t.skills.len() == 1 && t.skills[0] == "tidy"
+        assert near(t.cost, 0.125)
+        // Nothing runs: what had not finished has stopped.
+        assert resumed.threads[2].status == .Stopped
+        assert resumed.idle()
+        // What an earlier run spent does not count for this one.
+        assert near(resumed.spent, 0.0)
+
+        // Its number is not given out again.
+        attach(mut resumed, 0)
+        let (text, _) = call_tool(mut resumed, 0, "thread_spawn", r#"{"task":"next"}"#)
+        assert text.contains("(t3)")
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
+test "the newest record of a thread wins, and a broken line is skipped" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        h.threads[0].session_id = "s1"
+        let t1: u64 = add_thread(mut h, "t1", "main", .Waiting)
+        hub_record(mut h, t1)
+        h.threads[t1].status = .Failed
+        h.threads[t1].report = "second"
+        hub_record(mut h, t1)
+        // The main session is not a thread.
+        hub_record(mut h, 0)
+        assert std.text.split(record_of(h).trim(), "\n").len() == 2
+        append_text("${h.folder}/threads/s1.jsonl", "{\"id\":\"t2\",\"na")
+
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        ready(mut resumed, "s1")
+        assert statuses(resumed) == "failed"
+        assert resumed.threads[1].report == "second"
+
+        // Saying who it is again does not bring them twice.
+        ready(mut resumed, "s1")
+        assert resumed.threads.len() == 2
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
+test "without saved sessions nothing is recorded" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.threads[0].session_id = "s1"
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        assert record_path(h) == ""
+        hub_record(mut h, t1)
+        h.folder = "${h.config.dir}/sessions"
+        h.threads[0].session_id = ""
+        assert record_path(h) == ""
+        hub_record(mut h, t1)
+        assert !path_exists(h.folder)
+        close_test_hub(move h)
+    }
+}

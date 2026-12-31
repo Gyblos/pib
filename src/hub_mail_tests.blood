@@ -1,0 +1,360 @@
+/// How reports and messages reach a session, and how often reports may wake it.
+namespace pib;
+
+/// Thread `id` of `parent` finishes with `report`.
+priv fn report_from(mut h: Hub, id: str, parent: str, report: str) needs { Sys } {
+    let t: u64 = add_thread(mut h, id, parent, .Running)
+    reply(mut h, t, report, 0.0)
+    finish_turn(mut h, t)
+}
+
+priv fn notices(h: Hub) -> u64 {
+    let n: u64 = 0
+    for e in h.events {
+        if e.kind == "notice" { n += 1 }
+    }
+    n
+}
+
+test "reports wake an idle session at most WAKE_LIMIT times without the user" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        finish_turn(mut h, 0)
+        for n in 0..WAKE_LIMIT {
+            report_from(mut h, "t${n + 1}", "main", "report $n")
+            flush_inboxes(mut h)
+            let lines: Vec<str> = prompts(sent(mut h, 0))
+            assert lines.len() == 1
+            assert said(lines[0], "message").contains("report $n")
+            finish_turn(mut h, 0)
+        }
+        assert notices(h) == 0
+
+        report_from(mut h, "t100", "main", "one too many")
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        assert h.threads[0].inbox.len() == 0
+        assert h.threads[0].status == .Done
+        assert notices(h) == 1
+        assert h.idle()
+
+        // A message from the user starts the count again.
+        let none: Vec<Block> = []
+        assert h.prompt("main", "go on", none, "steer")
+        let _ = sent(mut h, 0)
+        finish_turn(mut h, 0)
+        report_from(mut h, "t101", "main", "heard again")
+        flush_inboxes(mut h)
+        let lines: Vec<str> = prompts(sent(mut h, 0))
+        assert lines.len() == 1
+        assert said(lines[0], "message").contains("heard again")
+        close_test_hub(move h)
+    }
+}
+
+test "a waiting thread that is out of wake-ups finishes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let p: u64 = add_thread(mut h, "t1", "main", .Running)
+        h.threads[p].wakes = WAKE_LIMIT
+        report_from(mut h, "t2", "t1", "too late")
+        h.threads[p].status = .Waiting
+        flush_inboxes(mut h)
+        assert h.threads[p].status == .Done
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].inbox[0].from == "t1"
+        close_test_hub(move h)
+    }
+}
+
+test "reports arrive together once the last thread has finished" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        // The main session stops while they are at work.
+        finish_turn(mut h, 0)
+        assert h.threads[0].status == .Waiting
+
+        reply(mut h, t1, "first report", 0.0)
+        finish_turn(mut h, t1)
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        assert !h.idle()
+
+        h.threads[t2].worktree = "/work/two"
+        h.threads[t2].branch = "pib/t2"
+        reply(mut h, t2, "second report", 0.0)
+        finish_turn(mut h, t2)
+        flush_inboxes(mut h)
+        let lines: Vec<str> = prompts(sent(mut h, 0))
+        assert lines.len() == 1
+        assert said(lines[0], "streamingBehavior") == "followUp"
+        assert said(lines[0], "message") == "Report from thread \"name-t1\" (t1), done:\n\nfirst report\n\nReport from thread \"name-t2\" (t2), done, worktree /work/two on branch pib/t2:\n\nsecond report"
+        assert h.threads[0].status == .Running
+        assert h.threads[0].wakes == 1
+
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "after an abort, reports wait for the user's next message" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        h.abort("main")
+        let aborted: Vec<str> = sent(mut h, 0)
+        assert aborted.len() == 2
+        assert said(aborted[0], "type") == "clear_queue"
+        assert said(aborted[1], "type") == "abort"
+        session_line(mut h, 0, r#"{"type":"agent_settled","aborted":true}"#)
+
+        report_from(mut h, "t1", "main", "kept for later")
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        assert h.threads[0].inbox.len() == 1
+        // Nothing is left to do, so a run without a user can end.
+        assert h.idle()
+
+        let none: Vec<Block> = []
+        assert h.prompt("main", "what did you find?", none, "steer")
+        finish_turn(mut h, 0)
+        assert h.threads[0].status == .Waiting
+        flush_inboxes(mut h)
+        let lines: Vec<str> = prompts(sent(mut h, 0))
+        assert lines.len() == 2
+        assert said(lines[1], "message").contains("kept for later")
+        close_test_hub(move h)
+    }
+}
+
+test "thread_wait returns the reports, which are not delivered again" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        // One finished before the wait and one finishes during it.
+        report_from(mut h, "t1", "main", "early report")
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        assert h.threads[0].status == .Waiting
+        assert sent(mut h, 0).len() == 0
+
+        reply(mut h, t2, "late report", 0.0)
+        finish_turn(mut h, t2)
+        let (text, is_error) = answer_to(sent(mut h, 0), "w")
+        assert !is_error
+        assert text.contains("early report")
+        assert text.contains("late report")
+        assert h.threads[0].status == .Running
+        assert h.threads[0].inbox.len() == 0
+        finish_turn(mut h, 0)
+        flush_inboxes(mut h)
+        assert sent(mut h, 0).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "thread_wait times out with what there is" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        report_from(mut h, "t1", "main", "finished one")
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", r#"{"timeout_seconds":5}"#)
+        // Its time runs out now, without waiting for it.
+        match move std.mem.replace(mut h.threads[0].wait, .None) {
+            .Some(w) => {
+                let wait: Wait = move w
+                wait.deadline_ms = 0
+                h.threads[0].wait = .Some(move wait)
+            },
+            .None => assert false,
+        }
+        let _ = h.step(0)
+        let (text, _) = answer_to(sent(mut h, 0), "w")
+        assert text.starts_with("Timed out before every thread finished.")
+        assert text.contains("finished one")
+        assert text.contains("Thread \"name-t2\" (t2) is still running.")
+
+        // The one it did not wait out still reports when it finishes.
+        reply(mut h, t2, "slow report", 0.0)
+        finish_turn(mut h, t2)
+        assert h.threads[0].inbox.len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "a message from the user interrupts thread_wait" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let _ = add_thread(mut h, "t1", "main", .Running)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        let none: Vec<Block> = []
+        assert h.prompt("main", "stop and listen", none, "followUp")
+        let lines: Vec<str> = sent(mut h, 0)
+        // The message goes first, so the model reads it with the answer.
+        assert said(lines[0], "message") == "stop and listen"
+        assert said(lines[0], "streamingBehavior") == "steer"
+        let (text, _) = answer_to(lines, "w")
+        assert text.starts_with("The user sent you a message; answer it first.")
+        assert h.threads[0].wait is .None
+        assert h.threads[1].status == .Running
+        close_test_hub(move h)
+    }
+}
+
+test "thread_wait refuses to wait for itself, an ancestor or nobody" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let (nobody, _) = call_tool(mut h, 0, "thread_wait", "{}")
+        assert nobody == "You have no threads to wait for."
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        for wanted in ["t1", "main"] {
+            let (why, is_error) = call_tool(mut h, t1, "thread_wait", "{\"ids\":[\"$wanted\"]}")
+            assert is_error
+            assert why == "A session cannot wait for itself or for one that started it"
+        }
+        let (unknown, is_error) = call_tool(mut h, t1, "thread_wait", r#"{"ids":["t9"]}"#)
+        assert is_error
+        assert unknown.starts_with("No thread \"t9\".")
+        assert h.threads[t1].wait is .None
+        close_test_hub(move h)
+    }
+}
+
+test "thread_send goes to a thread or to the parent and says who sent it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, t1)
+        attach(mut h, t2)
+
+        let (ok, _) = call_tool(mut h, 0, "thread_send", r#"{"to":"name-t1","message":"look here"}"#)
+        assert ok == "Sent to \"name-t1\" (t1)."
+        let down: Vec<str> = prompts(sent(mut h, t1))
+        assert down.len() == 1
+        assert said(down[0], "message") == "[Message from your parent session]\nlook here"
+        assert said(down[0], "streamingBehavior") == "steer"
+
+        let _ = call_tool(mut h, t1, "thread_send", r#"{"to":"parent","message":"found it","mode":"follow_up"}"#)
+        let up: Vec<str> = prompts(sent(mut h, 0))
+        assert said(up[0], "message") == "[Message from your thread \"name-t1\" (t1)]\nfound it"
+        assert said(up[0], "streamingBehavior") == "followUp"
+
+        let _ = call_tool(mut h, t1, "thread_send", r#"{"to":"t2","message":"mine now"}"#)
+        let across: Vec<str> = prompts(sent(mut h, t2))
+        assert said(across[0], "message") == "[Message from thread \"name-t1\" (t1)]\nmine now"
+
+        for (from, args, why) in [
+            (0u64, r#"{"to":"t1","message":" "}"#, "thread_send needs a message"),
+            (0u64, r#"{"to":"parent","message":"x"}"#, "This is the main session: it has no parent. Answer the user instead."),
+            (t1, r#"{"to":"t1","message":"x"}"#, "That is this session"),
+        ] {
+            let (text, is_error) = call_tool(mut h, from, "thread_send", args)
+            assert is_error
+            assert text == why
+        }
+        let (unknown, is_error) = call_tool(mut h, 0, "thread_send", r#"{"to":"t9","message":"x"}"#)
+        assert is_error
+        assert unknown.starts_with("No thread \"t9\".")
+        close_test_hub(move h)
+    }
+}
+
+test "a message to a session in thread_wait answers the wait" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        tool_request(mut h, 0, "w", "thread_wait", "{}")
+        let _ = call_tool(mut h, t1, "thread_send", r#"{"to":"parent","message":"a question"}"#)
+        let lines: Vec<str> = sent(mut h, 0)
+        assert said(lines[0], "message").ends_with("a question")
+        let (text, _) = answer_to(lines, "w")
+        assert text.starts_with("A message arrived while you were waiting.")
+        close_test_hub(move h)
+    }
+}
+
+test "messages to a queued thread are held and follow its task" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"busy"}"#)
+        let _ = call_tool(mut h, 0, "thread_spawn", r#"{"task":"the task"}"#)
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t2","message":"and also this"}"#)
+        assert h.threads[2].status == .Queued
+        assert h.workers[2] is .None
+        assert h.threads[2].unacked == 2
+
+        reply(mut h, 1, "done", 0.0)
+        finish_turn(mut h, 1)
+        start_queued(mut h)
+        let lines: Vec<str> = prompts(sent(mut h, 2))
+        assert lines.len() == 2
+        assert said(lines[0], "message") == "the task"
+        assert said(lines[1], "message").ends_with("and also this")
+        assert h.threads[2].held.len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "a message to a thread whose process is closing is kept for the next one" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Done)
+        h.threads[t1].closing = true
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "one more thing", none, "followUp")
+        assert h.threads[t1].status == .Running
+        assert h.workers[t1] is .None
+        assert h.threads[t1].held.len() == 1
+
+        // The old process ends, and a new one gets the message.
+        session_lost(mut h, t1, "")
+        let lines: Vec<str> = prompts(sent(mut h, t1))
+        assert lines.len() == 1
+        assert said(lines[0], "message") == "one more thing"
+        assert h.threads[t1].status == .Running
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose process dies fails, and its parent hears" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "t1", .Running)
+        session_lost(mut h, t1, "segmentation fault")
+        assert h.threads[t1].status == .Failed
+        assert h.threads[t2].status == .Stopped
+        assert h.threads[0].inbox.len() == 1
+        assert h.threads[0].inbox[0].text == "Report from thread \"name-t1\" (t1), failed:\n\n(no final message)\n\nError: segmentation fault"
+        close_test_hub(move h)
+    }
+}
+
+test "a prompt line carries the text, how to queue it and the images" {
+    let none: Vec<Block> = []
+    let plain: str = prompt_line(7, "say \"hi\"\nthere", "nextTurn", none)
+    assert said(plain, "id") == "h-prompt-7"
+    assert said(plain, "type") == "prompt"
+    assert said(plain, "message") == "say \"hi\"\nthere"
+    assert said(plain, "streamingBehavior") == "followUp"
+    assert !plain.contains("images")
+
+    let picture: str = prompt_line(1, "look", "steer", [Block { kind: "image", text: "QUJD", mime: "image/png" }])
+    assert picture.contains(r#""images":[{"type":"image","data":"QUJD","mimeType":"image/png"}]"#)
+}
