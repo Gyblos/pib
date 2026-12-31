@@ -85,6 +85,15 @@ pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 
 /// Ends every thread, before the main session moves to another conversation.
 pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
+    if h.capped.len() > 0 { park_grind(mut h, "the session was left") }
+    // What is paused stays so in the record, for when the session comes back.
+    for i in 0..h.threads.len() {
+        h.threads[i].halt = .Not
+        h.threads[i].held = []
+        h.threads[i].recorded = false
+    }
+    h.held_over = false
+    h.loaded = ""
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)
@@ -122,7 +131,7 @@ pub fn Hub.describe_threads(h: Hub) -> str {
     for i in 1..h.threads.len() {
         let t: view Thread = h.threads[i]
         let line: str = std.text.repeat("  ", if t.depth > 0 { t.depth - 1 } else { 0 })
-        line.push("${t.id} \"${t.name}\" [${t.status.text()}]")
+        line.push("${t.id} \"${t.name}\" [${t.state()}]")
         if t.activity.len() > 0 { line.push(" ${t.activity}") }
         line.push(" - ${brief(t.task, 100)}")
         lines.push(line)
@@ -222,7 +231,10 @@ fn step_jobs(mut h: Hub) needs { Sys } {
             let inner: str = said[5..].trim()
             if inner.ends_with("/") { inner = inner[0..inner.len() - 1].clone() }
             h.threads[k].cwd = if inner.len() > 0 { std.path.join(h.threads[k].worktree, inner) } else { h.threads[k].worktree.clone() }
-            if h.threads[k].status == .Queued {
+            if h.threads[k].on_hold() {
+                // Nobody waits for the answer: the limit cut that call too.
+                begin_thread(mut h, k, i, "", fork)
+            } else if h.threads[k].status == .Queued {
                 begin_thread(mut h, k, i, call_id, fork)
             } else {
                 hub_record(mut h, k)
@@ -234,6 +246,12 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].worktree = ""
         h.threads[k].branch = ""
         h.threads[k].error = "Cannot create a worktree: $why"
+        if h.threads[k].on_hold() {
+            h.threads[k].halt = .Not
+            h.threads[k].held = []
+            finish(mut h, k, .Failed)
+            continue
+        }
         if h.threads[k].status == .Queued {
             if call_id.len() == 0 {
                 // Of a swarm: no call of its own is answered, so it reports like any other that fails.
@@ -339,6 +357,7 @@ fn enlist_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } 
 /// Starts thread `k`, or has its worktree made first.
 fn settle_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sys } {
     if h.threads[k].preparing {
+        h.threads[k].fork = fork
         h.jobs.push(SideJob { thread: h.threads[k].id.clone(), asker: h.threads[i].id.clone(), call_id: call_id.clone(), fork })
         return
     }
@@ -450,7 +469,7 @@ fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std
     }
     let count: u64 = j_u64_or(args, "entries", 10)
     let thread: view Thread = h.threads[t]
-    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.status.text()}, ${thread.turns} turns, ${thread.tool_calls} tool calls${if thread.context_tokens > 0 { ", ${thread.context_tokens} tokens of context" } else { "" }}\nTask: ${brief(thread.task, 500)}\n"
+    let text: str = "Thread \"${thread.name}\" (${thread.id}): ${thread.state()}, ${thread.turns} turns, ${thread.tool_calls} tool calls${if thread.context_tokens > 0 { ", ${thread.context_tokens} tokens of context" } else { "" }}\nTask: ${brief(thread.task, 500)}\n"
     let from: u64 = if thread.log.len() > count { thread.log.len() - count } else { 0 }
     for k in from..thread.log.len() { text.push("\n${thread.log[k]}") }
     if !thread.status.unfinished() && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }

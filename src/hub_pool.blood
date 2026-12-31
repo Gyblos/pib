@@ -71,7 +71,7 @@ fn close_finished(mut h: Hub, now: u64) needs { Sys } {
     for i in 1..h.threads.len() {
         let t: view Thread = h.threads[i]
         if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { continue }
-        if t.inbox.len() > 0 || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
+        if t.inbox.len() > 0 && !t.on_hold() || t.id == h.shown || now < t.used_at + LINGER_MS || t.session_file.len() == 0 { continue }
         if path_exists(t.session_file) { shut_down(mut h, i) }
     }
 }
@@ -262,7 +262,7 @@ fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
         }
     }
     let _ = tell(mut h, i, r#"{"id":"h-state","type":"get_state"}"#)
-    if h.threads[i].status == .Queued { return true }
+    if h.threads[i].status == .Queued || h.threads[i].on_hold() { return true }
     let held: Vec<str> = std.mem.replace(mut h.threads[i].held, [])
     for line in held { let _ = tell(mut h, i, line) }
     true

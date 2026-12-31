@@ -87,7 +87,7 @@ fn percent_full(used: u64, window: u64) -> str {
 fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
-    if t.status != .Running { return t.status.text() }
+    if t.status != .Running { return t.state() }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(ui, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
@@ -300,6 +300,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
     for q in ui.queued { state.push("$FAINT$ICON_REPLY$PLAIN$DIM queued: ${cut_text(one_line(without_note(q)), width - 12)}$PLAIN") }
+    for line in pause_lines(h, width) { state.push(line.clone()) }
     if ui.hint.len() > 0 && now < ui.hint_until { state.push("$WARN${cut_text(ui.hint, width)}$PLAIN") }
     if state.len() > 0 && !(lines.len() == 0 && ui.spaced) { lines.push("") }
     for line in state { lines.push(line.clone()) }

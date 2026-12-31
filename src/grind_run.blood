@@ -89,6 +89,9 @@ fn Hub.grinding(h: Hub) -> bool {
     n > 0 && h.grinds[n - 1].step != .Over
 }
 
+/// Whether it waits for the user to raise the spending limit. What was at the bench still ends.
+fn Hub.grind_paused(h: Hub) -> bool { h.capped.len() > 0 && h.grinds[h.grinds.len() - 1].ending.len() == 0 && h.judge is .None }
+
 /// Whether thread `i` was a try that is over: its folder is gone.
 fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 }
 
@@ -672,6 +675,8 @@ priv fn end_try(mut h: Hub, n: u64, k: u64, cleared: bool) needs { Sys } {
         h.threads[i].worktree = ""
         h.threads[i].branch = ""
         h.threads[i].cwd = h.grinds[n].cwd.clone()
+        h.threads[i].halt = .Not
+        h.threads[i].held = []
         hub_record(mut h, i)
     }
     if cleared { h.grinds[n].tries[k].worktree = "" }
@@ -685,6 +690,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
         end_tries(mut h, n)
         return
     }
+    if h.capped.len() > 0 { return }
     let at_work: u64 = 0
     for k in 0..h.grinds[n].tries.len() {
         if h.grinds[n].tries[k].judged { continue }
@@ -718,7 +724,7 @@ priv fn grind_rest(mut h: Hub, n: u64) needs { Sys } {
         // Those at work have not been paid for yet.
         let each: f64 = try_cost(h, n, at_work)
         if !try_fits(grind_left(h, n), each * (at_work + 1).to_f64()) {
-            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, does not fit in the spending limit" }
+            if at_work == 0 { h.grinds[n].ending = "another try, at about $$${money(each)}, $NO_ROOM" }
             return
         }
         let why: str = start_try(mut h, n)
@@ -754,7 +760,7 @@ priv fn end_tries(mut h: Hub, n: u64) needs { Sys } {
     for t in h.grinds[n].tries.clone() {
         if t.judged { continue }
         let i: u64 = h.find(t.thread) ?? continue
-        if h.threads[i].status.unfinished() { let _ = h.stop(t.thread) }
+        if h.threads[i].status.unfinished() || h.threads[i].on_hold() { let _ = h.stop(t.thread) }
         if h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
         if h.workers[i] is .Some(_) || h.threads[i].preparing { waiting = true }
     }
@@ -792,6 +798,7 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
         check_wait(mut h, 0, false)
     } else {
         h.threads[0].inbox.push(Note { from: GRIND_ID, text: "[Message from pib]\n$text" })
+        if h.capped.len() > 0 { record_kept(mut h, 0) }
         // Stopped by the user while the session had nothing of its own to do: nothing else would end it.
         if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
     }

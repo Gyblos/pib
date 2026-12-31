@@ -161,10 +161,12 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
     for l in all { spent += l.hub.spent + l.inherited }
     let looking: bool = all[at].ui.looking
     let limit: Option<f64> = all[at].hub.limit
+    let step: f64 = all[at].hub.step
     for k in 0..all.len() {
         all[k].hub.note_elsewhere(spent - all[k].hub.spent)
-        // `/max-cost` is for all of them.
+        // `/max-cost` is for all of them, and so is going on.
         if k != at && !same_limit(all[k].hub.limit, limit) { let _ = all[k].hub.set_limit(limit) }
+        all[k].hub.step = step
         let session: str = all[k].hub.threads[0].session_id.clone()
         if all[k].labeled != session {
             all[k].label = ""

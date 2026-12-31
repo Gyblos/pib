@@ -69,6 +69,7 @@ pub fn run_hub_print(o: Options, config: Config, cwd: str, watcher: std.sys.Sign
             return 1
         },
     }
+    hub.headless = true
     let json: bool = o.mode == "json"
     for prompt in prompts {
         let images: Vec<Block> = []

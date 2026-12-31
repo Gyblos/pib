@@ -22,11 +22,12 @@ pub fn Hub.note_elsewhere(mut h: Hub, spent: f64) needs { Sys } {
     h.elsewhere = spent
     let limit: f64 = h.limit ?? return
     if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
+    if reaches(h.spent_in_all(), limit) {
         let why: str = spending_text(h.spent_in_all(), limit)
         cap(mut h, why)
     } else {
         share_limit(mut h, .None)
+        note_nearly(mut h)
     }
 }
 
@@ -57,47 +58,37 @@ fn charge(mut h: Hub, i: u64, cost: f64) needs { Sys } {
     h.spent += cost
     let limit: f64 = h.limit ?? return
     if h.capped.len() > 0 { return }
-    if h.spent_in_all() >= limit {
+    if reaches(h.spent_in_all(), limit) {
         let why: str = spending_text(h.spent_in_all(), limit)
         cap(mut h, why)
     } else {
         share_limit(mut h, .Some(i))
+        note_nearly(mut h)
     }
 }
 
-/// Stops every session because of the spending limit.
-fn cap(mut h: Hub, why: str) needs { Sys } {
-    h.capped = why.clone()
-    // Whoever reads this may take it for the end of their credit.
-    let hint: str = if why.starts_with("Spending limit") { " This is the limit you gave pib, not your balance with the provider: raise it with /max-cost or --max-cost." } else { "" }
-    warn(mut h, 0, "$why. Every session was stopped.$hint")
-    h.threads[0].inbox = []
-    // Waiting without a request of its own: it would never hear about its threads.
-    if h.threads[0].status == .Waiting { h.threads[0].error = why.clone() }
-    h.abort("main")
-    let children: Vec<str> = []
-    for k in 1..h.threads.len() {
-        if h.threads[k].parent == "main" { children.push(h.threads[k].id.clone()) }
-    }
-    for id in children { let _ = h.stop(id) }
-}
-
-/// Changes the spending limit of the run. Returns why it could not, or "".
+/// Changes the spending limit of the run, and lets go on what it had paused if there is room now.
+/// Returns why it could not, or "".
 pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
     if limit is .Some(_) && !runs_pi(h.options) {
         for t in h.threads {
-            if t.id != "main" && !t.status.unfinished() { continue }
+            if t.id != "main" && !t.status.unfinished() && !t.on_hold() { continue }
             for m in h.config.models {
                 if "${m.provider}/${m.id}" == t.model && !m.priced { return no_price(m) }
             }
         }
     }
+    let paused: bool = h.capped.len() > 0
     h.limit = limit
+    h.step = limit ?? 0.0
     h.capped = ""
+    h.warned = past_warning(h)
     share_limit(mut h, .None)
-    if limit is .Some(v) && h.spent_in_all() >= v {
+    if limit is .Some(v) && reaches(h.spent_in_all(), v) {
         let why: str = spending_text(h.spent_in_all(), v)
         cap(mut h, why)
+    } else if paused {
+        release(mut h)
     }
     ""
 }
@@ -147,9 +138,15 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("skills", std.text.join(t.skills, ","))
     w.field_u64("contextTokens", t.context_tokens)
     w.field_f64("cost", t.cost)
+    write_kept(mut w, t)
     w.end_object()
+    h.threads[i].recorded = t.on_hold() || t.inbox.len() > 0
+    append_record(path, w.finish())
+}
+
+fn append_record(path: str, line: str) needs { std.sys.Fs, std.sys.Stdio } {
     try {
-        append_private_line(path, w.finish())?
+        append_private_line(path, line)?
     } catch {
         std.sys.IoError { .. } => std.sys.Stdio.eprintln("Warning: could not write $path"),
     }
@@ -176,8 +173,10 @@ priv fn recorded_tools(text: str) -> Vec<(str, u64)> {
 }
 
 /// Brings back the threads of a resumed session. None of them is running.
-fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
-    if h.threads.len() > 1 { return }
+fn load_record(mut h: Hub) needs { Sys } {
+    let session: str = h.threads[0].session_id.clone()
+    if h.threads.len() > 1 || h.loaded == session { return }
+    h.loaded = session
     let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         std.sys.Fs.read_into(record_path(h), mut bytes)?
@@ -191,6 +190,7 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             .None => continue,
         }
         let id: str = j_str_or(doc, "id", "")
+        if id == "main" { read_kept(mut h.threads[0], doc) }
         if !id.starts_with("t") { continue }
         let thread: Thread = Thread {
             id: id.clone(),
@@ -215,6 +215,7 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             context_tokens: j_u64_or(doc, "contextTokens", 0),
             cost: j_f64(doc, "cost") ?? 0.0,
         }
+        read_kept(mut thread, doc)
         thread.trust = thread_trust(h, 0, thread.cwd, thread.worktree.len() > 0)
         try {
             let number: u64 = std.text.parse_u64(id[1..])?
@@ -230,4 +231,5 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             },
         }
     }
+    take_over(mut h)
 }
