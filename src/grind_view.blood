@@ -5,7 +5,7 @@ namespace pib;
 /// Rows of the chart.
 priv const CHART_ROWS: u64 = 4
 
-priv fn how_many_of(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+fn how_many_of(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
 
 /// `412 ms → 152 ms, 2.7x better, in 12 tries of which 3 were kept`.
 fn Grind.outcome(g: Grind) -> str {
@@ -37,10 +37,11 @@ fn Grind.report(g: Grind) -> str {
     out
 }
 
-priv fn short_commit(id: str) -> str { if id.len() > 10 { id[0..10].clone() } else { id.clone() } }
+fn short_commit(id: str) -> str { if id.len() > 10 { id[0..10].clone() } else { id.clone() } }
 
 /// What to say on the way out about a grind that is cut short, or "".
 fn Hub.grind_farewell(h: Hub) -> str {
+    if h.dreaming() { return h.delusion_farewell() }
     if !h.grinding() { return "" }
     let g: view Grind = h.grinds[h.grinds.len() - 1]
     if g.kept() == 0 { "" } else { "grind it was cut short: ${g.outcome()}. It is on the branch ${g.branch}" }
@@ -55,6 +56,7 @@ fn Hub.grind_state(h: Hub) -> str {
 
 /// What it does right now, in few words.
 fn Hub.grind_doing(h: Hub) -> str {
+    if !h.grinding() { return h.delusion_doing() }
     let g: view Grind = h.grinds[h.grinds.len() - 1]
     if g.step == .Closing || g.ending.len() > 0 { return "Putting the tries away" }
     if !g.begun { return if g.step == .Measuring { "Measuring the start" } else if g.step == .Checking { "Checking the start" } else { "Getting ready to grind" } }
@@ -124,9 +126,10 @@ fn Grind.chart(g: Grind, width: u64) -> Vec<str> {
 
 /// The lines under what the main session does, while it grinds.
 fn Hub.grind_panel(h: Hub, width: u64) -> Vec<str> {
-    if !h.grinding() { return [] }
+    let above: Vec<str> = h.delusion_panel(width)
+    if !h.grinding() { return above }
     let g: view Grind = h.grinds[h.grinds.len() - 1]
-    if !g.begun { return [] }
+    if !g.begun { return above }
     let judged: u64 = 0
     for t in g.tries {
         if t.judged { judged += 1 }
@@ -143,7 +146,8 @@ fn Hub.grind_panel(h: Hub, width: u64) -> Vec<str> {
         if text_width(without_codes(next, "")) + 2 > width { break }
         head = next
     }
-    let out: Vec<str> = ["  $head"]
+    let out: Vec<str> = above
+    out.push("  $head")
     if judged > 0 {
         for row in g.chart(width - 4) { out.push("  $row") }
     }

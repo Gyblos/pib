@@ -3,6 +3,11 @@ namespace pib;
 
 /// What the process of session `i` may spend in all: its own cost so far and what is left.
 fn allowance(h: Hub, i: u64) -> Option<f64> {
+    if h.threads[i].quota is .Some(most) {
+        let left: f64 = most - h.threads[i].cost
+        if h.limit is .Some(limit) && limit - h.spent_in_all() < left { left = limit - h.spent_in_all() }
+        return .Some(h.threads[i].process_cost + if left > 0.0 { left } else { 0.0 })
+    }
     if try_allowance(h, i) is .Some(left) { return .Some(h.threads[i].process_cost + left) }
     match h.limit {
         .Some(limit) => {
@@ -131,6 +136,7 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("task", t.task)
     w.field_str("status", t.status.text())
     if t.of_grind { w.field_bool("grind", true) }
+    if t.part.len() > 0 { w.field_str("part", t.part) }
     w.field_str("cwd", t.cwd)
     w.field_str("model", t.model)
     w.field_str("thinking", t.thinking)
@@ -200,6 +206,7 @@ fn load_record(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
             task: j_str_or(doc, "task", ""),
             status: recorded_status(j_str_or(doc, "status", "")),
             of_grind: j_bool_or(doc, "grind", false),
+            part: j_str_or(doc, "part", ""),
             cwd: j_str_or(doc, "cwd", h.threads[0].cwd),
             model: j_str_or(doc, "model", ""),
             thinking: j_str_or(doc, "thinking", ""),

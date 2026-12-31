@@ -112,7 +112,11 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
     }
     h.threads[i].paused = true
     h.threads[i].wait = .None
-    if i == 0 { stop_grind(mut h, if h.capped.len() > 0 { "the spending limit is used up" } else { "you stopped it" }) }
+    if i == 0 {
+        let why: str = if h.capped.len() > 0 { "the spending limit is used up" } else { "you stopped it" }
+        stop_grind(mut h, why)
+        stop_delusion(mut h, why)
+    }
     let _ = tell(mut h, i, r#"{"type":"clear_queue"}"#)
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
 }
@@ -215,6 +219,10 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             parts.push(h.grind_state())
             continue
         }
+        if id == DELUSION_ID && h.delusions.len() > 0 {
+            parts.push(h.delusion_state())
+            continue
+        }
         let j: u64 = match h.find(id) {
             .Some(j) => j,
             .None => continue,
@@ -240,7 +248,7 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
         .Some(w) => w.ids.clone(),
         .None => return,
     }
-    let all: bool = !(ids.contains(GRIND_ID) && h.grinding())
+    let all: bool = !(ids.contains(GRIND_ID) && h.grinding()) && !(ids.contains(DELUSION_ID) && h.dreaming_alone())
     for id in ids {
         if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
     }
@@ -262,6 +270,7 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
         announce(mut h, i, "waiting")
         return
     }
+    if i == 0 && h.dreaming() && remind_pick(mut h, aborted) { return }
     if i == 0 && h.order is .Some(_) {
         if aborted || h.threads[0].error.len() > 0 { h.order = .None } else if remind_order(mut h) { return }
     }

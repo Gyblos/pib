@@ -126,6 +126,10 @@ pub struct Thread {
     priv rush: bool = false
     /// It is a try of `grind it`: the hub judges it, and its report goes to nobody else.
     priv of_grind: bool = false
+    /// What it does in `delusional`: `scout`, `builder` or `doubter`. The hub judges these as well.
+    priv part: str = ""
+    /// Dollars that it may spend in all, when it has a share of its own.
+    priv quota: Option<f64> = .None
     /// The commit its worktree starts from, or "" for the last one.
     priv base: str = ""
     /// Whether to read from its process without having been told to.
@@ -173,6 +177,8 @@ pub struct Hub {
     pub order: Option<SwarmOrder> = .None
     /// What `grind it` has done and, in the last one, does.
     pub grinds: Vec<Grind> = []
+    /// The same for `delusional`.
+    pub delusions: Vec<Delusion> = []
     /// Its command at work: `git`, the check or the measurement, never two at once.
     priv judge: Option<BashJob> = .None
     priv workers: Vec<Option<Worker>> = []
@@ -243,7 +249,8 @@ pub fn tool_summary(name: str, args: std.json.Value) -> str {
         }
         return "$n agents"
     }
-    if name == "thread_grind" { return brief(j_str_or(args, "goal", ""), 80) }
+    if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
+    if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
     if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
     if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
     ""
@@ -270,7 +277,7 @@ pub fn Hub.find(h: Hub, name: str) -> Option<u64> {
 }
 
 fn busy_children(h: Hub, id: str) -> bool {
-    if id == "main" && h.grinding() { return true }
+    if id == "main" && (h.grinding() || h.dreaming_alone()) { return true }
     for t in h.threads {
         if t.parent == id && t.status.unfinished() { return true }
     }
@@ -541,6 +548,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     }
     step_jobs(mut h)
     step_grind(mut h)
+    step_delusion(mut h)
     let now: u64 = mono_ms()
     for p in 0..h.threads.len() {
         let due: bool = match h.threads[p].wait {
@@ -585,7 +593,7 @@ pub fn Hub.hear(mut h: Hub, outlets: Vec<i32>, version: u64) needs { std.sys.Pol
 
 /// Whether nothing is left to do: the main session and every thread have finished.
 pub fn Hub.idle(h: Hub) -> bool {
-    if h.grinding() { return false }
+    if h.grinding() || h.dreaming() { return false }
     for t in h.threads {
         if t.status.unfinished() || t.unacked > 0 { return false }
         if t.inbox.len() > 0 && !t.paused && t.status == .Done { return false }
@@ -596,9 +604,10 @@ pub fn Hub.idle(h: Hub) -> bool {
 /// Ends every session process.
 pub fn Hub.close(move h: Hub) needs { Sys } {
     abandon_grind(mut h, "pib was closed")
+    abandon_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, judge, limit: _, spent: _, capped: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, capped: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },

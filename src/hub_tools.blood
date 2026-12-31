@@ -32,6 +32,10 @@ fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
         tool_swarm(mut h, i, call_id, args)
     } else if tool == "thread_grind" {
         tool_grind(mut h, i, call_id, args)
+    } else if tool == "thread_delusional" {
+        tool_delusional(mut h, i, call_id, args)
+    } else if tool == "thread_pick" {
+        tool_pick(mut h, i, call_id, args)
     } else if tool == "thread_send" {
         tool_send(mut h, i, call_id, args)
     } else if tool == "thread_list" {
@@ -111,6 +115,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
         }
     }
     abandon_grind(mut h, "the session was left")
+    abandon_delusion(mut h, "the session was left")
     h.threads[0].inbox = []
     h.threads[0].session_file = ""
     h.threads[0].session_id = ""
@@ -251,8 +256,12 @@ fn step_jobs(mut h: Hub) needs { Sys } {
 
 fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
     if i == 0 && h.order is .Some(_) {
-        let grinds: bool = if h.order is .Some(o) { o.way == .Grind } else { false }
-        answer(mut h, i, call_id, if grinds { "The user asked for \"grind it\": say what to measure with thread_grind, and pib starts the tries." } else { "The user asked for a swarm: start all its agents together with thread_swarm." }, true)
+        let way: SwarmWay = if h.order is .Some(o) { o.way } else { .Swarm }
+        answer(mut h, i, call_id, match way {
+            .Grind => "The user asked for \"grind it\": say what to measure with thread_grind, and pib starts the tries.",
+            .Delusional => "The user asked for \"delusional\": say what it is about with thread_delusional, and pib starts the agents.",
+            _ => "The user asked for a swarm: start all its agents together with thread_swarm.",
+        }, true)
         return
     }
     let problem: str = spawn_problem(h, i, args)
@@ -466,6 +475,10 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
                     ids.push(GRIND_ID.clone())
                     continue
                 }
+                if wanted == DELUSION_ID && i == 0 && h.dreaming() {
+                    ids.push(DELUSION_ID.clone())
+                    continue
+                }
                 match h.find(wanted) {
                     .Some(j) => {
                         if j == i || is_ancestor(h, j, i) {
@@ -484,7 +497,7 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     }
     if ids.len() == 0 {
         // The tries come and go: what there is to wait for is the end of them all.
-        if i == 0 && h.grinding() { ids.push(GRIND_ID.clone()) }
+        if i == 0 && h.dreaming_alone() { ids.push(DELUSION_ID.clone()) } else if i == 0 && h.grinding() { ids.push(GRIND_ID.clone()) }
         for t in h.threads {
             if t.parent == h.threads[i].id && !t.of_grind { ids.push(t.id.clone()) }
         }
@@ -506,6 +519,11 @@ fn tool_stop(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     if wanted == GRIND_ID && i == 0 && h.grinding() {
         stop_grind(mut h, "the session stopped it")
         answer(mut h, i, call_id, "It is ending. How it went will come as a message.", false)
+        return
+    }
+    if wanted == DELUSION_ID && i == 0 && h.dreaming() {
+        stop_delusion(mut h, "the session stopped it")
+        answer(mut h, i, call_id, "It is ending. What was found so far will come as a message.", false)
         return
     }
     let t: u64 = match h.find(wanted) {

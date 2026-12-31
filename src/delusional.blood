@@ -1,0 +1,556 @@
+/// `delusional:`: a goal for a whole app that sounds impossible. It is a funnel that the hub runs:
+/// ideas from several agents, a few of them built as prototypes, another agent against each one that
+/// works, and what is left. The models have the ideas; what works is decided here, by running it. This
+/// file has the rules and the words, `delusional_run` carries them out and `delusional_view` shows them.
+namespace pib;
+
+/// How tools and commands name the one that is going on.
+const DELUSION_ID: str = "delusional"
+/// Prototypes, unless the user says another number, and how many there may be.
+priv const USUAL_TRIES: u64 = 6
+priv const LEAST_TRIES: u64 = 2
+priv const MOST_TRIES: u64 = 12
+/// Ideas for each prototype and for each agent that brings them.
+priv const IDEAS_EACH: u64 = 5
+priv const MOST_IDEAS: u64 = 60
+
+/// What an agent of each stage takes, against one that changes some code.
+priv const SCOUT_WEIGHT: f64 = 0.3
+priv const BUILDER_WEIGHT: f64 = 1.0
+priv const DOUBTER_WEIGHT: f64 = 0.5
+/// The guess is for a project of the usual size. With less than this part of it, nothing would be
+/// finished; with more than that, the rest is worth more to `grind it`.
+priv const TIGHTEST: f64 = 0.333
+priv const LOOSEST: f64 = 1.5
+
+/// Where each agent looks from: a name, and what it is told.
+priv const ANGLES: str = "delete it|What can go away altogether: code, steps, files, round trips, dependencies, whole features that nobody would miss. What is not there takes no time and has no bugs.
+precompute it|What can be done before anybody asks: at build time, at install time, when it was closed the last time, while it has nothing to do. Keep the answer instead of the question.
+do it later|What does not have to happen now: do it after the first thing is on screen, in the background, all at once at the end, only if somebody looks, or never.
+another algorithm|Another algorithm, data structure, index or format, one that changes how the work grows and not only how long each step takes.
+question the requirement|The rules, limits and guarantees that everybody here takes for granted. Which are not needed, or only half, or only sometimes? What becomes possible without them?
+steal from another field|How this is solved where it hurts most: games, databases, compilers, trading, video, hardware, logistics, biology. Bring the trick over.
+closer to the machine|What the processor, the memory, the disk and the operating system really do here: processes, copies, caches, system calls, many cores, pages that are already there.
+how it feels|What a person notices: what comes first, what answers at once, what can be guessed before they ask, what never makes them wait even when the work takes as long."
+
+struct Angle {
+    name: str
+    about: str
+}
+
+fn angles() -> Vec<Angle> {
+    let out: Vec<Angle> = []
+    for line in std.text.split(ANGLES, "\n") {
+        let f: Vec<str> = std.text.split(line, "|")
+        out.push(Angle { name: f[0].clone(), about: f[1].clone() })
+    }
+    out
+}
+
+struct Idea {
+    /// From 1, among all of them.
+    number: u64 = 0
+    angle: str = ""
+    text: str
+    /// What whoever had it expects, and how to know.
+    gain: str = ""
+    measure: str = ""
+    /// It sounds impossible.
+    wild: bool = false
+    /// Why it can't be done, with what was measured; and whether that was said without measuring.
+    cannot: str = ""
+    evidence: str = ""
+    brushed_off: bool = false
+    thread: str = ""
+    cost: f64 = 0.0
+    /// The prototype it is part of, from 1, or 0; and why not, when the session said so.
+    pick: u64 = 0
+    why: str = ""
+}
+
+@derive(Copy, Eq)
+enum Verdict {
+    /// Nobody has looked yet, or whoever had to could not.
+    Unknown,
+    /// The doubter found nothing against it.
+    Stands,
+    /// Something was said against it, and its proof does not show it.
+    Unproven,
+    /// The hub has seen it: the proof passes without the change and fails with it.
+    Broken,
+}
+
+fn Verdict.text(v: Verdict) -> str {
+    match v {
+        .Unknown => "unknown",
+        .Stands => "stands",
+        .Unproven => "unproven",
+        .Broken => "broken",
+    }
+}
+
+/// An idea that was chosen, and all that came of it.
+struct Prototype {
+    number: u64 = 0
+    /// The ideas that it is made of.
+    ideas: Vec<u64>
+    name: str
+    why: str = ""
+    build: str = ""
+    /// What the idea gives up on purpose.
+    gives_up: str = ""
+    /// How it is measured, in the terms of `grind it`; `measure` is "" when it has no number.
+    plan: GrindPlan
+    before: Option<Measured> = .None
+    after: Option<Measured> = .None
+    thread: str = ""
+    worktree: str = ""
+    started_ms: u64 = 0
+    ms: u64 = 0
+    cost: f64 = 0.0
+    /// What its agent says of it.
+    claim: str = ""
+    judged: bool = false
+    /// The check passed and its number, if it has one, got better.
+    works: bool = false
+    /// Why it was discarded, or "".
+    reason: str = ""
+    branch: str = ""
+    commit: str = ""
+    doubter: str = ""
+    doubt_tree: str = ""
+    doubt_cost: f64 = 0.0
+    doubted: bool = false
+    verdict: Verdict = .Unknown
+    doubt: str = ""
+    proof: str = ""
+    /// `grind it` has had its turn with it, how many of its tries were kept, and what it cost.
+    ground: bool = false
+    kept: u64 = 0
+    grind_cost: f64 = 0.0
+}
+
+fn Prototype.survives(p: Prototype) -> bool { p.works && p.verdict != .Broken }
+
+fn Prototype.numbered(p: Prototype) -> bool { p.plan.measure.len() > 0 }
+
+/// `412 ms -> 40 ms, 10x better`, or "" when there is nothing measured.
+fn Prototype.gained(p: Prototype) -> str {
+    let before: Measured = p.before ?? return ""
+    let after: Measured = p.after ?? return ""
+    let times: str = p.plan.times_text(before.number, after.number)
+    "${p.plan.shown(before.number)} -> ${p.plan.shown(after.number)}${if times.len() > 0 && p.plan.gain(before.number, after.number) > 0.0 { ", $times better" } else { "" }}"
+}
+
+// ---------------------------------------------------------------------------------------------
+// The word
+
+/// Where the number after `delusional` at `i` ends its colon, and the number: `delusional 3:`. Only the
+/// word at the start of a line and with a colon counts: people are delusional in the middle of one.
+fn delusional_at(small: str, i: u64) -> Option<(u64, u64)> {
+    let b: [u8] = small
+    if !small[i..].starts_with(DELUSION_ID) { return .None }
+    let back: u64 = i
+    while back > 0 && (b[back - 1] == ' ' || b[back - 1] == '\t') { back -= 1 }
+    if back > 0 && b[back - 1] != '\n' { return .None }
+    let to: u64 = i + DELUSION_ID.len()
+    let at: u64 = to
+    while at < b.len() && b[at] == ' ' { at += 1 }
+    let n: u64 = 0
+    let digits: u64 = 0
+    while at < b.len() && b[at] >= '0' && b[at] <= '9' && digits < 3 {
+        n = n * 10 + (b[at] - '0').to_u64()
+        at += 1
+        digits += 1
+    }
+    // `delusional3:` is a name.
+    if digits > 0 && b[to] != ' ' { return .None }
+    while at < b.len() && b[at] == ' ' { at += 1 }
+    if at >= b.len() || b[at] != ':' { return .None }
+    // `delusional:x` and `delusional://x` are something else.
+    if at + 1 < b.len() && b[at + 1] != ' ' && b[at + 1] != '\n' { return .None }
+    .Some((to, n))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The money
+
+/// How wide each stage is and what it may take. The amounts are nothing when there is no limit.
+struct Funnel {
+    ideas: u64 = 0
+    /// Agents that bring them, and how many each.
+    scouts: u64 = 0
+    share: u64 = 0
+    tries: u64 = 0
+    /// What it probably costs without `grind it`.
+    about: f64 = 0.0
+    /// Dollars for all the agents, and for each stage.
+    money: Option<f64> = .None
+    for_ideas: f64 = 0.0
+    for_tries: f64 = 0.0
+    for_doubts: f64 = 0.0
+    for_grind: f64 = 0.0
+}
+
+/// The widest funnel, up to what is wanted, for the `money` there is; 0 stands for the usual. An agent
+/// that changes some code costs about `each`. When not even the smallest one fits, what it needs.
+fn plan_funnel(ideas: u64, tries: u64, each: f64, money: Option<f64>) -> Result<Funnel, f64> {
+    let most: u64 = if tries == 0 { USUAL_TRIES } else if tries < LEAST_TRIES { LEAST_TRIES } else if tries > MOST_TRIES { MOST_TRIES } else { tries }
+    let t: u64 = most
+    loop {
+        let n: u64 = if ideas > 0 { ideas * t / most } else { t * IDEAS_EACH }
+        if n < t * 2 { n = t * 2 }
+        if n > MOST_IDEAS { n = MOST_IDEAS }
+        let scouts: u64 = (n + IDEAS_EACH - 1) / IDEAS_EACH
+        if scouts < 2 { scouts = 2 }
+        let looks: u64 = angles().len()
+        if scouts > looks { scouts = looks }
+        let share: u64 = (n + scouts - 1) / scouts
+        let (a, b, c): (f64, f64, f64) = (each * scouts.to_f64() * SCOUT_WEIGHT, each * t.to_f64() * BUILDER_WEIGHT, each * t.to_f64() * DOUBTER_WEIGHT)
+        let sum: f64 = a + b + c
+        let out: Funnel = Funnel { ideas: scouts * share, scouts, share, tries: t, about: sum }
+        let all: f64 = match money {
+            .Some(v) => if v > 0.0 { v } else { 0.0 },
+            .None => return .Ok(out),
+        }
+        if sum > all && t > LEAST_TRIES {
+            t -= 1
+            continue
+        }
+        if !(all > 0.0) || sum * TIGHTEST > all { return .Err(sum * TIGHTEST) }
+        let room: f64 = if !(sum > 0.0) || all / sum > LOOSEST { LOOSEST } else { all / sum }
+        out.money = .Some(all)
+        out.for_ideas = a * room
+        out.for_tries = b * room
+        out.for_doubts = c * room
+        out.for_grind = if sum > 0.0 { all - sum * room } else { all }
+        if out.for_grind < all * 0.001 { out.for_grind = 0.0 }
+        if out.about > all { out.about = all }
+        return .Ok(out)
+    }
+}
+
+/// How many of the chosen have to be among those that sound impossible, when there are `wild`.
+fn wild_needed(tries: u64, wild: u64) -> u64 {
+    let least: u64 = (tries + 2) / 3
+    if least < wild { least } else { wild }
+}
+
+/// `30 ideas, 6 prototypes, 6 doubters, about $$10.20, then grind it`.
+fn Funnel.summary(f: Funnel) -> str {
+    let cost: str = if f.about > 0.0 { ", about $$${money(f.about)}" } else { "" }
+    "${f.ideas} ideas, ${f.tries} prototypes, ${f.tries} doubters$cost${if f.for_grind > 0.0 || f.money is .None { ", then grind it" } else { "" }}"
+}
+
+/// What is left for the agents of a run that may take `most` and has taken `spent`: a part is for the
+/// session, which reads and chooses.
+fn for_agents(left: f64) -> f64 { left * SWARM_SHARE }
+
+/// What the word asks for with the money there is, or why it can't be done.
+fn Hub.plan_delusion(h: Hub, ideas: u64, tries: u64, each: f64, most: Option<f64>) -> Result<Funnel, str> {
+    let left: Option<f64> = if h.limit is .Some(limit) { .Some(limit - h.spent_in_all()) } else { .None }
+    let own: bool = false
+    if most is .Some(v) && !(left is .Some(l) && l < v) {
+        left = .Some(v)
+        own = true
+    }
+    if left is .None && each > 0.0 {
+        let whole: f64 = match plan_funnel(ideas, tries, each, .None) {
+            .Ok(f) => f.about,
+            .Err(_) => 0.0,
+        }
+        return .Err("delusional tries many things at once, so it needs a spending limit: /max-cost ${(whole / SWARM_SHARE).to_u64() + 1}")
+    }
+    let usable: Option<f64> = if left is .Some(v) { .Some(for_agents(v)) } else { .None }
+    match plan_funnel(ideas, tries, each, usable) {
+        .Ok(f) => .Ok(f),
+        .Err(least) => {
+            let there: f64 = left ?? 0.0
+            if there < 0.0 { there = 0.0 }
+            let needs: f64 = least / SWARM_SHARE
+            if own { return .Err("Even the smallest one, with $LEAST_TRIES prototypes, needs about $$${money(needs)}, and it was given $$${money(there)}") }
+            .Err("Even the smallest one, with $LEAST_TRIES prototypes, needs about $$${money(needs)} and $$${money(there)} are left of your limit. Raise it with /max-cost ${(h.spent_in_all() + needs).to_u64() + 1}")
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the models say
+
+/// The objects in a text, whatever is around them: one in each line, a list, or spread over many.
+priv fn objects_in(text: str) -> Vec<std.json.Value> {
+    let b: [u8] = text
+    let out: Vec<std.json.Value> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '{' {
+            i += 1
+            continue
+        }
+        let (depth, quoted): (u64, bool) = (0, false)
+        let end: u64 = i
+        while end < b.len() {
+            let c: u8 = b[end]
+            if quoted {
+                if c == '\\' { end += 1 } else if c == '"' { quoted = false }
+            } else if c == '"' {
+                quoted = true
+            } else if c == '{' {
+                depth += 1
+            } else if c == '}' {
+                depth -= 1
+                if depth == 0 { break }
+            }
+            end += 1
+        }
+        let piece: str = if end < b.len() { text[i..end + 1].clone() } else { "" }
+        let found: Option<std.json.Value> = j_parse(piece)
+        if found is .None { found = j_parse(j_repair(piece)) }
+        if found is .Some(v) && v.get_view("idea") is .Some(_) {
+            out.push(v)
+            i = end + 1
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// The ideas in a report, at most `most`. That something can't be done, said without a measurement,
+/// does not count: the idea stays, as one that sounds impossible.
+fn read_ideas(report: str, angle: str, most: u64) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    for v in objects_in(report) {
+        let text: str = brief(plain_text(j_str_or(v, "idea", "")), 500)
+        if text.len() == 0 || out.len() >= most { continue }
+        let (cannot, evidence): (str, str) = (brief(plain_text(j_str_or(v, "cannot", "")), 300), brief(plain_text(j_str_or(v, "measured", "")), 300))
+        let brushed_off: bool = cannot.len() > 0 && !has_digit(evidence)
+        out.push(Idea {
+            angle: angle.clone(),
+            text,
+            gain: brief(plain_text(j_str_or(v, "gain", "")), 200),
+            measure: brief(plain_text(j_str_or(v, "measure", "")), 400),
+            wild: brushed_off || j_bool_or(v, "impossible", false),
+            cannot: if brushed_off { "" } else { cannot },
+            evidence: if brushed_off { "" } else { evidence },
+            brushed_off,
+        })
+    }
+    out
+}
+
+/// A measurement has a number in it.
+priv fn has_digit(text: str) -> bool {
+    let b: [u8] = text
+    for c in b {
+        if c >= '0' && c <= '9' { return true }
+    }
+    false
+}
+
+/// What follows `label:` in the last line that starts with it, without Markdown, or "".
+fn said_after(report: str, label: str) -> str {
+    let found: str = ""
+    for line in std.text.split(plain_text(report), "\n") {
+        let from: u64 = std.text.skip_bytes(line, 0, { c => c == ' ' || c == '#' || c == '*' || c == '-' || c == '"' || c == '_' })
+        let text: str = line[from..].clone()
+        if !std.text.lower(text).starts_with(label) { continue }
+        let rest: str = std.text.replace(text[label.len()..].clone(), "*", "").trim().clone()
+        if !rest.starts_with(":") { continue }
+        let said: str = rest[1..].trim().clone()
+        if said.len() > 0 { found = brief(said, 300) }
+    }
+    found
+}
+
+/// The last block of code in a report, or "".
+fn last_script(report: str) -> str {
+    let found: str = ""
+    let open: bool = false
+    let lines: Vec<str> = []
+    for line in std.text.split(std.text.replace(report, "\r", ""), "\n") {
+        if line.trim_start().starts_with("```") {
+            if open && std.text.join(lines, "\n").trim().len() > 0 { found = std.text.join(lines, "\n") }
+            open = !open
+            lines = []
+        } else if open {
+            lines.push(line.clone())
+        }
+    }
+    found
+}
+
+/// What a doubter concluded: the verdict it asks for, which the hub has yet to see, and its proof.
+fn read_doubt(report: str) -> (Verdict, str, str) {
+    let said: str = std.text.lower(said_after(report, "verdict"))
+    let (doubt, proof): (str, str) = (said_after(report, "doubt"), last_script(report))
+    if said.starts_with("stands") { return (.Stands, doubt, "") }
+    if said.starts_with("broken") { return (.Broken, if doubt.len() > 0 { doubt } else { "it says that it is broken" }, proof) }
+    (.Unknown, if doubt.len() > 0 { doubt } else { "it gave no verdict" }, "")
+}
+
+/// What the session wrote, without the folder it works in: an agent that is told `/home/me/app/x.py`
+/// would change the user's file and not its copy, and a command would measure the wrong one.
+fn from_here(text: str, cwd: str) -> str {
+    if cwd.len() < 2 { return text.clone() }
+    let b: [u8] = text
+    let named: fn(u8) -> bool = { c => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c >= 128 }
+    let out: str = ""
+    let from: u64 = 0
+    while find_at(text, cwd, from) is .Some(at) {
+        let end: u64 = at + cwd.len()
+        // `/app` is neither in `/srv/app` nor in `/app2`. A full stop may end the sentence.
+        let part: bool = at > 0 && (named(b[at - 1]) || b[at - 1] == '/') || end < b.len() && named(b[end]) && !(b[end] == '.' && (end + 1 == b.len() || !named(b[end + 1])))
+        out.push(text[from..at])
+        out.push(if part { cwd } else { "." })
+        from = end
+    }
+    out.push(text[from..])
+    out
+}
+
+priv fn numbers_of(v: std.json.Value, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if v.get_view(name) is .Some(list) && list.is_array() {
+        for k in 0..list.len() {
+            if list.at_view(k) is .Some(x) && value_u64(x) is .Some(n) { out.push(n) }
+        }
+    }
+    out
+}
+
+/// What a call of `thread_pick` chooses, and why the others were not; or what is wrong with it. The
+/// check and the files of `base` hold for all of them.
+fn read_picks(args: std.json.Value, ideas: Vec<Idea>, tries: u64, base: GrindPlan, cwd: str) -> Result<(Vec<Prototype>, Vec<(u64, str)>), str> {
+    let picks: Vec<Prototype> = []
+    let used: Vec<u64> = []
+    let wild: u64 = 0
+    if args.get_view("picks") is .Some(list) && list.is_array() {
+        for k in 0..list.len() {
+            let v: std.json.Value = if list.at_view(k) is .Some(one) { one.to_owned() } else { .Null }
+            let name: str = one_line(brief(j_str_or(v, "name", ""), 40))
+            if name.len() == 0 { return .Err("Pick ${k + 1} needs a name") }
+            if j_str_or(v, "build", "").trim().len() == 0 { return .Err("\"$name\" needs build: what its agent has to make") }
+            let own: Vec<u64> = numbers_of(v, "ideas")
+            if own.len() == 0 { return .Err("\"$name\" needs ideas: the numbers of those it is made of") }
+            let impossible: bool = false
+            for n in own {
+                if n == 0 || n > ideas.len() { return .Err("\"$name\" has idea $n, and they go from 1 to ${ideas.len()}") }
+                if used.contains(n) { return .Err("Idea $n is in more than one pick") }
+                used.push(n)
+                if ideas[n - 1].wild { impossible = true }
+            }
+            if impossible { wild += 1 }
+            let plan: GrindPlan = base.clone()
+            plan.measure = from_here(j_str_or(v, "measure", "").trim(), cwd)
+            plan.unit = brief(j_str_or(v, "unit", ""), 20)
+            let better: str = j_str_or(v, "better", "")
+            if plan.measure.len() > 0 && better != "lower" && better != "higher" { return .Err("\"$name\" is measured, so better has to be \"lower\" or \"higher\"") }
+            plan.higher = better == "higher"
+            if v.get_view("files") is .Some(files) && files.is_array() {
+                for f in 0..files.len() {
+                    if files.at_view(f) is .Some(one) && one.as_str() is .Some(file) {
+                        let path: str = measured_file(file, cwd) ?? return .Err("\"$file\" of \"$name\" is not a file inside $cwd: files has to name each one from there")
+                        if !plan.files.contains(path) { plan.files.push(path) }
+                    }
+                }
+            }
+            picks.push(Prototype {
+                number: k + 1,
+                ideas: own,
+                name,
+                why: brief(plain_text(j_str_or(v, "why", "")), 300),
+                build: from_here(j_str_or(v, "build", "").trim(), cwd),
+                gives_up: from_here(brief(plain_text(j_str_or(v, "gives_up", "")), 300), cwd),
+                plan,
+            })
+        }
+    }
+    // With few ideas to choose from, it may take fewer.
+    let (most, least): (u64, u64) = (if tries < ideas.len() { tries } else { ideas.len() }, if ideas.len() >= tries * 2 { tries } else { 1 })
+    if picks.len() < least || picks.len() > most {
+        return .Err("It needs ${if least == most { "exactly $most" } else { "from $least to $most" }} picks and you gave ${picks.len()}")
+    }
+    let there: u64 = 0
+    for i in ideas {
+        if i.wild { there += 1 }
+    }
+    let needed: u64 = wild_needed(picks.len(), there)
+    if wild < needed { return .Err("At least $needed of the picks ${if needed == 1 { "has" } else { "have" }} to come from the ideas with a star, the ones that sound impossible, and you chose $wild") }
+    let rest: Vec<(u64, str)> = []
+    if args.get_view("rest") is .Some(groups) && groups.is_array() {
+        for k in 0..groups.len() {
+            let v: std.json.Value = if groups.at_view(k) is .Some(one) { one.to_owned() } else { .Null }
+            for n in numbers_of(v, "ideas") {
+                if n > 0 && n <= ideas.len() && !used.contains(n) { rest.push((n, brief(plain_text(j_str_or(v, "why", "")), 300))) }
+            }
+        }
+    }
+    .Ok((picks, rest))
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is said to the models
+
+/// What follows a message with the word: how to set it up.
+fn Funnel.advice(f: Funnel) -> str {
+    "The user wrote \"delusional:\", which asks pib for a funnel towards a goal that sounds impossible: about ${f.ideas} ideas from several agents, the ${f.tries} best of them built as prototypes, another agent against each one that works, and what is left. pib starts the agents, runs the check and measures by itself. Your part comes in two steps. First look at the project, only as much as you need to say what must keep working, run that check to see that it passes, and call thread_delusional once. It returns the ideas. Then choose with thread_pick, which returns when everything has ended. Do not build or change anything yourself: a check or a measurement can be a whole shell script inside its command. Everything runs in checkouts of the last commit, without what git ignores, so the commands have to install or build what they need. If a tool says that something does not work, correct it and call it again. At the end tell the user how it went, with the numbers that pib measured and no others: how many times better something should get is a goal, never a result. Do not merge anything."
+}
+
+/// What an agent that brings ideas is asked to do.
+fn scout_task(goal: str, angle: Angle, share: u64) -> str {
+    let out: str = "Somebody wants this from the project in this folder, and it is meant to sound impossible:\n\n$goal\n\n"
+    out.push("Bring $share ideas for it, all from one angle: ${angle.name}. ${angle.about} Others look from other angles, so stay in yours.\n\n")
+    out.push("Look at the project first, quickly: a handful of files and commands, to find where the trouble really comes from. Measure what can be measured in seconds. Change nothing: this folder is a copy, and what you leave in it is thrown away. Leave nothing anywhere else.\n\n")
+    out.push("- Each idea is about this code: name the files and functions. No general advice.\n- Go for ten or a hundred times better, not for ten percent. At least ${(share + 2) / 3} of them have to sound impossible.\n- Say what it would gain, which everybody knows is a guess, and the shell command that would print the number that shows it.\n- \"It can't be done\" only counts with a measurement. If you measured that an idea leads nowhere, bring it with why in \"cannot\" and with the command and the number it gave in \"measured\". Without a number leave both empty: it is an idea like any other.\n\n")
+    out.push("Your last message is only this, one line for each idea and nothing else:\n```json\n{\"idea\": \"what to do and where, in at most 50 words\", \"gain\": \"in at most 15 words\", \"measure\": \"a shell command\", \"impossible\": true, \"cannot\": \"\", \"measured\": \"\"}\n```")
+    out
+}
+
+/// What is asked of whoever builds one.
+fn Prototype.task(p: Prototype, goal: str) -> str {
+    let out: str = "Build a prototype of one idea, in this folder, which is a copy of the project for you alone. What it is for, in the words of whoever asked, is meant to sound impossible:\n\n$goal\n\nThe idea: ${p.name}. ${p.build}\n"
+    if p.gives_up.len() > 0 { out.push("\nWhat it gives up on purpose: ${p.gives_up}\n") }
+    out.push("\nWhen you finish, pib does this itself, in a clean checkout with your change and nothing else that you leave behind:\n\n1. This has to pass:\n```sh\n${p.plan.check}\n```\n")
+    if p.numbered() && p.before is .Some(m) {
+        out.push("2. This prints the number, which is ${p.plan.shown(m.number)} now, and ${if p.plan.higher { "higher" } else { "lower" }} is better:\n```sh\n${p.plan.measure}\n```\n\nIt is thrown away unless the number gets better by more than ${if m.spread > 0.0 { "the noise, which is ${p.plan.shown(m.spread)}" } else { "nothing: it has no noise" }}. ")
+    } else {
+        out.push("\n")
+    }
+    out.push("Then another agent tries to prove it wrong. You may run all of it as often as you need.\n")
+    if p.plan.files.len() > 0 { out.push("\nDo not change these. A prototype that does is thrown away: ${std.text.join(p.plan.files, ", ")}\n") }
+    out.push("\nMake the smallest thing that really does it: rough edges are fine, faking it is not. Nothing made for the measurement alone, no answers written by hand. All that the program does now has to go on working, except what the idea gives up on purpose. Work only in this folder, also for temporary files, and take out whatever you added only to try things. Do not commit.\n\n")
+    out.push("If the first way fails, try another one before you give up. \"It can't be done\" only counts with a measurement: then change nothing, write one line \"Can't: why\", and end with a ```sh block that prints what shows it, for pib to run.\n\n")
+    out.push("Start your report with one line that says in at most twenty words what works now: \"Claim: ...\"")
+    out
+}
+
+/// What is asked of whoever has to prove it wrong. `base` is the commit without the change.
+fn Prototype.doubt_task(p: Prototype, goal: str, base: str) -> str {
+    let out: str = "Another agent changed the project in this folder, and you have to prove it wrong or break it. This is a copy for you alone. What it was for:\n\n$goal\n\nThe idea: ${p.name}. ${p.build}\n\nWhat it claims: ${if p.claim.len() > 0 { p.claim } else { "that it works" }}\n"
+    if p.gained().len() > 0 { out.push("\npib measured ${p.gained()}, with this:\n```sh\n${p.plan.measure}\n```\n") }
+    out.push("\nThe change is git diff $base HEAD. This passes with it:\n```sh\n${p.plan.check}\n```\n\n")
+    out.push("Look for what worked before and does not now: other inputs, none, huge or strange ones, the second time, two at once, old data, errors that nobody sees any more, an answer that is out of date. Look for a number that was won only where it is measured.\n")
+    if p.gives_up.len() > 0 { out.push("\nThis it gives up on purpose, so it is nothing against it: ${p.gives_up}\n") }
+    out.push("\nA doubt only counts with a proof: a shell script that ends with 0 in the project as it was and with something else with the change. pib runs it in both, in clean checkouts and from this same folder, where nothing is installed or built and none of your files are there: it has to do and write all that itself, and in no other folder. Yours is this one, also for temporary files. Try it in both first: git checkout -q --detach $base goes to the project as it was, and git checkout -q - comes back.\n\n")
+    out.push("End your report like this, without the block if you found nothing that you can prove:\n\nVerdict: broken, or stands\nDoubt: what is wrong, or what you tried, in one line\n```sh\nthe proof\n```")
+    out
+}
+
+/// The ideas, for the session that has to choose.
+fn Delusion.offer(d: Delusion) -> str {
+    let there: u64 = 0
+    for i in d.ideas {
+        if i.wild { there += 1 }
+    }
+    let out: str = "${d.ideas.len()} ideas for: ${d.goal}\n\nThe ones with a star sound impossible. What they would gain is a guess.\n"
+    for i in d.ideas {
+        out.push("\n${i.number}${if i.wild { "*" } else { "" }} [${i.angle}] ${i.text}${if i.gain.len() > 0 { " | gain: ${i.gain}" } else { "" }}${if i.measure.len() > 0 { " | measure: ${i.measure}" } else { "" }}")
+        if i.cannot.len() > 0 { out.push(" | it says that this leads nowhere: ${i.cannot}; measured: ${i.evidence}") }
+        if i.brushed_off { out.push(" | it was said that this can't be done, but nobody measured it") }
+    }
+    let tries: u64 = if d.funnel.tries < d.ideas.len() { d.funnel.tries } else { d.ideas.len() }
+    let needed: u64 = wild_needed(tries, there)
+    out.push("\n\nNow choose with thread_pick, once. Put the ones that are the same together, and pick the $tries that would change the most if they worked${if needed > 0 { ", at least $needed with a star" } else { "" }}. That one can't be done is no reason to leave it out unless somebody measured it. Try each measurement first: it has to work in the project as it is now. pib builds nothing until all of them do.")
+    out
+}
