@@ -23,6 +23,8 @@ struct Ui {
     above: Vec<str> = []
     /// Row of the terminal cursor inside the live region now on screen.
     row: u64 = 0
+    /// The live region as it is there.
+    drawn: Drawn = Drawn {}
     dirty: bool = true
     drawn_at: u64 = 0
     editor: Editor

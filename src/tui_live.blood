@@ -345,6 +345,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
     if ui.shelf is .Some(s) { whole = .Some(shelf_lines(ui, s)) }
     if whole is .Some(screen) {
         // These have a screen of their own. What the chat has to print waits for them to close.
+        ui.drawn = Drawn {}
         let (lines, row, column) = screen
         out.push_str("\u{1b}[H")
         for k in 0..lines.len() {
@@ -356,19 +357,26 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { std.sys.Stdio, std.sys.Clock } {
         if column > 0 { out.push_str("\u{1b}[${row + 1};${column + 1}H\u{1b}[?25h") }
     } else {
         let (lines, row, column) = ui_live(ui, h)
-        if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
-        out.push_str("\r\u{1b}[J")
-        for line in ui.above {
-            out.push_str(ui.theme.paint(line))
-            out.push_str("\r\n")
+        let now: u64 = mono_ms()
+        if repaint(ui, lines, row, now) is .Some(changed) {
+            out.push_str(changed)
+            ui.drawn.lines = lines
+        } else {
+            if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+            out.push_str("\r\u{1b}[J")
+            for line in ui.above {
+                out.push_str(ui.theme.paint(line))
+                out.push_str("\r\n")
+            }
+            for k in 0..lines.len() {
+                if k > 0 { out.push_str("\r\n") }
+                out.push_str(ui.theme.paint(lines[k]))
+            }
+            let up: u64 = lines.len() - 1 - row
+            if up > 0 { out.push_str("\u{1b}[${up}A") }
+            out.push_str("\r")
+            note_drawn(mut ui, lines, now)
         }
-        for k in 0..lines.len() {
-            if k > 0 { out.push_str("\r\n") }
-            out.push_str(ui.theme.paint(lines[k]))
-        }
-        let up: u64 = lines.len() - 1 - row
-        if up > 0 { out.push_str("\u{1b}[${up}A") }
-        out.push_str("\r")
         if column > 0 { out.push_str("\u{1b}[${column}C") }
         out.push_str("\u{1b}[?25h")
         ui.row = row
@@ -413,6 +421,7 @@ fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     ui_write(out.to_str() ?? "")
     keep_tail(mut ui)
     ui.row = 0
+    ui.drawn = Drawn {}
 }
 
 test "the context has a gauge" {
