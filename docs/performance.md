@@ -109,6 +109,27 @@ Nobody notices the difference in a key: both are far faster than a screen can dr
 
 An earlier round, with the machine busier, took 22.7 and 14.3 seconds; the processor instructions were the same. Both slow down as the conversation grows, because this API gets all of it every time. On disk and on the network they are the same.
 
+## Does a change make pib heavier?
+
+`bench/compare.py` compares two builds of pib in about a minute, and can be trusted while the machine is busy:
+
+```sh
+python3 bench/compare.py origin/main bin/pib     # commits, or programs already built
+```
+
+Both do the same work against the mock model, taking turns in random order: start, answer, use tools, resume a session, wait in the interface, run four threads. It shows three groups:
+
+- **Exact**: the size of the program, and the tokens of instructions and tools that go with every request.
+- **Measured**: processor instructions, memory, and how often the idle interface wakes up. Other programs hardly change these. A row says `HEAVIER` only if the whole 99% interval of the change is above zero and the change is above a floor: 3% for instructions, 5% for memory, 10% for wakeups. The floor is there because a change in one place makes the compiler arrange the rest differently: we saw 2% in code that nobody had touched. `unclear` means that more `--rounds` are needed.
+
+- **Only a hint**: times and CPU, which a busy machine does change. They count with `--times`.
+
+Changes below the floor can add up, so now and then compare with an older commit too.
+
+`--selftest` compares a build with itself, which must show nothing, and with three that are worse on purpose: slower, with more memory and with a longer prompt.
+
+It is not part of CI. If one day it is, these limits would be reasonable for one pull request: 2% for the size, 25 tokens of instructions and tools, 3% for instructions, 5% for memory and 10% for wakeups, unless the pull request says why it needs more. Linux does not let a program count its instructions without special rights, so there only the exact rows, and the memory and wakeups of the interface, would decide.
+
 ## Building and installing
 
 `bench/footprint.py`, medians of 3 builds:
