@@ -352,7 +352,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     h.order = .None
     let ids: Vec<str> = []
     for job in jobs {
-        let k: u64 = add_thread(mut h, i, job)
+        let k: u64 = enlist_thread(mut h, i, job)
         h.threads[k].rush = true
         if level.len() > 0 { h.threads[k].thinking = level.clone() }
         ids.push(h.threads[k].id.clone())
