@@ -762,3 +762,43 @@ def test_tui_suspend(box):
     t.send(CTRL_D)
     t.send("exit\r")
     assert t.close() == 0, t.status
+
+
+def test_tui_swarm_word(box):
+    """The box says what the word will do before it is sent, and what pib adds to the message is never shown."""
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("tidy up, swarm it 2")
+    assert t.wait_for(r"swarm it · 2 agents · \S+ starts it", 5), t.screen.text()
+    jobs = [{"name": n, "task": scn(call("bash", command="sleep 1"), say(f"{n} is tidy"))} for n in ("north", "south")]
+    t.send(" " + scn(call("thread_swarm", agents=jobs), say("all is tidy")) + "\r")
+    assert t.wait_for(r"north[\s\S]*started", 10) and t.wait_for(r"all is tidy\s*\n", 15), t.screen.text()
+    assert "pib-swarm" not in t.screen.text() and "asks pib for" not in t.screen.text(), t.screen.text()
+    t.send("/tree\r")
+    assert t.wait_for(r"user: tidy up", 5) and "pib-swarm" not in t.screen.text(), t.screen.text()
+    t.send("\x1b")
+    assert t.wait_for(r"Ask for anything", 5), t.screen.text()
+    t.send("zerg it\x1b[D")
+    assert t.wait_for(r"zerg it · up to 48 agents", 5), t.screen.text()
+    t.send("\x15\x0b")
+    assert t.wait_for(r"Ask for anything", 5), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_swarm_too_dear(box):
+    """A swarm that doesn't fit in the limit stays in the box, with what to do about it."""
+    t = box.term("--max-cost", "4000")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("swarm it 6 now")
+    assert t.wait_for(r"6 agents would cost", 5), t.screen.text()
+    t.send("\r")
+    assert t.wait_for(r"Raise it with /max-cost 18\d+[\s\S]*swarm it 6 now", 5), t.screen.text()
+    assert not box.mock.requests()
+    t.send("\x15\x0b/max-cost 20000\r")
+    assert t.wait_for(r"20000", 5), t.screen.text()
+    t.send("swarm it 6 now")
+    assert t.wait_for(r"6 agents, about \$15000", 5), t.screen.text()
+
+
+test_tui_swarm_too_dear.sandbox = {"price": 0.1}

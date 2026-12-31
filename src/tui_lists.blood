@@ -555,7 +555,7 @@ fn open_fork(mut ui: Ui, data: std.json.Value) {
     let list: Vec<Choice> = []
     if data.get_view("messages") is .Some(all) {
         for k in 0..j_len(all) {
-            if all.at_view(k) is .Some(m) { list.push(Choice { id: j_str_or(m, "entryId", ""), text: j_str_or(m, "text", "") }) }
+            if all.at_view(k) is .Some(m) { list.push(Choice { id: j_str_or(m, "entryId", ""), text: without_note(j_str_or(m, "text", "")) }) }
         }
     }
     if list.len() == 0 {

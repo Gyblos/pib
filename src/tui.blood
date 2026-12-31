@@ -55,6 +55,8 @@ struct Ui {
     spun_at: u64 = 0
     /// Where the light that crosses what is working is, in columns.
     light: u64 = 0
+    /// The word in the box that asks for a swarm.
+    word: Option<SwarmWord> = .None
     busy_since: u64 = 0
     quit: bool = false
     quit_armed_until: u64 = 0
@@ -288,7 +290,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         h.threads[i].context_tokens = 0
         ui_refresh_state(mut h, id)
     } else if command == "switch_session" || command == "fork" || command == "clone" {
-        if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(t) }
+        if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(without_note(t)) }
         ui_blank(mut ui)
         ui_say(mut ui, DIM, "  ", if command == "switch_session" { "Session reopened" } else { "Branched into a new session" })
         ui_refresh_state(mut h, id)
@@ -299,7 +301,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
             ui_say(mut ui, WARN, "  ", "The summary was cancelled; the session is where it was")
             return
         }
-        if j_str(inner, "text") is .Some(t) && ui.editor.text.trim().len() == 0 { ui.editor.set(t) }
+        if j_str(inner, "text") is .Some(t) && ui.editor.text.trim().len() == 0 { ui.editor.set(without_note(t)) }
         ui_blank(mut ui)
         ui_say(mut ui, DIM, "  ", "Went on from the selected point")
         ui_refresh_state(mut h, id)
@@ -750,7 +752,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, term: std.os.Fd, saved: std.sy
     let at: u64 = 0
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening()
+        let active: bool = !all[at].hub.idle() || all[at].ui.moving || all[at].ui.shell || all[at].hub.listening() || all[at].ui.word is .Some(_)
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []
@@ -902,6 +904,12 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let images: Vec<Block> = []
         for b in prompt.content {
             if b.kind == "image" { images.push(b.clone()) }
+        }
+        let problem: str = hub.swarm_problem(said_word(prompt.text()))
+        if problem.len() > 0 {
+            ui_say(mut ui, WARN, "", problem)
+            ui.editor.set(prompt.text())
+            continue
         }
         let _ = hub.prompt("main", prompt.text(), images, "followUp")
     }
