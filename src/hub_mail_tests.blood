@@ -954,6 +954,106 @@ test "a question for a thread in the queue whose process is closing is answered 
     }
 }
 
+test "with no room for more threads, thread_send still reaches main and a thread at work at once" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        // The main session has finished. It takes no turns, so nobody would give it one.
+        let (up, _) = call_tool(mut h, t1, "thread_send", r#"{"to":"main","message":"look at this"}"#)
+        assert up == "Sent to \"main\" (main)."
+        assert h.threads[0].status == .Running
+        assert prompts(sent(mut h, 0)).len() == 1
+
+        let (down, _) = call_tool(mut h, 0, "thread_send", r#"{"to":"t1","message":"change of plan"}"#)
+        assert down == "Sent to \"name-t1\" (t1)."
+        assert h.threads[t1].status == .Running
+        assert prompts(sent(mut h, t1)).len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "a thread in the queue keeps its place when its process ends" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let busy: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Done)
+        attach(mut h, t2)
+        h.threads[t2].started_ms = 5
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t2","message":"more"}"#)
+        // Nobody had asked it to end.
+        unwatch(mut h, t2)
+        match move std.mem.replace(mut h.workers[t2], .None) {
+            .Some(w) => drop_worker(move w),
+            .None => {},
+        }
+        session_lost(mut h, t2, "killed")
+        assert statuses(h) == "running queued"
+        assert h.threads[t2].error == "" && h.threads[t2].unacked == 1
+
+        finish_turn(mut h, busy)
+        start_queued(mut h)
+        assert statuses(h) == "done running"
+        assert prompts(sent(mut h, t2)).len() == 1
+        // It says since when the thread has been at work, not since when this turn.
+        assert h.threads[t2].started_ms == 5
+        close_test_hub(move h)
+    }
+}
+
+test "a thread whose turn comes while its process is closing starts once that has ended" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.options.max_threads = 1
+        attach(mut h, 0)
+        let busy: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Done)
+        attach(mut h, t2)
+        h.threads[t2].started_ms = 5
+        h.threads[t2].closing = true
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t2","message":"more"}"#)
+        finish_turn(mut h, busy)
+        start_queued(mut h)
+        assert statuses(h) == "done queued"
+        assert prompts(sent(mut h, t2)).len() == 0
+
+        session_lost(mut h, t2, "")
+        start_queued(mut h)
+        assert statuses(h) == "done running"
+        assert prompts(sent(mut h, t2)).len() == 1
+        close_test_hub(move h)
+    }
+}
+
+test "only an unanswered question to a thread that has not worked yet delays its turn" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        // One that has worked keeps its process, so the answer comes anyway.
+        let t1: u64 = add_thread(mut h, "t1", "main", .Queued)
+        attach(mut h, t1)
+        h.threads[t1].started_ms = 5
+        h.threads[t1].unanswered = 1
+        // One that hasn't, with its answer given.
+        let t2: u64 = add_thread(mut h, "t2", "main", .Queued)
+        attach(mut h, t2)
+        for i in [t1, t2] {
+            h.threads[i].used_at = mono_ms()
+            h.threads[i].process_cost = 0.5
+        }
+        start_queued(mut h)
+        assert statuses(h) == "running running"
+        // The first goes on in its process, and the second gets one in the folder that is there now.
+        assert near(h.threads[t1].process_cost, 0.5)
+        assert near(h.threads[t2].process_cost, 0.0)
+        close_test_hub(move h)
+    }
+}
+
 test "a thread without the worktree it asked for gets no messages" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
