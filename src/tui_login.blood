@@ -205,6 +205,7 @@ fn open_logout(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
 /// The accounts are other ones now: every leader reads them again.
 priv fn accounts_changed(mut l: Leader, provider: str, first: bool) needs { Sys } {
     l.ui.changed = true
+    let waited: bool = lacks_account(l.hub)
     ui_reload(mut l.ui, mut l.hub)
     let model: str = l.hub.threads[0].model.clone()
     let here: bool = model.starts_with("$provider/")
@@ -216,6 +217,10 @@ priv fn accounts_changed(mut l: Leader, provider: str, first: bool) needs { Sys 
     }
     if !first { return }
     let any: bool = l.hub.config.models.any({ m => m.provider == provider })
+    if waited && any {
+        ui_ready(mut l.ui, l.hub)
+        return
+    }
     if any && !here { ui_say(mut l.ui, DIM, "  ", "Its models are in /model now: /model $provider/") }
     if !any && here { ui_say(mut l.ui, WARN, "", "This session was using it. It goes on with your usual model, if that is another one; /model chooses") }
     if l.hub.options.api_key.len() > 0 && here { ui_say(mut l.ui, WARN, "", "This run goes on with the key of --api-key") }

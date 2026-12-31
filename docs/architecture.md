@@ -33,7 +33,7 @@ flowchart LR
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `project*` `board` `crew` `testing` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
+| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `project*` `board` `crew` `testing` `pulse` `paint` `icons` `spans` `markdown` `highlight` `cards` |
 | Hub | Threads and their tools | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `watch` `swarm` `grind*` `delusional*` `thread_tools` `pi_engine` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` |
 | Plugins | [What the user adds](plugins.md): what is allowed, compiling it, and one program for each question | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |

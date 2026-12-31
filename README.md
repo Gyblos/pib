@@ -50,31 +50,38 @@ pib is [pi](https://github.com/earendil-works/pi) rewritten in Blood, with threa
 
 ## Quick start
 
-You need **macOS** 15 or newer on Apple Silicon with the Xcode Command Line Tools, or **Linux** on x86_64 or arm64 with Clang 16 or newer and the libcurl headers (`sudo apt install clang libcurl4-openssl-dev` on Ubuntu 24.04).
+Install pib on **macOS** 15 or newer, or on **Linux** with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora...; on Windows, inside WSL):
 
-1. Install Blood, if you don't have it, and build pib. It takes a few seconds.
+```sh
+curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
+```
 
-   ```sh
-   curl -fsSL https://blood-lang.org/install.sh | sh
-   export PATH="$HOME/.blood/bin:$PATH"
-   git clone https://github.com/Gyblos/pib.git
-   cd pib
-   blood build pib.main -o bin/pib
-   ```
+It puts one program in `~/.local/bin`, without `sudo`, and tells you if something is missing. The same line updates it, and `rm ~/.local/bin/pib` uninstalls it ([more](docs/usage.md#installing)).
 
-2. Set a key and start it in one of your projects.
+Then start it in one of your projects:
 
-   ```sh
-   export PATH="$PWD/bin:$PATH"
-   export ANTHROPIC_API_KEY=...      # or OPENAI_API_KEY, GEMINI_API_KEY...
-   cd ~/my-project
-   pib --max-cost 5
-   ```
+```sh
+cd ~/my-project
+pib --max-cost 5
+```
 
-Without a key, start `pib` and type `/login`: it signs in with your ChatGPT plan or OpenRouter, or saves a key ([how](docs/providers.md#connecting-an-account)). Those two sign-ins are new, and nobody has tried them with a real account yet. You can also [try pib with no key at all](CONTRIBUTING.md#try-it-without-a-key).
+The first time, type `/login`: it signs in with your ChatGPT plan or OpenRouter, or saves a key ([how](docs/providers.md#connecting-an-account)). Those two sign-ins are new, and nobody has tried them with a real account yet. If you have `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or [another one](docs/providers.md) set, pib uses it. Without an account, it can work with [a model on your own computer](docs/providers.md#your-own-servers-and-models).
 
 > [!WARNING]
-> **pib is a prototype, and we improve it in the open.** It has passed short trials with real Claude models; long sessions, large projects and most other providers are little tested. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
+> **pib is an alpha: things will change and break, and we improve it in the open.** It has passed short trials with real Claude models; long sessions, large projects and most other providers are little tested. Blood itself is in pre-alpha. pib runs the commands the model asks for with your permissions, without a sandbox.
+
+### Build it from source
+
+You need the Xcode Command Line Tools on macOS with Apple Silicon, or Clang 16 or newer and the libcurl headers on Linux (`sudo apt install clang libcurl4-openssl-dev` on Ubuntu 24.04). Building takes a few seconds.
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh      # Blood, if you don't have it
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/Gyblos/pib.git
+cd pib
+blood build pib.main -o bin/pib
+bin/pib
+```
 
 ## Everyday use
 

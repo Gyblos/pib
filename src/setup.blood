@@ -126,7 +126,7 @@ pub fn missing_model(config: Config, provider: str, pattern: str) -> str {
         return "No API key for $wanted: set ${account_hint(p)}, or connect it with `pib auth login $wanted` (/login)"
     }
     if pattern.len() == 0 && wanted.len() == 0 {
-        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's (docs/providers.md lists them), or connect one with `pib auth login <provider>`: chatgpt to use a ChatGPT plan"
+        return "No API key found: set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY or another provider's, or connect one with /login in pib or `pib auth login <provider>`. All of them: $DOCS/providers.md"
     }
     if wanted.len() == 0 {
         let owners: Vec<str> = []
@@ -230,6 +230,7 @@ priv fn starting_level(o: Options, config: Config, session: Session, model: Mode
 }
 
 pub fn choose_model(config: Config, o: Options, session: Session) -> Model needs { std.sys.Env } fails { SetupError } {
+    if config.models.len() == 0 && env_get(AWAITS_ACCOUNT) is .Some(_) { return no_model() }
     let provider: str = o.provider.clone()
     let pattern: str = o.model.clone()
     if provider.len() == 0 && pattern.len() == 0 {
@@ -543,8 +544,8 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
-    if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
-    if agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
+    if agent.model.is_missing() { agent.thinking = thinking } else if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
+    if !agent.model.is_missing() && agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
     agent.plugins = plugins
     agent.max_cost = max_cost
     agent.offline = o.offline

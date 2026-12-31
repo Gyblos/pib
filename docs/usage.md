@@ -1,8 +1,31 @@
 # Using pib
 
-[Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
+[Installing](#installing) · [Commands](#commands-in-the-interface) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Good to know](#good-to-know)
 
 `pib --help` lists every option.
+
+## Installing
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
+```
+
+[`install.sh`](../install.sh) downloads the latest release for your computer, checks its SHA-256 and puts one program in `~/.local/bin`. It uses no `sudo` and does not touch the files of your shell: if that folder is not in your `PATH`, it says which line to add.
+
+| To | Do |
+|---|---|
+| Update | Run the same line again. pib never looks for new versions by itself |
+| Install a version | `curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh \| sh -s -- --version 0.1.0-alpha` |
+| Choose the folder | `curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh \| PIB_INSTALL_DIR=~/bin sh` |
+| Uninstall | `rm ~/.local/bin/pib`, and `rm -r ~/.pib` to also delete your sessions, settings and keys |
+
+| System | Needs |
+|---|---|
+| macOS, Apple silicon or Intel | macOS 15 or newer |
+| Linux, x86-64 or arm64 | glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora, RHEL 9...) and libcurl. Not Alpine, which has another C library |
+| Windows | WSL, with one of those Linux systems |
+
+You can also download the archive from [Releases](https://github.com/Gyblos/pib/releases). With GitHub's `gh`, `gh attestation verify pib-linux-x86_64.tar.gz --repo Gyblos/pib` checks that it was built from this repository. On macOS, a program downloaded with a browser is blocked because it is not signed by Apple: use the line above.
 
 ## Commands in the interface
 

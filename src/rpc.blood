@@ -126,8 +126,10 @@ priv fn mode_name(all: bool) -> str {
 priv fn state_data(r: Rpc, agent: Agent) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
-    w.key("model")
-    write_model(mut w, agent.model)
+    if !agent.model.is_missing() {
+        w.key("model")
+        write_model(mut w, agent.model)
+    }
     w.field_str("thinkingLevel", agent.thinking)
     w.field_bool("isStreaming", agent.busy() && !agent.compacting())
     w.field_bool("isCompacting", agent.compacting())
@@ -368,6 +370,7 @@ priv fn reload(mut r: Rpc, mut agent: Agent) -> str needs { Sys } {
     let provider: str = agent.model.provider.clone()
     let id: str = agent.model.id.clone()
     let level: str = agent.thinking.clone()
+    let waited: bool = agent.model.is_missing()
     let before: Config = std.mem.replace(mut r.config, fresh)
     let session: Session = agent.session.clone()
     let why: str = switch_to(mut r, mut agent, move session)
@@ -378,7 +381,8 @@ priv fn reload(mut r: Rpc, mut agent: Agent) -> str needs { Sys } {
     for m in r.config.models {
         if m.provider == provider && m.id == id { agent.model = m.clone_model() }
     }
-    agent.thinking = clamp_level(agent.model, level)
+    // The first model that there is starts as in a new session.
+    if !waited { agent.thinking = clamp_level(agent.model, level) }
     r.skills = session_skills(r.options, r.config, r.cwd)
     r.templates = session_templates(r.options, r.config, r.cwd)
     ""
@@ -579,6 +583,10 @@ priv fn cancel_plugins(mut r: Rpc, busy: bool) needs { Sys } {
 
 /// What is said to the model, and stopping it. False when the command is another.
 priv fn message_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, kind: str, id: str) -> bool needs { Sys } {
+    if agent.model.is_missing() && (kind == "prompt" || kind == "steer" || kind == "follow_up" || kind == "compact") {
+        refuse(mut r, id, kind, NO_ACCOUNT)
+        return true
+    }
     if kind == "prompt" || kind == "steer" || kind == "follow_up" {
         if kind == "prompt" && plugin_command(mut r, mut agent, j_str_or(command, "message", ""), id, j_str_or(command, "streamingBehavior", "")) { return true }
         let message: Message = match prompt_message(r, command) {
