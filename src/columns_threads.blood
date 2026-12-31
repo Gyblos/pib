@@ -146,13 +146,8 @@ priv fn takes_yes(t: Thread) -> bool {
     q.len() > 0 && !q.contains(" or ") && !q.contains(" o ")
 }
 
-/// The whole column, `height` lines at most.
-fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> {
-    let (side, picked, asking): (bool, str, str) = match ui.columns {
-        .Some(c) => (c.side, c.chosen.clone(), c.asking.clone()),
-        .None => (false, "", ""),
-    }
-    let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
+/// How many need the user, work and are ready to read.
+fn column_counts(order: Vec<(ThreadGroup, u64, u64)>) -> str {
     let sums: [u64; 4] = [0; 4]
     for (g, _, _) in order {
         let at: u64 = match g {
@@ -167,14 +162,24 @@ fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> 
     if sums[0] > 0 { counts.push("$BOLD$WARN? ${sums[0]}$PLAIN") }
     if sums[1] > 0 { counts.push("$ROSE● ${sums[1]}$PLAIN") }
     if sums[2] > 0 { counts.push("$GOOD$ICON_GOOD ${sums[2]}$PLAIN") }
-    let head: str = both_ends("$BOLD${if side { ACCENT.clone() } else { "" }}Threads$PLAIN", std.text.join(counts, "  "), width)
+    std.text.join(counts, "  ")
+}
+
+/// The whole column, `height` lines at most.
+fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> {
+    let (side, picked, asking, beside): (bool, str, str, bool) = match ui.columns {
+        .Some(c) => (c.side, c.chosen.clone(), c.asking.clone(), columns_plan(c.wide, true, false).len() > 1),
+        .None => (false, "", "", false),
+    }
+    let order: Vec<(ThreadGroup, u64, u64)> = column_order(ui, h)
+    let head: str = both_ends("$BOLD${if side { ACCENT.clone() } else { "" }}Threads$PLAIN", column_counts(order), width)
     let out: Vec<str> = [if head.len() > 0 { head } else { "Threads" }]
     let foot: Vec<str> = []
     for line in clash_lines(ui, ui.crew, h, width) { foot.push(line.clone()) }
     if side {
         if foot.len() > 0 { foot.push("") }
         if asking == "stop" { foot.push("${WARN}Stop it, and the threads under it? Enter yes · Esc no$PLAIN") } else {
-            for line in wrap_text("↑↓ choose · Enter opens it · s stops it · x leaves it for later · w hides this · Esc back", width) { foot.push("$DIM$line$PLAIN") }
+            for line in wrap_text("↑↓ choose · Enter opens it · s stops it · x leaves it for later${if beside { " · w hides this" } else { "" }} · Esc back", width) { foot.push("$DIM$line$PLAIN") }
         }
     }
     if order.len() == 0 {

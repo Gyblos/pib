@@ -167,9 +167,11 @@ def test_columns_narrow(box):
     t.send(scn(spawn("hero", say("The hero is ready.")), say("On its way.")) + ENTER)
     text = see(r"The hero is ready\.")
     assert "Threads" not in text and "│" not in text, text
+    # How many there are is said at the top.
+    assert re.search(r"✓ 1( · \$[\d.]+)?\s*$", text.split("\n")[0]), text
     t.send(RIGHT)
     text = see(r"Threads [\s\S]*✓ hero [\s\S]*Esc\s+back")
-    assert "Ask work" not in text, text
+    assert "Ask work" not in text and "w hides" not in text, text
     t.send(ESC)
     see(r"▌ Ask work")
     for cols, rows in ((150, 40), (70, 20), (120, 50)):

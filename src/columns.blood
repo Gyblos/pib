@@ -533,7 +533,7 @@ fn page_height(ui: Ui, h: Hub) -> u64 needs { std.sys.Clock } {
 }
 
 /// The line at the top of the chat.
-priv fn chat_head(ui: Ui, h: Hub, width: u64) -> str {
+priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
     let i: u64 = h.find(ui.focus) ?? 0
     let t: view Thread = h.threads[i]
     let main: str = "$BOLD${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 24)}$PLAIN"
@@ -541,8 +541,11 @@ priv fn chat_head(ui: Ui, h: Hub, width: u64) -> str {
     if i == 0 {
         let state: str = if t.status == .Running { "$ROSE● $PLAIN${DIM}working, you can keep asking$PLAIN" } else { "$GOOD● $PLAIN${DIM}free, you can keep asking$PLAIN" }
         let cost: str = if h.limit is .Some(limit) { "$$${money(h.spent_in_all())} of $$${money_limit(limit)}" } else if h.spent >= 0.0005 { "$$${money(h.spent)}" } else { "" }
+        // Without the column at its side, the count of the threads is here.
+        let counts: str = if alone { column_counts(column_order(ui, h)) } else { "" }
+        let right: str = "$counts${if counts.len() > 0 && cost.len() > 0 { "$DIM · " } else { DIM.clone() }}$cost$PLAIN"
         for left in ["$main  $state", main.clone()] {
-            let line: str = both_ends(left, "$DIM$cost$PLAIN", width)
+            let line: str = both_ends(left, right, width)
             if line.len() > 0 { return line }
         }
         return main
@@ -591,7 +594,7 @@ fn columns_draw(mut ui: Ui, h: Hub, title: str) needs { Sys } {
             let (live, row, column) = ui_live(ui, h)
             let rows: u64 = if ui.height > live.len() + 2 { ui.height - 2 - live.len() } else { 0 }
             let (body, below) = page_window(ui, h, rows, now)
-            lines.push(chat_head(ui, h, inner))
+            lines.push(chat_head(ui, h, inner, plan.len() == 1))
             lines.push("")
             for line in body { lines.push(line.clone()) }
             for line in live { lines.push(line.clone()) }
