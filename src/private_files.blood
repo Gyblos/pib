@@ -19,11 +19,14 @@ priv fn make_private_dirs(dir: str) needs { std.sys.Fs } fails { std.sys.IoError
     }
 }
 
-/// Takes a file that others can read, as older versions made them, away from them.
-priv fn make_private(fd: std.os.Fd) needs { std.sys.Fs } {
+/// Takes a file that others can read, as older versions made them, away from them. A link is left
+/// as it is, so that this never changes the mode of a file that pib did not make.
+priv fn make_private(path: str, fd: std.os.Fd) needs { std.sys.Fs } {
     try {
         let stat: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
-        if stat.kind is std.sys.FileKind.File && stat.mode & 63u16 != 0u16 { std.sys.set_file_mode(fd, PRIVATE_FILE)? }
+        if stat.kind is std.sys.FileKind.File && stat.mode & 63u16 != 0u16 && !(std.sys.Fs.lstat(path)?.kind is std.sys.FileKind.Symlink) {
+            std.sys.set_file_mode(fd, PRIVATE_FILE)?
+        }
     } catch {
         // A file of somebody else can still be written to.
         std.sys.IoError { .. } => {},
@@ -35,7 +38,7 @@ pub fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys
     make_private_dirs(parent_dir(path))?
     let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.Append, PRIVATE_FILE)?
     defer std.sys.Fs.close_quiet(move fd)
-    make_private(fd)
+    make_private(path, fd)
     std.sys.Fs.write_all(fd, text)?
 }
 
@@ -101,6 +104,20 @@ test "a session file that others could read is made private when written to" {
         replace_private("$root/export.jsonl", "new\n")?
         assert mode_of("$root/old.jsonl")? == 384u16
         assert mode_of("$root/export.jsonl")? == 384u16
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a link to a file that pib did not make is not changed when it is appended to" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        std.sys.Fs.create_dir_mode(root, 493)?
+        let target = "$root/target.txt"
+        make_file_of_an_older_version(target)?
+        std.sys.Fs.symlink(target, "$root/link.jsonl")?
+        append_private("$root/link.jsonl", "more\n")?
+        assert (read_text_file(target) ?? "") == "more\n"
+        assert mode_of(target)? == 420u16
         std.sys.Fs.remove_tree(root)?
     }
 }
