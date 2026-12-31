@@ -69,6 +69,11 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty } {
         o.files = files
         if names_path(o.session) { o.session = absolute(expand_home(o.session, config.home), cwd) }
         std.sys.Stdio.eprintln("Going on in $place, where this session was")
+        // Whoever wrote it had the folder in mind that they were in.
+        if o.approve is .Some(true) && real_path(place) != real_path(cwd) {
+            o.approve = .None
+            std.sys.Stdio.eprintln("--approve is only for the folder you start pib in, so it does not count there")
+        }
         cwd = place
     }
     let interactive: bool = o.mode.len() == 0 && !o.print && !o.list_models && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
