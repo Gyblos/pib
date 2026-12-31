@@ -26,20 +26,28 @@ check_linux() {
   case "$needs" in *CURL_*) echo "it was linked with a libcurl that has versions: use the stub" >&2; exit 1 ;; esac
 }
 
+# Every build carries its source: a program that runs here puts it in what is then compiled for "$1".
+# The name `pib` is in the signature of a macOS program, so it is built with that one.
 build() {
-  # On Linux, for any processor of its kind, not only those with AVX2 or, on arm64, dotprod; and
-  # without packed relocations, which need glibc 2.36.
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
   case "$1" in
-    macos-arm64) blood build pib.main --target macos-arm64 -o "$2" ;;
-    macos-x86_64) blood build pib.main --target macos-x64 -o "$2" ;;
+    macos-arm64) target=macos-arm64 ;;
+    macos-x86_64) target=macos-x64 ;;
     linux-*)
-      stub=$(mktemp -d)
-      trap 'rm -rf "$stub"' EXIT
-      make_stub "$stub"
-      BLOOD_CPU=generic BLOOD_NO_RELR=1 LIBRARY_PATH="$stub" blood build pib.main -o "$2"
-      check_linux "$2" ;;
+      # On Linux, for any processor of its kind, not only those with AVX2 or, on arm64, dotprod; and
+      # without packed relocations, which need glibc 2.36.
+      target=
+      make_stub "$work/stub"
+      export BLOOD_CPU=generic BLOOD_NO_RELR=1 LIBRARY_PATH="$work/stub" ;;
     *) echo "unknown system $1" >&2; exit 2 ;;
   esac
+  blood build pib.pack.main -o "$work/pib-pack"
+  "$work/pib-pack" . "$work/tree"
+  (cd "$work/tree" && blood build pib.main ${target:+--target "$target"} -o "$work/pib")
+  case "$1" in linux-*) check_linux "$work/pib" ;; esac
+  mkdir -p "$(dirname "$2")"
+  cp "$work/pib" "$2"
 }
 
 pack() {

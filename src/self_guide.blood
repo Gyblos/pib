@@ -1,0 +1,97 @@
+/// What a model reads to change pib, and the line that says where that and the documentation are. It
+/// is not in the instructions of a session: only a message that names pib brings the line.
+namespace pib;
+
+const SELF_GUIDE: str = r#"HOW TO CHANGE PIB
+
+pib, the program that you run in, carries the source that it was built from, and can build the next one,
+which carries its own. PIB is the program that printed this.
+
+1. GET THE SOURCE. Who is the change for? Ask the user if it is not clear.
+
+  For them alone, in a new folder, and then `git diff` shows what you change:
+
+  PIB self unpack <folder>
+  cd <folder> && git init -q && git add -A && git commit -qm "As it was"
+
+  For everyone, or if PIB says that it carries no source, start from the repository, because what
+  `unpack` writes has no history: git clone https://github.com/Gyblos/pib
+  CONTRIBUTING.md says what to check and what goes in a pull request. A fork, a push and a pull request
+  go out in the user's name: ask them before each one.
+
+2. FIND YOUR WAY. CONTRIBUTING.md has a table of what each file in src/ does, how the tests work and
+the rules. docs/architecture.md says how the parts work together, and why. Use grep before you read a whole file.
+
+3. LEARN BLOOD: it is newer than what you know. Before you write any, run `blood guide language`,
+`blood guide std` and `blood guide traps`. `blood map --sig 'std.text.*'` finds the functions there are.
+If there is no `blood` here or in ~/.blood/bin, tell the user that building needs it: https://blood-lang.org
+
+4. CHANGE IT in small steps, with a test that fails without the change:
+
+  blood check            types, almost at once: after every step
+  blood test -k <words>  the unit tests whose names have those words, and `blood test` all of them
+
+5. BUILD IT. `git add` new files first: what git does not track stays out.
+
+  PIB self build <folder>
+
+  It compiles a copy and leaves the new program in <folder>/bin/pib. When it can't, all stays as it was.
+
+6. VERIFY what you built, and not only that it compiles:
+
+  <folder>/bin/pib self unpack <another new folder>   it carries your changes
+  python3 tests/e2e.py <names>                        in <folder>; it needs Node. It runs bin/pib with a model
+                                                      that is a script: no account and no cost
+
+  Never try it with a real model unless the user agrees: that costs money.
+
+7. TELL THE USER what changed, what the tests said and where the new program is. They can try it by its path.
+Only the user decides to use it instead of theirs: don't copy it over PIB, or anywhere in the PATH, nor
+offer a way around that. If they want it, give them these lines, with the paths filled in:
+
+  cp PIB PIB-before
+  cp <folder>/bin/pib PIB-new && mv PIB-new PIB
+
+  `mv PIB-before PIB` brings the old one back.
+"#
+
+/// Whether `text` has pib's name as a word. In capitals it is something else in several languages: what
+/// a country produces.
+fn names_pib(text: str) -> bool {
+    for name in ["pib", "Pib"] {
+        let from: u64 = 0
+        while find_at(text, name, from) is .Some(at) {
+            let to: u64 = at + 3
+            for own in ["'s", "’s"] {
+                if find_at(text, own, to) == .Some(to) { to += own.len() }
+            }
+            if stands_alone(text, at, to) { return true }
+            from = at + 3
+        }
+    }
+    false
+}
+
+priv const TELLING_SELF: str = "If this is about pib itself, the program that you run in,"
+
+/// Adds to a message of the user that names pib where it explains itself. Returns whether it did.
+fn tell_of_self(mut m: Message, tools: Vec<ToolSpec>, pib: str) -> bool {
+    if !tools.any({ t => t.name == "bash" }) || m.content.len() == 0 || m.content[0].kind != "text" { return false }
+    let said: str = without_note(m.content[0].text)
+    if !names_pib(said) { return false }
+    let rest: str = m.content[0].text[said.len()..].clone()
+    // The one about plugins is enough for a message, and says it better.
+    if rest.contains(TELLING_SELF) || rest.contains(TELLING) { return false }
+    let own: str = shell_word(pib)
+    m.content[0].text = "$said$TELL_START$TELLING_SELF $own docs lists its documentation ($own docs find <words> searches it), and $own self guide says how to change it. If not, this changes nothing.$TELL_END$rest"
+    true
+}
+
+/// The same, once in each session: `told` is the session that has it, for when it waits to be sent.
+fn Agent.tell_of_self(a: Agent, mut m: Message, mut told: str) needs { std.os.Libc } {
+    if told == a.session.id || m.content.len() == 0 || !names_pib(m.content[0].text) { return }
+    for i in a.session.path() {
+        if a.session.entries[i].kind == "message" && a.session.entries[i].line.contains(TELLING_SELF) { return }
+    }
+    if tell_of_self(mut m, a.tools, own_program()) { told = a.session.id.clone() }
+}

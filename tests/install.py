@@ -177,6 +177,23 @@ def test_answers(github, new):
         assert run(PI_OFFLINE="1").returncode != 0, "it took a certificate that nobody signed"
 
 
+def test_carries_itself(github, new):
+    """What a release installs has its documentation and its source. A plain build, which is what is
+    installed here without --dist, has neither and says so."""
+    with Person(github) as p:
+        p.install()
+        run = lambda *args: subprocess.run([p.pib, *args], env=p.env, cwd=p.home, capture_output=True, text=True, timeout=60)
+        docs = run("docs")
+        if not github.carries:
+            assert docs.returncode == 1 and "https://gyblos.github.io/pib/" in docs.stderr, docs
+            return
+        assert docs.returncode == 0 and re.search(r"^usage +Using pib: Installing, ", docs.stdout, re.M), docs
+        assert run("self", "unpack", "source").returncode == 0
+        for name in ("src/main.blood", "src/genome.blood", "tools/release.sh", "docs/usage.md"):
+            with open(os.path.join(p.home, "source", name)) as got, open(os.path.join(ROOT, name)) as want:
+                assert got.read() == want.read(), name
+
+
 def test_folder(github, new):
     with Person(github) as p:
         folder = os.path.join(p.home, "my programs")
@@ -338,6 +355,7 @@ def main():
         files.setdefault("SHA256SUMS", sums(files))
         every = ["macos-arm64", "macos-x86_64", "linux-arm64", "linux-x86_64"]
         github = GitHub(work, {"0.0.1": fake_release("0.0.1", every), new: files})
+        github.carries = bool(o.dist)
         tests = [] if o.only_images else [(n, lambda f=f: f(github, new)) for n, f in globals().items() if n.startswith("test_")]
         tests += [(image, lambda image=image: in_container(github, image, new, o.platform)) for image in o.images]
         for name, run in tests:

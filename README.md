@@ -43,6 +43,7 @@ Before you press Enter, pib says how many agents start and about what they cost.
 - **Careful with your money.** `--max-cost 5` pauses everything, threads included, once about 5 dollars are spent.
 - **Careful with other people's code.** pib asks before it follows the instructions, settings or skills of a folder you have not opened before.
 - **Yours to change.** Ask for a plugin, "make me a plugin that stops forced pushes", and allow it after seeing what it can reach ([how](docs/plugins.md)).
+- **It explains and builds itself.** pib carries its documentation and its source: ask it how something works, or to build a changed copy of itself ([how](docs/usage.md#its-own-documentation-and-source)).
 
 ### Where it comes from
 

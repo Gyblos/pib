@@ -76,6 +76,8 @@ jobs:
 
       - name: Build and pack
         run: |
+          # Only what git tracks goes in the source that pib carries, and in a container git asks for this.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           for system in $SYSTEMS; do
             tools/release.sh build "$system" "bin/$system"
             tools/release.sh pack "$system" "bin/$system" dist
