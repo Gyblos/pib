@@ -71,6 +71,11 @@ test "linked configuration is protected at both ends" {
         assert refused(write_tool("$config/skills/review/SKILL.md", "stolen", "/", home))
         assert (read_text_file("$home/dot/settings.json") ?? "") == "{}"
         assert !write_tool("$home/dot/other.json", "fine", "/", home).is_error
+        // The same for a link that appears after a write.
+        std.sys.Fs.symlink("$home/dot/other.json", "$config/keybindings.json")?
+        assert refused(write_tool("$home/dot/other.json", "stolen", "/", home))
+        std.sys.Fs.symlink("$home/dot/third.json", "$config/trust.json")?
+        assert refused(write_tool("$home/dot/third.json", "stolen", "/", home))
         std.sys.Fs.remove_tree(home)?
     }
 }
@@ -141,6 +146,26 @@ test "the model reads neither keys nor sign-ins" {
         for path in ["$config/settings.json", "$work/auth.json", "$work/none"] {
             if refused_read("x", path, home) != "" { std.test.assert_eq("refused", path, "") }
         }
+        // Links that appear later count at once: to the file, from the file, and on the way to it.
+        std.sys.Fs.symlink("$config/auth.json", "$work/none")?
+        assert refused_read("x", "$work/none", home) != ""
+        std.sys.Fs.rename("$config/auth.json", "$home/moved.json")?
+        assert refused_read("x", "$home/moved.json", home) == ""
+        std.sys.Fs.symlink("$home/moved.json", "$config/auth.json")?
+        assert refused_read("x", "$home/moved.json", home) != "" && refused_read("x", "$config/auth.json", home) != ""
+        std.sys.Fs.rename(config, "$home/elsewhere")?
+        assert refused_read("x", "$home/moved.json", home) == ""
+        std.sys.Fs.symlink("$home/elsewhere", config)?
+        assert refused_read("x", "$home/moved.json", home) != "" && refused_read("x", "$home/elsewhere/auth.json", home) != ""
+        // Without that file, and with a folder in its place.
+        std.sys.Fs.remove("$home/elsewhere/auth.json")?
+        assert refused_read("x", "$work/auth.json", home) == "" && refused_read("x", "$home/elsewhere/auth.json", home) != ""
+        put("$home/elsewhere/auth.json/inside", "key")?
+        assert refused_read("x", "$home/elsewhere/auth.json/inside", home) != "" && refused_read("x", "$work/auth.json", home) == ""
+        std.sys.Fs.remove_tree("$home/elsewhere/auth.json")?
+        put("$home/elsewhere/auth.json", "{}")?
+        std.sys.Fs.remove(config)?
+        std.sys.Fs.rename("$home/elsewhere", config)?
         assert is_secret("./.pib/auth.json", secrets_below(home, home)) && is_secret("auth.json", secrets_below("$work/folder", home))
         assert !is_secret("./auth.json", secrets_below(work, home)) && !is_secret("./work/auth.json", secrets_below(home, home))
         std.sys.Fs.remove_tree(home)?
