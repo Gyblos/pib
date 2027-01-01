@@ -78,10 +78,10 @@ GitHub runs all of this on Linux for every pull request that touches the code, a
 
 ## Releases
 
-1. Change `VERSION` in `src/cli.blood`, the only place that has it, and merge that.
+1. Change `VERSION` in `src/cli.blood`, the only place that has it. In `docs/changelog.md`, give what is under `Unreleased` a heading with that version and the date. Merge both.
 2. Tag that commit and push the tag: `git tag v0.1.1-alpha && git push origin v0.1.1-alpha`.
 
-The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
+The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ, or if the changelog has nothing for that version: that part becomes the notes of the release. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
 
 A version such as `0.1.1-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
@@ -168,6 +168,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - pib behaves like pi unless there is a reason not to. If yours differs, say why and note it in `docs/`.
 - Run `blood test` and `python3 tests/e2e.py` before you send it.
 - With your branch up to date with `main`, run `python3 bench/compare.py origin/main bin/pib` too. It takes about a minute and says whether your change makes pib [heavier](docs/performance.md#does-a-change-make-pib-heavier). Put what it calls `HEAVIER` in the pull request, with the reason why it is worth it.
+- If whoever uses pib will notice, add a line to `Unreleased` in `docs/changelog.md`: what they can do now, not how it is made.
 - Code, comments, commits and issues are in English.
 
 ## Reporting bugs
