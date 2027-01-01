@@ -163,7 +163,8 @@ class Sandbox:
                 t.close(0)
         for t in self.terms:
             # There are only so many terminals, and the tests of other folders may be running too.
-            os.close(t.fd)
+            if isinstance(t, Term):
+                os.close(t.fd)
         self.mock.stop()
         # A thread notices a moment later that its parent is gone, and writes in its session that it
         # stopped. That would make the folder again.
