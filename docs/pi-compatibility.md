@@ -23,7 +23,7 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 - **Images**: Making large images smaller before sending them.
 - **MCP**: `/mcp`, `pib mcp` and `--no-mcp`.
 - **Sign-in**: The plans of GitHub Copilot, Claude, xAI and Meta, the sign-in of Kimi Code, whose keys do work, and Radius's ([why](providers.md#sign-ins-that-pib-does-not-have)). pib signs in with ChatGPT in the way OpenAI documents for other apps, not as pi's `openai-codex`, and so without its WebSocket. `pib auth` has no `check`, `print-api-key` or `print-bearer-token`.
-- **Themes and the screen**: Theme files (pib has its own colors, dark and light), the full-screen mode, and fine control of what the terminal can do.
+- **Themes and the screen**: Theme files (pib has its own colors: dark, light, black and blood), the full-screen mode, and fine control of what the terminal can do.
 - **Local models**: `/llama`, which manages a llama.cpp server. One that is already running works, through `models.json`.
 - **Code mode**: Tools called from scripts that the model writes, with the structured results that they use, and searching for tools.
 

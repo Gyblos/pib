@@ -577,7 +577,7 @@ compaction|Compact long conversations by themselves|true false
 steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
-theme|Colors|system dark light
+theme|Colors|system dark light black blood
 icons|Icons, with the Pib Mono font|false true
 shine|A light over what is working|true false
 effects|Blood in the branches, and effects|on off
@@ -673,9 +673,9 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "theme" {
         if ui_saved(mut ui, h, "", "theme", quoted) {
             ui.settings.theme = next.clone()
-            ui.theme = ui_theme(ui.settings, wants_dark(next), ui.theme.depth, ui.theme.simple)
+            dress(mut ui, wants_dark(next))
             // The answer comes as a key, when it does.
-            if next == "system" { ui_write("\u{1b}]11;?\u{1b}\\") }
+            ask_background(next)
         }
     } else if id == "icons" {
         if ui_saved(mut ui, h, "", "icons", next) {

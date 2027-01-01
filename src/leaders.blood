@@ -514,6 +514,8 @@ fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { Sys } {
     all[to].ui.keys = std.mem.replace(mut all[from].ui.keys, new_key_reader())
     all[to].ui.looking = all[from].ui.looking
     all[to].ui.theme = all[from].ui.theme.clone()
+    all[to].ui.settings.theme = all[from].ui.settings.theme.clone()
+    all[to].ui.had = all[from].ui.had.clone()
     let (width, height): (u64, u64) = (all[from].ui.width, all[from].ui.height)
     if width != all[to].ui.width || height != all[to].ui.height { ui_measure(mut all[to].ui, width, height) }
     let tail: Vec<str> = std.mem.replace(mut all[to].ui.tail, [])
