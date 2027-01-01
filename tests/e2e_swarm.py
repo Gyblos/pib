@@ -330,3 +330,48 @@ def test_swarm_relative_config_dir_is_guarded_in_threads(box):
     [tree] = os.listdir(os.path.join(box.agent, "worktrees"))
     with open(os.path.join(box.agent, "worktrees", tree, "ok.txt")) as f:
         assert f.read() == "fine"
+
+
+def test_swarm_first_report(box):
+    """A session can use each report as it comes, and does not get one twice."""
+    jobs = [spawn(scn(call("bash", command=f"sleep {s}"), say(f"report after {s}.")), f"j{i}") for i, s in enumerate((0.3, 1.2, 4))]
+    first = call("thread_wait", until="first")
+    out, err = start(box, scn({"parallel": jobs}, first, first, call("thread_wait", until="all"), say("END"))).communicate(timeout=20)
+    asked = [q for q in box.mock.requests() if any("report after" in r["text"] for r in q["toolResults"])]
+    said = [q["toolResults"][-1]["text"] for q in asked]
+    assert out == "END\n" and len(said) == 3, (out, err, said)
+    assert "after 0.3." in said[0] and "after 1.2." in said[1] and "after 1.2." not in said[0] and "after 0.3." not in said[1], said
+    assert asked[2]["t"] - asked[0]["t"] > 2500, "the first report came with the last"
+
+
+def test_swarm_siblings_wait(box):
+    """A thread hears when one that it did not start finishes, and two can't wait for each other for ever."""
+    maker = scn(call("bash", command="sleep 1"), call("thread_wait", ids=["user"]), say("the schema."))
+    user = scn(call("bash", command="sleep 0.3"), call("thread_wait", ids=["maker"]), say("used it."))
+    began = time.time()
+    out, err = start(box, scn({"parallel": [spawn(maker, "maker"), spawn(user, "user")]}, call("thread_wait"), say("END"))).communicate(timeout=20)
+    seen = results(box.mock.requests())
+    assert out == "END\n" and "neither would ever go on" in seen and "the schema." in seen and "used it." in seen, (out, err, seen)
+    assert time.time() - began < 10
+
+
+def test_swarm_messages_together(box):
+    """Messages that wait for a busy thread take one step of its model, not one each."""
+    busy = scn(call("bash", command="sleep 2"), say("never"))
+    main = scn(spawn(busy, "busy"), call("bash", command="sleep 0.5"), {"parallel": [call("thread_send", to="busy", message=f"fact {i}") for i in range(5)]},
+               call("thread_wait"), say("END"))
+    out, err = start(box, main).communicate(timeout=20)
+    heard = [q for q in box.mock.requests() if (q.get("lastUser") or "").startswith("[Message from your parent")]
+    assert out == "END\n" and len(heard) == 1 and "fact 4" in heard[0]["lastUser"], (out, err, [q["lastUser"] for q in heard])
+    assert all(f"fact {i}" in str(box.sessions()) for i in range(5))
+
+
+def test_swarm_long_reports(box):
+    """Many long reports don't fill the conversation, and each can be read whole."""
+    jobs = [spawn(scn(say(f"begin{i} " + "z" * 30_000 + f" end{i}")), f"j{i}") for i in range(4)]
+    box.write("main.txt", scn({"parallel": jobs}, call("thread_wait"), call("thread_read", id="j2"), say("END")))
+    out, err = start(box, "@main.txt").communicate(timeout=20)
+    texts = [q["toolResults"][-1]["text"] for q in box.mock.requests() if q["toolResults"]]
+    together = next(t for t in texts if "left out here" in t)
+    assert out == "END\n" and len(together) < 45_000 and all(f"begin{i} " in together and f" end{i}" in together for i in range(4)), (out, err)
+    assert any("z" * 30_000 in t and "Report:" in t for t in texts), "it can't be read whole"

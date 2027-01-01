@@ -281,7 +281,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         }
         let problem: str = h.threads[k].error.clone()
         answer(mut h, i, call_id, problem, true)
-        check_wait(mut h, i, false)
+        tell_waits(mut h, thread)
     }
 }
 
@@ -494,14 +494,13 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     h.threads[t].owes = true
     let body: str = "[Message from $sender]\n$message"
     let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
-    let none: Vec<Block> = []
     let later: str = ""
     if h.threads[t].wait is .Some(_) {
-        hub_prompt(mut h, t, body, "steer", none)
+        session_prompt(mut h, t, body, "steer")
         end_wait(mut h, t, "A message arrived while you were waiting.")
     } else {
         if requeue(mut h, t) { later = " At most ${turn_limit(h, t)} run at once, so it starts on it when another finishes." }
-        hub_prompt(mut h, t, body, behavior, none)
+        session_prompt(mut h, t, body, behavior)
     }
     let text: str = "Sent to \"${h.threads[t].name}\" (${h.threads[t].id}).$later"
     answer(mut h, i, call_id, text, false)
@@ -523,6 +522,38 @@ fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std
     for k in from..thread.log.len() { text.push("\n${thread.log[k]}") }
     if !thread.status.unfinished() && thread.report.len() > 0 { text.push("\n\nReport:\n${thread.report}") }
     answer(mut h, i, call_id, text, false)
+}
+
+/// Whether session `k` can't finish before session `i` does: it waits for it, or has a thread that does.
+priv fn ends_after(h: Hub, k: u64, i: u64, mut seen: Vec<u64>) -> bool {
+    if k == i || is_ancestor(h, k, i) { return true }
+    if seen.contains(k) || !h.threads[k].status.unfinished() { return false }
+    seen.push(k)
+    for j in 1..h.threads.len() {
+        if h.threads[j].parent == h.threads[k].id && h.threads[j].status.unfinished() && ends_after(h, j, i, mut seen) { return true }
+    }
+    let (ids, first): (Vec<str>, bool) = match h.threads[k].wait {
+        .Some(w) => (w.ids.clone(), w.first),
+        .None => return false,
+    }
+    let after: u64 = 0
+    for id in ids {
+        if h.find(id) is .Some(j) && ends_after(h, j, i, mut seen) { after += 1 }
+    }
+    if first { after == ids.len() } else { after > 0 }
+}
+
+/// Those of `ids` that session `i` has something new to hear of: one that has reported to it and was
+/// read would end a wait for the first one at once, each time.
+priv fn still_to_come(h: Hub, i: u64, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids {
+        let j: u64 = h.find(id) ?? continue
+        let here: bool = h.threads[j].status.unfinished() || h.threads[j].parent != h.threads[i].id
+        for n in h.threads[i].inbox { if n.from == id { here = true } }
+        if here { out.push(id.clone()) }
+    }
+    out
 }
 
 fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
@@ -565,9 +596,23 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         answer(mut h, i, call_id, "You have no threads to wait for.", false)
         return
     }
+    let first: bool = j_str_or(args, "until", "all") == "first" && !ids.contains(GRIND_ID) && !ids.contains(DELUSION_ID)
+    if first {
+        let coming: Vec<str> = still_to_come(h, i, ids)
+        if coming.len() > 0 { ids = coming }
+    }
+    let stuck: Vec<str> = []
+    for id in ids {
+        let seen: Vec<u64> = []
+        if h.find(id) is .Some(j) && ends_after(h, j, i, mut seen) { stuck.push("\"${h.threads[j].name}\" ($id)") }
+    }
+    if stuck.len() > 0 && (!first || stuck.len() == ids.len()) {
+        answer(mut h, i, call_id, "Not waiting, because neither would ever go on: ${std.text.join(stuck, ", ")} waits for you already. Send what it needs with thread_send, or finish: it gets your report then.", true)
+        return
+    }
     let seconds: f64 = j_f64(args, "timeout_seconds") ?? 600.0
     let bounded: f64 = if seconds < 1.0 { 1.0 } else if seconds > 7200.0 { 7200.0 } else { seconds }
-    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64() })
+    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64(), first })
     h.threads[i].status = .Waiting
     announce(mut h, i, "waiting")
     check_wait(mut h, i, false)

@@ -1098,3 +1098,108 @@ test "a thread without the worktree it asked for gets no messages" {
         close_test_hub(move h)
     }
 }
+
+test "a thread that waits for a sibling hears when it finishes or is stopped" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, t1)
+        tool_request(mut h, t1, "w", "thread_wait", r#"{"ids":["t2"]}"#)
+        reply(mut h, t2, "the schema is ready", 0.0)
+        finish_turn(mut h, t2)
+        let (text, is_error) = answer_to(sent(mut h, t1), "w")
+        assert !is_error && text.contains("the schema is ready")
+        assert h.threads[t1].status == .Running
+        // Its parent gets the report all the same.
+        assert h.threads[0].inbox.len() == 1
+
+        let _ = add_thread(mut h, "t3", "main", .Running)
+        tool_request(mut h, t1, "again", "thread_wait", r#"{"ids":["t3"]}"#)
+        assert h.stop("t3") == 1
+        let (stopped, _) = answer_to(sent(mut h, t1), "again")
+        assert stopped.contains("t3")
+        assert h.threads[t1].wait is .None
+        close_test_hub(move h)
+    }
+}
+
+test "thread_wait until the first returns with each report once, as they come" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        for id in ["t1", "t2", "t3"] { let _ = add_thread(mut h, id, "main", .Running) }
+        let ask: str = r#"{"until":"first"}"#
+        for (id, rest) in [("t2", "Not finished yet: \"name-t1\" (t1), \"name-t3\" (t3)"), ("t3", "Not finished yet: \"name-t1\" (t1)"), ("t1", "")] {
+            let n: u64 = h.find(id) ?? 0
+            tool_request(mut h, 0, "w", "thread_wait", ask)
+            // What it has read already does not end the wait.
+            assert h.threads[0].wait is .Some(_)
+            reply(mut h, n, "report of $id", 0.0)
+            finish_turn(mut h, n)
+            let (text, is_error) = answer_to(sent(mut h, 0), "w")
+            assert !is_error && text.contains("report of $id") && text.ends_with(if rest.len() > 0 { rest } else { "report of $id" })
+            assert h.threads[0].inbox.len() == 0
+        }
+        // One that finished in the meantime ends it at once.
+        report_from(mut h, "t4", "main", "early")
+        let t5: u64 = add_thread(mut h, "t5", "main", .Running)
+        let (text, _) = call_tool(mut h, 0, "thread_wait", ask)
+        assert text.contains("early") && !text.contains("report of") && text.ends_with("\"name-t5\" (t5)")
+        assert h.threads[t5].status == .Running
+        close_test_hub(move h)
+    }
+}
+
+test "sessions that would wait for each other for ever are told so" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        let t2: u64 = add_thread(mut h, "t2", "main", .Running)
+        let t3: u64 = add_thread(mut h, "t3", "t2", .Running)
+        let _ = add_thread(mut h, "t4", "main", .Running)
+        for i in [t1, t2, t3] { attach(mut h, i) }
+        tool_request(mut h, t1, "w", "thread_wait", r#"{"ids":["t2"]}"#)
+        assert sent(mut h, t1).len() == 0
+        // Directly, and through a thread that the other one has to wait for.
+        for i in [t2, t3] {
+            let (why, is_error) = call_tool(mut h, i, "thread_wait", r#"{"ids":["t4","t1"]}"#)
+            assert is_error && why.starts_with("Not waiting, because neither would ever go on: \"name-t1\" (t1) waits for you already.")
+            assert h.threads[i].wait is .None
+        }
+        // For the first of two it can, as the other one ends by itself.
+        tool_request(mut h, t2, "w", "thread_wait", r#"{"ids":["t4","t1"],"until":"first"}"#)
+        assert h.threads[t2].wait is .Some(_)
+        let (why, is_error) = call_tool(mut h, t3, "thread_wait", r#"{"ids":["t1"],"until":"first"}"#)
+        assert is_error && why.contains("(t1)")
+        close_test_hub(move h)
+    }
+}
+
+test "many long reports are cut to what fits, the longest first" {
+    let long: str = "start ${std.text.repeat("é", REPORTS_LIMIT)} end"
+    assert fit_reports([("t1", "short"), ("", std.text.repeat("x", 100))]) == ["short", std.text.repeat("x", 100)]
+    let whole: str = std.text.repeat("y", REPORTS_LIMIT - 10)
+    assert fit_reports([("t1", whole.clone()), ("t2", "short")])[0] == whole
+    let out: Vec<str> = fit_reports([("t1", "short"), ("t2", long.clone()), ("", std.text.repeat("x", 100)), ("t3", long.clone())])
+    assert out[0] == "short" && out[2].len() == 100
+    for (cut, id) in [(out[1].clone(), "t2"), (out[3].clone(), "t3")] {
+        assert cut.starts_with("start ") && cut.ends_with(" end") && cut.contains("thread_read with id \"$id\"")
+        assert cut.len() > REPORTS_LIMIT / 2 - 200 && cut.len() < REPORTS_LIMIT / 2 + 200
+    }
+}
+
+test "what a session writes may go to the model with others, what the user writes may not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"t1","message":"look at this"}"#)
+        let none: Vec<Block> = []
+        assert h.prompt("t1", "and you", none, "steer")
+        let lines: Vec<str> = prompts(sent(mut h, t1))
+        assert lines.len() == 2 && lines[0].starts_with("{\"together\":true,") && !lines[1].contains("together")
+        close_test_hub(move h)
+    }
+}
