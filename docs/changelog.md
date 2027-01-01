@@ -13,10 +13,6 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. A second `/apply` brings only what is new. ([#61](https://github.com/gilbertsahumada/pib/pull/61), [#74](https://github.com/gilbertsahumada/pib/pull/74))
 - **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, what they changed, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64), [#76](https://github.com/gilbertsahumada/pib/pull/76))
 
-### Better
-
-- A long session opens in two thirds of the time and memory. ([#84](https://github.com/gilbertsahumada/pib/pull/84))
-
 ### Fixed
 
 - What you said to a thread was lost for the main session if you closed pib while the thread was at work. ([#81](https://github.com/gilbertsahumada/pib/pull/81))
