@@ -1469,8 +1469,12 @@ def test_bash_hides_more(box):
     assert "[][][][kept]\n" in told and "secret" not in told, told
     with open(os.path.join(box.root, "hook")) as f:
         assert f.read() == "[][][][kept]\n"
-    p = box.pib("--mode", "rpc", "--no-session", stdin=json.dumps({"id": "1", "type": "bash", "command": show}) + "\n")
-    assert "[][][][kept]" in p.stdout and "secret" not in p.stdout, p.stdout
+    # Its input stays open until the answer: pib cancels what still runs when that closes.
+    with subprocess.Popen([PIB, "--mode", "rpc", "--no-session"], cwd=box.work, env=box.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        p.stdin.write(json.dumps({"id": "1", "type": "bash", "command": show}) + "\n")
+        p.stdin.flush()
+        said = next((line for line in p.stdout if '"response"' in line), "")
+    assert "[][][][kept]" in said and "secret" not in said, said
 
     # What hides nothing is said, and the rest counts.
     settings(box, bashHiddenEnv="EXA_API_KEY")
