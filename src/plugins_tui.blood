@@ -147,3 +147,10 @@ fn plugin_commands(ui: Ui, h: Hub) -> Vec<(str, str)> needs { std.sys.Fs, std.sy
 fn calls_plugin(ui: Ui, h: Hub, text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
     !runs_pi(h.options) && plugins_for(h.config, ui.cwd).called(text) is .Some(_)
 }
+
+/// The line under the box, or "": what the plugins of the main session show, as far as it fits.
+fn Hub.plugin_line(h: Hub, width: u64) -> str {
+    let parts: Vec<str> = []
+    for s in h.statuses { parts.push(s.1.clone()) }
+    if parts.len() == 0 { "" } else { "$DIM${cut_text(std.text.join(parts, " · "), width)}$PLAIN" }
+}
