@@ -39,7 +39,7 @@ priv fn cleanup(dir: str) needs { Sys } {
 /// Everything of a folder that may not change while pib looks at it or refuses: its status, HEAD, the
 /// branches that are not pib's, its index, and every file, byte by byte.
 priv fn fingerprint(repo: str) -> str needs { Sys, std.test.Asserts } {
-    let said: ShellOut = sh_in(repo, "GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all --ignored; git rev-parse HEAD; git for-each-ref --exclude='refs/heads/pib/*'; cksum .git/index; find . -path ./.git -prune -o -type f -exec cksum {} + | sort")
+    let said: ShellOut = sh_in(repo, "GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all --ignored; git rev-parse HEAD; git for-each-ref | grep -v 'refs/heads/pib/' || true; cksum .git/index; find . -path ./.git -prune -o -type f -exec cksum {} + | sort")
     must(said.ok, "the fingerprint could not be made")
     said.out
 }
