@@ -45,6 +45,12 @@ struct Ui {
     /// The line of the reply that is still arriving, and whether it is what the model thinks.
     partial: str = ""
     musing: bool = false
+    /// Why the last reply failed, until it is known whether it is asked for again.
+    trouble: str = ""
+    /// How many times that one had been asked for again.
+    retries: u64 = 0
+    /// What was typed for a session that had nothing to do, until something comes back.
+    sent: Option<(str, Shot)> = .None
     flow: MarkdownFlow = MarkdownFlow {}
     /// The tools at work.
     running: Vec<ToolCall> = []
@@ -384,11 +390,25 @@ priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
     ui_show(mut ui, mut h, i, e, true)
     // The pages behind go on too, with what the session says and does.
     let mine: bool = e.kind == "response" && j_str_or(e.data, "command", "") == "get_messages"
-    if !mine && (e.kind == "status" || e.kind == "grind" || e.kind == "notice" || e.kind == "auto_retry_start" || e.kind == "response") { return }
+    if !mine && (e.kind == "status" || e.kind == "grind" || e.kind == "notice" || e.kind == "response") { return }
     for k in pages_of(ui, e.thread) {
         turn_page(mut ui, k)
         if !mine || ui.replaying { ui_show(mut ui, mut h, i, e, false) }
         turn_page(mut ui, k)
+    }
+}
+
+/// Says that the reply of session `i` failed for good. A message that got nothing back goes to the box again.
+priv fn ui_failed(mut ui: Ui, h: Hub, i: u64, front: bool) {
+    if ui.trouble.len() == 0 { return }
+    let why: str = failure_text(std.mem.replace(mut ui.trouble, ""))
+    let tries: u64 = 1 + std.mem.replace(mut ui.retries, 0)
+    if !ui.spaced { ui_blank(mut ui) }
+    ui_say(mut ui, BAD, "", "Error: $why${if tries > 1 { " (tried $tries times)" } else { "" }}")
+    if !front { return }
+    if std.mem.replace(mut ui.sent, .None) is .Some(was) && was.0 == h.threads[i].id && ui.editor.text.trim().len() == 0 {
+        ui.editor.put_back(was.1)
+        ui_say(mut ui, DIM, "  ", "Your message is in the box again: ${ui.bindings.shown("tui.input.submit")} sends it")
     }
 }
 
@@ -417,10 +437,11 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
             ui_echo_user(mut ui, parse_message(m))
         }
     } else if kind == "message_end" {
+        if front && ui.sent is .Some(was) && was.0 == e.thread && e.data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "assistant" && j_str_or(m, "stopReason", "") != "error" { ui.sent = .None }
         if shown && e.data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "assistant" {
             ui_flush(mut ui)
             let stop: str = j_str_or(m, "stopReason", "")
-            if stop == "error" { ui_say(mut ui, BAD, "", "Error: ${j_str_or(m, "errorMessage", "")}") }
+            if stop == "error" { ui.trouble = j_str_or(m, "errorMessage", "") }
             if stop == "aborted" { ui_say(mut ui, WARN, "", "(interrupted)") }
             if ui.missed {
                 // Now the history has the start of it too.
@@ -458,9 +479,14 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
         }
     } else if kind == "agent_start" {
         if shown && ui.busy_since == 0 { ui.busy_since = mono_ms() }
+    } else if kind == "agent_end" {
+        // One that is sent again is told in the line that says what goes on.
+        if j_bool_or(e.data, "willRetry", false) { ui.trouble = "" } else if shown { ui_failed(mut ui, h, i, front) }
     } else if kind == "agent_settled" {
         if shown {
             ui_flush(mut ui)
+            ui_failed(mut ui, h, i, front)
+            if front { ui.sent = .None }
             let took: u64 = if ui.busy_since > 0 { mono_ms() - ui.busy_since } else { 0 }
             ui.busy_since = 0
             ui.queued = []
@@ -490,7 +516,10 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
                 .None => 0,
             }
         }
+    } else if kind == "auto_retry_end" {
+        if shown { ui.retries = if j_bool_or(e.data, "success", false) { 0 } else { j_u64_or(e.data, "attempt", 0) } }
     } else if kind == "compaction_start" {
+        ui.trouble = ""
         if shown { ui_say(mut ui, DIM, "  ", "Summarizing the older part of the conversation…") }
     } else if kind == "compaction_end" {
         if shown {
@@ -501,8 +530,6 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
             // The answer to /compact says it too.
             if j_str(e.data, "errorMessage") is .Some(why) && j_str_or(e.data, "reason", "") != "manual" { ui_say(mut ui, BAD, "  ", why) }
         }
-    } else if kind == "auto_retry_start" {
-        ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] retrying (${j_u64_or(e.data, "attempt", 0)}/${j_u64_or(e.data, "maxAttempts", 0)}) in ${j_u64_or(e.data, "delayMs", 0) / 1000}s: ${brief(j_str_or(e.data, "errorMessage", ""), 300)}")
     } else if kind == "status" {
         ui_status(mut ui, h, i, e.text)
     } else if kind == "work" {

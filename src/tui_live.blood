@@ -63,6 +63,7 @@ fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
     if t.status != .Running { return t.state() }
+    if t.activity == "retrying" && t.retry is .Some(r) { return "trying again: ${one_line(r.why)}" }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
@@ -93,8 +94,13 @@ fn name_columns(h: Hub) -> u64 {
     widest
 }
 
+/// ` in 4s (2 of 3)`: when a request is sent again, and how many times that is done.
+priv fn retry_left(t: Thread, now: u64) -> str {
+    if t.retry is .Some(r) { "${if r.at_ms > now { " in ${(r.at_ms - now + 999) / 1000}s" } else { "" }} (${r.attempt} of ${r.most})" } else { "" }
+}
+
 /// What the session is doing, for the line that says so.
-priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
+priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str needs { std.sys.Clock } {
     let t: view Thread = h.threads[i]
     if h.plugin_waits(t.id) { return "Needs you" }
     if i == 0 && t.status == .Waiting && (h.grinding() || h.dreaming()) { return h.grind_doing() }
@@ -102,7 +108,7 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
         return "Waiting for ${threads_left(h, t.id)}"
     }
     if t.activity == "compacting" { return "Summarizing the older part" }
-    if t.activity == "retrying" { return "Trying again" }
+    if t.activity == "retrying" { return "Trying again${retry_left(t, mono_ms())}" }
     if ui.running.len() > 0 { return "Working" }
     let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "Writing a change" } else if doing == .Writing { "Writing" } else { "Thinking" }
@@ -265,6 +271,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
+        if h.threads[i].activity == "retrying" && h.threads[i].retry is .Some(r) { state.push("  $WARN${cut_text(one_line(r.why), width - 2)}$PLAIN") }
     } else if ui.view {} else if crew.len() > 0 && !crew_heads(ui, h, i) {
         state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(h.crew, h) { "paused" } else { "at work" }}$PLAIN")
     }

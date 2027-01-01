@@ -39,6 +39,14 @@ struct Note {
 }
 
 /// One session under the hub. The first one is the main session.
+/// A request that failed and is sent again at `at_ms`.
+pub struct Retry {
+    attempt: u64
+    most: u64
+    at_ms: u64
+    why: str
+}
+
 pub struct Thread {
     pub id: str
     pub name: str
@@ -61,6 +69,8 @@ pub struct Thread {
     pub report: str = ""
     pub error: str = ""
     pub activity: str = ""
+    /// The last time that its turn had to send something again.
+    retry: Option<Retry> = .None
     pub turns: u64 = 0
     pub tool_calls: u64 = 0
     /// How many times it used each tool, and the skills it has read.
@@ -376,7 +386,7 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
     if i == 0 && m.role == "assistant" {
         h.answering = true
         // Text and nothing else to do: that is its answer to all it had read.
-        if m.stop_reason == "stop" { questions_over(mut h) }
+        if m.stop_reason == "stop" { questions_over(mut h, false) }
     }
     if m.role == "assistant" {
         let text: str = m.text()
@@ -467,6 +477,12 @@ fn compaction_cost(doc: std.json.Value) -> (f64, f64) {
     (0.0, 0.0)
 }
 
+/// Why a request failed, for somebody who reads that it failed anyway.
+fn failure_text(why: str) -> str {
+    let kind: str = "Connection error: "
+    if why.starts_with(kind) { why[kind.len()..].clone() } else { why.clone() }
+}
+
 fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
     let doc: std.json.Value = match j_parse(line) {
         .Some(v) => v,
@@ -523,12 +539,19 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         h.threads[i].activity = "compacting"
     } else if kind == "auto_retry_start" {
         h.threads[i].activity = "retrying"
+        h.threads[i].retry = .Some(Retry { attempt: j_u64_or(doc, "attempt", 0), most: j_u64_or(doc, "maxAttempts", 0), at_ms: mono_ms() + j_u64_or(doc, "delayMs", 0), why: failure_text(j_str_or(doc, "errorMessage", "")) })
+    } else if kind == "auto_retry_end" && j_bool_or(doc, "success", false) {
+        h.threads[i].activity = ""
+        h.threads[i].retry = .None
     }
     let thread: str = h.threads[i].id.clone()
     let settled: bool = kind == "agent_settled"
     let aborted: bool = j_bool_or(doc, "aborted", false)
     emit(mut h, HubEvent { thread, kind, data: doc })
-    if settled { session_settled(mut h, i, aborted) }
+    if settled {
+        h.threads[i].retry = .None
+        session_settled(mut h, i, aborted)
+    }
 }
 
 /// Reads what session `i` has written, without waiting.

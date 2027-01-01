@@ -1003,6 +1003,39 @@ def test_tui_narrower_window(box):
         assert t.close() == 0, t.status
 
 
+def test_tui_retries(box):
+    """A request that is sent again is one line that changes, and its error is said once. What got no answer goes back to the box."""
+    settings(box, retry={"maxRetries": 3, "baseDelayMs": 400})
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(scn({"status": 529, "times": 1}) + ENTER)
+    assert t.wait_for(r"Trying again in 1s \(1 of 3\).*\n  529 overloaded_error: mock overload", 10), t.screen.text()
+    assert t.wait_for(r"\nrecovered", 10) and "overload" not in t.screen.text(), t.screen.text()
+    box.mock.stop()
+    t.send("is anybody there?" + ENTER)
+    assert t.wait_for(r"Trying again.*\(3 of 3\).*\n  cannot reach 127", 10), t.screen.text()
+    assert t.wait_for(r"\nError: cannot reach 127\S+ \(.*\) \(tried 4 times\)\n  Your message is in the box again: Enter sends it\n[\s\S]*\n▌ is anybody there\?", 10), t.screen.text()
+    assert t.screen.text().count("cannot reach") == 1, t.screen.text()
+    t.send("\x03\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_retries_later(box):
+    """A turn that had done something keeps it, and what is being typed is left alone."""
+    settings(box, retry={"enabled": False})
+    t = box.term("--no-threads")
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send(scn(call("bash", command="echo it ran"), {"status": 400, "times": 9}) + ENTER)
+    assert t.wait_for(r"it ran[\s\S]*\nError: 400 .*\n", 10), t.screen.text()
+    t.pump(0.3)
+    assert "in the box again" not in t.screen.text() and "tried" not in t.screen.text(), t.screen.text()
+    t.send(scn({"status": 400, "times": 9}) + ENTER + "something else", 0.1)
+    assert t.wait_for(r"Error: 400 [\s\S]*Error: 400 [\s\S]*▌ something else", 10), t.screen.text()
+    assert "in the box again" not in t.screen.text(), t.screen.text()
+    t.send("\x03\x04")
+    assert t.close() == 0, t.status
+
+
 def test_tui_nested_threads(box):
     """Threads of threads hang from the one that started them, and the board says what each one used."""
     box.write("skills/tidy/SKILL.md", "---\nname: tidy\ndescription: d\n---\nTidy up.\n")

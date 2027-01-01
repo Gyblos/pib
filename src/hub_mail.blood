@@ -382,7 +382,10 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     h.threads[i].drop_wait()
     h.threads[i].activity = ""
     // What the limit cut goes on later.
-    if i == 0 && !h.threads[0].on_hold() { questions_over(mut h) }
+    if i == 0 && !h.threads[0].on_hold() {
+        let failed: bool = h.threads[0].error.len() > 0
+        questions_over(mut h, failed)
+    }
     if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
     if !aborted && h.capped.len() == 0 && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
