@@ -4,7 +4,8 @@ import json, os, re, signal, subprocess, time
 
 from e2e import call, say, scn
 from e2e_grind import git
-from e2e_leaders import do, end, start
+from e2e_leaders import do, end
+from e2e_leaders import start as opened
 from e2e_tui import desk
 
 CTRL_D, ENTER, ESC = "\x04", "\r", "\x1b"
@@ -22,6 +23,11 @@ def made(box, *tasks, title="the work"):
     box.pib("-p", "--threads", title + " " + scn({"parallel": jobs}, call("thread_wait"), say("END")))
     new = {re.match(r"t(\d+)", t)[1]: os.path.join(box.agent, "worktrees", t) for t in set(trees(box)) - before}
     return [new[str(k + 1)] for k in range(len(tasks))]
+
+
+def start(box):
+    """Wide, so that no line breaks where the length of the folder's name makes it."""
+    return opened(box, cols=220)
 
 
 def trees(box):
