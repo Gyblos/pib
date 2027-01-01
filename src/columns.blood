@@ -201,7 +201,7 @@ fn columns_go(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     c.left.on = false
     c.asking = ""
     if id != "main" { c.chosen = id.clone() }
-    forget_unread(mut ui, id)
+    forget_unread(mut h, id)
     ui.menu = .None
     ui.dirty = true
     if ui.focus == id {
@@ -274,10 +274,10 @@ fn tell_present(mut ui: Ui, text: str, history: bool) {
 }
 
 /// The main session starts from nothing or goes on with another one.
-fn columns_anew(mut ui: Ui) {
+fn columns_anew(mut ui: Ui, mut h: Hub) {
     ui.extras = []
-    ui.unread = []
-    ui.left = []
+    h.unread = []
+    h.left = []
     let c: Columns = std.mem.replace(mut ui.columns, .None) ?? return
     c.to = ""
     c.chosen = ""
@@ -342,12 +342,12 @@ fn columns_measure(mut ui: Ui, mut h: Hub, wide: u64, rows: u64) needs { Sys } {
 // ---------------------------------------------------------------------------------------------
 // What is only in the main chat
 
-fn forget_unread(mut ui: Ui, id: str) {
+fn forget_unread(mut h: Hub, id: str) {
     let rest: Vec<str> = []
-    for one in ui.unread {
+    for one in h.unread {
         if one != id { rest.push(one.clone()) }
     }
-    ui.unread = rest
+    h.unread = rest
 }
 
 /// Adds something to the main chat, on its page if it is open.
@@ -406,12 +406,12 @@ fn ui_receipt(mut ui: Ui, id: str) {
 }
 
 /// What a thread that has ended tells in the main chat: only those that answer to it.
-fn thread_told(mut ui: Ui, h: Hub, i: u64) needs { std.sys.Clock } {
+fn thread_told(mut ui: Ui, mut h: Hub, i: u64) needs { std.sys.Clock } {
     let t: view Thread = h.threads[i]
     let id: str = t.id.clone()
     if t.status == .Stopped { return }
     let watching: bool = ui.view && ui.focus == id
-    if !watching && !ui.unread.contains(id) { ui.unread.push(id.clone()) }
+    if !watching && !h.unread.contains(id) { h.unread.push(id.clone()) }
     let asked: str = t.task.clone()
     let mine: bool = t.parent == "main"
     for q in h.questions {

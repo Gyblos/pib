@@ -415,10 +415,10 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/new" {
         h.forget_threads()
         ui.focus = "main"
-        ui.pulses = []
-        ui.crew = Crew { quiet_ms: ui.crew.quiet_ms }
-        columns_anew(mut ui)
-        ui.tries = Crew { quiet_ms: ui.crew.quiet_ms }
+        h.pulses = []
+        h.crew = Crew { quiet_ms: h.crew.quiet_ms }
+        columns_anew(mut ui, mut h)
+        h.tries = Crew { quiet_ms: h.crew.quiet_ms }
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)

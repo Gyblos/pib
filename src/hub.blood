@@ -279,6 +279,15 @@ pub struct Hub {
     priv answering: bool = false
     /// What it has to know with its next message.
     priv asides: Vec<str> = []
+    /// The threads at work, and the tries of a grind at work, which are told apart: the view of a grind says
+    /// what came of each one.
+    pub crew: Crew = Crew {}
+    pub tries: Crew = Crew {}
+    /// What each session has been doing.
+    pub pulses: Vec<Pulse> = []
+    /// The threads that ended and nobody has looked at, and those whose question the user has left.
+    pub unread: Vec<str> = []
+    pub left: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -743,6 +752,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
+        crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },
@@ -799,6 +809,9 @@ fn hold_for_pi(mut h: Hub) needs { Sys } {
     }
 }
 
+/// After how long without news a thread is said to be quiet, as `PIB_QUIET_MS` says.
+priv fn quiet_wait() -> u64 needs { std.sys.Env } { std.text.parse_u64((env_get("PIB_QUIET_MS") ?? "").trim().clone()) ?? 120000 }
+
 pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fails { SetupError } {
     let program: str = if o.engine == "pib" {
         try {
@@ -816,7 +829,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
         .Ok(got) => move got,
         .Err(why) => fail SetupError { message: why },
     }
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd) }
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd), crew: Crew { quiet_ms: quiet_wait() }, tries: Crew { quiet_ms: quiet_wait() } }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

@@ -413,21 +413,21 @@ fn crew_over(c: Crew, h: Hub) -> Vec<u64> {
     crew_under(c, h, 0)
 }
 
-/// Ends the batch: what is left of it is who asked something.
-fn crew_close(mut c: Crew, h: Hub) {
+/// Ends the batch: what is left of it is who asked something, and its threads go to the past.
+fn close_batch(mut h: Hub) {
     let asking: Vec<str> = []
-    for i in crew_asking(c, h) { asking.push(h.threads[i].id.clone()) }
-    c.ready = 0
-    for m in c.members {
-        if h.find(m.id) is .Some(i) && h.threads[i].status == .Done { c.ready += 1 }
+    for i in crew_asking(h.crew, h) { asking.push(h.threads[i].id.clone()) }
+    h.crew.ready = 0
+    for m in h.crew.members {
+        if h.find(m.id) is .Some(i) && h.threads[i].status == .Done { h.crew.ready += 1 }
     }
-    c.asking = asking
-    for m in std.mem.replace(mut c.members, []) {
+    h.crew.asking = asking
+    for m in std.mem.replace(mut h.crew.members, []) {
         let rest: Vec<CrewMember> = []
-        for old in c.past {
+        for old in h.crew.past {
             if old.id != m.id { rest.push(old.clone()) }
         }
         rest.push(m.clone())
-        c.past = rest
+        h.crew.past = rest
     }
 }

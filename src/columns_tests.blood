@@ -232,7 +232,7 @@ test "the threads are grouped by what the user can do about them" {
         let read: u64 = enlist(mut ui, mut h, "t5", "main", .Running, 1000)
         let old: u64 = enlist(mut ui, mut h, "t6", "main", .Running, 1000)
         let bad: u64 = enlist(mut ui, mut h, "t7", "main", .Running, 1000)
-        changes_two(mut ui, h, read, "/work/a.py", 2000)
+        changes_two(mut h, read, "/work/a.py", 2000)
         h.threads[hand].activity = "bash make"
         let _ = over(mut ui, mut h, asks, .Done, "Merge it?", 3000)
         let _ = over(mut ui, mut h, deep, .Done, "over", 3000)
@@ -240,7 +240,7 @@ test "the threads are grouped by what the user can do about them" {
         let _ = over(mut ui, mut h, old, .Done, "Old news.", 2000)
         h.threads[bad].error = "no such model"
         let _ = over(mut ui, mut h, bad, .Failed, "", 5000)
-        ui.unread = ["t1", "t5", "t7"]
+        h.unread = ["t1", "t5", "t7"]
         assert h.threads[lead].status == .Waiting
         same_lines(column_lines(ui, h, 64000, 40), [
             "Threads ? 1 ● 3 ✓ 2",
@@ -264,11 +264,11 @@ test "the threads are grouped by what the user can do about them" {
         assert short.contains("? t1 Merge it? waits 1m") && !short.contains("Enter talk") && !short.contains("+2 -1")
         assert thread_column(ui, h, 64000, 44, 9).len() == 9 && column_text(ui, h, 64000, 9).contains("more")
         // Left for later, it only waits.
-        ui.left = ["t1"]
-        ui.unread = []
+        h.left = ["t1"]
+        h.unread = []
         assert column_text(ui, h, 64000, 40).starts_with("Threads ● 3\nWORKING")
         // While the main session works on what it was told, the question is for it.
-        ui.left = []
+        h.left = []
         h.threads[0].status = .Running
         assert !column_text(ui, h, 64000, 40).contains("NEEDS YOU")
         close_test_hub(move h)

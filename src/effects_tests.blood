@@ -12,7 +12,7 @@ priv fn begin_swarm(mut ui: Ui, mut h: Hub, way: SwarmWay, at: u64) {
     for _ in 0..2u64 {
         let i: u64 = add_thread(mut h, "t${h.threads.len()}", "main", .Running)
         h.threads[i].started_ms = at
-        ui.crew.join(h.threads[i], at)
+        h.crew.join(h.threads[i], at)
         ids.push(h.threads[i].id.clone())
     }
     h.swarm = .Some(StartedSwarm { way, each: 0.1, ids })
@@ -82,6 +82,8 @@ test "what an agent asks is not behind an effect" {
         for effect in ["swarm", "veins"] {
             let ui: Ui = effects_ui(h, .Many)
             ui.settings.swarm_effect = effect.clone()
+            // The threads of an earlier effect are not this one's.
+            h.crew = Crew {}
             begin_swarm(mut ui, mut h, .Swarm, 1000)
             effects_tick(mut ui, h, true, 2000)
             assert ui.show.since == 2000

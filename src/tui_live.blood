@@ -91,7 +91,7 @@ fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
     if t.status != .Running { return t.state() }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
-    let doing: Doing = doing_now(ui, t.id)
+    let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
 }
 
@@ -101,16 +101,16 @@ fn padded(text: str, width: u64) -> str {
     "$cut${std.text.repeat(" ", if width > used { width - used } else { 0 })}"
 }
 
-fn strip_of(ui: Ui, id: str, from: u64, to: u64, cells: u64) -> str {
-    for p in ui.pulses {
+fn strip_of(h: Hub, id: str, from: u64, to: u64, cells: u64) -> str {
+    for p in h.pulses {
         if p.id == id { return p.strip(from, to, cells) }
     }
     std.text.repeat(" ", cells)
 }
 
 /// What a session does right now.
-priv fn doing_now(ui: Ui, id: str) -> Doing {
-    for p in ui.pulses {
+priv fn doing_now(h: Hub, id: str) -> Doing {
+    for p in h.pulses {
         if p.id == id && p.moments.len() > 0 { return p.moments[p.moments.len() - 1].doing }
     }
     .Nothing
@@ -137,7 +137,7 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
     if t.activity == "compacting" { return "Summarizing the older part" }
     if t.activity == "retrying" { return "Trying again" }
     if ui.running.len() > 0 { return "Working" }
-    let doing: Doing = doing_now(ui, t.id)
+    let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "Writing a change" } else if doing == .Writing { "Writing" } else { "Thinking" }
 }
 
@@ -299,7 +299,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
     } else if ui.view {} else if crew.len() > 0 && !crew_heads(ui, h, i) {
-        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(ui.crew, h) { "paused" } else { "at work" }}$PLAIN")
+        state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(h.crew, h) { "paused" } else { "at work" }}$PLAIN")
     }
     if grinding {
         for line in stage { state.push(line.clone()) }

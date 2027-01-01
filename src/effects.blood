@@ -164,19 +164,19 @@ priv fn effect_name(ui: Ui, way: SwarmWay) -> str {
 
 /// Whether one of the agents waits for the user: what it asks can't be behind an effect.
 priv fn someone_asks(ui: Ui, h: Hub) -> bool {
-    for t in h.threads { if ui.crew.at(t.id) is .Some(_) && (h.needs_user(t.id) || thread_asks(t).len() > 0) { return true } }
+    for t in h.threads { if h.crew.at(t.id) is .Some(_) && (h.needs_user(t.id) || thread_asks(t).len() > 0) { return true } }
     false
 }
 
 /// Begins the effect of a swarm whose block is about to be on the screen, and ends it in time. One
 /// that starts behind another screen has no effect, not even later.
 fn effects_tick(mut ui: Ui, h: Hub, active: bool, now: u64) {
-    if ui.show.since > 0 && (now >= ui.show.since + EFFECT_MS || ui.crew.members.len() == 0 || someone_asks(ui, h)) {
+    if ui.show.since > 0 && (now >= ui.show.since + EFFECT_MS || h.crew.members.len() == 0 || someone_asks(ui, h)) {
         ui.show = Show { seen: ui.show.seen.clone() }
         ui.dirty = true
     }
     match h.swarm {
-        .Some(s) => if s.ids.len() > 0 && s.ids[0] != ui.show.seen && ui.crew.at(s.ids[0]) is .Some(_) {
+        .Some(s) => if s.ids.len() > 0 && s.ids[0] != ui.show.seen && h.crew.at(s.ids[0]) is .Some(_) {
             let name: str = effect_name(ui, s.way)
             let here: bool = active && ui.focus == "main" && ui.picker is .None && ui.board is .None && ui.lobby is .None && ui.shelf is .None && ui.columns is .None && !someone_asks(ui, h)
             ui.show = Show { seen: s.ids[0].clone(), way: s.way, since: if here && name.len() > 0 { now } else { 0 }, name }
@@ -184,7 +184,7 @@ fn effects_tick(mut ui: Ui, h: Hub, active: bool, now: u64) {
         .None => { ui.show.seen = "" },
     }
     if ui.show.since > 0 && ui.show.name == "fire" {
-        let (agents, most): (u64, u64) = (ui.crew.members.len(), crew_rows(ui.height))
+        let (agents, most): (u64, u64) = (h.crew.members.len(), crew_rows(ui.height))
         ui.show.fire.burn((now - ui.show.since).to_f64(), 2 * ui_room(ui), 4 * (1 + if agents < most { agents } else { most }))
     }
 }

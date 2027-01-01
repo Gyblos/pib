@@ -112,8 +112,8 @@ priv fn crew_row(ui: Ui, c: Crew, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, 
 }
 
 /// The strip of a thread since `since`, with dots once it has finished.
-priv fn crew_strip(ui: Ui, t: Thread, since: u64, now: u64, cells: u64) -> str {
-    for p in ui.pulses {
+priv fn crew_strip(h: Hub, t: Thread, since: u64, now: u64, cells: u64) -> str {
+    for p in h.pulses {
         if p.id != t.id { continue }
         let marks: Vec<Doing> = p.cells(since, now, cells)
         if !t.status.unfinished() {
@@ -200,14 +200,14 @@ priv fn clash_lines(ui: Ui, c: Crew, h: Hub, width: u64) -> Vec<str> {
 
 /// Whether the batch has a line of its own at the top, in the place of the one that says that a
 /// session waits for it.
-fn crew_heads(ui: Ui, h: Hub, root: u64) -> bool { crew_under(ui.crew, h, root).len() > 1 }
+fn crew_heads(ui: Ui, h: Hub, root: u64) -> bool { crew_under(h.crew, h, root).len() > 1 }
 
 /// The threads of the batch under session `root`, a line each, with a strip of what they did. They
 /// hang from a line that sums them up, or from the one of `root` when there is only one.
 fn crew_lines(ui: Ui, h: Hub, root: u64, now: u64, room: u64) -> Vec<str> {
-    let some: Vec<u64> = crew_under(ui.crew, h, root)
+    let some: Vec<u64> = crew_under(h.crew, h, root)
     // Under a grind there is no line of `root` to hang from.
-    crew_block(ui, ui.crew, h, root, some, ui.crew.since, some.len() > 1 || root == 0 && h.grinding(), "", now, room)
+    crew_block(ui, h.crew, h, root, some, h.crew.since, some.len() > 1 || root == 0 && h.grinding(), "", now, room)
 }
 
 /// The agents of the stage that `delusional` is at, those that are done too, under a line that says
@@ -216,13 +216,13 @@ fn stage_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
     let ids: Vec<str> = h.stage_agents()
     let some: Vec<u64> = []
     let since: u64 = now
-    for i in crew_under(ui.tries, h, 0) {
+    for i in crew_under(h.tries, h, 0) {
         let t: view Thread = h.threads[i]
         if !ids.contains(t.id) { continue }
         some.push(i)
         if t.started_ms > 0 && t.started_ms < since { since = t.started_ms }
     }
-    crew_block(ui, ui.tries, h, 0, some, since, true, h.delusion_doing(), now, room)
+    crew_block(ui, h.tries, h, 0, some, since, true, h.delusion_doing(), now, room)
 }
 
 /// The tries of a grind that are at work, for under the line that says what it does. Those that are
@@ -230,13 +230,13 @@ fn stage_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
 fn grind_lines(ui: Ui, h: Hub, now: u64, room: u64) -> Vec<str> {
     let some: Vec<u64> = []
     let since: u64 = now
-    for i in crew_under(ui.tries, h, 0) {
+    for i in crew_under(h.tries, h, 0) {
         let t: view Thread = h.threads[i]
         if t.part.len() > 0 || !is_busy(t) && !t.on_hold() { continue }
         some.push(i)
         if t.started_ms > 0 && t.started_ms < since { since = t.started_ms }
     }
-    crew_block(ui, ui.tries, h, 0, some, since, false, "", now, room)
+    crew_block(ui, h.tries, h, 0, some, since, false, "", now, room)
 }
 
 /// What a row calls it. The line over a stage of `delusional` already says that they doubt.
@@ -280,7 +280,7 @@ priv fn crew_block(ui: Ui, c: Crew, h: Hub, root: u64, some: Vec<u64>, since: u6
         let deep: u64 = 2 * depths[n]
         let (mark, about, took) = crew_row(ui, c, h, rows[n].0, now)
         let line: str = "${if flows { flowing_lead(depths, n, works, now) } else { "$FAINT${branch_lead(depths, n)}$PLAIN" }}${if flows && mark.ends_with("●") { beating(mark, n, depths[n], now) } else { mark }} $PLAIN${thread_ink(t.id)}${padded(row_name(t, stage), if names > deep + 4 { names - deep } else { 4 })}$PLAIN  "
-        if cells > 0 { line.push("${crew_strip(ui, t, since, now, cells)}  ") }
+        if cells > 0 { line.push("${crew_strip(h, t, since, now, cells)}  ") }
         let right: str = if took.len() > 0 { "$DIM$took$PLAIN" } else { "" }
         // Only a context that is running out is worth a word here; the board has them all.
         let window: u64 = h.window_of(t.model)
@@ -317,8 +317,8 @@ priv fn question_in_sight(ui: Ui, id: str) -> bool {
 /// they said has gone up out of the screen.
 fn asking_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
     let out: Vec<str> = []
-    if ui.crew.members.len() > 0 || ui.crew.asking.len() == 0 || is_busy(h.threads[0]) { return out }
-    let all: Vec<u64> = crew_asking(ui.crew, h)
+    if h.crew.members.len() > 0 || h.crew.asking.len() == 0 || is_busy(h.threads[0]) { return out }
+    let all: Vec<u64> = crew_asking(h.crew, h)
     let key: str = ui.bindings.shown("tui.input.tab")
     for i in all {
         if !needs_user(h, i) || question_in_sight(ui, h.threads[i].id) || out.len() == 3 { continue }
@@ -349,7 +349,7 @@ priv fn crew_tests(c: Crew, h: Hub, s: CrewSum) -> str {
 /// What stays in the transcript of a batch of several: two lines, and one more for each thread that
 /// failed or asks something.
 fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
-    let c: view Crew = ui.crew
+    let c: view Crew = h.crew
     let room: u64 = ui_room(ui)
     let width: u64 = if room > CREW_WIDTH { CREW_WIDTH } else { room }
     let s: CrewSum = sum_crew(c, h, some, now)
