@@ -111,7 +111,7 @@ fn Hub.asks_user(h: Hub, id: str) -> str {
 }
 
 /// Whether session `id` waits for the user to answer.
-fn Hub.needs_user(h: Hub, id: str) -> bool {
+fn Hub.plugin_waits(h: Hub, id: str) -> bool {
     for q in h.plugin_questions {
         if q.thread == id { return true }
     }

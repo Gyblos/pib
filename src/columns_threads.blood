@@ -2,11 +2,6 @@
 /// keys do there.
 namespace pib;
 
-/// What a thread is for the user: it needs them, it works, the limit holds it,
-/// it has something to read, or nothing.
-@derive(Copy, Eq)
-enum ThreadGroup { Needs, Working, Paused, Ready, Idle }
-
 fn ThreadGroup.title(g: ThreadGroup) -> str {
     match g {
         .Needs => "NEEDS YOU",
@@ -17,39 +12,13 @@ fn ThreadGroup.title(g: ThreadGroup) -> str {
     }
 }
 
-/// Whether thread `i` asks something that only the user can answer: the session that started it has
-/// stopped, or is the main one and has not even been told, as it gets the reports of its threads together.
-priv fn wants_user(ui: Ui, h: Hub, i: u64) -> bool {
-    let t: view Thread = h.threads[i]
-    if t.ended_ms == 0 || thread_asks(t).len() == 0 || h.left.contains(t.id) { return false }
-    let parent: u64 = h.find(t.parent) ?? 0
-    if parent > 0 { return !is_busy(h.threads[parent]) }
-    if h.threads[0].status != .Running { return true }
-    for n in h.threads[0].inbox {
-        if n.from == t.id { return true }
-    }
-    false
-}
-
-priv fn group_of(ui: Ui, h: Hub, i: u64) -> ThreadGroup {
-    let t: view Thread = h.threads[i]
-    if h.needs_user(t.id) { return .Needs }
-    if t.status.unfinished() { return .Working }
-    if t.on_hold() { return .Paused }
-    if wants_user(ui, h, i) { return .Needs }
-    // What a thread that works has started stays under it.
-    if h.find(t.parent) is .Some(p) && p > 0 && h.threads[p].status.unfinished() { return .Working }
-    if t.ended_ms > 0 && thread_asks(t).len() > 0 && !h.left.contains(t.id) { return .Working }
-    if h.unread.contains(t.id) { .Ready } else { .Idle }
-}
-
 /// The threads in the order of the column: group, thread and how deep it is in it.
 fn column_order(ui: Ui, h: Hub) -> Vec<(ThreadGroup, u64, u64)> {
     let out: Vec<(ThreadGroup, u64, u64)> = []
     for g in [ThreadGroup.Needs, .Working, .Paused, .Ready, .Idle] {
         let some: Vec<u64> = []
         for i in 1..h.threads.len() {
-            if !h.threads[i].of_grind && group_of(ui, h, i) == g { some.push(i) }
+            if !h.threads[i].of_grind && h.attention(i) == g { some.push(i) }
         }
         if g == .Working {
             // Those that hang from one that isn't here hang from the main session.
@@ -290,7 +259,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     } else if key.text == "x" && i > 0 && order[at].0 != .Working && order[at].0 != .Paused {
         if thread_asks(h.threads[i]).len() > 0 && !h.left.contains(id) { h.left.push(id.clone()) }
         forget_unread(mut h, id)
-    } else if (key.text == "y" || key.text == "n") && i > 0 && order[at].0 == .Needs && !h.needs_user(id) && takes_yes(h.threads[i]) {
+    } else if (key.text == "y" || key.text == "n") && i > 0 && order[at].0 == .Needs && !h.plugin_waits(id) && takes_yes(h.threads[i]) {
         let _ = h.tell_directly(id, if key.text == "y" { "Yes." } else { "No." }, "steer")
         forget_unread(mut h, id)
     } else {

@@ -440,12 +440,12 @@ fn receipt_lines(ui: Ui, h: Hub, id: str, now: u64, width: u64) -> Vec<str> {
             let t: view Thread = h.threads[h.find(one.thread) ?? continue]
             let name: str = "${thread_ink(t.id)}${cut_text(one_line(t.name), 18)}$PLAIN"
             let how: str = if one.fresh { "new thread · " } else { "" }
-            if h.needs_user(t.id) { rows.push(("$BOLD$WARN? $name$WARN  needs you$PLAIN", whole_time(now - one.since))) } else if one.over > 0 {
+            if h.plugin_waits(t.id) { rows.push(("$BOLD$WARN? $name$WARN  needs you$PLAIN", whole_time(now - one.since))) } else if one.over > 0 {
                 let took: str = took_text(one.over - one.since)
                 rows.push(match one.outcome {
                     .Failed => ("$BAD$ICON_BAD $name$BAD  failed after $took$PLAIN", ""),
                     .Stopped => ("$DIM$ICON_STOPPED $name$DIM  stopped$PLAIN", ""),
-                    _ => if wants_user(ui, h, h.find(t.id) ?? 0) { ("$BOLD$WARN? $name$DIM  asks something$PLAIN", "") } else { ("$GOOD$ICON_GOOD $name$DIM  answered in $took$PLAIN", "") },
+                    _ => if h.question_waits(h.find(t.id) ?? 0) { ("$BOLD$WARN? $name$DIM  asks something$PLAIN", "") } else { ("$GOOD$ICON_GOOD $name$DIM  answered in $took$PLAIN", "") },
                 })
             } else if t.on_hold() { rows.push(("$WARN$ICON_STOPPED $name$DIM  ${how}paused$PLAIN", "")) } else if t.status == .Queued { rows.push(("$FAINT$ICON_QUEUED $name$DIM  ${how}waits its turn$PLAIN", "")) } else {
                 let mark: str = if t.status == .Waiting { "$DIM$ICON_QUEUED $PLAIN" } else { "${thread_ink(t.id)}●$PLAIN " }
@@ -579,7 +579,7 @@ priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
     let t: view Thread = h.threads[i]
     let main: str = "$BOLD${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 24)}$PLAIN"
     if i == 0 {
-        let state: str = if h.needs_user("main") { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else if t.on_hold() || h.capped.len() > 0 { "$WARN$ICON_STOPPED $PLAIN${DIM}paused by the limit$PLAIN" } else if t.status == .Running { "$ROSE● $PLAIN${DIM}working, you can keep asking$PLAIN" } else { "$GOOD● $PLAIN${DIM}free, you can keep asking$PLAIN" }
+        let state: str = if h.plugin_waits("main") { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else if t.on_hold() || h.capped.len() > 0 { "$WARN$ICON_STOPPED $PLAIN${DIM}paused by the limit$PLAIN" } else if t.status == .Running { "$ROSE● $PLAIN${DIM}working, you can keep asking$PLAIN" } else { "$GOOD● $PLAIN${DIM}free, you can keep asking$PLAIN" }
         let cost: str = if h.purse() is .Some(p) { purse_text(p.0, p.1, h.purse_paid()) } else if h.spent >= 0.0005 { cost_text(h.spent, h.paid()) } else { "" }
         // Without the column at its side, the count of the threads is here.
         let counts: str = if alone { column_counts(column_order(ui, h)) } else { "" }
@@ -590,7 +590,7 @@ priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
         }
         return main
     }
-    let word: str = if h.needs_user(t.id) { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else { match t.status {
+    let word: str = if h.plugin_waits(t.id) { "$BOLD$WARN?$PLAIN$WARN needs you$PLAIN" } else { match t.status {
         .Running => "${thread_ink(t.id)}● $PLAIN${DIM}working$PLAIN",
         .Queued => "$FAINT$ICON_QUEUED $PLAIN${DIM}waits its turn$PLAIN",
         .Waiting => "$DIM$ICON_QUEUED waits for ${threads_left(h, t.id)}$PLAIN",

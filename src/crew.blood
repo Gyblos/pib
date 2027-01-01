@@ -98,7 +98,7 @@ priv fn crew_row(ui: Ui, c: Crew, h: Hub, i: u64, now: u64) -> (str, Vec<Span>, 
         .Failed => return ("$BAD$ICON_BAD", [span(BAD, if t.error.len() > 0 { one_line(t.error) } else { "failed" })], took),
         .Stopped => return ("$DIM$ICON_STOPPED", [span(DIM, t.state())], took),
         .Running => {
-            if h.needs_user(t.id) { return ("$BOLD$WARN?", [span(WARN, doing), span(DIM, " · ${h.asks_user(t.id)}")], took) }
+            if h.plugin_waits(t.id) { return ("$BOLD$WARN?", [span(WARN, doing), span(DIM, " · ${h.asks_user(t.id)}")], took) }
             let quiet: u64 = quiet_for(c, t, now)
             if quiet > 0 { return ("$BAD$ICON_WARNING", [span(BAD, "quiet for ${whole_time(quiet)}"), span(DIM, " · $doing")], took) }
             return ("${thread_ink(t.id)}●", [span("", doing)], took)
@@ -321,7 +321,7 @@ fn asking_lines(ui: Ui, h: Hub, width: u64) -> Vec<str> {
     let all: Vec<u64> = crew_asking(h.crew, h)
     let key: str = ui.bindings.shown("tui.input.tab")
     for i in all {
-        if !needs_user(h, i) || question_in_sight(ui, h.threads[i].id) || out.len() == 3 { continue }
+        if !h.question_waits(i) || question_in_sight(ui, h.threads[i].id) || out.len() == 3 { continue }
         let t: view Thread = h.threads[i]
         let line: str = "$BOLD$WARN?$PLAIN ${thread_ink(t.id)}${cut_text(one_line(t.name), if width >= 72 { 24 } else { width / 3 })}$PLAIN$WARN needs you$PLAIN  "
         let used: u64 = text_width(without_codes(line, ""))

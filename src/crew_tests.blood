@@ -299,3 +299,40 @@ test "the agents of a stage are one block with its name" {
         close_test_hub(move h)
     }
 }
+
+test "one rule says who needs the user, whether the main session is idle, running or waiting" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let a: u64 = add_thread(mut h, "a", "main", .Done)
+        h.threads[a].report = "Merge it?"
+        h.threads[a].ended_ms = 5000
+        // Idle: nobody else will answer, so it is the user's.
+        h.threads[0].status = .Done
+        assert h.attention(a) == .Needs
+        // Running, or waiting for its threads: the main session answers it, as it gets the reports.
+        h.threads[0].status = .Running
+        assert h.attention(a) == .Working
+        h.threads[0].status = .Waiting
+        assert h.attention(a) == .Working
+        // Once the user has left it, it is not asked again, and there is nothing else to do about it.
+        h.threads[0].status = .Done
+        h.left.push("a")
+        assert h.attention(a) == .Idle
+        h.left = []
+        // A thread of a thread: the one that started it must have stopped too, and the main session.
+        let b: u64 = add_thread(mut h, "b", "a", .Done)
+        h.threads[b].report = "Which color?"
+        h.threads[b].ended_ms = 6000
+        assert h.attention(b) == .Needs
+        h.threads[0].status = .Running
+        assert h.attention(b) == .Working
+        h.threads[0].status = .Done
+        h.threads[a].status = .Waiting
+        assert h.attention(b) == .Working
+        // A plugin that waits for a yes needs the user whatever the thread does.
+        let c: u64 = add_thread(mut h, "c", "main", .Running)
+        h.plugin_questions.push(UserQuestion { id: "q1", thread: "c", title: "Merge", text: "Go on?" })
+        assert h.attention(c) == .Needs
+        close_test_hub(move h)
+    }
+}

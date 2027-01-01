@@ -230,7 +230,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
             if all[at].ui.columns is .Some(_) {
                 // In the view a question waits until it is answered or left, whatever else was said.
                 for i in 1..all[k].hub.threads.len() {
-                    if !all[k].hub.threads[i].of_grind && wants_user(all[k].ui, all[k].hub, i) { card.needs += 1 }
+                    if !all[k].hub.threads[i].of_grind && all[k].hub.question_waits(i) { card.needs += 1 }
                 }
                 if card.asks < card.needs { card.asks = card.needs }
             }

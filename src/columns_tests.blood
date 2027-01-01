@@ -224,7 +224,8 @@ test "the threads are grouped by what the user can do about them" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
         let ui: Ui = crew_ui(h, 100)
-        h.threads[0].status = .Waiting
+        // The main session has stopped, so what it asks is the user's to answer.
+        h.threads[0].status = .Done
         let asks: u64 = enlist(mut ui, mut h, "t1", "main", .Running, 1000)
         let lead: u64 = enlist(mut ui, mut h, "t2", "main", .Waiting, 1000)
         let deep: u64 = enlist(mut ui, mut h, "t3", "t2", .Running, 1000)
