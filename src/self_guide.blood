@@ -15,7 +15,7 @@ which carries its own. PIB is the program that printed this.
   cd <folder> && git init -q && git add -A && git commit -qm "As it was"
 
   For everyone, or if PIB says that it carries no source, start from the repository, because what
-  `unpack` writes has no history: git clone https://github.com/Gyblos/pib
+  `unpack` writes has no history: git clone https://github.com/gilbertsahumada/pib
   CONTRIBUTING.md says what to check and what goes in a pull request. A fork, a push and a pull request
   go out in the user's name: ask them before each one.
 

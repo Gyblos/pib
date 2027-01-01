@@ -71,7 +71,7 @@ pib auth logout chatgpt
 Everything goes to [`auth.json`](#keys-in-a-file), which only you can read. What is there goes before the environment variable of the same provider; pib tells you when both are set. New threads and leaders use the account too. The leaders already open take it at once, or with `/reload` if they were at work, as does another pib that is open.
 
 > [!NOTE]
-> The sign-ins of ChatGPT and OpenRouter follow the pages of both, and are tested against a server that imitates them. **Nobody has used them with a real account yet.** The same goes for the plans below. If one fails for you, please [open an issue](https://github.com/Gyblos/pib/issues), without the address of the sign-in page.
+> The sign-ins of ChatGPT and OpenRouter follow the pages of both, and are tested against a server that imitates them. **Nobody has used them with a real account yet.** The same goes for the plans below. If one fails for you, please [open an issue](https://github.com/gilbertsahumada/pib/issues), without the address of the sign-in page.
 
 ### ChatGPT
 
@@ -125,7 +125,7 @@ pib only signs in as itself. pi and others reach some plans with the identity of
 
 ## How well tested they are
 
-Only Anthropic has been tried with its real service, with a key. For the others, a test builds the same requests with pib and with the real pi, for every model, and checks that they are the same and that both understand the same replies ([how](../CONTRIBUTING.md#tests)). If one fails for you, please [open an issue](https://github.com/Gyblos/pib/issues).
+Only Anthropic has been tried with its real service, with a key. For the others, a test builds the same requests with pib and with the real pi, for every model, and checks that they are the same and that both understand the same replies ([how](../CONTRIBUTING.md#tests)). If one fails for you, please [open an issue](https://github.com/gilbertsahumada/pib/issues).
 
 pib differs from pi on purpose in a few things:
 
