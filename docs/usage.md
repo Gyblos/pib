@@ -356,7 +356,7 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 | Enter | Go into it |
 | `m` | Send it a message |
 | `s` | Stop it and the threads under it. It asks first |
-| `d`, `a`, `D` | Show what it changed, apply it to your folder, or say what discarding would remove: nothing goes until `/discard <id> yes` |
+| `d`, `a`, `D` | Show what it changed, apply it to your folder, or throw it away: it says what would go and asks first |
 | Tab, Esc, `q` | Back to the chat |
 
 ### Colors and fonts

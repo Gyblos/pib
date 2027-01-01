@@ -283,6 +283,8 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     }
     for line in crew { state.push(line.clone()) }
     for (_, question) in ui.asides { state.push("${spinner(ui.spinner)} $MAUVE${"by the way"}$PLAIN  $DIM${cut_text(one_line(question), if width > 20 { width - 16 } else { 4 })}$PLAIN") }
+    // Git is most often done before one would read it.
+    if ui.git_does.len() > 0 && now > ui.git_since + 400 { state.push("${spinner(ui.spinner)} ${shimmer(cut_text(ui.git_does, width - 2), ui.light)}") }
     if ui.moving { state.push("${spinner(ui.spinner)} ${shimmer("Summarizing the branch", ui.light)}$DIM  ${ui.bindings.shown("app.interrupt")} to cancel$PLAIN") }
     for line in if i == 0 && !ui.view { asking_lines(ui, h, width) } else { [] } { state.push(line.clone()) }
     let queued: Vec<str> = queued_lines(ui, h, i, width)

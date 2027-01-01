@@ -952,6 +952,8 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         start_share(mut ui, mut h)
     } else if kind == "busy" && id == "copy" {
         ui_reopen_copy(mut ui, mut h, p.about, "The session is open in another pib: this is a copy of it")
+    } else if kind == "discard" {
+        if id == "yes" { ask_for_work(mut ui, mut h, h.find(p.about) ?? 0, "discard", true) }
     } else if kind == "plugin" {
         plugin_answered(mut ui, mut h, p.about, id == "yes")
     } else if kind == "program" || kind == "call" {

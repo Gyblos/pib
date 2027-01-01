@@ -62,6 +62,9 @@ struct Ui {
     clock: LocalClock = LocalClock {}
     hint: str = ""
     hint_until: u64 = 0
+    /// What git is asked about the work of a thread, and since when.
+    git_does: str = ""
+    git_since: u64 = 0
     spinner: u64 = 0
     spun_at: u64 = 0
     /// Where the light that crosses what is working is, in columns.
@@ -541,7 +544,7 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
     } else if kind == "status" {
         ui_status(mut ui, h, i, e.text)
     } else if kind == "work" {
-        if e.work is .Some(run) { work_say(mut ui, run) }
+        if e.work is .Some(run) { work_say(mut ui, h, run, front) }
     } else if kind == "cook" {
         ui_say(mut ui, DIM, "  ", cook_text(h))
     } else if kind == "grind" {
@@ -791,7 +794,7 @@ priv fn step_leader(mut all: Vec<Leader>, k: u64, wait_ns: u64) -> bool needs { 
 /// Whether leader `l` has to be looked at now and then: something is at work, or moves on its screen,
 /// that wakes nobody up by itself.
 fn leader_steady(l: Leader) -> bool needs { std.sys.Clock } {
-    !l.hub.idle() || l.ui.moving || l.ui.shell || l.hub.listening() || l.ui.asides.len() > 0 || effects_until(l.ui, l.hub) > 0
+    !l.hub.idle() || l.ui.moving || l.ui.shell || l.hub.listening() || l.ui.asides.len() > 0 || l.ui.git_does.len() > 0 || effects_until(l.ui, l.hub) > 0
 }
 
 /// Until when the leaders can be left alone if nothing comes from outside. Whatever changes with time

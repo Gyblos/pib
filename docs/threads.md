@@ -215,13 +215,13 @@ To watch, talk to or stop a thread yourself, see the [commands in the interface]
 
 ## Its work
 
-A thread with `worktree: true` works on a branch of its own, `pib/...`, in a worktree of its own. Its work is not in your folder until you say so. `/diff`, `/apply` and `/discard` take it from there, by name (`/diff t1`) or with the keys `d`, `a` and `D` on the [board](usage.md#the-board-of-threads) and in the [columns](usage.md#the-view-with-columns):
+A thread with `worktree: true` works on a branch of its own, `pib/...`, in a worktree of its own. Its work is not in your folder until you say so. `/diff`, `/apply` and `/discard` take it from there, by name or id (`/diff search`, `/diff t1`) or with the keys `d`, `a` and `D` on the [board](usage.md#the-board-of-threads) and in the [columns](usage.md#the-view-with-columns):
 
 | Command | What it does |
 |---|---|
-| `/diff t1` | Shows what the thread changed since it started: committed or not, new files, deleted ones and renames, with its patch. It is fine while the thread still works; it then says so |
+| `/diff t1` | Shows what the thread changed since it started: committed or not, new files, deleted ones and renames, each file with its lines in color, as an edit in the chat. It is fine while the thread still works; it then says so |
 | `/apply t1` | Puts those changes in your folder, **without a commit**. The thread stays, with its worktree, and `/discard` removes it when you no longer need it |
-| `/discard t1` | Says what would go. `/discard t1 yes` removes the worktree and the branch |
+| `/discard t1` | Says what would go and asks, starting at "No, keep it". Then it removes the worktree and the branch. `/discard t1 yes` doesn't ask |
 
 - The changes are counted from the commit the worktree started from, so a thread that committed by itself is seen whole. Files that the thread added with `git add -f`, such as `dist/`, count too. The patch is cut after 300 lines; the rest is in the worktree.
 - The changes go back to the folder the thread was made from, which is your main session's folder, also when that is a linked worktree. The check for that folder and the worktree is the same repository: it refuses otherwise.
@@ -231,7 +231,7 @@ A thread with `worktree: true` works on a branch of its own, `pib/...`, in a wor
 - A thread's report says whether its work is committed, and where. It waits for the look at the worktree, for three seconds at most.
 - Threads that work in your folder have no worktree: there is nothing to apply or discard. `/diff` names the files that pib saw them change, and shows your folder's diff for those files.
 - If the changes are in your folder already, `/apply` says so and changes nothing.
-- The message after `/apply` says to look at the changes with `git status` and `git diff`: `git diff` alone does not show new files.
+- After `/apply`, `git status` and `git diff` show the changes in your folder: `git diff` alone does not show new files.
 
 Good to know:
 
