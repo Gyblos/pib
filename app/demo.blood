@@ -1,0 +1,227 @@
+/// What the prototype shows: nothing here comes from a model. It stands for what `pib` will send
+/// when its interface can be another program (issue 49).
+namespace pibapp;
+
+@derive(Copy, Eq)
+enum Phase { Asking, Working, Waiting, Ready, Idle, Stopped }
+
+struct Thread {
+    name: str
+    ink: Ink
+    steps: Vec<str>
+    step: u64 = 0
+    phase: Phase = .Working
+    /// When it started, and when it goes to its next step, in ms of the clock.
+    since: u64 = 0
+    next: u64 = 0
+    /// How long it worked, once it ends.
+    took: u64 = 0
+    files: u64 = 0
+    added: u64 = 0
+    removed: u64 = 0
+    /// Thousandths of a dollar.
+    cost: u64 = 0
+    question: str = ""
+    command: str = ""
+    answer: str
+    chat: Chat = Chat {}
+}
+
+struct Project {
+    name: str
+    path: str
+    branch: str
+    chat: Chat = Chat {}
+    threads: Vec<Thread> = []
+}
+
+priv const INKS: [Ink; 6] = [.Rose, .Gold, .Mint, .Orange, .Lilac, .Pink]
+
+/// A number from 0 to 999 that looks random and is always the same for `n`.
+@overflow(wrap)
+fn chance(n: u64) -> u64 {
+    let x: u64 = (n + 1) * 0x9E3779B97F4A7C15
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+    (x ^ (x >> 31)) % 1000
+}
+
+priv fn thread(n: u64, name: str, task: str, steps: str, answer: str, now: u64) -> Thread {
+    let list: Vec<str> = std.text.split(steps, "|")
+    let t: Thread = Thread {
+        name: name.clone()
+        ink: INKS[n % INKS.len()]
+        steps: move list
+        since: now
+        next: now + 1500 + chance(n) * 4
+        answer: answer.clone()
+    }
+    t.chat.add(Entry.User { text: task.clone() })
+    t.chat.add(Entry.Tool { text: t.steps[0].clone() })
+    t
+}
+
+priv const PAY: str = "**Apple Pay works in the checkout.** The button only shows up where the browser has it, and the card form is still there for the others.
+
+```ts
+export async function startApplePay(cart: Cart) {
+  const session = new ApplePaySession(3, {
+    countryCode: \"US\",
+    currencyCode: cart.currency,
+    total: { label: \"Shop\", amount: cart.total.toFixed(2) },
+  });
+  // The server asks Apple for the merchant session.
+  session.onvalidatemerchant = async (e) => {
+    const res = await fetch(\"/api/apple-pay/validate\", { method: \"POST\" });
+    session.completeMerchantValidation(await res.json());
+  };
+  session.begin();
+}
+```
+
+- 14 tests pass, 3 of them new
+- It needs `APPLE_MERCHANT_ID` in the environment"
+
+priv const SEARCH: str = "**It reads the whole table.** `LIKE '%…%'` can't use an index, so every search goes through 48,000 products.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX products_name_trgm ON products USING gin (name gin_trgm_ops);
+```
+
+1. An index with trigrams brings it from 2.1 s to 40 ms
+2. It takes one migration and no change in the page"
+
+priv const SMALL: str = "Done, and the tests pass. I left the change in its own branch: nothing of yours was touched."
+
+fn shop(now: u64) -> Project {
+    let p: Project = Project { name: "Shop", path: "~/shop", branch: "main" }
+    let all: Vec<Thread> = [
+        thread(0, "apple-pay", "Make the checkout work with Apple Pay.", "Read src/checkout/pay.ts|Edit src/checkout/pay.ts|Run npm test -- checkout|Edit src/checkout/pay.test.ts|Run npm test -- checkout", PAY, now)
+        thread(1, "search-speed", "Find out why the search is slow.", "Search \"LIKE\" in src|Run psql -c \"EXPLAIN ANALYZE …\"|Read db/schema.sql", SEARCH, now)
+        thread(2, "cart-tests", "Write tests for the cart.", "Read src/cart/cart.ts|Write src/cart/cart.test.ts|Run npm test -- cart|Edit src/cart/cart.test.ts|Run npm test -- cart|Run npm test", SMALL, now)
+        thread(3, "cleanup", "Remove what the build leaves behind.", "Run ls dist|Run rm -r dist|Run npm run build", SMALL, now)
+        thread(4, "footer", "We moved to New Street 24: change the footer.", "Search \"Old Street\"|Edit src/ui/footer.tsx|Run npm run build", SMALL, now)
+        thread(5, "stock-sync", "The stock is wrong after a refund.", "Read src/stock/sync.ts|Read src/refunds.ts|Run npm test -- refunds|Edit src/stock/sync.ts|Run npm test -- stock|Edit src/refunds.ts|Run npm test", SMALL, now)
+        thread(6, "emails", "Rewrite the order emails with the new brand.", "Read emails/order.mjml|Edit emails/order.mjml|Edit emails/shipped.mjml|Run npm run emails", SMALL, now)
+        thread(7, "lighthouse", "Get the product page over 95.", "Run lighthouse /product/12|Edit next.config.js|Run npm run build|Run lighthouse /product/12|Edit src/ui/gallery.tsx|Run lighthouse /product/12", SMALL, now)
+        thread(8, "i18n-es", "Translate the store to Spanish.", "Read locales/en.json|Write locales/es.json|Edit src/i18n.ts|Run npm test -- i18n|Edit locales/es.json", SMALL, now)
+        thread(9, "webhooks", "Retry the webhooks that fail.", "Read src/webhooks.ts|Edit src/webhooks.ts|Run npm test -- webhooks|Edit src/queue.ts|Run npm test -- webhooks", SMALL, now)
+        thread(10, "a11y", "The menu can't be used with the keyboard.", "Read src/ui/menu.tsx|Edit src/ui/menu.tsx|Run npx axe /|Edit src/ui/menu.tsx|Run npx axe /", SMALL, now)
+        thread(11, "deps", "Update what has known problems.", "Run npm audit|Run npm update|Run npm test|Run npm run build", SMALL, now)
+    ]
+    all[3].question = "This has \"rm -r\". Let it run?"
+    all[3].command = "rm -r dist"
+    all[11].phase = .Waiting
+    for t in mut all { t.cost = 1 + chance(t.name.len()) / 300 }
+    p.threads = move all
+    p.chat.add(Entry.User { text: "Checkout has to work with Apple Pay. Find out why the search is slow too, write tests for the cart, and clean what the build leaves behind." })
+    for i in 0..4u64 { p.chat.add(Entry.Thread { ix: i }) }
+    p.chat.add(Entry.Say { text: "Four threads are on it. The slow search is most likely the database: I will tell you as soon as I know." })
+    p.chat.add(Entry.Note { text: "4 tools · $0.004" })
+    p.chat.add(Entry.User { text: "Now everything that is open in the board." })
+    for i in 4..12u64 { p.chat.add(Entry.Thread { ix: i }) }
+    p.chat.queue.push(Entry.Say { text: "Eight more. `deps` waits for `webhooks`, because both change `package.json`. You can keep asking: I am free while they work." })
+    p
+}
+
+/// A conversation of thousands of lines, to see how it behaves.
+fn long_chat() -> Chat {
+    let c: Chat = Chat {}
+    for i in 0..220u64 {
+        c.add(Entry.User { text: "Question ${i + 1}: how does the rate limit treat a client that comes back after an hour?" })
+        c.add(Entry.Tool { text: "Read src/limits/bucket.rs" })
+        c.add(Entry.Tool { text: "Search \"refill\" in src" })
+        c.add(Entry.Say { text: "## The bucket fills up while nobody looks
+
+It never runs a timer. Each request works out **how long it has been** since the last one and adds what that time is worth, so a client that comes back after an hour finds it full.
+
+```rust
+pub fn take(&mut self, now: Instant) -> bool {
+    let gone = now.duration_since(self.last).as_secs_f64();
+    self.tokens = (self.tokens + gone * self.rate).min(self.size);
+    self.last = now;
+    if self.tokens < 1.0 { return false; } // 429
+    self.tokens -= 1.0;
+    true
+}
+```
+
+- `size` is how much it can ask for at once
+- `rate` is what it gets back each second
+  - For the free plan it is 2, and the size is 60
+- Nothing is kept for a client that has been gone for a day
+
+That is answer ${i + 1} of 220." })
+    }
+    c
+}
+
+/// The agents that a word brings at once.
+fn swarm(mut p: Project, kind: str, count: u64, now: u64) {
+    let base: u64 = p.threads.len()
+    for i in 0..count {
+        let n: u64 = base + i
+        p.threads.push(thread(n, "$kind-${i + 1}", "Part ${i + 1} of $count.", "Read src|Search \"TODO\"|Edit src/part${i + 1}.ts|Run npm test -- part${i + 1}|Edit src/part${i + 1}.ts|Run npm test", SMALL, now + i * 130))
+        p.chat.add(Entry.Thread { ix: n })
+    }
+    p.chat.queue.push(Entry.Say { text: "$count agents are on it, each one in its own worktree. I put it together when they end." })
+}
+
+/// The threads of a project go on. Tells whether something changed.
+fn Project.tick(mut p: Project, now: u64, cols: u64) -> bool {
+    let changed: bool = p.chat.tick()
+    let ready: Vec<u64> = []
+    let working: u64 = 0
+    for i in 0..p.threads.len() {
+        if p.threads[i].chat.tick() { changed = true }
+        if p.threads[i].phase != .Working { continue }
+        working += 1
+        if now < p.threads[i].next { continue }
+        changed = true
+        let step: u64 = p.threads[i].step + 1
+        let seed: u64 = i * 31 + step
+        if p.threads[i].question.len() > 0 {
+            p.threads[i].phase = .Asking
+            continue
+        }
+        p.threads[i].cost += 1 + chance(seed) / 400
+        if p.threads[i].steps[step - 1].starts_with("Edit") || p.threads[i].steps[step - 1].starts_with("Write") {
+            p.threads[i].files += 1
+            p.threads[i].added += 3 + chance(seed + 7) / 20
+            p.threads[i].removed += chance(seed + 9) / 60
+        }
+        if step < p.threads[i].steps.len() {
+            p.threads[i].step = step
+            p.threads[i].next = now + 2500 + chance(seed + 3) * 9
+            let text: str = p.threads[i].steps[step].clone()
+            p.threads[i].chat.add(Entry.Tool { text })
+        } else {
+            p.threads[i].phase = .Ready
+            p.threads[i].took = now - p.threads[i].since
+            let text: str = p.threads[i].answer.clone()
+            p.threads[i].chat.queue.push(Entry.Say { text })
+            ready.push(i)
+        }
+    }
+    for i in ready {
+        p.chat.queue.push(Entry.From { ix: i })
+        let text: str = p.threads[i].answer.clone()
+        p.chat.queue.push(Entry.Say { text })
+        // What waited for it starts.
+        for j in 0..p.threads.len() {
+            if p.threads[j].phase == .Waiting {
+                p.threads[j].phase = .Working
+                p.threads[j].since = now
+                p.threads[j].next = now + 3000
+            }
+        }
+    }
+    changed || working > 0
+}
+
+fn Project.count(p: Project, phase: Phase) -> u64 {
+    let n: u64 = 0
+    for t in p.threads { if t.phase == phase { n += 1 } }
+    n
+}

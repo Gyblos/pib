@@ -1,0 +1,361 @@
+/// A prototype of pib as a desktop app, to see whether the `ui` of Blood is enough for it.
+namespace pibapp;
+
+const LEFT: f32 = 252.0
+const RIGHT: f32 = 330.0
+const HEAD: f32 = 46.0
+const FOOT: f32 = 96.0
+const SIDE: f32 = 24.0
+/// Where the close, minimize and zoom buttons of macOS end.
+const BUTTONS: f32 = 82.0
+const PT: f32 = 13.0
+/// A letter of Pib Mono is 1229 of 2048 parts of its size wide.
+const LETTER: f32 = 7.8013
+const ROW: f32 = 21.0
+/// How long `zerg it` takes, in ms.
+const PLAGUE_MS: u64 = 2900
+
+enum Msg {
+    Tick
+    Info { info: ui.WindowInfo }
+    Field { change: ui.FieldChange }
+    Submit
+    Wheel { dy: f32 }
+    Press { x: f32, y: f32, clicks: u32 }
+    Drag { x: f32, y: f32 }
+    Release
+    Copy
+    Main
+    Thread { ix: u64 }
+    Project { ix: u64 }
+    Answer { yes: bool }
+    Theme
+}
+
+struct State {
+    now: u64 = 0
+    theme: Theme = .Black
+    w: f32 = 1400.0
+    h: f32 = 860.0
+    projects: Vec<Project> = []
+    project: u64 = 0
+    thread: Option<u64> = .None
+    field: ui.TextField = ui.TextField {}
+    focused: bool = false
+    /// Points from the top of the conversation, and whether it goes along with what is new.
+    scroll: f32 = 0.0
+    follow: bool = true
+    selection: Selection = Selection {}
+    dragging: bool = false
+    pointer: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
+    /// Text on its way to the clipboard, and what was copied last.
+    copy: Option<str> = .None
+    copied: u64 = 0
+    copied_at: u64 = 0
+    /// When `zerg it` was sent. It is over `PLAGUE_MS` later.
+    plague: Option<u64> = .None
+    /// For a picture of one moment: the time does not pass.
+    still: bool = false
+}
+
+fn State.chat(s: State) -> view Chat {
+    if s.thread is .Some(ix) { s.projects[s.project].threads[ix].chat } else { s.projects[s.project].chat }
+}
+
+fn State.chat_h(s: State) -> f32 { s.h - HEAD - FOOT }
+
+fn State.left_w(s: State) -> f32 { if s.w < 1080.0 { 0.0 } else { LEFT } }
+
+fn State.right_w(s: State) -> f32 { if s.w < 760.0 { 0.0 } else { RIGHT } }
+
+fn State.cols(s: State) -> u64 {
+    let n: u64 = ((s.w - s.left_w() - s.right_w() - SIDE * 2.0) / LETTER).to_u64()
+    if n < 24 { 24 } else { n }
+}
+
+fn State.scroll_end(s: State) -> f32 {
+    let all: f32 = s.chat().lines.len().to_f32() * ROW + 16.0
+    if all > s.chat_h() { all - s.chat_h() } else { 0.0 }
+}
+
+/// Cuts the conversation on screen for the width there is, and stays in its bounds.
+fn State.fit(mut s: State) {
+    let cols: u64 = s.cols()
+    let before: u64 = s.chat().cols
+    if s.thread is .Some(ix) { s.projects[s.project].threads[ix].chat.fit(cols) } else { s.projects[s.project].chat.fit(cols) }
+    if before != cols { s.selection = Selection {} }
+    let end: f32 = s.scroll_end()
+    if s.follow || s.scroll > end { s.scroll = end }
+    if s.scroll < 0.0 { s.scroll = 0.0 }
+}
+
+priv fn State.show(mut s: State, project: u64, thread: Option<u64>) {
+    s.project = project
+    s.thread = thread
+    s.selection = Selection {}
+    s.follow = true
+    if thread is .Some(ix) {
+        if s.projects[project].threads[ix].phase == .Ready { s.projects[project].threads[ix].phase = .Idle }
+    }
+}
+
+/// Something moves, so a timer is needed. Without it the app sleeps.
+fn State.moves(s: State) -> bool {
+    if s.still { return false }
+    if s.dragging || !(s.plague is .None) { return true }
+    if s.copied > 0 { return true }
+    for p in s.projects {
+        if p.chat.busy() || p.count(.Working) > 0 { return true }
+        for t in p.threads { if t.chat.busy() { return true } }
+    }
+    false
+}
+
+/// The place in the text that is under a point of the column.
+priv fn State.spot(s: State, x: f32, y: f32) -> Spot {
+    let at: f32 = (y + s.scroll - 8.0) / ROW
+    if at < 0.0 { return Spot {} }
+    let c: view Chat = s.chat()
+    let line: u64 = at.to_u64()
+    if line >= c.lines.len() { return Spot { line: if c.lines.len() > 0 { c.lines.len() - 1 } else { 0 }, col: 9999 } }
+    let col: f32 = (x - SIDE) / LETTER - c.lines[line].pad.to_f32() + 0.5
+    Spot { line, col: if col < 0.0 { 0 } else { col.to_u64() } }
+}
+
+/// The text that is selected. A line that was cut to fit is one line again.
+fn State.selected(s: State) -> str {
+    let out: str = ""
+    let (a, b): (Spot, Spot) = s.selection.ends()
+    let c: view Chat = s.chat()
+    for i in a.line..b.line + 1 {
+        if i >= c.lines.len() { break }
+        let text: str = if c.lines[i].thread is .Some(ix) { thread_line(s, ix).text.clone() } else { c.lines[i].text.clone() }
+        if s.selection.on_line(i, width_of(text)) is .Some((from, to)) { out.push(text[byte_at(text, from)..byte_at(text, to)]) }
+        if i < b.line {
+            match c.lines[i].joint { .Break => out.push("\n"), .Space => out.push(" "), .Nothing => {} }
+        }
+    }
+    out
+}
+
+/// How many agents the words of a message bring, or 0.
+fn power_of(text: str) -> u64 {
+    let low: str = std.text.lower(text)
+    if low.contains("zerg it") { 12 } else if low.contains("swarm it") { 6 } else { 0 }
+}
+
+priv fn submit(mut s: State) {
+    let text: str = std.text.trim(s.field.value)
+    if text.len() == 0 { return }
+    s.field.set("")
+    s.follow = true
+    let power: u64 = power_of(text)
+    let p: u64 = s.project
+    if s.thread is .Some(ix) {
+        s.projects[p].threads[ix].chat.hurry()
+        s.projects[p].threads[ix].chat.add(Entry.User { text })
+        s.projects[p].threads[ix].chat.queue.push(Entry.Say { text: "This is the prototype: no model is behind it, so I only show how a thread answers you." })
+        return
+    }
+    s.projects[p].chat.hurry()
+    s.projects[p].chat.add(Entry.User { text })
+    if power > 0 {
+        swarm(mut s.projects[p], if power == 12 { "zerg" } else { "bee" }, power, s.now)
+        if power == 12 { s.plague = .Some(s.now) }
+        return
+    }
+    s.projects[p].chat.queue.push(Entry.Say { text: "This is the prototype: no model is behind it. Try `zerg it` or `swarm it`, step into a thread, or select some of this text and copy it with **⌘C**." })
+}
+
+/// What is typed always goes to the message.
+priv fn to_field(mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(ui.key("root").child("center").child("foot").child("box").child("field"))
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => {
+            let now: u64 = s.now
+            for i in 0..s.projects.len() { let _ = s.projects[i].tick(now, 80) }
+            if s.plague is .Some(from) { if now > from + PLAGUE_MS { s.plague = .None } }
+            if s.copied > 0 && now > s.copied_at + 1800 { s.copied = 0 }
+            if s.dragging {
+                let x: f32 = s.pointer.x
+                let y: f32 = s.pointer.y
+                let over: f32 = if y < 0.0 { y } else if y > s.chat_h() { y - s.chat_h() } else { 0.0 }
+                if over != 0.0 {
+                    s.follow = false
+                    s.scroll += over * 0.6
+                    s.fit()
+                    s.selection.to = s.spot(x, y)
+                }
+            }
+        }
+        .Info { info } => {
+            s.w = info.w
+            s.h = info.h
+            if !s.focused {
+                s.focused = true
+                to_field(mut cmds)
+            }
+        }
+        .Field { change } => { let _ = s.field.apply_change(change) }
+        .Submit => submit(mut s)
+        .Wheel { dy } => {
+            s.scroll += dy
+            s.follow = s.scroll >= s.scroll_end() - 1.0
+        }
+        .Press { x, y, clicks } => {
+            let at: Spot = s.spot(x, y)
+            s.dragging = true
+            s.pointer = ui.canvas.Pt { x, y }
+            s.selection = Selection { from: at, to: at }
+            let c: view Chat = s.chat()
+            if at.line < c.lines.len() {
+                if clicks == 2 {
+                    let (from, to): (u64, u64) = word_at(c.lines[at.line], at.col)
+                    s.selection = Selection { from: Spot { line: at.line, col: from }, to: Spot { line: at.line, col: to } }
+                    s.dragging = false
+                } else if clicks > 2 {
+                    s.selection = Selection { from: Spot { line: at.line, col: 0 }, to: Spot { line: at.line, col: 9999 } }
+                    s.dragging = false
+                }
+            }
+        }
+        .Drag { x, y } => {
+            s.pointer = ui.canvas.Pt { x, y }
+            if s.dragging { s.selection.to = s.spot(x, y) }
+        }
+        .Release => {
+            // A click on a thread steps into it. From there it can also start a selection.
+            if s.dragging && s.selection.empty() {
+                let line: u64 = s.selection.from.line
+                let c: view Chat = s.chat()
+                let under: Option<u64> = if line < c.lines.len() && s.selection.from.col < 9999 { c.lines[line].thread } else { .None }
+                let p: u64 = s.project
+                if under is .Some(ix) { s.show(p, .Some(ix)) }
+            }
+            s.dragging = false
+            to_field(mut cmds)
+        }
+        .Copy => {
+            if !s.selection.empty() {
+                let text: str = s.selected()
+                s.copied = width_of(text)
+                s.copied_at = s.now
+                s.copy = .Some(text)
+            }
+        }
+        .Main => {
+            let p: u64 = s.project
+            s.show(p, .None)
+            to_field(mut cmds)
+        }
+        .Thread { ix } => {
+            let p: u64 = s.project
+            s.show(p, .Some(ix))
+            to_field(mut cmds)
+        }
+        .Project { ix } => {
+            s.show(ix, .None)
+            to_field(mut cmds)
+        }
+        .Theme => s.theme = s.theme.other()
+        .Answer { yes } => {
+            if s.thread is .Some(ix) {
+                let p: u64 = s.project
+                s.projects[p].threads[ix].question = ""
+                s.projects[p].threads[ix].phase = .Working
+                s.projects[p].threads[ix].next = s.now + 1200
+                let text: str = if yes { "Let it run." } else { "Don't run it." }
+                s.projects[p].threads[ix].chat.add(Entry.User { text })
+            }
+        }
+    }
+    s.fit()
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "pib", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1400.0, h: 860.0 }, min: .Some(ui.Size { w: 560.0, h: 420.0 }) }
+        capacity: 1024
+    })
+    sh.on_change { info => Msg.Info { info } }
+    if s.moves() {
+        let fast: bool = !(s.plague is .None) || s.dragging
+        sh.every("tick", std.time.millis(if fast { 16 } else { 60 }), .Tick)
+    }
+}
+
+/// The folder of the fonts: in the app, or in the repository.
+priv fn fonts_in(program: str) -> Vec<str> {
+    let cut_at: u64 = 0
+    let b: [u8] = program
+    for i in 0..b.len() { if b[i] == '/' { cut_at = i + 1 } }
+    let dir: view str = program[0..cut_at]
+    ["${dir}../Resources", "${dir}../fonts", "${dir}../../fonts", "../fonts", "fonts"]
+}
+
+/// Puts the app in one moment, for a picture or a measure.
+priv fn scene(mut s: State, name: str) {
+    s.still = true
+    for _ in 0..400u64 { let _ = s.projects[0].chat.tick() }
+    if name == "busy" || name == "long" { s.still = false }
+    if name == "long" || name == "longstill" { s.show(1, .None) }
+    if name == "ask" {
+        s.projects[0].threads[3].phase = .Asking
+        s.show(0, .Some(3))
+    }
+    if name == "thread" || name == "select" {
+        for i in 0..200u64 {
+            s.now += 1000
+            let _ = s.projects[0].tick(s.now, 80)
+        }
+        for _ in 0..4000u64 { let _ = s.projects[0].tick(s.now, 80) }
+        s.show(0, if name == "thread" { .Some(0) } else { .None })
+        s.fit()
+        if name == "select" {
+            let n: u64 = s.chat().lines.len()
+            s.selection = Selection { from: Spot { line: n - 22, col: 9 }, to: Spot { line: n - 12, col: 31 } }
+        }
+    }
+    if name == "zerg" {
+        s.projects[0].chat.add(Entry.User { text: "zerg it: close every issue that is still open" })
+        swarm(mut s.projects[0], "zerg", 12, s.now)
+        for _ in 0..40u64 { let _ = s.projects[0].chat.tick() }
+        s.plague = .Some(s.now)
+        s.now += 900
+    }
+    s.fit()
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        let s: State = State { now: std.sys.Clock.now() / 1_000_000 }
+        s.projects.push(shop(s.now))
+        s.projects.push(Project { name: "API", path: "~/api", branch: "rates", chat: long_chat() })
+        s.projects.push(Project { name: "Docs", path: "~/docs", branch: "main" })
+        s.fit()
+        for i in 0..args.len() { if args[i] == "--scene" && i + 1 < args.len() { scene(mut s, args[i + 1]) } }
+        for a in args { if a == "--blood" { s.theme = .Blood } }
+        let r: ui.app.Runner<ui.app.Main, Msg> = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        for dir in fonts_in(if args.len() > 0 { args[0] } else { "" }) {
+            if !(std.sys.Fs.exists("$dir/PibMono-Regular.ttf") ?? false) { continue }
+            r.font(FACE, "$dir/PibMono-Regular.ttf")
+            r.font(FACE_BOLD, "$dir/PibMono-Bold.ttf")
+            break
+        }
+        while r.next(mut s, shell, { _, state, mut v => draw(state, mut v) }, { mut state, move msg, mut cmds =>
+            if !state.still { state.now = std.sys.Clock.now() / 1_000_000 }
+            update(mut state, move msg, mut cmds)
+        }) {
+            if s.copy is .Some(text) {
+                let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) }
+                s.copy = .None
+            }
+        }
+        0
+    }
+}

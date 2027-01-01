@@ -75,7 +75,7 @@
   {
     "title": "Themes and the screen",
     "status": "later",
-    "text": "Theme files (pib has its own colors, dark and light), the full-screen mode, and fine control of what the terminal can do.",
+    "text": "Theme files (pib has its own colors: dark, light, black and blood), the full-screen mode, and fine control of what the terminal can do.",
     "items": [
       "flags:--theme",
       "flags:--use-theme",
@@ -199,6 +199,12 @@
     "title": "Private sessions",
     "status": "different",
     "text": "pib makes session files and the record of threads readable by you alone (mode 600, in folders of mode 700), since they hold what the tools gave. One that others could read is closed to them when pib next writes to it. Folders that were already there keep their mode.",
+    "items": []
+  },
+  {
+    "title": "A session is for one at a time",
+    "status": "different",
+    "text": "pib does not open a session that another pib has open, and offers a copy instead. pi opens it, and what one of the two says is then left out of the conversation.",
     "items": []
   },
   {

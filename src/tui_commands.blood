@@ -213,10 +213,13 @@ priv fn ui_import(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     }
     match import_session(resolve_tool_path(path, ui.cwd, h.config.home), h.folder) {
         .Ok(file) => {
-            h.forget_threads()
-            ui.focus = "main"
+            // One that is already in the folder of sessions is not copied.
+            if !h.has_session(file) && open_elsewhere(file, 300) {
+                ui_say(mut ui, BAD, "", "$path is open in another pib")
+                return
+            }
             ui_say(mut ui, DIM, "  ", "Session imported from: $path")
-            ui_ask(mut h, "main", "u-open", "switch_session", [("sessionPath", j_quote(file))])
+            ui_go_to(mut ui, mut h, file)
         },
         .Err(why) => ui_say(mut ui, BAD, "", "Failed to import session: $why"),
     }
@@ -275,7 +278,12 @@ fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
     fresh.use_key(h.options, find_provider(h.threads[0].model))
     let _ = fresh.choose_scope(h.options)
     h.config = fresh
+    let colors: str = ui.settings.theme.clone()
     ui.settings = h.config.settings.clone()
+    if ui.settings.theme != colors {
+        dress(mut ui, wants_dark(ui.settings.theme))
+        ask_background(ui.settings.theme)
+    }
     ui.bindings = load_bindings(std.path.join(h.config.dir, "keybindings.json"))
     ui.templates = session_templates(h.options, h.config, ui.cwd)
     ui.skills = if ui.settings.skill_commands { session_skills(h.options, h.config, ui.cwd) } else { [] }
@@ -670,7 +678,8 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
 
 fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     if key.key == "terminal-report" {
-        if dark_reply(key.text) is .Some(dark) { ui_ground(mut ui, dark) }
+        note_color(mut ui.had, key.text)
+        if key.text.starts_with("11;") && dark_reply(key.text) is .Some(dark) { ui_ground(mut ui, dark) }
         return
     }
     if key.key == "focus-in" || key.key == "focus-out" {

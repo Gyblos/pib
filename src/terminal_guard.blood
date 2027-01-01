@@ -1,14 +1,25 @@
-/// Gives the terminal back when pib dies without a chance to do it: a small shell process that waits
-/// for the end of a pipe while the view with columns is open. It leaves nothing behind.
+/// Gives the terminal back when pib dies without a chance to do it: a small shell process that waits for
+/// the end of a pipe while the view with columns is open or the colors are pib's. It leaves nothing behind.
 namespace pib;
 
-/// Ending the pipe without a word means that pib is gone. `stty` turns on again what pib turned off to
+/// Each line says what there is to undo: where pib draws, and how to give the colors back, as `printf`
+/// takes it. Ending the pipe without an `ok` means that pib is gone. `stty` turns on again what pib turned off to
 /// get each key as it comes. Asking for the settings from before would need them back for a moment,
 /// and what is typed in it would be lost.
 priv const GUARD_SCRIPT: str = r#"
 trap '' HUP INT QUIT TERM TSTP TTOU TTIN
-read -r word && [ "$word" = ok ] && exit 0
-printf '\033[?2026l\033[?1007l\033[<u\033[?7h\033[?1049l\033[<u\033[?1004l\033[?2004l\033[?25h\033[0m\033[23;0t\r\033[J' > /dev/tty
+while read -r word rest; do
+    [ "$word" = ok ] && exit 0
+    place=$word
+    colors=$rest
+done
+{
+    printf '\033[?2026l'
+    [ "$place" = view ] && printf '\033[?1007l\033[<u\033[?7h\033[?1049l'
+    printf '\033[<u\033[?1004l\033[?2004l\033[?25h\033[0m\033[23;0t'
+    printf "$colors"
+    [ "$place" = view ] && printf '\r\033[J' || printf '\r\n'
+} > /dev/tty
 stty icanon echo isig iexten icrnl ixon brkint opost < /dev/tty
 "#
 
@@ -22,6 +33,31 @@ fn start_guard() -> Option<std.sys.IoChild> needs { Sys } {
     } catch {
         std.sys.IoError { .. } => .None,
     }
+}
+
+/// What the guard would have to undo, or nothing.
+fn guard_duty(view: bool, look: Look, had: Vec<str>) -> str {
+    if !view && look == .Own { return "" }
+    let colors: str = std.text.replace(std.text.replace(ground_off(look, had), "\\", "\\\\"), "\u{1b}", "\\033")
+    "${if view { "view" } else { "chat" }} $colors"
+}
+
+/// The guard for what there is to undo now: none for nothing.
+fn guard_for(move guard: Option<std.sys.IoChild>, duty: str) -> Option<std.sys.IoChild> needs { Sys } {
+    if duty.len() == 0 {
+        end_guard(move guard)
+        return .None
+    }
+    let child: std.sys.IoChild = match move guard {
+        .Some(running) => running,
+        .None => start_guard() ?? return .None,
+    }
+    try {
+        child.write_all("$duty\n")?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    .Some(child)
 }
 
 /// The terminal is as it was, so the guard can go.

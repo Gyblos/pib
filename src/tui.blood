@@ -125,6 +125,8 @@ struct Ui {
     place: Whereabouts = Whereabouts {}
     /// The branch of the project.
     branch: str = ""
+    /// The colors the terminal had before pib put its own.
+    had: Vec<str> = []
     /// The title of the window, whether the user looks at it, and whether something ended meanwhile.
     title: str = ""
     looking: bool = true
@@ -769,7 +771,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: Termi
     let away: PutAway = columns_away(all[at].ui)
     let chat: str = close_columns(mut all[at].ui, mut all[at].hub)
     ui_clear_live(mut all[at].ui)
-    ui_write(SCREEN_OFF)
+    ui_write("$SCREEN_OFF${ground_off(all[at].ui.theme.look, all[at].ui.had)}")
     give_terminal_back(term, saved)
     if what == "editor" {
         ui_edit_outside(mut all, at)
@@ -783,7 +785,7 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: Termi
         std.time.sleep(std.time.millis(20))
     }
     if take_terminal(term, mut all[at].ui.keys.pending) is .None { all[at].ui.quit = true }
-    ui_write(SCREEN_ON)
+    ui_write("$SCREEN_ON${ground_on(all[at].ui.theme.look)}")
     if chat.len() > 0 { open_columns(mut all[at].ui, mut all[at].hub, chat, away) }
     all[at].ui.dirty = true
 }
@@ -987,7 +989,8 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let broom: Broom = Broom {}
     let visit: Option<SignIn> = .None
     let guard: Option<std.sys.IoChild> = .None
-    let guarded: bool = false
+    // What it has to undo.
+    let guarded: str = ""
     // How many rounds in a row brought nothing.
     let calm: u64 = 0
     loop {
@@ -1056,13 +1059,12 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
         }
-        // While the view is open there is somebody to leave it if pib dies.
-        if all[at].ui.columns is .Some(_) && !guarded {
-            guarded = true
-            end_guard(move std.mem.replace(mut guard, move start_guard()))
-        } else if all[at].ui.columns is .None && guarded {
-            guarded = false
-            end_guard(move std.mem.replace(mut guard, .None))
+        // While the view is open, or the colors are pib's, there is somebody to undo it if pib dies.
+        let owed: str = guard_duty(all[at].ui.columns is .Some(_), all[at].ui.theme.look, all[at].ui.had)
+        if owed != guarded {
+            let next: Option<std.sys.IoChild> = guard_for(move std.mem.replace(mut guard, .None), owed)
+            end_guard(move std.mem.replace(mut guard, move next))
+            guarded = owed
         }
         calm = if typed || heard || all[at].ui.dirty { 0 } else { calm + 1 }
     }
@@ -1085,15 +1087,20 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
 
 /// Asks the terminal what its background is. Nobody waits for the answer: `ui_ground` takes it when it
 /// comes, and some terminals never give one.
-priv fn ask_background(chosen: str) needs { std.sys.Stdio } {
-    if chosen != "dark" && chosen != "light" { ui_write("\u{1b}]11;?\u{1b}\\") }
+fn ask_background(chosen: str) needs { std.sys.Stdio } {
+    if !theme_decides(chosen) { ui_write("\u{1b}]11;?\u{1b}\\") }
 }
 
-/// The terminal has said whether its background is dark. When that is not what was thought, what pib has
-/// printed is painted again, as long as all of it is still on the screen.
+/// The terminal has said whether its background is dark. When that is not what was thought, the colors
+/// are others.
 fn ui_ground(mut ui: Ui, dark: bool) {
-    if ui.settings.theme == "dark" || ui.settings.theme == "light" || dark == ui.theme.dark { return }
+    if theme_decides(ui.settings.theme) || dark == ui.theme.dark { return }
     ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
+    print_again(mut ui)
+}
+
+/// Paints again what pib has printed, as long as all of it is still on the screen.
+fn print_again(mut ui: Ui) {
     ui.dirty = true
     // The view with columns is drawn whole, and what is under it can't be reached.
     if ui.columns is .Some(_) { return }
@@ -1112,7 +1119,7 @@ fn ui_ground(mut ui: Ui, dark: bool) {
 
 /// The theme with what the settings say of it.
 fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme {
-    let t: Theme = new_theme(dark, depth, simple)
+    let t: Theme = look_theme(look_named(s.theme), dark, depth, simple)
     t.icons = s.icons
     if !s.shine {
         for k in 61..70 { t.codes[k] = t.codes[60].clone() }
@@ -1183,9 +1190,10 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             return 1
         },
     }
-    ui_write(SCREEN_ON)
+    let theme: Theme = ui_theme(config.settings, wants_dark(config.settings.theme), color_depth(), few_characters())
+    ui_write("$SCREEN_ON${ground_on(theme.look)}")
     ask_background(config.settings.theme)
-    let ui: Ui = new_ui(o, config, cwd, move ui_theme(config.settings, wants_dark(config.settings.theme), color_depth(), few_characters()))
+    let ui: Ui = new_ui(o, config, cwd, move theme)
     ui.keys.pending.push_bytes(typed.view_of())
     ui_measure(mut ui, 80, 24)
     ui_follow_size(mut ui, mut hub, term)
@@ -1215,7 +1223,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
         let _ = hub.prompt("main", prompt.text(), images, "followUp")
     }
-    if o.continue_last || o.session.len() > 0 { ui.replaying = true }
+    if o.continue_last || o.session.len() > 0 || o.fork.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
     hub.patience_ms = ui.crew.quiet_ms
@@ -1230,7 +1238,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
     let _ = close_columns(mut all[at].ui, mut all[at].hub)
     ui_clear_live(mut all[at].ui)
-    ui_write(SCREEN_OFF)
+    ui_write("$SCREEN_OFF${ground_off(all[at].ui.theme.look, all[at].ui.had)}")
     give_terminal_back(term, saved)
     std.sys.Fs.close_quiet(move term)
     let sessions: Vec<str> = []

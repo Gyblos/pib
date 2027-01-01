@@ -509,6 +509,127 @@ def test_tui_colors(box):
     assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
+class Colors:
+    """A terminal that says its colors, and keeps the ones it is given. Like that of macOS, it may not
+    know the order to go back to its own."""
+    OWN = {"10": "rgb:1111/1111/1111", "11": "rgb:ffff/fdfd/f6f6", "12": "rgb:9d2c/9d2c/9d2c"}
+    ORDER = re.compile(rb"\x1b\](\d+)(?:;([^\x07\x1b]*))?\x1b\\")
+
+    def __init__(self, t, goes_back=False):
+        self.t, self.now, self.at, self.goes_back = t, dict(self.OWN), 0, goes_back
+
+    def follow(self, seconds=0.4):
+        end, open_ = time.time() + seconds, True
+        while open_ and time.time() < end:
+            open_ = self.t.pump(0.03)
+            while m := self.ORDER.search(self.t.raw, self.at):
+                self.at = m.end()
+                name, said = m[1].decode(), (m[2] or b"").decode()
+                if name in self.OWN and said == "?":
+                    self.t.send(f"\x1b]{name};{self.now[name]}\x07", 0)
+                elif name in self.OWN:
+                    self.now[name] = said
+                elif name[1:] in self.OWN and self.goes_back:
+                    self.now[name[1:]] = self.OWN[name[1:]]
+        return self.now["11"]
+
+
+GREY, REDDISH, ON_LIGHT = b"38;2;156;156;162", b"38;2;171;149;159", b"38;2;111;91;100"
+BLACK_GROUND, BLOOD_GROUND = "rgb:00/00/00", "rgb:12/0c/0e"
+
+
+def test_tui_looks(box):
+    """Black and blood bring their background, and the terminal gets its colors back when pib ends."""
+    box.env["COLORTERM"] = "truecolor"
+    for look, ground, ink in (("black", BLACK_GROUND, GREY), ("blood", BLOOD_GROUND, REDDISH)):
+        for goes_back in (True, False):
+            settings(box, theme=look)
+            t = box.term("--no-threads")
+            colors = Colors(t, goes_back)
+            assert colors.follow(1) == ground and colors.now["10"] != colors.OWN["10"], colors.now
+            assert t.wait_for(r"/help", 8), t.screen.text()
+            assert ink in t.raw and ON_LIGHT not in t.raw and (GREY in t.raw) == (look == "black")
+            t.send("typed", 0.2)
+            assert "▌ typed\n" in t.screen.text() + "\n", t.screen.text()
+            t.send("\x03\x04", 0)
+            colors.follow()
+            assert t.close() == 0, t.status
+            colors.follow()
+            assert colors.now == colors.OWN, (look, goes_back, colors.now)
+    # One with few colors, or that wants none, stays as it is.
+    for env in ({"NO_COLOR": "1"}, {"TERM": "xterm", "COLORTERM": ""}):
+        before = dict(box.env)
+        box.env.update(env)
+        t = box.term("--no-threads")
+        assert t.wait_for(r"/help", 8), t.screen.text()
+        t.send("\x04")
+        assert t.close() == 0 and not re.search(rb"\x1b\]1[012];|\x1b\]11[012]", t.raw), t.raw
+        box.env = before
+
+
+def test_tui_looks_in_settings(box):
+    """Each look comes as it is chosen, over what was printed, and the terminal's own after the last."""
+    box.env["COLORTERM"] = "truecolor"
+    t = box.term("--no-threads")
+    colors = Colors(t)
+    colors.follow(1)
+    assert t.wait_for(r"/help", 8), t.screen.text()
+    t.send("one" + ENTER)
+    assert t.wait_for(r"noted: one", 8), t.screen.text()
+    t.send("/settings" + ENTER)
+    assert t.wait_for(r"Model of the threads", 5), t.screen.text()
+    t.send("Colors")
+    assert t.wait_for(r"Colors +system", 5), t.screen.text()
+    before = t.screen.text()
+    band = {"black": b"48;2;21;21;23", "blood": b"48;2;43;22;32", "light": b"48;2;251;237;240"}
+    for look, ground in (("dark", None), ("light", None), ("black", BLACK_GROUND), ("blood", BLOOD_GROUND), ("system", None)):
+        start = len(t.raw)
+        t.send(ENTER, 0)
+        assert colors.follow() == (ground or colors.OWN["11"]), (look, colors.now)
+        assert t.screen.text() == re.sub(r"(Colors +)system", rf"\1{look}", before), t.screen.text()
+        # What had been printed has the new colors too.
+        assert band.get(look, b"") in t.raw[start:], look
+        assert json.loads(read(box.agent, "settings.json"))["theme"] == look
+    assert colors.now == colors.OWN and ON_LIGHT in t.raw[start:], colors.now
+    t.send(ESC)
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_looks_given_back(box):
+    """The shell has its own colors while pib is stopped, and when it is killed."""
+    from vt import Term
+    import e2e
+    box.env.update(PS1="shell$ ", BASH_SILENCE_DEPRECATION_WARNING="1", TERM="xterm-256color", COLORTERM="truecolor")
+    settings(box, theme="black")
+    t = Term(["/bin/bash", "--norc", "--noprofile", "-i"], env=box.env, cwd=box.work, rows=40, cols=130)
+    box.terms.append(t)
+    colors = Colors(t)
+    assert t.wait_for(r"shell\$", 10), t.screen.text()
+    for columns in (False, True):
+        t.send(f"clear; '{e2e.PIB}'\r", 0)
+        assert colors.follow(1.2) == BLACK_GROUND and t.wait_for(r"/help", 10), t.screen.text()
+        t.send("a thought", 0.2)
+        t.send(KEY["app.suspend"], 0)
+        assert colors.follow(0.8) == colors.OWN["11"] and t.wait_for(r"(?i)stopped[\s\S]*shell\$", 10), t.screen.text()
+        t.send("fg\r", 0)
+        assert colors.follow(0.8) == BLACK_GROUND and t.wait_for(r"▌ a thought", 5), t.screen.text()
+        if columns:
+            t.send("\x0e")
+            assert t.wait_for(r"Threads", 5), t.screen.text()
+            colors.follow()
+        victim = next(p for p in e2e.descendants(t.pid) if os.popen(f"ps -o args= -p {p}").read().strip() == e2e.PIB)
+        os.kill(victim, 9)
+        until = time.time() + 10
+        while colors.now != colors.OWN and time.time() < until:
+            colors.follow()
+        assert colors.now == colors.OWN, (columns, colors.now)
+        t.send("echo in-$((1+1))-between\r")
+        assert t.wait_for(r"in-2-between", 5), t.screen.text()
+    t.send("exit\r")
+    assert t.close() == 0, t.status
+
+
 def test_tui_shine(box):
     """A light goes over what is working, unless you turn it off, and a skill has its own name."""
     box.write("tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies\n---\nTidy.")

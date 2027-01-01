@@ -148,7 +148,7 @@ fn worker_args(h: Hub, i: u64) -> Vec<str> {
             flag(mut args, "--session", o.session)
             flag(mut args, "--fork", o.fork)
             flag(mut args, "--session-id", o.session_id.clone() ?? "")
-            if o.continue_last || o.resume { args.push("--continue") }
+            if (o.continue_last || o.resume) && !o.starts_anew { args.push("--continue") }
         }
     } else {
         let model: str = h.threads[i].model.clone()

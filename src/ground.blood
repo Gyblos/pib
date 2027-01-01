@@ -1,0 +1,83 @@
+/// The looks that bring a background of their own, `black` and `blood`. The terminal changes its colors
+/// for them, and gets back the ones it had: pib asks for them first, since some terminals, like that of
+/// macOS, take new colors and ignore the order to go back.
+namespace pib;
+
+/// Whose background is behind: that of the terminal, or one of pib's.
+@derive(Copy, Eq)
+enum Look { Own, Black, Blood }
+
+/// What the terminal calls its text, its background and its cursor.
+priv const GROUND_NAMES: [str; 3] = ["10", "11", "12"]
+/// The same three for a look: of black and of blood.
+priv const GROUNDS: [str; 6] = ["rgb:e4/e4/e6", "rgb:00/00/00", "rgb:ff/42/58", "rgb:e9/dc/d9", "rgb:12/0c/0e", "rgb:ff/42/58"]
+
+/// The look a `theme` asks for.
+fn look_named(theme: str) -> Look { if theme == "black" { .Black } else if theme == "blood" { .Blood } else { .Own } }
+
+/// Whether `theme` decides the colors, whatever the background of the terminal is.
+fn theme_decides(theme: str) -> bool { theme == "dark" || theme == "light" || look_named(theme) != .Own }
+
+/// Asks for the colors of the terminal and then changes them, which it does in that order.
+fn ground_on(look: Look) -> str {
+    if look == .Own { return "" }
+    let first: u64 = if look == .Black { 0 } else { 3 }
+    let asked: str = ""
+    let given: str = ""
+    for k in 0..3 {
+        asked.push("\u{1b}]${GROUND_NAMES[k]};?\u{1b}\\")
+        given.push("\u{1b}]${GROUND_NAMES[k]};${GROUNDS[first + k]}\u{1b}\\")
+    }
+    "$asked$given"
+}
+
+/// Gives the terminal the colors it had, as far as it said them, and then the order to go back to its
+/// own: who knows it follows again the ones in its settings.
+fn ground_off(look: Look, had: Vec<str>) -> str {
+    if look == .Own { return "" }
+    let out: str = ""
+    for k in 0..3 {
+        if k < had.len() && had[k].len() > 0 { out.push("\u{1b}]${GROUND_NAMES[k]};${had[k]}\u{1b}\\") }
+    }
+    for name in GROUND_NAMES { out.push("\u{1b}]1$name\u{1b}\\") }
+    out
+}
+
+/// Keeps what the terminal says of its colors, from an answer like `11;rgb:1616/1818/1d1d`.
+fn note_color(mut had: Vec<str>, answer: str) {
+    let at: u64 = find_at(answer, ";", 0) ?? return
+    let color: str = answer[at + 1..].clone()
+    // It is sent back as it is, also by a shell: only what a color can have.
+    if !color.starts_with("rgb") || color.len() > 40 { return }
+    let bytes: [u8] = color
+    for c in bytes {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'F') || c == ':' || c == '/') { return }
+    }
+    for k in 0..3 {
+        if GROUND_NAMES[k] != answer[0..at] { continue }
+        while had.len() < 3 { had.push("") }
+        had[k] = color.clone()
+    }
+}
+
+/// Puts on the colors that the settings ask for. What is on the screen is painted again with them.
+fn dress(mut ui: Ui, dark: bool) needs { std.sys.Stdio } {
+    let before: Look = ui.theme.look
+    ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
+    if ui.theme.look != before { ui_write("${ground_off(before, ui.had)}${ground_on(ui.theme.look)}") }
+    columns_again(mut ui)
+    print_again(mut ui)
+}
+
+test "the terminal gets back the colors it had" {
+    let had: Vec<str> = []
+    note_color(mut had, "11;rgb:1e1e/1e1e/1e1e")
+    note_color(mut had, "12;rgb:9d2c/$(reboot)")
+    note_color(mut had, "4;rgb:0000/0000/0000")
+    assert ground_off(.Black, had) == "\u{1b}]11;rgb:1e1e/1e1e/1e1e\u{1b}\\\u{1b}]110\u{1b}\\\u{1b}]111\u{1b}\\\u{1b}]112\u{1b}\\"
+    assert ground_off(.Own, had) == "" && ground_on(.Own) == ""
+    // It is asked before it changes.
+    let on: str = ground_on(.Blood)
+    assert (find_at(on, "]11;?", 0) ?? 999) < (find_at(on, "]11;rgb:12/0c/0e", 0) ?? 0)
+    assert theme_decides("black") && theme_decides("light") && !theme_decides("system") && !theme_decides("light/dark")
+}
