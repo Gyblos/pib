@@ -31,7 +31,7 @@ fn gauge(used: u64, window: u64) -> str {
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
 fn thread_mark(h: Hub, t: Thread) -> str {
-    if h.plugin_waits(t.id) { return "$BOLD$WARN? $PLAIN" }
+    if h.plugin_waits(t.id) || h.asks_still(t).len() > 0 { return "$BOLD$WARN? $PLAIN" }
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED $PLAIN",
         .Done => "$GOOD$ICON_GOOD $PLAIN",
@@ -374,7 +374,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
         if there { out.push_str(thumb_orders(mut ui, true)) }
         let title: str = out.to_str() ?? ""
         // The present screen is behind, and it is drawn whole when it comes back.
-        ui.drawn = Drawn {}
+        draw_anew(mut ui)
         columns_draw(mut ui, h, title)
         ui.dirty = !there && ui.thumbs.len() > 0
         ui.drawn_at = mono_ms()
@@ -393,7 +393,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
     if ui.shelf is .Some(s) { whole = .Some(shelf_lines(ui, s)) }
     if whole is .Some(screen) {
         // These have a screen of their own. What the chat has to print waits for them to close.
-        ui.drawn = Drawn {}
+        draw_anew(mut ui)
         let (lines, row, column) = screen
         out.push_str("\u{1b}[H")
         for k in 0..lines.len() {
@@ -410,7 +410,8 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
             out.push_str(changed)
             ui.drawn.lines = lines
         } else {
-            if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+            let rows: u64 = ui.row + sunk(ui)
+            if rows > 0 { out.push_str("\u{1b}[${rows}A") }
             out.push_str("\r\u{1b}[J")
             for line in ui.above {
                 out.push_str(ui.theme.paint(line))
@@ -428,6 +429,8 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
         if column > 0 { out.push_str("\u{1b}[${column}C") }
         out.push_str("\u{1b}[?25h")
         ui.row = row
+        ui.drawn.row = row
+        ui.drawn.column = column
         keep_tail(mut ui)
     }
     out.push_str("\u{1b}[?2026l")
@@ -466,7 +469,8 @@ fn ui_write(text: str) needs { std.sys.Stdio } {
 fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str(forget_thumbs(mut ui, false))
-    if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+    let rows: u64 = ui.row + sunk(ui)
+    if rows > 0 { out.push_str("\u{1b}[${rows}A") }
     out.push_str("\r\u{1b}[J")
     for line in ui.above {
         out.push_str(ui.theme.paint(line))

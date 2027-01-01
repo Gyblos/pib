@@ -1,5 +1,5 @@
 """The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
-import base64, glob, json, os, re, shutil, stat, struct, subprocess, time, zlib
+import base64, fcntl, glob, json, os, re, shutil, stat, struct, subprocess, termios, time, zlib
 
 from e2e import call, say, scn, settings, thinking_models
 
@@ -962,6 +962,45 @@ def test_tui_board(box):
     see(r"── main session ─[\s\S]*Both are back\.")
     t.send("\x03\x04")
     assert t.close() == 0, t.status
+
+
+def test_tui_board_asks(box):
+    """A thread that ended with a question is not just done on the board: its question is there."""
+    t = box.term()
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    tasks = [call("thread_spawn", task=scn(*steps), name=name) for name, steps in (("cart", [say("Should the total go up?")]), ("mail", [say("Sent.")]), ("slow", [call("bash", command="sleep 20")]))]
+    t.send(scn({"parallel": tasks}, call("thread_wait")) + ENTER)
+    assert t.wait_for(r"\n├─\? cart .*Should the total go up\?", 10), t.screen.text()
+    t.send(TAB)
+    assert t.wait_for(r"Threads +\? 1 asks · 1 working · 1 done[\s\S]*├─\? cart .*Should the total go[\s\S]*├─✓ mail .*done[\s\S]*╰─◆ slow ", 10), t.screen.text()
+    t.send(ESC)
+    t.send(ESC)
+    t.send("\x03\x04")
+
+
+def test_tui_narrower_window(box):
+    """A window that gets narrower wraps what was on it. pib goes up as far as its first line is now, and leaves nothing of it behind."""
+    # Two lines of 71 and 7 letters in the box, with the cursor on the second one, and two more below. At 60 columns
+    # the first and the last two wrap. Ghostty also wraps a short line with a color up to the edge, and VS Code's
+    # terminal moves the cursor for what wraps below it.
+    for program, first, up in (("", "a" * 69, 2), ("ghostty", "a", 2), ("", "a", 1), ("vscode", "a", 2), ("vscode", "a" * 69, 3)):
+        box.env["TERM_PROGRAM"] = program
+        t = box.term(rows=30, cols=110)
+        assert t.wait_for(r"/help", 10), t.screen.text()
+        t.send(first + "\x0abbbbb")
+        assert t.wait_for(r"▌ a+ *\n▌ bbbbb", 5), t.screen.text()
+        t.pump(0.3)
+        before = len(t.raw)
+        fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 60, 0, 0))
+        again = None
+        for _ in range(100):
+            t.pump(0.05)
+            again = re.search(rb"(?:\x1b\[(\d+)A)?\r\x1b\[J", t.raw[before:])
+            if again:
+                break
+        assert again and int(again[1] or 0) == up, (program, len(first), up, t.raw[before:][:200])
+        t.send("\x03\x04")
+        assert t.close() == 0, t.status
 
 
 def test_tui_nested_threads(box):
