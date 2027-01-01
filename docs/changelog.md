@@ -12,6 +12,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Fixed
 
+- pib could say that nothing was left of a folder when git had brought its branch back while it was being deleted. ([#95](https://github.com/gilbertsahumada/pib/pull/95))
 - Making the window narrower left copies of the box, or of the threads at work, on the screen. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
 - The board said "done" of a thread that had ended with a question for you. Now it shows the question. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
 - When a plugin that stays running died but had left something open, the next question to it waited 5 seconds and was lost. Now it starts again and gets it. ([#72](https://github.com/gilbertsahumada/pib/issues/72))

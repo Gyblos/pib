@@ -145,6 +145,7 @@ judge() {
 }
 # What was true when they were judged may not be any more: another cleaning can be about to delete the very
 # branch that has the work. So git deletes each only if, in the same step, the one that has its work is there.
+# And it looks again: git packs its branches by itself after a commit, and one deleted meanwhile comes back.
 drop_branches() {
   [ -n "$drops" ] || return
   # It can fail for a moment, while another cleaning takes a folder away.
@@ -158,7 +159,7 @@ drop_branches() {
       if find_tip "$b"; then
         [ -n "$tip" ] || break
         if [ $n -gt 9 ] || printf '%s\n' "$open" | grep -qxF "branch $gone" || ! elsewhere "$b"; then stays "$b"; break; fi
-        { [ -z "$witness" ] || echo "verify $witness"; echo "delete $gone $tip"; } | at_home update-ref --stdin && { at_home config --remove-section "branch.$b"; break; }
+        { [ -z "$witness" ] || echo "verify $witness"; echo "delete $gone $tip"; } | at_home update-ref --stdin && { at_home config --remove-section "branch.$b"; continue; }
       elif [ $n -gt 9 ]; then unsure=1; break; fi
       sleep 0.1
     done

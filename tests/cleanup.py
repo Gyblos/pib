@@ -17,7 +17,8 @@ SCRIPT = raw("grind_run.blood", "GIT_SHARED") + raw("cleanup.blood", "CLEAN_SCRI
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
 SH = os.environ.get("SH", "/bin/sh")
-ME = dict(GIT_AUTHOR_NAME="e", GIT_AUTHOR_EMAIL="e@e.invalid", GIT_COMMITTER_NAME="e", GIT_COMMITTER_EMAIL="e@e.invalid")
+# The commits of the tests leave nothing at work behind them: git would be in the folder, or pack its branches, while it is cleaned.
+ME = dict(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="maintenance.auto", GIT_CONFIG_VALUE_0="false", GIT_CONFIG_KEY_1="gc.auto", GIT_CONFIG_VALUE_1="0", GIT_AUTHOR_NAME="e", GIT_AUTHOR_EMAIL="e@e.invalid", GIT_COMMITTER_NAME="e", GIT_COMMITTER_EMAIL="e@e.invalid")
 
 
 class Box:
