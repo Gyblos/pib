@@ -334,6 +334,13 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 
 The colors are the reds of Blood, for dark and for light backgrounds. pib asks the terminal which one it has; `/settings` → Colors, or `"theme": "dark"` or `"light"` in `settings.json`, decides it for good. Green is what went well and orange what failed, so that a failure is never one more red.
 
+Two more looks bring a background of their own, the same in every terminal:
+
+- **Black**, `"theme": "black"`: black and greys, with red only where it says something.
+- **Blood**, `"theme": "blood"`: a dark red behind everything.
+
+Both change the text, the background and the cursor of the terminal while pib is open, and give them back when it ends, when you leave it with Ctrl+Z and even when it is killed. They need a terminal with 256 colors or more; with fewer, the background stays as it is. What pib printed stays in the terminal after it ends, in colors for a dark background: if yours is light, `system` or `light` read better then.
+
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 
 The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 24 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
@@ -418,7 +425,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
-| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark` or `light`; whether your font has the icons; the light over what is working |
+| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark`, `light`, `black` or `blood`; whether your font has the icons; the light over what is working |
 | `effects`, `swarmEffect`, `zergEffect`, `megacookEffect` | Blood in the branches, and [how a swarm appears](#effects) |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
