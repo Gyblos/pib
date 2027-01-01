@@ -1843,7 +1843,8 @@ def test_tui_prompt_template(box):
     t.send("/help\r")
     assert t.wait_for(r"/greet\s+Greets someone", 10), t.screen.text()
     t.send('/greet "Grace Hopper"\r')
-    assert t.wait_for(r"greeted", 10), t.screen.text()
+    # The question is on the screen first, and has the word in it.
+    assert t.wait_for(r"\n\s*greeted\s*\n", 10), t.screen.text()
     assert box.mock.requests()[-1]["lastUser"].endswith("Say hi to Grace Hopper; all: Grace Hopper")
     t.send("\x04")
     assert t.close() == 0, t.status

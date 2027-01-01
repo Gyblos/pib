@@ -1,0 +1,93 @@
+/// What came of `thread_diff`, `thread_apply` and `thread_discard`, for another program. docs/rpc.md says what
+/// each field is.
+namespace pib;
+
+/// Longer patches are cut: whoever shows that much asks git.
+priv const PATCH_BYTES: u64 = 2000000
+
+/// Whether `state` is what was asked for. The others say why it was not done.
+fn work_went_well(state: str) -> bool {
+    state == "diff" || state == "folder" || state == "plan" || state == "applied" || state == "already" || state == "nothing" || state == "removed"
+}
+
+priv fn text_or_null(mut w: std.json.Writer, name: str, value: str) {
+    w.key(name)
+    if value.len() > 0 { w.str(value) } else { w.null() }
+}
+
+priv fn files_json(mut w: std.json.Writer, files: Vec<WorkFile>) {
+    w.key("files")
+    w.begin_array()
+    for f in files {
+        w.begin_object()
+        w.field_str("path", f.path)
+        w.field_str("change", if f.kind == "A" { "added" } else if f.kind == "D" { "deleted" } else if f.kind == "R" { "renamed" } else if f.kind == "T" { "type" } else { "changed" })
+        text_or_null(mut w, "from", f.from)
+        w.field_u64("added", f.added)
+        w.field_u64("removed", f.removed)
+        w.field_bool("binary", !f.text)
+        w.field_bool("submodule", f.submodule)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+/// The patch, up to the last line that fits.
+priv fn patch_json(mut w: std.json.Writer, patch: Vec<u8>) {
+    let end: u64 = patch.len()
+    if end > PATCH_BYTES {
+        end = PATCH_BYTES
+        while end > 0 && patch[end - 1] != 10 { end -= 1 }
+    }
+    w.field_str("patch", std.text.from_utf8_lossy(patch.view_of()[0..end]))
+    w.field_bool("patchCut", end < patch.len())
+}
+
+/// `state` is always there, and the rest when it was found out.
+fn work_json(run: WorkRun) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    let look: view WorkLook = run.look
+    w.begin_object()
+    w.field_str("state", run.state)
+    if run.text.len() > 0 && work_went_well(run.state) { w.field_str("text", run.text) }
+    if run.state == "plan" || run.kind == "diff" && work_went_well(run.state) {
+        let d: WorkDiff = work_diff_of(look.clone(), look.base.clone())
+        files_json(mut w, d.files)
+        w.field_str("worktree", run.spot.worktree)
+        w.field_str("branch", run.spot.branch)
+        text_or_null(mut w, "headBranch", look.head_branch)
+        w.field_str("base", look.base)
+        w.field_u64("commits", look.commits)
+        w.field_u64("uncommitted", look.dirty)
+        w.key("ignored")
+        if d.ignored_known {
+            w.begin_object()
+            w.field_u64("count", d.ignored_count)
+            w.key("first")
+            w.begin_array()
+            for name in d.ignored { w.str(name) }
+            w.end_array()
+            w.end_object()
+        } else { w.null() }
+        if run.kind == "diff" {
+            w.field_bool("atWork", run.busy)
+            patch_json(mut w, d.patch)
+        }
+    } else if run.kind == "folder" && work_went_well(run.state) {
+        w.key("paths")
+        w.begin_array()
+        for p in run.paths { w.str(p) }
+        w.end_array()
+        patch_json(mut w, look.patch)
+    } else if run.kind == "apply" {
+        files_json(mut w, run.files)
+        w.field_bool("sinceLast", run.since)
+        w.key("clashes")
+        w.begin_array()
+        for p in run.clashes { w.str(p) }
+        w.end_array()
+        text_or_null(mut w, "committedOn", run.branch)
+    }
+    w.end_object()
+    w.finish()
+}

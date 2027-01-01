@@ -351,7 +351,8 @@ def test_killed(b):
             pass
         p.wait()
         cut = b.there(name)
-        assert b.run("look", name)["state"] == "saved"
+        r = b.run("look", name)
+        assert r["state"] == "saved", (k, cut, r)
         r = b.run("clear", name)
         assert r["state"] == "saved" and not b.there(name), (k, cut, r)
         assert want <= set(b.git("ls-tree", "--name-only", f"pib/{name}").splitlines()), (k, r)

@@ -17,8 +17,6 @@ priv const WORK_BYTES: u64 = 64000000
 priv const WORK_LIMIT_MS: u64 = 60000
 /// How many of the files that git ignores in a worktree are named.
 pub const NAMED_IGNORED: u64 = 20
-/// How many lines of a patch are shown in a message. The rest is in the worktree.
-pub const SHOWN_PATCH_LINES: u64 = 300
 
 /// The worktree of a thread, as pib made it.
 pub struct WorkSpot {
@@ -106,6 +104,8 @@ pub struct WorkLook {
 pub struct WorkRun {
     pub kind: str
     pub thread: str = ""
+    /// Who waits for what comes of it, as they call it, or "" for whoever reads the terminal.
+    pub asked: str = ""
     pub spot: WorkSpot
     /// For `discard`: whether to remove it, rather than to say what would go.
     pub yes: bool = false
@@ -125,11 +125,14 @@ pub struct WorkRun {
     pub since: bool = false
     /// The folder's status against what that apply left.
     pub mine: Vec<u8> = []
-    /// What the run ended with: its state, the text for the user, the files and the branch.
+    /// What the run ended with: its state, what to say of it, the files and the branch. Of a `diff`, a `plan` and a
+    /// `folder` there is nothing to say but what was found, and how to show that is for whoever shows it.
     pub state: str = ""
     pub text: str = ""
     pub files: Vec<WorkFile> = []
     pub branch: str = ""
+    /// The files that the folder also changes, when they are the reason.
+    pub clashes: Vec<str> = []
     /// The message of a commit, and why the changes did not fit when it is made.
     pub message: str = ""
     pub why: str = ""
@@ -399,7 +402,7 @@ fn work_diff_of(look: WorkLook, base: str) -> WorkDiff {
 }
 
 /// The files of `files` in a line, at most `count` of them, and how many more there are.
-priv fn work_names(files: Vec<str>, count: u64) -> str {
+fn work_names(files: Vec<str>, count: u64) -> str {
     let shown: Vec<str> = []
     for f in files {
         if shown.len() >= count { break }
@@ -411,7 +414,7 @@ priv fn work_names(files: Vec<str>, count: u64) -> str {
 }
 
 /// The paths of a list of files, as they are.
-priv fn work_file_names(files: Vec<WorkFile>) -> Vec<str> {
+fn work_file_names(files: Vec<WorkFile>) -> Vec<str> {
     let out: Vec<str> = []
     for f in files { out.push(f.path.clone()) }
     out
@@ -428,7 +431,7 @@ priv fn work_paths(files: Vec<WorkFile>) -> Vec<str> {
 }
 
 /// The lines that the files add and remove, as "+12 -4".
-priv fn work_sums(files: Vec<WorkFile>) -> str {
+fn work_sums(files: Vec<WorkFile>) -> str {
     let (added, removed): (u64, u64) = (0, 0)
     for f in files {
         added += f.added
@@ -442,18 +445,8 @@ pub fn work_short(commit: str) -> str {
     if commit.len() > 7 { commit[0..7].clone() } else { commit.clone() }
 }
 
-/// Text with the control characters that a terminal would obey taken out: a file can hold an escape.
-pub fn printable(text: str) -> str {
-    let b: Vec<u8> = std.bytes.of_str(text)
-    let out: Vec<u8> = []
-    for k in 0..b.len() {
-        out.push(if b[k] < 32u8 && b[k] != 10u8 && b[k] != 9u8 { 63u8 } else { b[k] })
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
 /// How many files, in words, with a count.
-priv fn work_files_word(count: u64) -> str { "$count ${if count == 1 { "file" } else { "files" }}" }
+fn work_files_word(count: u64) -> str { "$count ${if count == 1 { "file" } else { "files" }}" }
 
 // ---------------------------------------------------------------------------------------------
 // The runs
@@ -485,66 +478,6 @@ priv fn work_note_of(run: WorkRun) -> str {
         "Its work is not committed: ${work_files_word(look.dirty)} only in its worktree, $stays."
     }
     note
-}
-
-/// What `/diff` shows: the files that changed, then the patch, cut short.
-pub fn work_diff_text(id: str, d: WorkDiff, busy: bool) -> str {
-    let out: Vec<str> = []
-    if d.files.len() == 0 {
-        out.push("$id changed nothing since it started.")
-    } else {
-        out.push("$id changed ${work_files_word(d.files.len())} since it started:")
-        for k in 0..d.files.len() {
-            if k >= NAMED_IGNORED * 2 {
-                out.push("  … ${d.files.len() - k} more")
-                break
-            }
-            let f: WorkFile = d.files[k].clone()
-            let name: str = if f.from.len() > 0 { "${f.from} -> ${f.path}" } else { f.path.clone() }
-            let size: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "+${f.added} -${f.removed}" }
-            out.push("  ${f.kind}  $name  $size")
-        }
-    }
-    if !d.ignored_known { out.push("The files that git ignores in it could not be listed: they may be there too.") }
-    if d.ignored_count > 0 { out.push("  ${d.ignored_count} ${if d.ignored_count == 1 { "file" } else { "files" }} that git ignores are not in it: /discard names them.") }
-    if busy { out.push("$id is still at work: this is what it has so far.") }
-    if d.patch.len() > 0 {
-        let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(d.patch.view_of()).trim(), "\n")
-        out.push("")
-        for k in 0..lines.len() {
-            if k >= SHOWN_PATCH_LINES {
-                out.push("… ${lines.len() - k} more lines are left out: git diff ${work_short(d.base.clone())} shows them in the worktree.")
-                break
-            }
-            out.push(printable(lines[k].clone()))
-        }
-    }
-    std.text.join(out, "\n")
-}
-
-/// What `/discard` says of what it would remove, before it is told to.
-pub fn work_plan_of(run: WorkRun, d: WorkDiff) -> str {
-    let look: WorkLook = run.look.clone()
-    let lines: Vec<str> = ["Discarding removes the worktree at ${run.spot.worktree} and its branch ${run.spot.branch}. Gone with them:"]
-    if d.files.len() > 0 {
-        lines.push("  ${work_files_word(d.files.len())} changed since it started (${work_sums(d.files.clone())}): ${work_names(work_file_names(d.files.clone()), 8)}")
-    } else {
-        lines.push("  no file changed since it started")
-    }
-    if look.head_branch == run.spot.branch {
-        if look.commits > 0 { lines.push("  ${look.commits} ${if look.commits == 1 { "commit" } else { "commits" }} on ${run.spot.branch}: lost, unless you have merged them") }
-    } else {
-        let on: str = if look.head_branch.len() == 0 { "no branch" } else { look.head_branch.clone() }
-        lines.push("  its HEAD is on $on, not on ${run.spot.branch}: $on is not touched, and its commits stay there")
-    }
-    if !d.ignored_known {
-        lines.push("  the files that git ignores in it are not known: they may go too")
-    } else if d.ignored_count > 0 {
-        let more: str = if d.ignored_count > d.ignored.len() { " and more" } else { "" }
-        lines.push("  ${work_files_word(d.ignored_count)} that git ignores, not in the diff: ${std.text.join(d.ignored.clone(), ", ")}$more")
-    }
-    lines.push("Your folder (${look.origin}), its index and your branches do not change.")
-    std.text.join(lines, "\n")
 }
 
 /// The bytes of a file in the folder of a look: empty when there is none.
@@ -600,6 +533,7 @@ pub fn work_advance(mut run: WorkRun, output: str, ok: bool) needs { Sys } {
         } else if clash.len() > 0 {
             // Your own changes to the same files come first: nothing is applied, and nothing is committed either.
             run.state = "blocked"
+            run.clashes = clash.clone()
             run.text = "Nothing was applied: your folder also changes ${work_names(clash, 10)}. Commit, stash or undo those first, then /apply again."
         } else if run.verdict == "fits" {
             run.step = "apply"
@@ -658,7 +592,7 @@ pub fn work_advance(mut run: WorkRun, output: str, ok: bool) needs { Sys } {
     if run.step == "folder" {
         run.step = ""
         run.state = if ok { "folder" } else { "failed" }
-        run.text = if ok { printable(output.clone()) } else { "Your folder's diff could not be shown: $first" }
+        if ok { run.look.patch = std.bytes.of_str(output) } else { run.text = "Your folder's diff could not be shown: $first" }
         return
     }
     run.step = ""
@@ -704,7 +638,6 @@ priv fn work_after_look(mut run: WorkRun) needs { Sys } {
         run.step = ""
         run.state = if d.files.len() == 0 { "nothing" } else { "diff" }
         run.files = d.files.clone()
-        run.text = work_diff_text(run.thread.clone(), d, run.busy)
         return
     }
     if run.kind == "discard" && !run.spot.branch.starts_with("pib/") {
@@ -718,7 +651,6 @@ priv fn work_after_look(mut run: WorkRun) needs { Sys } {
         if !run.yes {
             run.step = ""
             run.state = "plan"
-            run.text = "${work_plan_of(run.clone(), d)}\nNothing is removed yet: /discard ${run.thread} yes removes it."
         } else {
             run.step = "remove"
         }
@@ -842,11 +774,11 @@ pub fn work_apply(w: WorkSpot) -> WorkApplied needs { Sys } {
     WorkApplied { state: run.state.clone(), text: run.text.clone(), files: run.files.clone(), branch: run.branch.clone() }
 }
 
-/// What `/discard` would remove, as text. It removes nothing.
-pub fn work_discard_plan(w: WorkSpot) -> Result<str, str> needs { Sys } {
+/// What `/discard` would remove. It removes nothing.
+pub fn work_discard_plan(w: WorkSpot) -> Result<WorkRun, str> needs { Sys } {
     let run: WorkRun = work_run_now(work_start("discard", "", w))
     if run.state == "gone" { return .Err(run.text) }
-    .Ok(run.text)
+    .Ok(run)
 }
 
 /// Removes the worktree of a thread and its branch, after saying what goes.
@@ -867,5 +799,5 @@ pub fn work_status(w: WorkSpot) -> str needs { Sys } {
 pub fn work_folder(cwd: str, paths: Vec<str>) -> Result<str, str> needs { Sys } {
     let run: WorkRun = WorkRun { kind: "folder", spot: WorkSpot { worktree: cwd.clone(), branch: "" }, step: "folder", paths: paths.clone() }
     let done: WorkRun = work_run_now(run)
-    if done.state == "folder" { .Ok(done.text) } else { .Err(done.text) }
+    if done.state == "folder" { .Ok(std.text.from_utf8_lossy(done.look.patch.view_of())) } else { .Err(done.text) }
 }

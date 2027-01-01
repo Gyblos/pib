@@ -3,6 +3,9 @@
 /// waits for git here. The logic is in `work.blood` and the runs in `work_jobs.blood`.
 namespace pib;
 
+/// How many lines of a patch are shown in a message. The rest is in the worktree.
+priv const SHOWN_PATCH_LINES: u64 = 300
+
 /// The threads that have a worktree, for `/diff`, `/apply` and `/discard` to offer.
 fn work_offers(h: Hub) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
@@ -10,17 +13,6 @@ fn work_offers(h: Hub) -> Vec<(str, str)> {
         if h.threads[k].worktree.len() > 0 { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
     }
     out
-}
-
-/// What `/diff` says first of a thread that works in your folder: the files that pib saw it change. The diff of
-/// your folder for them comes after, from the hub.
-fn folder_paths(h: Hub, i: u64) -> Vec<str> {
-    let id: str = h.threads[i].id.clone()
-    let paths: Vec<str> = []
-    for c in h.crew.ledger.claims {
-        if c.who == id && !paths.contains(c.file.path) { paths.push(c.file.path.clone()) }
-    }
-    paths
 }
 
 /// Runs `/diff`, `/apply` or `/discard` for the thread that `rest` names. `/discard` removes nothing unless it is told
@@ -40,38 +32,12 @@ fn work_command(mut ui: Ui, mut h: Hub, command: str, rest: str) needs { Sys } {
             return
         },
     }
-    if i == 0 {
-        ui_say(mut ui, BAD, "", "The main session has no worktree of its own: $command is for a thread")
-        return
-    }
     let id: str = h.threads[i].id.clone()
-    if h.threads[i].worktree.len() == 0 {
-        if command != "/diff" {
-            ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree to $verb: its changes are in the files themselves.")
-            return
-        }
-        let paths: Vec<str> = folder_paths(h, i)
-        if paths.len() == 0 {
-            ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree, and pib saw no file change of its own.")
-            return
-        }
-        let names: Vec<str> = []
-        let folder: str = real_path(h.threads[i].cwd.clone())
-        for f in paths.clone() { names.push(if f.starts_with("$folder/") { f[folder.len() + 1..].clone() } else { f.clone() }) }
-        ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree. Files pib saw it change: ${std.text.join(names, ", ")}. Your folder's diff for them:")
-        queue_work(mut h, WorkRun { kind: "folder", thread: id.clone(), spot: WorkSpot { worktree: folder.clone(), branch: "" }, step: "folder", paths })
+    let why: str = ask_work(mut h, i, verb, words.len() > 1 && words[1] == "yes", "")
+    if why.len() > 0 {
+        ui_say(mut ui, BAD, "", "$why.")
         return
     }
-    let busy: bool = work_busy_thread(h, i) || work_shared_with(h, i).len() > 0
-    if command != "/diff" && busy {
-        ui_say(mut ui, BAD, "", "$id is still at work: /stop $id first, then $command $id.")
-        return
-    }
-    let kind: str = if command == "/diff" { "diff" } else if command == "/apply" { "apply" } else { "discard" }
-    let run: WorkRun = work_start(kind, id.clone(), work_spot_of(h.threads[i]))
-    run.busy = busy
-    run.yes = words.len() > 1 && words[1] == "yes"
-    queue_work(mut h, run)
     ui_say(mut ui, DIM, "  ", if command == "/diff" { "Looking at $id's work…" } else if command == "/apply" { "Checking $id's work against your folder…" } else { "Looking at what $command would remove…" })
 }
 
@@ -81,7 +47,111 @@ fn work_key(mut ui: Ui, mut h: Hub, id: str, key: str) needs { Sys } {
     work_command(mut ui, mut h, command, id)
 }
 
-/// What a `work` event says in the chat: a refusal is in red, a change that went in is in green.
-fn work_event_style(state: str) -> str {
-    if state == "applied" || state == "removed" { GOOD } else if state == "nothing" || state == "already" || state == "plan" || state == "diff" || state == "folder" || state == "report" { DIM } else { WARN }
+/// Says in the chat what came of `/diff`, `/apply` or `/discard`: a refusal stands out, and a change that went in too.
+fn work_say(mut ui: Ui, run: WorkRun) {
+    let (state, d): (str, WorkDiff) = (run.state.clone(), work_diff_of(run.look.clone(), run.look.base.clone()))
+    let text: str = if run.kind == "diff" && (state == "diff" || state == "nothing") { work_diff_text(run.thread, d, run.busy) } else if state == "plan" {
+        "${work_plan_of(run, d)}\nNothing is removed yet: /discard ${run.thread} yes removes it."
+    } else if state == "folder" {
+        let names: Vec<str> = []
+        let folder: str = "${run.spot.worktree}/"
+        for f in run.paths { names.push(if f.starts_with(folder) { f[folder.len()..].clone() } else { f.clone() }) }
+        "${run.thread} works in your folder, so it has no worktree. Files pib saw it change: ${std.text.join(names, ", ")}. Your folder's diff for them:\n${std.text.from_utf8_lossy(run.look.patch.view_of())}"
+    } else { run.text.clone() }
+    let style: str = if state == "applied" || state == "removed" { GOOD } else if state == "nothing" || state == "already" || state == "plan" || state == "diff" || state == "folder" { DIM } else { WARN }
+    ui_say(mut ui, style, "  ", printable(text))
+}
+
+/// Text with the control characters that a terminal would obey taken out: a file can hold an escape.
+priv fn printable(text: str) -> str {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    for k in 0..b.len() {
+        out.push(if b[k] < 32u8 && b[k] != 10u8 && b[k] != 9u8 { 63u8 } else { b[k] })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What `/diff` shows: the files that changed, then the patch, cut short.
+fn work_diff_text(id: str, d: WorkDiff, busy: bool) -> str {
+    let out: Vec<str> = []
+    if d.files.len() == 0 {
+        out.push("$id changed nothing since it started.")
+    } else {
+        out.push("$id changed ${work_files_word(d.files.len())} since it started:")
+        for k in 0..d.files.len() {
+            if k >= NAMED_IGNORED * 2 {
+                out.push("  … ${d.files.len() - k} more")
+                break
+            }
+            let f: WorkFile = d.files[k].clone()
+            let name: str = if f.from.len() > 0 { "${f.from} -> ${f.path}" } else { f.path.clone() }
+            let size: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "+${f.added} -${f.removed}" }
+            out.push("  ${f.kind}  $name  $size")
+        }
+    }
+    if !d.ignored_known { out.push("The files that git ignores in it could not be listed: they may be there too.") }
+    if d.ignored_count > 0 { out.push("  ${d.ignored_count} ${if d.ignored_count == 1 { "file" } else { "files" }} that git ignores are not in it: /discard names them.") }
+    if busy { out.push("$id is still at work: this is what it has so far.") }
+    if d.patch.len() > 0 {
+        let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(d.patch.view_of()).trim(), "\n")
+        out.push("")
+        for k in 0..lines.len() {
+            if k >= SHOWN_PATCH_LINES {
+                out.push("… ${lines.len() - k} more lines are left out: git diff ${work_short(d.base.clone())} shows them in the worktree.")
+                break
+            }
+            out.push(lines[k].clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// What `/discard` says of what it would remove, before it is told to.
+fn work_plan_of(run: WorkRun, d: WorkDiff) -> str {
+    let look: WorkLook = run.look.clone()
+    let lines: Vec<str> = ["Discarding removes the worktree at ${run.spot.worktree} and its branch ${run.spot.branch}. Gone with them:"]
+    if d.files.len() > 0 {
+        lines.push("  ${work_files_word(d.files.len())} changed since it started (${work_sums(d.files.clone())}): ${work_names(work_file_names(d.files.clone()), 8)}")
+    } else {
+        lines.push("  no file changed since it started")
+    }
+    if look.head_branch == run.spot.branch {
+        if look.commits > 0 { lines.push("  ${look.commits} ${if look.commits == 1 { "commit" } else { "commits" }} on ${run.spot.branch}: lost, unless you have merged them") }
+    } else {
+        let on: str = if look.head_branch.len() == 0 { "no branch" } else { look.head_branch.clone() }
+        lines.push("  its HEAD is on $on, not on ${run.spot.branch}: $on is not touched, and its commits stay there")
+    }
+    if !d.ignored_known {
+        lines.push("  the files that git ignores in it are not known: they may go too")
+    } else if d.ignored_count > 0 {
+        let more: str = if d.ignored_count > d.ignored.len() { " and more" } else { "" }
+        lines.push("  ${work_files_word(d.ignored_count)} that git ignores, not in the diff: ${std.text.join(d.ignored.clone(), ", ")}$more")
+    }
+    lines.push("Your folder (${look.origin}), its index and your branches do not change.")
+    std.text.join(lines, "\n")
+}
+
+/// The candidates of a megacook side by side: what each said it did, its files and lines, its cost and its time.
+/// The main session says in its reply which one it prefers.
+fn cook_text(h: Hub) -> str needs { Sys } {
+    let s: StartedSwarm = match h.swarm {
+        .Some(found) => found,
+        .None => return "",
+    }
+    let now: u64 = mono_ms()
+    let out: Vec<str> = ["megacook · ${s.ids.len()} candidates"]
+    for id in s.ids.clone() {
+        let k: u64 = match h.find(id) {
+            .Some(found) => found,
+            .None => continue,
+        }
+        let t: view Thread = h.threads[k]
+        let files: str = if t.worktree.len() == 0 { "in your folder" } else if t.changed.len() > 0 { t.changed.clone() } else { "files unknown" }
+        let cost: str = if t.cost >= 0.0005 { "$${money(t.cost)}" } else { "" }
+        let said: str = brief(one_line(t.report.clone()), 60)
+        out.push("  ${padded(t.id.clone(), 4)} ${padded(brief(one_line(t.name.clone()), 16), 16)} ${padded(t.state(), 9)} ${padded(files, 22)} ${padded(cost, 8)} ${padded(elapsed_text(ran_for(t, now)), 8)} $said")
+    }
+    out.push("Look at one with /diff t1, put it in your folder with /apply t1, and remove the others with /discard t2.")
+    std.text.join(out, "\n")
 }
