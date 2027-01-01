@@ -310,6 +310,28 @@ def test_grind_left_over(b):
     assert b.run("clear", "grind-999999-ab", agreed="it is what a grind that was cut short left")["state"] == "gone"
 
 
+def test_locks_left(b):
+    """A git that was killed while it moved the branch leaves its locks, which are of nobody."""
+    for k, locks in enumerate((["HEAD"], ["branch"], ["HEAD", "branch", "index"])):
+        name = f"t{k}-aa11"
+        t = b.tree(name)
+        b.put(t, "new.txt", f"{k}\n")
+        own = b.git("rev-parse", "--absolute-git-dir", cwd=t)
+        where = {"HEAD": f"{own}/HEAD.lock", "index": f"{own}/index.lock", "branch": os.path.join(b.repo, f".git/refs/heads/pib/{os.path.basename(t)}.lock")}
+        for lock in locks:
+            b.put("/", where[lock], "")
+        assert b.run("look", name)["state"] == "saved" and all(os.path.exists(where[lock]) for lock in locks), "looking changes nothing"
+        r = b.run("clear", name)
+        assert r["state"] == "saved" and not b.there(name) and b.show(f"pib/{name}", "new.txt") == str(k), (locks, r)
+        assert not os.path.exists(where["branch"])
+    # One that a git has for an instant is not touched, and is waited for.
+    t = b.tree("t9-aa11")
+    b.put(t, "new.txt")
+    lock = b.put(b.repo, f".git/refs/heads/pib/{os.path.basename(t)}.lock", "")
+    threading.Timer(0.6, os.remove, [lock]).start()
+    assert b.run("clear", "t9-aa11")["state"] == "saved" and not os.path.exists(lock)
+
+
 def test_killed(b):
     """Whenever it is killed, doing it again ends well and nothing is missing."""
     want = {f"n{k}.txt" for k in range(20)}
