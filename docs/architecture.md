@@ -62,7 +62,9 @@ Sessions are actors: a process each, which talk by messages. The hub is a core w
 | `front` | What a person or another program sees: the interface, `-p`, JSON, and colors |
 | `program` | What starts it all |
 
-`tests/layers.py` keeps the first rule. The layer of each file is in `tests/layers.json`, with the uses that still point up. They are debts, and the list only gets shorter: when what two layers need is in the upper one, move it down. It also fails when a file other than `thread_life` changes the state of a thread. It does not see the other rules, which are for whoever reviews.
+`tests/layers.py` keeps the first rule. The layer of each file is in `tests/layers.json`, with the uses that still point up. They are debts, and the list only gets shorter: when what two layers need is in the upper one, move it down. It also fails when a file other than `thread_life` changes the state of a thread, and when a layer below `front` writes colors or other codes of the terminal by hand. `--selftest` breaks each of these in a copy and sees that it is caught. CI runs both for every change, in a job of its own, `rules`.
+
+A program can't see the rest, so look for it in a review: a condition that another function already has, a function of `front` that decides something, and words for the screen written in the hub.
 
 ### The life of a thread
 
