@@ -378,7 +378,7 @@ fn board_key(mut ui: Ui, mut h: Hub, key: Press) -> Option<u64> needs { Sys } {
         return .None
     } else if (key.text == "d" || key.text == "a" || key.text == "D") && i > 0 {
         close_board(mut ui)
-        work_key(mut ui, h, h.threads[i].id.clone(), key.text)
+        work_key(mut ui, mut h, h.threads[i].id.clone(), key.text)
         return .None
     } else if key.text == "m" {
         b.asking = "message"

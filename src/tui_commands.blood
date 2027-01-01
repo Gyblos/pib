@@ -397,7 +397,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
             .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
         }
     } else if command == "/diff" || command == "/apply" || command == "/discard" {
-        work_command(mut ui, h, command, rest)
+        work_command(mut ui, mut h, command, rest)
     } else if command == "/abort" {
         h.abort(focus)
     } else if command == "/model" {

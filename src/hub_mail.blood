@@ -271,12 +271,16 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     if i == 0 { return }
     hub_record(mut h, i)
     if h.threads[i].of_grind { return }
-    // Whether its work is committed, as it is when it ends: the report says so.
+    // What it left in its worktree is looked at first, and the report waits for that, for a few seconds at most.
     if h.threads[i].worktree.len() > 0 {
-        let spot: WorkSpot = WorkSpot { worktree: h.threads[i].worktree.clone(), branch: h.threads[i].branch.clone(), base: h.threads[i].base.clone() }
-        h.threads[i].work = work_status(spot.clone())
-        if h.threads[i].rush { h.threads[i].changed = work_summary(spot) }
+        queue_report(mut h, i)
+        return
     }
+    deliver_report(mut h, i)
+}
+
+/// Passes the report of thread `i` on to the session that started it, and tells whoever waits for it.
+pub fn deliver_report(mut h: Hub, i: u64) needs { Sys } {
     let p: u64 = match h.find(h.threads[i].parent) {
         .Some(p) => p,
         .None => return,

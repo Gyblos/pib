@@ -301,7 +301,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         mine = b.action("app.", key.key).len() == 0
     }
     ui.columns = .Some(c)
-    if pending.len() > 0 { work_key(mut ui, h, id.clone(), pending) }
+    if pending.len() > 0 { work_key(mut ui, mut h, id.clone(), pending) }
     // Putting the threads away or bringing them back gives the chat another width.
     fit_if_changed(mut ui, mut h)
     if open.len() > 0 { columns_go(mut ui, mut h, open) }

@@ -388,6 +388,7 @@ fn enlist_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } 
         worktree,
         branch: if apart { "pib/$id-${random_hex(3)}" } else { "" },
         trust,
+        origin: if apart { cwd.clone() } else { "" },
         preparing: apart,
     }
     h.threads.push(thread)

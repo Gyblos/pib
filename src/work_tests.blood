@@ -3,22 +3,22 @@
 namespace pib;
 
 /// What a command of a test printed, and whether it ended well.
-struct WorkRun {
+struct ShellOut {
     ok: bool
     out: str = ""
 }
 
 /// Runs `script` with `sh` in `dir`, as a test's own commands.
-priv fn sh_in(dir: str, script: str) -> WorkRun needs { Sys } {
+priv fn sh_in(dir: str, script: str) -> ShellOut needs { Sys } {
     let cmd: std.sys.Command = std.sys.command("/bin/sh")
     for a in ["-c", "set -e\n$script"] { std.sys.arg(mut cmd, a) }
     cmd.cwd = dir.clone()
     try {
         let out: std.sys.BytesOutput = std.sys.run_bytes(cmd, 4000000)?
         let good: bool = if out.status is .Code { code } && code == 0 { true } else { false }
-        WorkRun { ok: good && !out.truncated, out: std.text.from_utf8_lossy(out.stdout.view_of()) }
+        ShellOut { ok: good && !out.truncated, out: std.text.from_utf8_lossy(out.stdout.view_of()) }
     } catch {
-        std.sys.IoError { .. } => WorkRun { ok: false },
+        std.sys.IoError { .. } => ShellOut { ok: false },
     }
 }
 
@@ -26,9 +26,9 @@ priv fn sh_in(dir: str, script: str) -> WorkRun needs { Sys } {
 /// that pib made: its branch is `pib/t1-abc`, and the commit it started from is not given, so it is looked for.
 priv fn worktree_case(name: str) -> (str, WorkSpot) needs { Sys, std.test.Asserts } {
     let dir: str = "${real_path(env_get("TMPDIR") ?? "/tmp")}/pib-work-$name-${random_hex(4)}"
-    let made: WorkRun = sh_in("/", "mkdir '$dir' && cd '$dir' && mkdir work && cd work && git init -q -b main && git config user.name tester && git config user.email tester@example.invalid && printf 'one\\ntwo\\nthree\\n' > a.txt && printf 'keep\\n' > b.txt && { seq 1 20; } > n.txt && printf 'cache/\\n' > .gitignore && git add . && git commit -qm first && git worktree add -q -b pib/t1-abc '$dir/wt' HEAD")
+    let made: ShellOut = sh_in("/", "mkdir '$dir' && cd '$dir' && mkdir work && cd work && git init -q -b main && git config user.name tester && git config user.email tester@example.invalid && printf 'one\\ntwo\\nthree\\n' > a.txt && printf 'keep\\n' > b.txt && { seq 1 20; } > n.txt && printf 'cache/\\ndist/\\n' > .gitignore && git add . && git commit -qm first && git worktree add -q -b pib/t1-abc '$dir/wt' HEAD")
     must(made.ok, "the case could not be made")
-    (dir, WorkSpot { worktree: "$dir/wt", branch: "pib/t1-abc" })
+    (dir, WorkSpot { worktree: "$dir/wt", branch: "pib/t1-abc", origin: "$dir/work" })
 }
 
 /// Takes a test folder away, when the test has passed.
@@ -39,7 +39,7 @@ priv fn cleanup(dir: str) needs { Sys } {
 /// Everything of a folder that may not change while pib looks at it or refuses: its status, HEAD, the
 /// branches that are not pib's, its index, and every file, byte by byte.
 priv fn fingerprint(repo: str) -> str needs { Sys, std.test.Asserts } {
-    let said: WorkRun = sh_in(repo, "GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all --ignored; git rev-parse HEAD; git for-each-ref --exclude='refs/heads/pib/*'; cksum .git/index; find . -path ./.git -prune -o -type f -exec cksum {} + | sort")
+    let said: ShellOut = sh_in(repo, "GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all --ignored; git rev-parse HEAD; git for-each-ref --exclude='refs/heads/pib/*'; cksum .git/index; find . -path ./.git -prune -o -type f -exec cksum {} + | sort")
     must(said.ok, "the fingerprint could not be made")
     said.out
 }
@@ -62,7 +62,7 @@ priv fn file_text(path: str) -> str needs { Sys } {
     }
 }
 
-priv fn shown(sh: WorkRun) -> str { sh.out.trim().clone() }
+priv fn shown(sh: ShellOut) -> str { sh.out.trim().clone() }
 
 test "what a thread changed is seen whole, committed or not" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
@@ -196,9 +196,9 @@ test "discard names what goes, then removes the worktree and its branch and noth
 test "what pib did not make is never removed, and a gone worktree is said to be gone" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let (dir, w) = worktree_case("refuse")
-        let refused: WorkDropped = work_discard(WorkSpot { worktree: "$dir/work", branch: "main" })
-        must(!refused.done && refused.text.contains("is not a worktree that pib made"), refused.text)
-        let branch: WorkDropped = work_discard(WorkSpot { worktree: "$dir/wt", branch: "main" })
+        let refused: WorkDropped = work_discard(WorkSpot { worktree: "$dir/work", branch: "main", origin: "$dir/work" })
+        must(!refused.done && refused.text.contains("not a worktree that pib made"), refused.text)
+        let branch: WorkDropped = work_discard(WorkSpot { worktree: "$dir/wt", branch: "main", origin: "$dir/work" })
         must(!branch.done && branch.text.contains("not a branch that pib made"), branch.text)
         assert shown(sh_in("$dir/work", "git rev-parse --verify -q main")) != ""
         assert shown(sh_in(dir, "test -e '$dir/wt' && echo yes")) == "yes"
@@ -219,5 +219,146 @@ test "a repository that names a program for git to run is not looked at" {
         sh_in("$dir/work", "git config --unset filter.shout.clean")
         assert work_diff(w.clone()) is .Ok(_)
         cleanup(dir)
+    }
+}
+
+/// A repository of the user with a worktree made from it, which is where the thread would be, and a folder
+/// of the repository's own. Returns the folder of the test, the user's folder and the spot of the thread.
+priv fn linked_case(name: str) -> (str, str, WorkSpot) needs { Sys, std.test.Asserts } {
+    let (dir, w) = worktree_case(name)
+    // The user works in a worktree of their own, not in the checkout: the thread is made from that folder.
+    must(sh_in(dir, "git -C work worktree add -q -b mine '$dir/mine' && true").ok, "the linked folder")
+    (dir, "$dir/mine", WorkSpot { worktree: w.worktree.clone(), branch: w.branch.clone(), origin: "$dir/mine" })
+}
+
+test "apply goes to the folder the thread was made from, not to the checkout of the repository" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, mine, w) = linked_case("linked")
+        sh_in("$dir/wt", "printf 'four\\n' >> a.txt; printf 'new\\n' > c.txt")
+        let before: str = fingerprint("$dir/work")
+        must(work_apply(w.clone()).state == "applied", "the apply into the linked folder")
+        same_as(file_text("$dir/mine/c.txt"), "new\n")
+        same_as(fingerprint("$dir/work"), before)
+        cleanup(dir)
+    }
+}
+
+test "the folder the thread was made from works when it is a worktree of a bare repository" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("bare")
+        sh_in(dir, "git clone -q --bare work bare.git && git -C bare.git worktree add -q '$dir/bare-mine' main && git -C '$dir/bare-mine' worktree add -q -b pib/t1-bare '$dir/bwt' HEAD")
+        sh_in("$dir/bwt", "printf 'four\\n' >> a.txt; printf 'new\\n' > c.txt")
+        let bare: WorkSpot = WorkSpot { worktree: "$dir/bwt", branch: "pib/t1-bare", origin: "$dir/bare-mine" }
+        let applied: WorkApplied = work_apply(bare)
+        must(applied.state == "applied", applied.text)
+        same_as(file_text("$dir/bare-mine/c.txt"), "new\n")
+        cleanup(dir)
+    }
+}
+
+test "a submodule whose .git is a file gets the changes in its own folder" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("submodule")
+        sh_in(dir, "mkdir sub-seed && cd sub-seed && git init -q -b main && git config user.name t && git config user.email t@e.x && echo s > s.txt && git add s.txt && git commit -qm sub")
+        sh_in("$dir/work", "git -c protocol.file.allow=always submodule add -q '$dir/sub-seed' sub && git commit -qm 'add sub'")
+        let sub: str = "$dir/work/sub"
+        must(shown(sh_in(sub, "test -f .git && echo file")) == "file", "the submodule's .git is a file")
+        sh_in(sub, "git worktree add -q -b pib/t1-sub '$dir/subwt' HEAD")
+        sh_in("$dir/subwt", "printf 'more\\n' >> s.txt; printf 'new\\n' > n.txt")
+        let spot: WorkSpot = WorkSpot { worktree: "$dir/subwt", branch: "pib/t1-sub", origin: sub.clone() }
+        let applied: WorkApplied = work_apply(spot)
+        must(applied.state == "applied", applied.text)
+        same_as(file_text("$dir/work/sub/n.txt"), "new\n")
+        cleanup(dir)
+    }
+}
+
+test "the changes go in with the config of the user that names diff prefixes, whitespace and submodules" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("config")
+        sh_in("$dir/work", "git config diff.noprefix true && git config diff.mnemonicPrefix true && git config apply.whitespace fix && git config diff.submodule log")
+        sh_in("$dir/wt", "mkdir -p src && printf 'new   \\n' > src/new.txt")
+        let applied: WorkApplied = work_apply(w.clone())
+        must(applied.state == "applied", applied.text)
+        same_as(file_text("$dir/work/src/new.txt"), "new   \n")
+        assert !file_text("$dir/work/new.txt").starts_with("new")
+        cleanup(dir)
+    }
+}
+
+test "when the work does not fit, it is committed only on its own branch, never on the one HEAD of the worktree is on" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("elsewhere")
+        sh_in("$dir/work", "git branch release")
+        let release: str = shown(sh_in("$dir/work", "git rev-parse release"))
+        // The agent changed to a branch of the user's and changed a file there; the user changed the same line.
+        sh_in("$dir/wt", "git checkout -q release && printf 'agent\\n' >> a.txt")
+        sh_in("$dir/work", "printf 'other\\n' > a.txt && git commit -qam other")
+        let before: str = fingerprint("$dir/work")
+        let thread_branch: str = shown(sh_in("$dir/work", "git rev-parse pib/t1-abc"))
+        let moved: WorkApplied = work_apply(w.clone())
+        must(moved.state == "moved_on", moved.text)
+        must(moved.branch.len() == 0 && moved.text.contains("HEAD of its worktree is on release"), moved.text)
+        same_as(shown(sh_in("$dir/work", "git rev-parse release")), release)
+        same_as(shown(sh_in("$dir/work", "git rev-parse pib/t1-abc")), thread_branch)
+        same_as(fingerprint("$dir/work"), before)
+        cleanup(dir)
+    }
+}
+
+test "what a thread adds to git by force is in its diff, its apply and the plan of its discard" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("forced")
+        sh_in("$dir/wt", "mkdir dist && printf 'built\\n' > dist/out && git add -f dist/out && git commit -qm built && printf 'staged\\n' > dist/again && git add -f dist/again")
+        let d: WorkDiff = match work_diff(w.clone()) {
+            .Ok(found) => found,
+            .Err(why) => { must(false, why); return },
+        }
+        let names: Vec<str> = []
+        for f in d.files.clone() { names.push(f.path.clone()) }
+        must(names.contains("dist/out") && names.contains("dist/again"), std.text.join(names, ","))
+        let plan: str = match work_discard_plan(w.clone()) {
+            .Ok(text) => text,
+            .Err(why) => { must(false, why); return },
+        }
+        must(plan.contains("dist/out"), plan)
+        must(work_apply(w.clone()).state == "applied", "apply")
+        same_as(file_text("$dir/work/dist/out"), "built\n")
+        cleanup(dir)
+    }
+}
+
+test "a worktree that lost its own .git is not read through the repository above it" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("lost")
+        // The worktree is inside the user's repository, so git finds that repository once its own .git is gone.
+        sh_in(dir, "git -C work worktree add -q -b innerb '$dir/work/inner' HEAD")
+        let inner: WorkSpot = WorkSpot { worktree: "$dir/work/inner", branch: "innerb", origin: "$dir/work" }
+        must(work_diff(inner.clone()) is .Ok(_), "the worktree is read while its .git is there")
+        sh_in("$dir/work/inner", "rm .git")
+        must(work_diff(inner.clone()) is .Err(_), "the worktree with no .git of its own")
+        cleanup(dir)
+    }
+}
+
+test "a smudge filter is a program that git would run, so the repository is not looked at" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("smudge")
+        sh_in("$dir/work", "git config filter.shout.smudge 'tr a-z A-Z'")
+        must(work_diff(w.clone()) is .Err(_), "a smudge filter")
+        cleanup(dir)
+    }
+}
+
+test "when the files that git ignores can't be listed, the plan and the diff say so, and do not leave them out in silence" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let spot: WorkSpot = WorkSpot { worktree: "/nowhere/wt", branch: "pib/t1-abc", origin: "/nowhere/folder" }
+        let run: WorkRun = work_start("discard", "t1", spot)
+        run.look.ignored_known = false
+        run.look.head_branch = "pib/t1-abc"
+        let d: WorkDiff = WorkDiff { base: "b", tree: "t", ignored_known: false }
+        let plan: str = work_plan_of(run.clone(), d.clone())
+        must(plan.contains("not known: they may go too"), plan)
+        must(work_diff_text("t1", d.clone(), false).contains("could not be listed"), "the diff")
     }
 }

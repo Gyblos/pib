@@ -92,11 +92,14 @@ test "reports arrive together once the last thread has finished" {
         h.threads[t2].branch = "pib/t2"
         reply(mut h, t2, "second report", 0.0)
         finish_turn(mut h, t2)
+        // The report of a thread with a worktree waits for the look at it, which the hub goes on with.
+        let until: u64 = mono_ms() + 20000
+        while h.works.len() > 0 && mono_ms() < until { step_works(mut h) }
         flush_inboxes(mut h)
         let lines: Vec<str> = prompts(sent(mut h, 0))
         assert lines.len() == 1
         assert said(lines[0], "streamingBehavior") == "followUp"
-        assert said(lines[0], "message") == "Report from thread \"name-t1\" (t1), done:\n\nfirst report\n\nReport from thread \"name-t2\" (t2), done, worktree /work/two on branch pib/t2:\n\nsecond report\n\nIts worktree is gone, so what it did can't be looked at."
+        assert said(lines[0], "message") == "Report from thread \"name-t1\" (t1), done:\n\nfirst report\n\nReport from thread \"name-t2\" (t2), done, worktree /work/two on branch pib/t2:\n\nsecond report\n\nIts work can't be looked at: pib does not know the folder that it was made from."
         assert h.threads[0].status == .Running
         assert h.threads[0].wakes == 1
 

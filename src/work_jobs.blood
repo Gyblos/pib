@@ -1,0 +1,210 @@
+/// The work of threads in the hub: `/diff`, `/apply`, `/discard`, the look at what a thread left when it ends,
+/// and the diff of your folder for a thread that works in it. Each run goes through its git steps one at a
+/// time, the way `step_jobs` builds worktrees: one job at a time, and the loop of the interface and of the
+/// hub is never held up by git. The logic of the steps is in `work.blood`.
+namespace pib;
+
+/// How long the report of a thread waits for its look, at most, before it goes without it.
+priv const REPORT_WAIT_MS: u64 = 3000
+/// How long one script may take in the hub, before it is stopped.
+priv const JOB_LIMIT_SECS: f64 = 120.0
+
+/// What the logic needs of a thread.
+pub fn work_spot_of(t: view Thread) -> WorkSpot {
+    WorkSpot { worktree: t.worktree.clone(), branch: t.branch.clone(), base: t.base.clone(), origin: t.origin.clone() }
+}
+
+/// Whether a thread is still at work, or paused at the spending limit: what it changes is not final yet.
+pub fn work_busy_thread(h: Hub, i: u64) -> bool {
+    h.threads[i].status.unfinished() || h.threads[i].on_hold()
+}
+
+/// The thread, other than `i`, that is not done and works in the worktree of `i` too, or "".
+pub fn work_shared_with(h: Hub, i: u64) -> str {
+    let folder: str = h.threads[i].worktree.clone()
+    for k in 1..h.threads.len() {
+        if k == i { continue }
+        let t: view Thread = h.threads[k]
+        if (t.worktree == folder || t.cwd.starts_with("$folder/")) && work_busy_thread(h, k) { return t.id.clone() }
+    }
+    ""
+}
+
+/// Queues a run on the work of the thread `i`. The steps start in the next turn of the hub.
+pub fn queue_work(mut h: Hub, move run: WorkRun) {
+    h.works.push(run)
+}
+
+/// Queues the look at what thread `i` left, when it has ended. Its report waits for the look, for a few seconds.
+pub fn queue_report(mut h: Hub, i: u64) needs { Sys } {
+    let t: view Thread = h.threads[i]
+    let run: WorkRun = work_start("report", t.id.clone(), work_spot_of(t))
+    run.report = true
+    run.summary = t.rush
+    run.due_ms = mono_ms() + REPORT_WAIT_MS
+    h.works.push(run)
+}
+
+/// Tells the interface what a run ended with: `kind` is what it was for, `state` how it ended, and `text` what
+/// to say. The interface shows it in the chat.
+fn push_work(mut h: Hub, thread: str, kind: str, state: str, text: str) {
+    let data: std.json.Writer = std.json.Writer.new()
+    data.begin_object()
+    data.field_str("kind", kind.clone())
+    data.field_str("state", state.clone())
+    data.end_object()
+    h.events.push(HubEvent { thread: thread.clone(), kind: "work", data: j_parse(data.finish()) ?? .Null, text: text.clone() })
+}
+
+/// What a finished look at a thread says of its work, set on the thread and in its record.
+fn work_report_done(mut h: Hub, run: WorkRun) needs { Sys } {
+    let i: u64 = h.find(run.thread) ?? return
+    h.threads[i].work = run.text.clone()
+    if run.summary {
+        let d: WorkDiff = work_diff_of(run.look.clone(), run.look.base.clone())
+        h.threads[i].changed = if d.files.len() == 0 { "no change" } else { "${work_files_word(d.files.len())} ${work_sums(d.files.clone())}" }
+    }
+    hub_record(mut h, i)
+}
+
+/// The report of a thread, with what it left: the cards of a megacook go out when all its candidates are in.
+fn work_deliver_report(mut h: Hub, run: WorkRun) needs { Sys } {
+    let i: u64 = h.find(run.thread) ?? return
+    if run.delivered { return }
+    deliver_report(mut h, i)
+    if cook_complete(h) { push_work(mut h, run.thread.clone(), "cook", "", cook_text(h)) }
+}
+
+/// Whether all the candidates of the last megacook are done, and their reports are in.
+fn cook_complete(h: Hub) -> bool {
+    let s: StartedSwarm = match h.swarm {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if s.way != .Cook { return false }
+    for id in s.ids.clone() {
+        let k: u64 = match h.find(id) {
+            .Some(found) => found,
+            .None => return false,
+        }
+        if h.threads[k].status.unfinished() || h.threads[k].worktree.len() > 0 && h.threads[k].work.len() == 0 { return false }
+    }
+    true
+}
+
+/// The candidates of a megacook side by side: what each said it did, its files and lines, its cost and its time.
+/// The main session says in its reply which one it prefers.
+fn cook_text(h: Hub) -> str needs { Sys } {
+    let s: StartedSwarm = match h.swarm {
+        .Some(found) => found,
+        .None => return "",
+    }
+    let now: u64 = mono_ms()
+    let out: Vec<str> = ["megacook · ${s.ids.len()} candidates"]
+    for id in s.ids.clone() {
+        let k: u64 = match h.find(id) {
+            .Some(found) => found,
+            .None => continue,
+        }
+        let t: view Thread = h.threads[k]
+        let files: str = if t.worktree.len() == 0 { "in your folder" } else if t.changed.len() > 0 { t.changed.clone() } else { "files unknown" }
+        let cost: str = if t.cost >= 0.0005 { "$${money(t.cost)}" } else { "" }
+        let said: str = brief(one_line(t.report.clone()), 60)
+        out.push("  ${padded(t.id.clone(), 4)} ${padded(brief(one_line(t.name.clone()), 16), 16)} ${padded(t.state(), 9)} ${padded(files, 22)} ${padded(cost, 8)} ${padded(elapsed_text(ran_for(t, now)), 8)} $said")
+    }
+    out.push("Look at one with /diff t1, put it in your folder with /apply t1, and remove the others with /discard t2.")
+    std.text.join(out, "\n")
+}
+
+/// What a run ended with: its text goes to the interface, and the report of a thread to its session.
+fn work_done(mut h: Hub, run: WorkRun) needs { Sys } {
+    if run.kind == "report" {
+        work_report_done(mut h, run.clone())
+        work_deliver_report(mut h, run.clone())
+        return
+    }
+    // A thread whose worktree was removed must not go on in it: its process is closed, and the next message starts
+    // it again, where it says that the worktree was discarded.
+    if run.kind == "discard" && run.state == "removed" {
+        let i: u64 = h.find(run.thread.clone()) ?? 0
+        if i > 0 && h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
+    }
+    push_work(mut h, run.thread.clone(), run.kind.clone(), run.state.clone(), run.text.clone())
+}
+
+/// Keeps the job that is still at work.
+fn keep_work_job(mut h: Hub, move job: BashJob) needs { std.sys.Process } {
+    match move std.mem.replace(mut h.work_job, .Some(job)) {
+        .Some(old) => { let _ = old.into_result() },
+        .None => {},
+    }
+}
+
+/// Starts the job of the next step of the run that is at work, unless it is a step that changes the folder or
+/// the repository while its thread, or one in its worktree, is still at work: then the run is over, and refused.
+fn start_work_step(mut h: Hub, move run: WorkRun) needs { Sys } {
+    let mutating: bool = run.step == "apply" || run.step == "commit" || run.step == "remove"
+    let i: u64 = h.find(run.thread.clone()) ?? 0
+    if mutating && i > 0 && (work_busy_thread(h, i) || work_shared_with(h, i).len() > 0) {
+        let text: str = "Nothing was ${if run.kind == "discard" { "removed" } else { "applied" }}: ${run.thread} is still at work, or another thread in its worktree is: /stop it first, then ask again."
+        push_work(mut h, run.thread.clone(), run.kind.clone(), "busy", text)
+        return
+    }
+    let (script, args): (str, Vec<str>) = work_script(run.clone())
+    let all: Vec<str> = ["-c", script, "sh"]
+    for a in args { all.push(a.clone()) }
+    let job: BashJob = run_in_shell("", all, "/", JOB_LIMIT_SECS, [], h.config.settings.hidden_env, std.sys.Stream.MergeStdout, "")
+    h.work_now = .Some(run)
+    match std.mem.replace(mut h.work_job, .Some(job)) {
+        .Some(old) => { let _ = old.into_result() },
+        .None => {},
+    }
+}
+
+/// Goes on with the work that waits, one step per turn of the hub. The run at work is in `work_now`, its step
+/// in `work_job`; the next run of the queue starts when that one is over. A report whose look takes too long goes
+/// without it.
+pub fn step_works(mut h: Hub) needs { Sys } {
+    let now: u64 = mono_ms()
+    for k in 0..h.works.len() {
+        if h.works[k].report && !h.works[k].delivered && now >= h.works[k].due_ms {
+            let late: WorkRun = h.works[k].clone()
+            h.works[k].delivered = true
+            work_deliver_report(mut h, late)
+        }
+    }
+    if h.work_job is .Some(_) {
+        let running: BashJob = match std.mem.replace(mut h.work_job, .None) {
+            .Some(job) => job,
+            .None => return,
+        }
+        running.step(0)
+        if !running.done {
+            keep_work_job(mut h, move running)
+            return
+        }
+        let out: ToolOutput = running.into_result()
+        let text: str = if out.content.len() > 0 { out.content[0].text.clone() } else { "" }
+        let current: WorkRun = match std.mem.replace(mut h.work_now, .None) {
+            .Some(found) => found,
+            .None => return,
+        }
+        work_advance(mut current, text, !out.is_error)
+        if current.step.len() > 0 {
+            start_work_step(mut h, move current)
+        } else {
+            work_done(mut h, current)
+        }
+        return
+    }
+    if h.work_now is .Some(_) { return }
+    while h.works.len() > 0 {
+        let next: WorkRun = h.works.remove(0) ?? return
+        if next.step.len() == 0 {
+            work_done(mut h, next)
+            continue
+        }
+        start_work_step(mut h, move next)
+        return
+    }
+}
