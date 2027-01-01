@@ -1,6 +1,6 @@
 """What can go wrong when many threads work at once: processes that die, a provider that is silent or
 says no, huge messages, a slow git. `e2e.py` runs these too."""
-import os, signal, subprocess, time
+import os, shutil, signal, subprocess, time
 
 from e2e import PIB, alive, call, descendants, pids, results, say, scn, thinking_models
 from vt import let_pass
@@ -131,6 +131,34 @@ def test_swarm_many_worktrees(box):
     assert out == "END\n" and all(f"tree {i}." in seen for i in range(12)), (err, seen[:3000])
     folder = os.path.join(box.agent, "worktrees")
     assert sorted(f for d in os.listdir(folder) for f in os.listdir(os.path.join(folder, d)) if f.endswith(".txt")) == sorted(f"f{i}.txt" for i in range(12))
+
+
+def test_swarm_worktree_while_another_goes(box):
+    """git fails to add a worktree when another one goes meanwhile, and leaves the branch. pib tries again,
+    and if it can't be, no branch stays."""
+    git = ["git", "-c", "user.name=e", "-c", "user.email=e@example.invalid", "-C", box.work]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "seed"]):
+        subprocess.run([*git, *args], check=True, env=box.env)
+    bin_dir, real = os.path.join(box.root, "bin"), shutil.which("git")
+    tries = os.path.join(box.root, "tries")
+    box.write("git", f"""#!/bin/sh
+case " $* " in *" worktree add "*) ;; *) exec {real} "$@" ;; esac
+echo x >>'{tries}'
+[ $(wc -l <'{tries}') -gt "$FAILS" ] && exec {real} "$@"
+new=; for a; do [ "$new" = -b ] && {real} -C "$2" branch "$a"; new=$a; done
+echo "fatal: failed to read .git/worktrees/other/commondir: No such file or directory" >&2; exit 128
+""", bin_dir)
+    os.chmod(os.path.join(bin_dir, "git"), 0o755)
+    branches = lambda: subprocess.run([real, "-C", box.work, "for-each-ref", "--format=%(refname)", "refs/heads/pib"], capture_output=True, text=True, env=box.env).stdout.split()
+    path = box.env["PATH"]
+    for fails, said, left in (("2", "the tree is mine", 1), ("99", "Cannot create a worktree: fatal: failed to read", 0)):
+        open(tries, "w").close()
+        box.env.update(PATH=f"{bin_dir}:{path}", FAILS=fails)
+        before, had = len(box.mock.requests()), branches()
+        out, err = start(box, scn({"parallel": [spawn(scn(say("the tree is mine")), "w", worktree=True)]}, call("thread_wait"), say("END"))).communicate(timeout=20)
+        seen = results(box.mock.requests()[before:])
+        made = [b for b in branches() if b not in had]
+        assert out == "END\n" and said in seen and len(made) == left, (fails, out, err, made, seen[:2000])
 
 
 def test_swarm_few_files_allowed(box):

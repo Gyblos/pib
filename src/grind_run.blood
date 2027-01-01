@@ -151,7 +151,12 @@ if [ $# -gt 0 ]; then
     commit=$(git commit-tree "$tree" -p "$from" -m "Add what measures it") || no "git could not make a commit"
   fi
 fi
-said=$(quiet worktree add --detach "$bench" "$commit" 2>&1) || no "git could not make a worktree: $said"
+# git fails if another worktree comes or goes meanwhile.
+n=0
+until said=$(quiet worktree add --detach "$bench" "$commit" 2>&1); do
+  n=$((n + 1)); [ $n -lt 5 ] && [ ! -e "$bench" ] || no "git could not make a worktree: $said"
+  sleep 0.1
+done
 [ -z "$(git status --porcelain -uno)" ]; clean=$?
 printf 'open\n%s\n%s\n%s\n%s' "$from" "$commit" "$clean" "$inner"
 "#

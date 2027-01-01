@@ -36,6 +36,12 @@ class Box:
     def git(self, *args, cwd=None, ok=True):
         args = [a.replace("aa11", self.id) for a in args]
         p = subprocess.run(["git", *args], cwd=cwd or self.repo, env={**ENV, **ME}, capture_output=True, text=True)
+        # git fails to add a worktree while another one goes, with the branch made already.
+        for _ in range(20):
+            if p.returncode == 0 or args[:2] != ["worktree", "add"] or ".git/worktrees/" not in p.stderr:
+                break
+            time.sleep(0.05)
+            p = subprocess.run(["git", *("-B" if a == "-b" else a for a in args)], cwd=cwd or self.repo, env={**ENV, **ME}, capture_output=True, text=True)
         assert p.returncode == 0 or not ok, (args, p.stderr)
         return p.stdout.strip().replace(self.id, "aa11")
 
