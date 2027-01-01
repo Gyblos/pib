@@ -87,13 +87,6 @@ fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool needs { std.s
     true
 }
 
-/// The line under the box, or "": what the plugins of the main session show, as far as it fits.
-fn Hub.plugin_line(h: Hub, width: u64) -> str {
-    let parts: Vec<str> = []
-    for s in h.statuses { parts.push(s.1.clone()) }
-    if parts.len() == 0 { "" } else { "$DIM${cut_text(std.text.join(parts, " · "), width)}$PLAIN" }
-}
-
 /// The question that has waited the longest.
 fn Hub.plugin_question(h: Hub) -> Option<UserQuestion> {
     if h.plugin_questions.len() == 0 { .None } else { .Some(h.plugin_questions[0].clone()) }

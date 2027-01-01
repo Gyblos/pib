@@ -1,5 +1,5 @@
-/// What a session did, moment by moment. Drawn as a strip, a swarm can be read at a glance: who
-/// thinks, who works, who waits, and where the time went.
+/// What a session did, moment by moment: who thinks, who works, who waits, and where the time went.
+/// `pulse_view` draws it.
 namespace pib;
 
 /// The more it touches, the more it fills its mark.
@@ -40,30 +40,6 @@ fn tool_kind(name: str) -> Doing {
     .Running
 }
 
-fn Doing.look(d: Doing) -> str {
-    match d {
-        .Nothing => PLAIN.clone(),
-        .Waiting => FAINT.clone(),
-        .Thinking => ink(80),
-        .Writing => ink(81),
-        .Reading => ink(82),
-        .Editing => ink(83),
-        .Running => ink(84),
-    }
-}
-
-fn Doing.bar(d: Doing) -> str {
-    match d {
-        .Nothing => " ",
-        .Waiting => "·",
-        .Thinking => "⣀",
-        .Writing => "⠶",
-        .Reading => "⣤",
-        .Editing => "⣶",
-        .Running => "⣿",
-    }
-}
-
 fn Doing.name(d: Doing) -> str {
     match d {
         .Nothing => "",
@@ -74,38 +50,6 @@ fn Doing.name(d: Doing) -> str {
         .Editing => "editing",
         .Running => "running",
     }
-}
-
-/// What each mark means, in a line of `width` at most: nothing when it does not fit.
-fn doing_legend(width: u64) -> str {
-    let kinds: [Doing; 6] = [.Thinking, .Writing, .Reading, .Editing, .Running, .Waiting]
-    let parts: Vec<str> = []
-    let used: u64 = 0
-    for d in kinds {
-        parts.push("${d.look()}${d.bar()}$PLAIN$DIM ${d.name()}$PLAIN")
-        used += d.name().len() + 5
-    }
-    if used > width { return "" }
-    std.text.join(parts, "   ")
-}
-
-/// Marks made of dots leave air between them in any font: solid blocks looked like a progress bar.
-/// `cells` marks for the time between `from` and `to`: each one is what took most of its share.
-/// Reading a file takes no time, so what was done there and would not show gets a mark too, but never
-/// two in a row, so that they don't hide the rest.
-fn Pulse.strip(p: Pulse, from: u64, to: u64, cells: u64) -> str { marks_line(p.cells(from, to, cells), cells) }
-
-/// The first `width` marks of a strip.
-fn marks_line(marks: Vec<Doing>, width: u64) -> str {
-    let out: str = ""
-    let before: Doing = .Nothing
-    for k in 0..marks.len() {
-        if k >= width { break }
-        if marks[k] != before { out.push(marks[k].look()) }
-        before = marks[k]
-        out.push(before.bar())
-    }
-    "$out$PLAIN"
 }
 
 /// How much something stands out among what others did at the same time.
@@ -121,6 +65,9 @@ fn Doing.weight(d: Doing) -> u64 {
     }
 }
 
+/// What to show in each of `cells` equal parts of the time between `from` and `to`: what took most of its
+/// share. Reading a file takes no time, so what was done there and would not show gets a part too, but never
+/// two in a row, so that they don't hide the rest.
 fn Pulse.cells(p: Pulse, from: u64, to: u64, cells: u64) -> Vec<Doing> {
     let out: Vec<Doing> = []
     let kinds: [Doing; 7] = [.Nothing, .Waiting, .Thinking, .Writing, .Reading, .Editing, .Running]
@@ -169,22 +116,14 @@ fn Pulse.totals(p: Pulse, now: u64) -> Vec<(Doing, u64)> {
     out
 }
 
-test "a strip shows what took most of each moment" {
+test "each part of the time is what took most of it" {
     assert tool_kind("thread_spawn") == .Writing && tool_kind("thread_read") == .Reading && tool_kind("bash") == .Running
     let p: Pulse = Pulse { id: "t1" }
     p.mark(100, .Thinking)
     p.mark(200, .Running)
     p.mark(250, .Running)
     p.mark(300, .Nothing)
-    assert without_codes(p.strip(0, 400, 4), "") == " ⣀⣿ "
-    assert without_codes(p.strip(100, 300, 2), "") == "⣀⣿"
-    let q: Pulse = Pulse { id: "t2" }
-    q.mark(0, .Thinking)
-    for at in [100u64, 210, 320] {
-        q.mark(at, .Reading)
-        q.mark(at, .Thinking)
-    }
-    assert without_codes(q.strip(0, 600, 6), "") == "⣀⣤⣀⣤⣀⣀"
-    assert without_codes(doing_legend(80), "").starts_with("⣀ thinking   ⠶ writing") && doing_legend(40) == ""
+    let cells: Vec<Doing> = p.cells(0, 400, 4)
+    assert cells.len() == 4 && cells[0] == .Nothing && cells[1] == .Thinking && cells[2] == .Running && cells[3] == .Nothing
     assert p.totals(400)[4].1 == 100 && p.totals(400)[0].1 == 100
 }

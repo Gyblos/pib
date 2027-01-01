@@ -139,7 +139,8 @@ interface or -p --threads
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/columns.blood`, `src/columns_threads.blood`, `src/columns_projects.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, the projects, and leaving the terminal as it was even if pib is killed |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
-| `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
+| `src/markdown_text.blood` | What a line of Markdown says, and the first thing that a report says, without how they look |
+| `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood`, `src/pulse_view.blood`, `src/word_light.blood` | How it looks: colors, styled text, Markdown, code, a card for each tool, the strip of what each thread did, and the light of words such as `swarm it` |
 | `src/welcome.blood` | What a new person sees, until there is an account |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `install.sh`, `tools/release.sh` | Installing pib, and building what a release has |
