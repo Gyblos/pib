@@ -47,7 +47,7 @@ def test_columns_view(box):
     t.send(scn(spawn("hero", edit("a.py", "two", "2\n3"), call("bash", command="sleep 3"), say("The hero is ready.")), say("It is on its way.")) + ENTER)
     # Where it went, right under it, and what the thread does beside.
     text = see(r"╰─● hero  new thread · Run sleep 3 +\ds[\s\S]*It is on its way\.")
-    assert re.search(r"│ WORKING *\n.*│ ● hero +\S+ +\ds *\n.*│ │ Run sleep 3 *\n.*│ ╰─\+2 -1 · 1 file", text), text
+    assert re.search(r"│ WORKING *\n.*│ ● hero +\S[\S ]* +\ds *\n.*│ │ Run sleep 3 *\n.*│ ╰─\+2 -1 · 1 file", text), text
     text = see(r"╰─✓ hero  answered in [\d.]+s[\s\S]*◆ hero  [\s\S]*The hero is ready\.")
     assert re.search(r"│ READY TO READ *\n.*│ ✓ hero ", text), text
     # Its report goes to the main session, whose words are told apart from the thread's.

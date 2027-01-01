@@ -67,6 +67,10 @@ struct Ui {
     picker: Option<Picker> = .None
     tree: TreeView = TreeView {}
     listed: SessionList = SessionList {}
+    /// What `/clean` shows, the folders to look at or to take away, and those to ask about.
+    litter: Litter = Litter {}
+    sweeps: Vec<Sweep> = []
+    to_ask: Vec<Sweep> = []
     /// The models to switch among that `/scoped-models` is choosing; none for all.
     chosen_models: Option<Vec<str>> = .None
     /// Whether `/settings` changed something that the session has to read again.
@@ -903,6 +907,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let idle_wait: u64 = 100000000
     let at: u64 = 0
     let watch: ProjectWatch = ProjectWatch { dir: all[0].hub.config.dir.clone() }
+    let broom: Broom = Broom {}
     let visit: Option<SignIn> = .None
     let guard: Option<std.sys.IoChild> = .None
     // What it has to undo.
@@ -911,7 +916,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let calm: u64 = 0
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = leader_steady(all[at]) || all[at].ui.word is .Some(_) || watch.busy()
+        let active: bool = leader_steady(all[at]) || all[at].ui.word is .Some(_) || watch.busy() || broom.busy()
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []
@@ -945,7 +950,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         let wait: u64 = if all[at].ui.wish.len() > 0 { 0 } else { ui_patience(all[at].ui, active, typed, reading, watched) }
         // Counting what has changed in the projects wakes nobody up when it ends, and how long it took says
         // when to do it again.
-        if watch.busy() && wait > COUNT_WAIT_NS { wait = COUNT_WAIT_NS }
+        if (watch.busy() || broom.busy()) && wait > COUNT_WAIT_NS { wait = COUNT_WAIT_NS }
         let heard: bool = step_leader(mut all, at, wait)
         for k in 0..all.len() {
             if k == at { continue }
@@ -970,6 +975,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         follow_login(mut all, at, mut visit)
         follow_leaders(mut all, at, now)
         follow_projects(mut watch, mut all, at, typed)
+        follow_cleaning(mut broom, mut all, at)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
@@ -983,6 +989,16 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         }
         calm = if typed || heard || all[at].ui.dirty { 0 } else { calm + 1 }
     }
+    if broom.busy() && all[at].ui.quit {
+        all[at].ui.hint = "Taking away the folders of the deleted session…"
+        all[at].ui.hint_until = mono_ms() + 60000
+        all[at].ui.dirty = true
+        draw_leader(mut all[at], mono_ms())
+        for line in broom.finish(all[at].hub.config) { ui_say(mut all[at].ui, DIM, "  ", line) }
+        all[at].ui.hint = ""
+        draw_leader(mut all[at], mono_ms())
+    }
+    broom.close()
     watch.close()
     drop_sign_in(move visit)
     let _ = close_columns(mut all[at].ui, mut all[at].hub)
