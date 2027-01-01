@@ -147,8 +147,8 @@ test "the card at the end" {
         h.threads[last].error = "boom"
         let some: Vec<u64> = over(mut ui, mut h, last, .Failed, "", 62000)
         assert some.len() == 4
-        same_lines(seen(crew_card(ui, h, some, 62000)), ["✗ 4 threads 2 of 4 +4 -2 in 2 files · tests pass in 1 of 2 1m02s · $$0.75", "├─t1 t2 t3 t4 Tab opens their reports", "├─? t3 Keep it?", "╰─✗ t4 boom"])
-        for line in crew_card(ui, h, some, 62000) { assert text_width(without_codes(line, "")) <= 100 }
+        same_lines(seen(crew_card(ui, h, h.crew.clone(), some, 62000)), ["✗ 4 threads 2 of 4 +4 -2 in 2 files · tests pass in 1 of 2 1m02s · $$0.75", "├─t1 t2 t3 t4 Tab opens their reports", "├─? t3 Keep it?", "╰─✗ t4 boom"])
+        for line in crew_card(ui, h, h.crew.clone(), some, 62000) { assert text_width(without_codes(line, "")) <= 100 }
         close_batch(mut h)
         assert crew_lines(ui, h, 0, 63000, 90).len() == 0 && h.crew.ready == 3
         // It is for the user once the main session stops, unless that one asks too.
@@ -263,7 +263,7 @@ test "threads that the spending limit stopped are paused, not over" {
         // The last one is left as it is: nothing else is coming.
         h.threads[3].halt = .Not
         assert crew_over(h.crew, h).len() == 3
-        assert seen(crew_card(ui, h, crew_over(h.crew, h), 99000))[0] == "■ 3 threads 2 of 3 · 1 stopped 1m39s"
+        assert seen(crew_card(ui, h, h.crew.clone(), crew_over(h.crew, h), 99000))[0] == "■ 3 threads 2 of 3 · 1 stopped 1m39s"
         close_test_hub(move h)
     }
 }

@@ -342,14 +342,6 @@ fn columns_measure(mut ui: Ui, mut h: Hub, wide: u64, rows: u64) needs { Sys } {
 // ---------------------------------------------------------------------------------------------
 // What is only in the main chat
 
-fn forget_unread(mut h: Hub, id: str) {
-    let rest: Vec<str> = []
-    for one in h.unread {
-        if one != id { rest.push(one.clone()) }
-    }
-    h.unread = rest
-}
-
 /// Adds something to the main chat, on its page if it is open.
 fn add_extra(mut ui: Ui, h: Hub, e: Extra) {
     ui.extras.push(e.clone())
@@ -406,12 +398,11 @@ fn ui_receipt(mut ui: Ui, id: str) {
 }
 
 /// What a thread that has ended tells in the main chat: only those that answer to it.
-fn thread_told(mut ui: Ui, mut h: Hub, i: u64) needs { std.sys.Clock } {
+fn thread_told(mut ui: Ui, h: Hub, i: u64) needs { std.sys.Clock } {
     let t: view Thread = h.threads[i]
     let id: str = t.id.clone()
     if t.status == .Stopped { return }
     let watching: bool = ui.view && ui.focus == id
-    if !watching && !h.unread.contains(id) { h.unread.push(id.clone()) }
     let asked: str = t.task.clone()
     let mine: bool = t.parent == "main"
     for q in h.questions {

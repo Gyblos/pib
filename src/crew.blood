@@ -348,8 +348,7 @@ priv fn crew_tests(c: Crew, h: Hub, s: CrewSum) -> str {
 
 /// What stays in the transcript of a batch of several: two lines, and one more for each thread that
 /// failed or asks something.
-fn crew_card(ui: Ui, h: Hub, some: Vec<u64>, now: u64) -> Vec<str> {
-    let c: view Crew = h.crew
+fn crew_card(ui: Ui, h: Hub, c: Crew, some: Vec<u64>, now: u64) -> Vec<str> {
     let room: u64 = ui_room(ui)
     let width: u64 = if room > CREW_WIDTH { CREW_WIDTH } else { room }
     let s: CrewSum = sum_crew(c, h, some, now)

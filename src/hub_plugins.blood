@@ -68,18 +68,18 @@ fn plugin_request(mut h: Hub, i: u64, doc: std.json.Value) -> bool needs { std.s
         }
         if !found && shown.len() > 0 { kept.push((plugin, shown)) }
         h.statuses = kept
-        h.events.push(HubEvent { thread, kind: "plugin_status", data: doc.clone() })
+        emit(mut h, HubEvent { thread, kind: "plugin_status", data: doc.clone() })
         return true
     }
     if method == "notify" && j_str(doc, "plugin") is .Some(plugin) {
         // It says so by itself: it isn't what the session has to report.
-        h.events.push(HubEvent { thread, kind: "said", data: doc.clone(), text: "$plugin: $text" })
+        emit(mut h, HubEvent { thread, kind: "said", data: doc.clone(), text: "$plugin: $text" })
         return true
     }
     if method == "notify" {
         // What the command of a plugin says. It waits for no answer.
         if j_str_or(doc, "notifyType", "") != "error" { h.threads[i].report = text.clone() } else { h.threads[i].error = text.clone() }
-        h.events.push(HubEvent { thread, kind: "said", data: doc.clone(), text })
+        emit(mut h, HubEvent { thread, kind: "said", data: doc.clone(), text })
         return true
     }
     if method != "confirm" || !h.has_user { return false }
@@ -151,7 +151,7 @@ fn plugin_settled(mut h: Hub, i: u64, busy: bool, added: str) needs { Sys } {
         if h.question(route_of(added)) is .Some(k) { let _ = h.questions.remove(k) ?? return }
     }
     let thread: str = h.threads[i].id.clone()
-    h.events.push(HubEvent { thread, kind: "handled" })
+    emit(mut h, HubEvent { thread, kind: "handled" })
     if busy || h.threads[i].unacked > 0 { return }
     if i == 0 || h.threads[i].turns == 0 {
         session_settled(mut h, i, false)

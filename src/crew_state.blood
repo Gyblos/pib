@@ -431,3 +431,115 @@ fn close_batch(mut h: Hub) {
         h.crew.past = rest
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// What the hub keeps as the events are made
+
+/// Takes in what session `i` says or does, as its event is made. The front end reads the same events
+/// in the same order and draws what is kept here, so that the two never disagree.
+fn Hub.track(mut h: Hub, i: u64, kind: str, data: std.json.Value, text: str, now: u64) {
+    if kind == "status" {
+        h.track_status(i, text, now)
+        return
+    }
+    if i > 0 && h.threads[i].of_grind {
+        crew_event(mut h.tries, h.threads[i], kind, data, h.config.home, now)
+    } else {
+        crew_event(mut h.crew, h.threads[i], kind, data, h.config.home, now)
+    }
+    if i == 0 && kind == "message_start" && data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" && !from_thread(parse_message(m).text()) {
+        // Whatever the threads asked, the user has had a say.
+        h.crew.asking = []
+        h.crew.ready = 0
+    }
+    if kind == "message_update" {
+        if data.get_view("assistantMessageEvent") is .Some(part) {
+            let what: str = j_str_or(part, "type", "")
+            if what == "text_start" { mark_pulse(mut h, i, .Writing, now) } else if what == "thinking_start" { mark_pulse(mut h, i, .Thinking, now) } else if what == "toolcall_start" {
+                // Most of the time of a change goes in writing it, not in saving it.
+                mark_pulse(mut h, i, if tool_kind(j_str_or(part, "toolName", "")) == .Editing { .Editing } else { .Thinking }, now)
+            }
+        }
+    } else if kind == "tool_execution_start" {
+        mark_pulse(mut h, i, tool_kind(j_str_or(data, "toolName", "")), now)
+    } else if kind == "tool_execution_end" || kind == "agent_start" || kind == "compaction_start" {
+        mark_pulse(mut h, i, .Thinking, now)
+    } else if kind == "agent_settled" {
+        mark_pulse(mut h, i, if h.threads[i].status == .Waiting { .Waiting } else { .Nothing }, now)
+    }
+}
+
+/// Notes what a session does from now on.
+fn mark_pulse(mut h: Hub, i: u64, doing: Doing, now: u64) {
+    let id: str = h.threads[i].id.clone()
+    for k in 0..h.pulses.len() {
+        if h.pulses[k].id == id {
+            h.pulses[k].mark(now, doing)
+            return
+        }
+    }
+    let p: Pulse = Pulse { id }
+    p.mark(now, doing)
+    h.pulses.push(p)
+}
+
+/// A thread has started, or has ended. The main session has no line of its own here.
+fn Hub.track_status(mut h: Hub, i: u64, status: str, now: u64) {
+    if i == 0 { return }
+    if h.threads[i].of_grind {
+        // What came of it is said once it has been judged.
+        mark_pulse(mut h, i, if status == "started" { .Thinking } else { .Nothing }, now)
+        if status == "started" { h.tries.join(h.threads[i], now) } else if h.threads[i].on_hold() || h.threads[i].part.len() > 0 && !h.threads[i].status.unfinished() { h.tries.end(h.threads[i], now) } else if !h.threads[i].status.unfinished() { h.tries.leave(h.threads[i].id) }
+        return
+    }
+    let id: str = h.threads[i].id.clone()
+    if status == "started" {
+        mark_pulse(mut h, i, .Thinking, now)
+        h.crew.join(h.threads[i], now)
+        forget_unread(mut h, id.clone())
+        h.left = without(h.left, id)
+    } else if status == "done" || status == "failed" || status == "stopped" {
+        mark_pulse(mut h, i, .Nothing, now)
+        h.crew.end(h.threads[i], now)
+        // What a thread says that has not been stopped is unread, unless the view is on it.
+        if h.threads[i].status != .Stopped && !(h.watched && h.shown == id) && !h.unread.contains(id) { h.unread.push(id) }
+    }
+}
+
+/// Takes a thread out of what is unread, once the user has looked at it.
+fn forget_unread(mut h: Hub, id: str) {
+    let rest: Vec<str> = []
+    for one in h.unread {
+        if one != id { rest.push(one.clone()) }
+    }
+    h.unread = rest
+}
+
+/// Every one of `some` but `id`.
+fn without(all: Vec<str>, id: str) -> Vec<str> {
+    let rest: Vec<str> = []
+    for one in all {
+        if one != id { rest.push(one.clone()) }
+    }
+    rest
+}
+
+/// Ends the batch once none of its threads is at work, nor paused. It goes with what it was, as a batch
+/// event, which the view draws after what the last thread said.
+fn settle_batch(mut h: Hub) {
+    if h.crew.members.len() == 0 || crew_over(h.crew, h).len() == 0 { return }
+    let ended: Crew = h.crew.clone()
+    close_batch(mut h)
+    h.events.push(HubEvent { thread: "main", kind: "batch", batch: .Some(ended) })
+}
+
+/// What holds between events: a thread that waits for its turn is in the batch too, as it is when it
+/// starts, and a batch that is over ends.
+fn tend_crew(mut h: Hub, now: u64) {
+    for k in 1..h.threads.len() {
+        if h.threads[k].status.unfinished() && !h.threads[k].of_grind && h.crew.at(h.threads[k].id) is .None { h.crew.join(h.threads[k], now) }
+        if h.threads[k].status.unfinished() && h.threads[k].part.len() > 0 && h.tries.at(h.threads[k].id) is .None { h.tries.join(h.threads[k], now) }
+    }
+    settle_batch(mut h)
+}
+

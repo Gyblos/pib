@@ -244,7 +244,7 @@ fn hold_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>)
 }
 
 /// Says once of each limit that it is near.
-fn note_nearly(mut h: Hub) {
+fn note_nearly(mut h: Hub) needs { std.sys.Clock } {
     if h.capped.len() > 0 { return }
     if h.quota is .Some(q) && !h.quota_warned && past_quota_warning(h) {
         h.quota_warned = true
