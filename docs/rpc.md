@@ -98,7 +98,7 @@ Every other command goes to the session as it is, and is [pi's](usage.md#without
 | `thread_status` | `thread`, `status` | A thread started, waits, ended |
 | `thread_notice` | `thread`, `message` | Something for the user to read |
 
-Those of the main session come as in `--mode json`, without a wrapper: `message_start`, `message_update`, `message_end`, `tool_execution_start` and the rest.
+Those of the main session come as in `--mode json`, without a wrapper: `message_start`, `message_update`, `message_end`, `tool_execution_start` and the rest. Pieces of an answer that arrive together come in one `message_update`.
 
 To show a list you only need the state; to show a conversation, ask for `get_messages` and add what each `message_end` brings.
 
