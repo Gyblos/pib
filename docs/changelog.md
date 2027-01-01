@@ -13,7 +13,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Better
 
-- A very fast answer shows sooner, with a third of the processor time. (#PR)
+- A very fast answer shows sooner, with a third of the processor time. ([#83](https://github.com/gilbertsahumada/pib/pull/83))
 
 ### Fixed
 
