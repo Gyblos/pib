@@ -2,7 +2,7 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
-## Unreleased
+## 0.1.3-alpha (2027-01-01)
 
 ### New
 
