@@ -79,11 +79,11 @@ GitHub runs all of this on Linux for every pull request that touches the code, a
 ## Releases
 
 1. Change `VERSION` in `src/cli.blood`, the only place that has it. In `docs/changelog.md`, give what is under `Unreleased` a heading with that version and the date. Merge both.
-2. Tag that commit and push the tag: `git tag v0.1.1-alpha && git push origin v0.1.1-alpha`.
+2. Tag that commit and push the tag: `git tag v0.1.2-alpha && git push origin v0.1.2-alpha`.
 
 The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ, or if the changelog has nothing for that version: that part becomes the notes of the release. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
 
-A version such as `0.1.1-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
+A version such as `0.1.2-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
 `tools/release.sh` does the building and also works on your machine. What it builds carries its own source: the files that git tracks, as they are on disk. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
 
