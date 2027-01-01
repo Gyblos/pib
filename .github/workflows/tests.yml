@@ -113,3 +113,38 @@ jobs:
       - name: Nothing of pi is missing without a note
         if: matrix.part == 2
         run: node tests/inventory.mjs "$RUNNER_TEMP/pi/node_modules"
+
+  # The system that builds the releases, which is also one of the oldest that pib runs on. Its git is
+  # older than those of the machines above, and nobody wants to find that out with a version half out.
+  oldest:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    timeout-minutes: 15
+    steps:
+      - name: Install what the build needs
+        run: |
+          apt-get update -q
+          apt-get install -yq --no-install-recommends ca-certificates clang-16 curl git libcurl4 openssl python3
+          ln -s /usr/bin/clang-16 /usr/local/bin/clang
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        run: |
+          version=$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' package.blood)
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Unit tests
+        run: |
+          tools/release.sh stub "$RUNNER_TEMP/stub"
+          LIBRARY_PATH="$RUNNER_TEMP/stub" blood test
+
+      - name: Build and pack, as a release does
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          tools/release.sh build linux-x86_64 bin/linux-x86_64
+          tools/release.sh pack linux-x86_64 bin/linux-x86_64 dist

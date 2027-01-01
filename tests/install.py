@@ -9,7 +9,7 @@
 Nothing is written outside temporary folders, and nothing is downloaded but the images.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import argparse, hashlib, io, json, os, platform, re, shutil, ssl, stat, subprocess, sys, tarfile, tempfile, threading, traceback
+import argparse, hashlib, io, itertools, json, os, platform, re, shutil, ssl, stat, subprocess, sys, tarfile, tempfile, textwrap, threading, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALL = os.path.join(ROOT, "install.sh")
@@ -203,6 +203,28 @@ def test_notes(github, new):
     assert "### Fixed" in notes("0.1.1-alpha").stdout and "The first release" not in notes("0.1.1-alpha").stdout
     assert notes("9.9.9").returncode != 0
     assert notes(new).returncode == 0 or notes("Unreleased").returncode == 0, "the version to come has nothing in the changelog"
+
+
+def test_workflows(github, new):
+    """The steps that only run when a version is published are whole, and the shell can read them."""
+    steps = 0
+    for name in ("release.yml", "tests.yml"):
+        with open(os.path.join(ROOT, ".github/workflows", name)) as f:
+            lines = f.read().split("\n")
+        for n, line in enumerate(lines):
+            found = re.match(r"( *)(- )?run: (.*)", line)
+            if not found:
+                continue
+            code, deep = found[3], len(found[1]) + len(found[2] or "")
+            # In one line, YAML takes what goes after " #" as a comment.
+            assert " #" not in code, f"{name}:{n + 1}: {code}"
+            if code == "|":
+                below = itertools.takewhile(lambda l: not l.strip() or len(l) - len(l.lstrip()) > deep, lines[n + 1:])
+                code = textwrap.dedent("\n".join(below))
+            read = subprocess.run(["bash", "-n"], input=re.sub(r"\$\{\{.*?\}\}", "x", code), capture_output=True, text=True)
+            assert read.returncode == 0 and not read.stderr, f"{name}:{n + 1}: {read.stderr}"
+            steps += 1
+    assert steps > 5, steps
 
 
 def test_folder(github, new):
