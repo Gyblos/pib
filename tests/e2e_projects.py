@@ -202,16 +202,16 @@ def test_projects_own_model(box):
     """The model of a project is for its new chats, however pib starts there."""
     keep(box, {"name": "Here", "folder": box.work, "model": "mockthr/mock-model"})
     t = start(box)
-    assert "mockthr/mock-model" in t.screen.text()
+    assert t.wait_for(r"mockthr/mock-model", 5), t.screen.text()
     do(t, "/model mock/mock-model\r", r"▌ mock/mock-model")
     do(t, scn(say("kept")) + "\r", r"kept\s*\n")
     end(t)
     # A chat that goes on keeps its own, and so does what was asked for in this run.
     t = start(box, "-c")
-    assert re.search(r"▌ mock/mock-model", t.screen.text()), t.screen.text()
+    assert t.wait_for(r"▌ mock/mock-model", 5), t.screen.text()
     end(t)
     t = start(box, "--model", "mock/mock-model")
-    assert re.search(r"▌ mock/mock-model", t.screen.text()), t.screen.text()
+    assert t.wait_for(r"▌ mock/mock-model", 5), t.screen.text()
     end(t)
 
 

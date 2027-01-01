@@ -175,7 +175,8 @@ def test_cleanup_when_it_ends(box):
     t = start(box)
     open_list(t)
     do(t, CTRL_D, r"Delete")
-    t.send(ENTER + ESC, 0.3), t.send(CTRL_D)
+    # Once the list is closed: an Escape that the next key follows too soon is Alt and that key.
+    do(t, ENTER + ESC, r"Ask for anything"), t.send(CTRL_D)
     assert t.close(20) == 0 and trees(box) == [] and len(branches(box)) == 2, (trees(box), branches(box))
     made(box, *["echo new > new.txt"] * 4, title="again")
     t = start(box)
