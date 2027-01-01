@@ -147,10 +147,13 @@ priv fn time_scale(length: u64, lead: u64, width: u64) -> str {
 priv fn board_sum(h: Hub) -> str {
     let kinds: [(ThreadStatus, str, str); 6] = [(.Running, "working", WARN), (.Waiting, "waiting", DIM), (.Queued, "in the queue", DIM), (.Done, "done", GOOD), (.Failed, "failed", BAD), (.Stopped, "stopped", DIM)]
     let parts: Vec<str> = []
+    let asking: u64 = 0
+    for t in h.threads { if h.asks_still(t).len() > 0 { asking += 1 } }
+    if asking > 0 { parts.push("$BOLD$WARN? $asking asks$PLAIN") }
     for (status, name, look) in kinds {
         let n: u64 = 0
         for t in h.threads {
-            if t.id != "main" && t.status == status { n += 1 }
+            if t.id != "main" && t.status == status && h.asks_still(t).len() == 0 { n += 1 }
         }
         if n > 0 { parts.push("$look$n $name$PLAIN") }
     }
@@ -285,9 +288,10 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let strip: str = strip_of(h, t.id, from, to, cells)
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "${if t.on_plan > 0.0 { "~" } else { "" }}$$${money(t.cost)}" } else { "" }
-        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, h, t) }
+        let asks: str = one_line(h.asks_still(t))
+        let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else if asks.len() > 0 { asks.clone() } else { thread_doing(ui, h, t) }
         let line: str = " ${if k == at { "$ACCENT❯$PLAIN" } else { " " }} ${if blood_flows(ui) { flowing_lead(depths, k, works, now) } else { "$FAINT${branch_lead(depths, k)}$PLAIN" }}${thread_mark(h, t)}${thread_ink(t.id)}$name$PLAIN ${if who > 0 { "${model_cell(t, who, levels)}  " } else { "" }}$strip "
-        if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
+        if doing > 0 { line.push(if t.status == .Running { shimmer(padded(what, doing), ui.light + 3 * k) } else { "${if k == at || asks.len() > 0 { "" } else { DIM }}${padded(what, doing)}$PLAIN" }) }
         if wide {
             let (full, tools): (str, str) = (percent_full(t.context_tokens, h.window_of(t.model)), if t.tool_calls > 0 { "${t.tool_calls}" } else { "" })
             let taken: u64 = text_width(without_codes(full, ""))

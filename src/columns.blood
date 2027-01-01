@@ -249,7 +249,7 @@ fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
     let at: str = ui.focus.clone()
     swap_page(mut ui, mut c.away[0])
     if c.entered { ui_write("${forget_thumbs(mut ui, true)}$VIEW_OFF") }
-    ui.drawn = Drawn {}
+    draw_anew(mut ui)
     let (wide, height): (u64, u64) = (c.wide, ui.height)
     ui_measure(mut ui, wide, height)
     if h.find(ui.focus) is .None { ui.focus = "main" }
