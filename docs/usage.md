@@ -134,7 +134,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer. A line above the box repeats a question that has gone up out of the screen |
+| `?` | It ended with a question. It "asks" while whoever started it, or the main session, is still at work, and "needs you" once both have stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer. A line above the box repeats a question that has gone up out of the screen |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |
@@ -192,7 +192,7 @@ Ctrl+N, or `/columns`, shows the main chat in the middle, its threads at the rig
 
 **Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. If you quit before, it gets it when the session goes on.
 
-**Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. So does one that waits because a [plugin](plugins.md) asks you about a call of it: the question opens under the chat. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
+**Which goes where.** A thread *needs you* when it ended with a question and nobody at work can answer it: neither the session that started it nor the main session is running or waiting for its threads. The same rule decides it in the block and in the view. So does one that waits because a [plugin](plugins.md) asks you about a call of it: the question opens under the chat. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
 
 **Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes every column: hide the others first (→ and `w`, ← and `w`).
 
@@ -334,14 +334,18 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 
 ### Colors and fonts
 
-The colors are the reds of Blood, for dark and for light backgrounds. pib asks the terminal which one it has; `/settings` → Colors, or `"theme": "dark"` or `"light"` in `settings.json`, decides it for good. Green is what went well and orange what failed, so that a failure is never one more red.
+pib brings a black background of its own, with greys and the reds of Blood only where they say something. Green is what went well and orange what failed, so that a failure is never one more red. `/settings` → Colors, or `"theme"` in `settings.json`, changes it:
 
-Two more looks bring a background of their own, the same in every terminal:
+| `theme` | Colors |
+|---|---|
+| `black` | Black and greys, with red only where it says something. The one you start with |
+| `blood` | A dark red behind everything |
+| `system` | On the background of your terminal, light or dark: pib asks which one it is |
+| `dark`, `light` | The same, without asking |
 
-- **Black**, `"theme": "black"`: black and greys, with red only where it says something.
-- **Blood**, `"theme": "blood"`: a dark red behind everything.
+`black` and `blood` change the text, the background and the cursor of the terminal while pib is open, and give them back when it ends, when you leave it with Ctrl+Z and even when it is killed. A terminal with fewer than 256 colors, or a light one that does not take the background, stays as it is and gets the colors of `system`.
 
-Both change the text, the background and the cursor of the terminal while pib is open, and give them back when it ends, when you leave it with Ctrl+Z and even when it is killed. They need a terminal with 256 colors or more; with fewer, the background stays as it is. What pib printed stays in the terminal after it ends, in colors for a dark background: if yours is light, `system` or `light` read better then.
+What pib printed stays in the terminal after it ends, in colors for a dark background. If yours is light, `system` or `light` read better then.
 
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 

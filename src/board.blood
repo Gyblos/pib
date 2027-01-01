@@ -171,7 +171,7 @@ priv fn board_detail(ui: Ui, h: Hub, i: u64, now: u64, width: u64, room: u64) ->
     }
     for line in board_facts(ui, h, i, width - 2) { out.push(" $line") }
     let times: Vec<str> = []
-    for p in ui.pulses {
+    for p in h.pulses {
         if p.id != t.id { continue }
         for (doing, ms) in p.totals(if t.ended_ms > 0 && !t.status.unfinished() { t.ended_ms } else { now }) {
             if ms < 100 { continue }
@@ -282,7 +282,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         let t: view Thread = h.threads[order[k]]
         let deep: u64 = 2 * depths[k]
         let name: str = padded(one_line(if t.id == "main" { "main" } else { t.name }), if names > deep + 3 { names - deep } else { 3 })
-        let strip: str = strip_of(ui, t.id, from, to, cells)
+        let strip: str = strip_of(h, t.id, from, to, cells)
         let took: str = if t.id == "main" { "" } else { elapsed_text(ran_for(t, now)) }
         let cost: str = if t.cost >= 0.0005 { "${if t.on_plan > 0.0 { "~" } else { "" }}$$${money(t.cost)}" } else { "" }
         let what: str = if t.id == "main" && t.status != .Running && t.status != .Waiting { "" } else { thread_doing(ui, h, t) }

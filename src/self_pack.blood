@@ -8,6 +8,9 @@ namespace pib;
 
 priv const GENOME_FILE: str = "src/genome.blood"
 priv const GENOME_START: str = "/// The source of pib that a build carries, compressed: `self_pack.blood` writes it, in a copy of this\n/// file. In the repository it is empty, and so it is in what `blood build` makes by itself.\nnamespace pib;\n\n"
+/// Blood takes no constant of more than 1 MiB, so there are several. The last one has whatever is left.
+priv const GENOME_PARTS: u64 = 4
+priv const GENOME_PART: u64 = 1000000
 /// More than this is not pib's.
 priv const LARGEST_GENOME: u64 = 64000000
 /// How long git may take.
@@ -162,14 +165,28 @@ priv fn genome_source(genome: [u8]) -> str {
     let digits: [u8] = "0123456789abcdef"
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(genome.len() * 4 + 400)
     out.push_str(GENOME_START)
-    out.push_str("pub const GENOME: [u8; ${genome.len()}] = b\"")
-    for b in genome {
-        out.push_str("\\x")
-        out.push_byte(digits[(b >> 4u8).to_u64()])
-        out.push_byte(digits[(b & 15u8).to_u64()])
+    for k in 0..GENOME_PARTS {
+        let from: u64 = if k * GENOME_PART < genome.len() { k * GENOME_PART } else { genome.len() }
+        let to: u64 = if k + 1 < GENOME_PARTS && from + GENOME_PART < genome.len() { from + GENOME_PART } else { genome.len() }
+        out.push_str("pub const GENOME_${k + 1}: [u8; ${to - from}] = b\"")
+        for b in genome[from..to] {
+            out.push_str("\\x")
+            out.push_byte(digits[(b >> 4u8).to_u64()])
+            out.push_byte(digits[(b & 15u8).to_u64()])
+        }
+        out.push_str("\"\n")
     }
-    out.push_str("\"\n")
     std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The source that this pib carries, as `pack_self` made it: nothing when it was built without.
+fn own_genome() -> Vec<u8> {
+    let all: std.bytes.Bytes = std.bytes.Bytes.with_capacity(GENOME_1.len() + GENOME_2.len() + GENOME_3.len() + GENOME_4.len())
+    all.push_bytes(GENOME_1)
+    all.push_bytes(GENOME_2)
+    all.push_bytes(GENOME_3)
+    all.push_bytes(GENOME_4)
+    std.bytes.Bytes.into_vec(move all)
 }
 
 fn pack_self(files: Vec<SelfFile>) -> Vec<u8> {

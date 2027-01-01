@@ -2,6 +2,7 @@
 import ctypes, fcntl, json, os, re, signal, struct, subprocess, sys, termios, time
 
 from e2e import PI, PIB, call, descendants, results, say, scn, settings
+from e2e_swarm import sessions_of
 from e2e_swarm import agent, until
 from vt import Term
 
@@ -136,16 +137,16 @@ def started(box, *args):
 def test_light_sleep(box):
     """Nothing in three seconds: with one leader, after a run with a thread, in the view with columns, and with a second leader."""
     t = started(box)
-    steps = [("", 1), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 1), ("\x0e", 2), ("\x0e", 1), ("/leader other\r", 2)]
-    for step, sessions in steps:
+    steps = [("", 2), (scn(call("thread_spawn", task=scn(say("the report")), name="one"), call("thread_wait"), say("all over")) + "\r", 2), ("\x0e", 2), ("\x0e", 2), ("/leader other\r", 3)]
+    for step, others in steps:
         t.send(step)
         assert not step.startswith("<") or t.wait_for(r"all over", 15), t.screen.text()
         asleep(t)
         everyone = [t.pid, *descendants(t.pid)]
         count = rouses(everyone, t.pump, 3)
         assert count <= 2, (step[:20], count)
-        # The thread's process was ended a moment later, as it has to be. The view has one that looks after the terminal.
-        assert len(everyone) == 1 + sessions, (step[:20], everyone)
+        # The thread's process was ended a moment later, as it has to be. One looks after the colors of the terminal.
+        assert len(everyone) == 1 + others, (step[:20], everyone)
 
 
 def test_light_sleep_after_an_effect(box):
@@ -269,7 +270,7 @@ def test_light_sleep_ends_with_its_session(box):
     """The process of the main session dies: pib says so and leaves."""
     t = started(box)
     asleep(t)
-    [session] = descendants(t.pid)
+    [session] = sessions_of(t)
     os.kill(session, signal.SIGKILL)
     start = time.time()
     t.close(3)
@@ -292,10 +293,10 @@ def test_light_sleep_ends_with_another_leader(box):
     asleep(t)
     t.send("\x1b1")
     asleep(t)
-    sessions = descendants(t.pid)
+    sessions = sessions_of(t)
     os.kill(max(sessions), signal.SIGKILL)
     t.pump(1)
-    assert descendants(t.pid) == [min(sessions)], sessions
+    assert sessions_of(t) == [min(sessions)], sessions
 
 
 def test_light_sleep_in_a_session(box):
@@ -330,6 +331,7 @@ GROUND = {"light": "\x1b]11;rgb:ffff/ffff/ffff\x1b\\", "dark": "\x1b]11;rgb:1616
 def test_light_first_screen(box):
     """The terminal says nothing of its background: the screen comes all the same. It answers when it likes,
     in pieces and among the keys, and only then may the colors change."""
+    settings(box, theme="system")
     box.env["COLORTERM"] = "truecolor"
     for ground, late in (("dark", False), ("light", False), ("light", True)):
         t = started(box, "--no-threads")

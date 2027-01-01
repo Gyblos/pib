@@ -282,16 +282,16 @@ priv fn run_at_bench(mut h: Hub, n: u64, command: str) needs { Sys } {
 // The ledger
 
 /// Writes a line of the record and tells the front end the same. `text` is it in words.
-priv fn note_grind(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn note_grind(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let ledger: str = h.grinds[n].ledger.clone()
     note_event(mut h, "grind", ledger, move w, text)
 }
 
 /// The same for any record; `kind` is how the front end knows what it is about.
-fn note_event(mut h: Hub, kind: str, ledger: str, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+fn note_event(mut h: Hub, kind: str, ledger: str, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let line: str = w.finish()
     if ledger.len() > 0 { append_text(ledger, "$line\n") }
-    h.events.push(HubEvent { thread: "main", kind: kind.clone(), data: j_parse(line) ?? .Null, text: text.clone() })
+    emit(mut h, HubEvent { thread: "main", kind: kind.clone(), data: j_parse(line) ?? .Null, text: text.clone() })
 }
 
 /// Where the record `kind` with this mark goes, next to the threads of the session, or "" without one.

@@ -119,9 +119,9 @@ fn leader_name(l: Leader) -> str {
 }
 
 /// What the sessions of a leader did lately, as one strip: in each moment, whoever did most.
-priv fn joint_strip(ui: Ui, now: u64, busy: bool, cells: u64) -> Vec<Doing> {
+priv fn joint_strip(h: Hub, now: u64, busy: bool, cells: u64) -> Vec<Doing> {
     let (first, last): (u64, u64) = (now, 0)
-    for p in ui.pulses {
+    for p in h.pulses {
         let n: u64 = p.moments.len()
         if n == 0 { continue }
         if p.moments[0].at < first { first = p.moments[0].at }
@@ -133,7 +133,7 @@ priv fn joint_strip(ui: Ui, now: u64, busy: bool, cells: u64) -> Vec<Doing> {
     let out: Vec<Doing> = []
     for _ in 0..cells { out.push(.Nothing) }
     if last == 0 || to <= first { return out }
-    for p in ui.pulses {
+    for p in h.pulses {
         let one: Vec<Doing> = p.cells(first, to, cells)
         for c in 0..cells {
             if one[c].weight() > out[c].weight() { out[c] = one[c] }
@@ -148,15 +148,15 @@ priv fn leader_card(l: Leader, whole: bool, now: u64) -> LeaderCard {
     for k in 1..h.threads.len() {
         if h.threads[k].status == .Running || h.threads[k].status == .Waiting { card.working += 1 }
     }
-    card.asks = crew_asking(l.ui.crew, h).len()
+    card.asks = crew_asking(l.hub.crew, h).len()
     if card.news == "asks" && card.asks == 0 { card.asks = 1 }
     card.calls = h.asked()
-    card.ready = l.ui.crew.ready
+    card.ready = l.hub.crew.ready
     if !whole { return card }
     let t: view Thread = h.threads[0]
     card.task = last_asked(t)
     card.said = if l.busy { thread_doing(l.ui, h, t) } else if t.error.len() > 0 { one_line(t.error) } else { gist(t.report) }
-    card.strip = joint_strip(l.ui, now, l.busy, 48)
+    card.strip = joint_strip(h, now, l.busy, 48)
     card.context = percent_full(t.context_tokens, h.window_of(t.model))
     card.cost = h.spent
     card.on_plan = h.on_plan
@@ -230,7 +230,7 @@ fn follow_leaders(mut all: Vec<Leader>, at: u64, now: u64) needs { Sys } {
             if all[at].ui.columns is .Some(_) {
                 // In the view a question waits until it is answered or left, whatever else was said.
                 for i in 1..all[k].hub.threads.len() {
-                    if !all[k].hub.threads[i].of_grind && wants_user(all[k].ui, all[k].hub, i) { card.needs += 1 }
+                    if !all[k].hub.threads[i].of_grind && all[k].hub.question_waits(i) { card.needs += 1 }
                 }
                 if card.asks < card.needs { card.asks = card.needs }
             }
@@ -516,6 +516,7 @@ fn show_leader(mut all: Vec<Leader>, from: u64, to: u64) needs { Sys } {
     all[to].ui.theme = all[from].ui.theme.clone()
     all[to].ui.settings.theme = all[from].ui.settings.theme.clone()
     all[to].ui.had = all[from].ui.had.clone()
+    all[to].ui.owed = all[from].ui.owed
     let (width, height): (u64, u64) = (all[from].ui.width, all[from].ui.height)
     if width != all[to].ui.width || height != all[to].ui.height { ui_measure(mut all[to].ui, width, height) }
     let tail: Vec<str> = std.mem.replace(mut all[to].ui.tail, [])
@@ -610,7 +611,6 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     let config: Config = load_config()
     let trust: str = if n.trust.len() > 0 { n.trust.clone() } else { find_trust(mine, config, cwd) }
     mine.awaits_account = true
-    mine.counts_changes = true
     use_project_model(mut mine, config.dir, cwd)
     let undecided: bool = trust == "ask"
     config.use_project(cwd, if undecided { "no" } else { trust })
@@ -646,7 +646,6 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     ui_plugin_notice(mut ui, hub)
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
-    hub.patience_ms = ui.crew.quiet_ms
     let watched: bool = hub.watch_user(all[at].hub.alarms)
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)

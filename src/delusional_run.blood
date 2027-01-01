@@ -164,7 +164,7 @@ exit 0
 // ---------------------------------------------------------------------------------------------
 // The ledger
 
-priv fn note_delusion(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn note_delusion(mut h: Hub, n: u64, move w: std.json.Writer, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let ledger: str = h.delusions[n].ledger.clone()
     note_event(mut h, "delusional", ledger, move w, text)
 }

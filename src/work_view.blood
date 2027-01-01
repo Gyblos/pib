@@ -14,10 +14,10 @@ fn work_offers(h: Hub) -> Vec<(str, str)> {
 
 /// What `/diff` says first of a thread that works in your folder: the files that pib saw it change. The diff of
 /// your folder for them comes after, from the hub.
-fn folder_paths(ui: Ui, h: Hub, i: u64) -> Vec<str> {
+fn folder_paths(h: Hub, i: u64) -> Vec<str> {
     let id: str = h.threads[i].id.clone()
     let paths: Vec<str> = []
-    for c in ui.crew.ledger.claims {
+    for c in h.crew.ledger.claims {
         if c.who == id && !paths.contains(c.file.path) { paths.push(c.file.path.clone()) }
     }
     paths
@@ -50,7 +50,7 @@ fn work_command(mut ui: Ui, mut h: Hub, command: str, rest: str) needs { Sys } {
             ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree to $verb: its changes are in the files themselves.")
             return
         }
-        let paths: Vec<str> = folder_paths(ui, h, i)
+        let paths: Vec<str> = folder_paths(h, i)
         if paths.len() == 0 {
             ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree, and pib saw no file change of its own.")
             return
