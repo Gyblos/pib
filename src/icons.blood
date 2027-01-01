@@ -1,6 +1,6 @@
 /// The icons of the interface. Each one is a single character as wide as a letter, always with a space
 /// after it. With the font of `fonts/` it is a drawing from Hugeicons; without it, `Theme.paint` puts
-/// a common character in its place, so the rest of the code only knows the names.
+/// one of Nerd Fonts or a common character in its place, so the rest of the code only knows the names.
 namespace pib;
 
 const ICON_DONE: str = "\u{F2B00}"
@@ -31,20 +31,45 @@ const ICON_TRUNK: str = "\u{F2B18}"
 const ICON_FORK: str = "\u{F2B19}"
 const ICON_BEND: str = "\u{F2B1A}"
 const ICON_REACH: str = "\u{F2B1B}"
+// What a file is, with ICON_FOLDER and ICON_READ.
+const ICON_IMAGE: str = "\u{F2B1C}"
+const ICON_CODE: str = "\u{F2B1D}"
+const ICON_FILE: str = "\u{F2B1E}"
+const ICON_CONFIG: str = "\u{F2B1F}"
+const ICON_MEDIA: str = "\u{F2B20}"
+const ICON_ARCHIVE: str = "\u{F2B21}"
+const ICON_KEYS: str = "\u{F2B22}"
 
-/// What to show instead of each icon, in the order of their numbers. The last four are
-/// the lines of a tree.
-priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ≡ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦ │ ├ ╰ ─"
-priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / = * * * * > . > * ~ ^ * | + ` -"
+/// Where the drawings come from.
+@derive(Copy, Eq)
+enum IconFont {
+    /// The characters that every font has.
+    None
+    /// The font of `fonts/`.
+    Pib
+    /// Nerd Fonts, which some terminals have inside: what files and tools are, and the rest as `None`.
+    Nerd
+}
+
+/// What to show instead of each icon, in the order of their numbers. From 24 to 27 are the lines of
+/// a tree.
+priv const PLAIN_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ $$ ± ≡ + / ▸ • ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦ │ ├ ╰ ─ ▣ λ · ∷ ♪ ▤ ⊘"
+priv const ASCII_ICONS: str = "+ o + x - . ! $$ ~ = + / / * * * * > . > * ~ ^ * | + ` - % < . : ~ & !"
+priv const NERD_ICONS: str = "✓ ○ ✓ ✗ ■ ◌ ▲ \u{F120} \u{F040} \u{F0F6} \u{F067} \u{F002} \u{F07B} \u{F0AD} ◆ ◆ ◆ » · ↳ ◆ ∴ ⌂ ✦ │ ├ ╰ ─ \u{F03E} \u{F121} \u{F016} \u{F013} \u{F144} \u{F187} \u{F023}"
 
 /// The character for the icon number `n` where its font is missing.
-fn icon_stand_in(n: u64, simple: bool) -> str {
-    let all: Vec<str> = std.text.split(if simple { ASCII_ICONS } else { PLAIN_ICONS }, " ")
+priv fn icon_stand_in(n: u64, kind: str) -> str {
+    let all: Vec<str> = std.text.split(kind, " ")
     if n < all.len() { all[n].clone() } else { " " }
 }
 
 /// `text` with common characters for its icons.
-fn without_icons(text: str, simple: bool) -> str {
+fn without_icons(text: str, simple: bool) -> str { icons_as(text, if simple { ASCII_ICONS } else { PLAIN_ICONS }) }
+
+/// `text` with the icons of Nerd Fonts.
+fn nerd_icons(text: str) -> str { icons_as(text, NERD_ICONS) }
+
+priv fn icons_as(text: str, kind: str) -> str {
     let b: [u8] = text
     let out: str = ""
     let from: u64 = 0
@@ -56,12 +81,57 @@ fn without_icons(text: str, simple: bool) -> str {
             continue
         }
         out.push(text[from..i])
-        out.push(icon_stand_in((b[i + 3] - 0x80).to_u64(), simple))
+        out.push(icon_stand_in((b[i + 3] - 0x80).to_u64(), kind))
         i += 4
         from = i
     }
     out.push(text[from..])
     out
+}
+
+/// The font to draw with when the settings say `wanted`. By `auto`, Nerd Fonts in the terminals that have
+/// it inside. In tmux and the like one can't know which terminal is behind.
+fn icon_font(wanted: str) -> IconFont needs { std.sys.Env } {
+    if wanted == "pib-mono" { return .Pib }
+    if wanted == "nerd-font" { return .Nerd }
+    if wanted != "auto" { return .None }
+    for name in ["TMUX", "STY", "ZELLIJ"] { if (env_get(name) ?? "").len() > 0 { return .None } }
+    let (program, term): (str, str) = (env_get("TERM_PROGRAM") ?? "", env_get("TERM") ?? "")
+    if program == "ghostty" || program == "WezTerm" || term == "xterm-ghostty" || term == "xterm-kitty" { .Nerd } else { .None }
+}
+
+/// A name whose file may hold keys: it is not for the screen, which others may see.
+fn holds_keys(path: str) -> bool {
+    let n: str = std.text.lower(last_part(path))
+    if n.ends_with(".example") || n.ends_with(".sample") { return false }
+    for e in [".pem", ".key", ".p12", ".pfx", ".keystore"] {
+        if n.ends_with(e) { return true }
+    }
+    n.starts_with(".env") || n.starts_with("id_") || n == ".npmrc" || n == ".netrc" || n.starts_with("credentials") || n.starts_with("secrets") || n == "auth.json"
+}
+
+/// The endings of each kind of file that is not code.
+priv const KINDS: str = "image png jpg jpeg gif webp bmp ico svg heic heif tif tiff avif psd
+text md mdx markdown txt rst adoc pdf doc docx odt rtf tex log
+config json jsonc json5 yaml yml toml ini cfg conf env properties lock plist xml csv tsv editorconfig gitignore gitattributes gitmodules dockerignore
+media mp4 mov mkv webm avi m4v mp3 wav ogg flac m4a aac aiff
+archive zip tar gz tgz xz bz2 zst 7z rar jar dmg iso"
+
+/// What the file at `path` is, by its name: its icon and its color. A folder ends in `/`.
+fn file_icon(path: str) -> (str, str) {
+    if path.ends_with("/") { return (ICON_FOLDER, ROSE) }
+    if holds_keys(path) { return (ICON_KEYS, WARN) }
+    let name: str = std.text.lower(last_part(path))
+    let ending: str = name[(std.text.rfind(name, ".") ?? return if tongue(name).name.len() > 0 { (ICON_CODE, GOOD) } else { (ICON_FILE, DIM) }) + 1..].clone()
+    for line in std.text.split(KINDS, "\n") {
+        if !"$line ".contains(" $ending ") { continue }
+        if line.starts_with("image") { return (ICON_IMAGE, MAUVE) }
+        if line.starts_with("text") { return (ICON_READ, "") }
+        if line.starts_with("config") { return (ICON_CONFIG, DIM) }
+        if line.starts_with("media") { return (ICON_MEDIA, MAUVE) }
+        return (ICON_ARCHIVE, DIM)
+    }
+    if tongue(ending).name.len() > 0 { (ICON_CODE, GOOD) } else { (ICON_FILE, DIM) }
 }
 
 /// The icon of a tool.
@@ -75,6 +145,14 @@ fn tool_icon(name: str) -> str {
 test "every icon has something to show without its font" {
     assert without_icons("a $ICON_RUN b $ICON_HOME", false) == "a $$ b ⌂"
     assert without_icons("$ICON_BAD é", true) == "x é"
-    assert std.text.split(PLAIN_ICONS, " ").len() == std.text.split(ASCII_ICONS, " ").len()
+    for other in [ASCII_ICONS, NERD_ICONS] { assert std.text.split(PLAIN_ICONS, " ").len() == std.text.split(other, " ").len() }
+    assert nerd_icons("$ICON_FOLDER src $ICON_GOOD") == "\u{F07B} src ✓" && text_width(nerd_icons(ICON_FOLDER)) == 1
     assert text_width(ICON_DONE) == 1 && text_width(without_icons(ICON_DONE, false)) == 1
+}
+
+test "the icon of a file says what it is" {
+    for (path, icon) in [("src/", ICON_FOLDER), ("a/photo.PNG", ICON_IMAGE), ("README.md", ICON_READ), ("src/main.ts", ICON_CODE), ("x.blood", ICON_CODE), ("Makefile", ICON_CODE), ("package.json", ICON_CONFIG), (".gitignore", ICON_CONFIG), ("clip.mov", ICON_MEDIA), ("a.tar.gz", ICON_ARCHIVE), ("app/.env", ICON_KEYS), ("LICENSE", ICON_FILE), ("x.unknown", ICON_FILE), ("archive", ICON_FILE)] {
+        assert file_icon(path).0 == icon
+    }
+    assert holds_keys("/a/.env.local") && holds_keys("x/server.pem") && !holds_keys(".env.example") && !holds_keys("environment.ts")
 }

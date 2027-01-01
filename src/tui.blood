@@ -1026,9 +1026,9 @@ fn print_again(mut ui: Ui) {
 }
 
 /// The theme with what the settings say of it.
-fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme {
+fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme needs { std.sys.Env } {
     let t: Theme = look_theme(look_named(s.theme), dark, depth, simple)
-    t.icons = s.icons
+    t.icons = icon_font(s.icons)
     if !s.shine {
         for k in 61..70 { t.codes[k] = t.codes[60].clone() }
     }

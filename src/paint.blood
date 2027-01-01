@@ -108,8 +108,8 @@ struct Theme {
     depth: Depth
     /// Only characters that any terminal has.
     simple: bool = false
-    /// The font has the icons of `icons.blood`.
-    icons: bool = false
+    /// Where the icons of `icons.blood` come from.
+    icons: IconFont = .None
     /// Whose background is behind.
     look: Look = .Own
     /// What to send for each name from 900.
@@ -272,7 +272,7 @@ priv fn simple_char(c: u32) -> str {
 
 /// `text` as the terminal has to get it.
 fn Theme.paint(t: Theme, text: str) -> str {
-    let source: str = if t.icons && !t.simple { text.clone() } else { without_icons(text, t.simple) }
+    let source: str = if t.simple || t.icons == .None { without_icons(text, t.simple) } else if t.icons == .Nerd { nerd_icons(text) } else { text.clone() }
     if t.simple {
         let text: str = source.clone()
         source = ""

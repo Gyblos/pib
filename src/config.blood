@@ -116,8 +116,9 @@ pub struct Settings {
     pub hide_thinking: bool = false
     /// `dark`, `light`, or anything else for what suits the terminal.
     pub theme: str = "black"
-    /// The font of the terminal has the icons of `fonts/`.
-    pub icons: bool = false
+    /// Where the icons come from: `auto`, `pib-mono` (or true) for the font of `fonts/`, `nerd-font`, or
+    /// `off` (or false) for none.
+    pub icons: str = "auto"
     /// A light goes over what is working.
     pub shine: bool = true
     /// Blood in the branches of the threads that work, and what a swarm appears with: `veins` or
@@ -739,7 +740,7 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     if j_str(doc, "sessionDir") is .Some(v) { s.session_dir = v }
     s.skill_commands = j_bool_or(doc, "enableSkillCommands", s.skill_commands)
     s.theme = j_str_or(doc, "theme", s.theme)
-    s.icons = j_bool_or(doc, "icons", s.icons)
+    s.icons = if j_bool(doc, "icons") is .Some(on) { if on { "pib-mono" } else { "off" } } else { j_str_or(doc, "icons", s.icons) }
     s.shine = j_bool_or(doc, "shine", s.shine)
     s.effects = j_str_or(doc, "effects", if j_bool_or(doc, "effects", s.effects) { "on" } else { "off" }) != "off"
     s.swarm_effect = known_value(doc, "swarmEffect", "veins swarm off", s.swarm_effect)

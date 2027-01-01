@@ -190,7 +190,7 @@ fn take_drops(paths: Vec<str>, cwd: str, home: str, had: Vec<Drop>) -> (Vec<Drop
         } else if !(cwd.len() > 1 && path.starts_with("$cwd/")) {
             note = "$note · in ${short_path(folder_above(path), home)}"
         }
-        let d: Drop = Drop { label: label_for(if image { "▣" } else if folder { "▸" } else { "≡" }, path, if folder { "/" } else { "" }, taken), path: path.clone(), text: sent_path(path, cwd), note }
+        let d: Drop = Drop { label: label_for(if image { ICON_IMAGE } else { file_icon(if folder { "$path/" } else { path }).0 }, path, if folder { "/" } else { "" }, taken), path: path.clone(), text: sent_path(path, cwd), note }
         taken.push(d.clone())
         out.push(d)
     }
