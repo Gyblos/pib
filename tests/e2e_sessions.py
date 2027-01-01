@@ -175,7 +175,7 @@ def test_session_busy_question(box):
 
     def asked(answer, *args):
         t = box.term("--no-threads", *args)
-        assert t.wait_for(rf"{BUSY}[\s\S]*1  Work on a copy[\s\S]*2  Start a new[\s\S]*3  Leave[\s\S]*Choose 1-3:", 10), t.screen.text()
+        assert t.wait_for(rf"{BUSY}[\s\S]*❯ Work on a copy of it\n  Start a new session\n  Leave\n", 10), t.screen.text()
         t.send(answer + "\r")
         return t
 

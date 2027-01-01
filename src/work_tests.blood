@@ -178,10 +178,10 @@ test "discard names what goes, then removes the worktree and its branch and noth
         let (dir, w) = worktree_case("discard")
         sh_in("$dir/wt", "printf 'four\\n' >> a.txt; git commit -qam four; printf 'x\\n' > u.txt; mkdir cache && printf 'x\\n' > cache/big.bin")
         let plan: str = match work_discard_plan(w.clone()) {
-            .Ok(run) => work_plan_of(run, work_diff_of(run.look.clone(), run.look.base.clone())),
+            .Ok(run) => std.text.join(work_plan(run, work_diff_of(run.look.clone(), run.look.base.clone())), "\n"),
             .Err(why) => { must(false, why); return },
         }
-        must(plan.contains("1 commit on pib/t1-abc") && plan.contains("cache/") && plan.contains("u.txt") && plan.contains("do not change"), plan)
+        must(plan.contains("1 commit on pib/t1-abc") && plan.contains("cache/") && plan.contains("u.txt") && plan.contains("does not change"), plan)
         let before: str = fingerprint("$dir/work")
         let gone: WorkDropped = work_discard(w.clone())
         must(gone.done, gone.text)
@@ -318,7 +318,7 @@ test "what a thread adds to git by force is in its diff, its apply and the plan 
         for f in d.files.clone() { names.push(f.path.clone()) }
         must(names.contains("dist/out") && names.contains("dist/again"), std.text.join(names, ","))
         let plan: str = match work_discard_plan(w.clone()) {
-            .Ok(run) => work_plan_of(run, work_diff_of(run.look.clone(), run.look.base.clone())),
+            .Ok(run) => std.text.join(work_plan(run, work_diff_of(run.look.clone(), run.look.base.clone())), "\n"),
             .Err(why) => { must(false, why); return },
         }
         must(plan.contains("dist/out"), plan)
@@ -357,9 +357,9 @@ test "when the files that git ignores can't be listed, the plan and the diff say
         run.look.ignored_known = false
         run.look.head_branch = "pib/t1-abc"
         let d: WorkDiff = WorkDiff { base: "b", tree: "t", ignored_known: false }
-        let plan: str = work_plan_of(run.clone(), d.clone())
+        let plan: str = std.text.join(work_plan(run.clone(), d.clone()), "\n")
         must(plan.contains("not known: they may go too"), plan)
-        must(work_diff_text("t1", d.clone(), false).contains("could not be listed"), "the diff")
+        must(ignored_lines(d)[0].contains("could not be listed"), "the diff")
     }
 }
 
@@ -487,4 +487,14 @@ test "a patch in JSON is cut at the end of a line, and says so" {
     run.look.patch.push(43)
     run.look.patch.push(255)
     assert work_json(run) == "${whole[0..whole.len() - 6]}true}"
+}
+
+test "a patch of git becomes the lines of an edit, with their numbers" {
+    let patch: str = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -2,3 +2,3 @@ head\n same\n--- a rule\n+++ a sum\n end\n@@ -9 +9,2 @@\n-x\n\\ No newline at end of file\n+x\n+y\ndiff --git a/new one.txt b/new one.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new one.txt\n@@ -0,0 +1 @@\n+hi\ndiff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n"
+    let parts: Vec<PatchPart> = patch_parts(patch)
+    assert parts.len() == 3 && parts[0].path == "a.txt" && parts[1].path == "new one.txt" && parts[1].kind == "A" && parts[2].binary
+    assert std.text.join(parts[0].lines, "|") == " 2 same|-3 -- a rule|+3 ++ a sum| 4 end|...|-9 x|+9 x|+10 y"
+    assert parts[0].added == 3 && parts[0].removed == 2 && parts[1].lines == ["+1 hi"]
+    let card: str = without_codes(std.text.join(work_card("hero", files_of(parts), parts, CardPlace { width: 80, whole: true }, "", ""), "\n"), "")
+    assert card.starts_with("hero  3 files  +4 -2\n") && card.contains("Edit a.txt  +3 -2\n") && card.contains("New new one.txt  +1 -0\n") && card.contains("Edit p.png  binary")
 }

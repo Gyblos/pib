@@ -8,11 +8,16 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 - A very fast answer shows sooner, with less than half of the processor time. ([#83](https://github.com/gilbertsahumada/pib/pull/83))
 - A long session opens in two thirds of the time and memory. ([#84](https://github.com/gilbertsahumada/pib/pull/84))
+- pib speaks plainer: `/settings` says "yes", "no limit" or "one at a time" and keeps its values in one column, `/help` is aligned, an error says what could not be done, and output that is cut says which key shows it all. ([#91](https://github.com/gilbertsahumada/pib/pull/91))
+- In a narrow window, or with a long path, the first lines no longer break in pieces. ([#91](https://github.com/gilbertsahumada/pib/pull/91))
 - While a request is sent again there is one line that says when and why, and an error is said once. A message that got no answer goes back to the box. ([#88](https://github.com/gilbertsahumada/pib/pull/88))
+- `/diff` shows what a thread did as the edits of a chat, with colors, line numbers and its name. `/discard` asks with a list that starts at "No, keep it", instead of a second command. ([#92](https://github.com/gilbertsahumada/pib/pull/92))
+- The first start is easier: the question about trusting a folder has colors and arrows and starts at the answer that risks nothing, and `/login` begins with Claude, GPT, Gemini and OpenRouter. The question about a session that is open elsewhere looks the same. ([#93](https://github.com/gilbertsahumada/pib/pull/93))
 
 ### Fixed
 
 - pib could say that nothing was left of a folder when git had brought its branch back while it was being deleted. ([#95](https://github.com/gilbertsahumada/pib/pull/95))
+- A message written as soon as `pib -c` opened went without what the main session still had to know about its threads. Now it waits that instant. ([#94](https://github.com/gilbertsahumada/pib/pull/94))
 - Making the window narrower left copies of the box, or of the threads at work, on the screen. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
 - The board said "done" of a thread that had ended with a question for you. Now it shows the question. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
 - When a plugin that stays running died but had left something open, the next question to it waited 5 seconds and was lost. Now it starts again and gets it. ([#72](https://github.com/gilbertsahumada/pib/issues/72))

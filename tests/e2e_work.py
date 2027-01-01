@@ -56,35 +56,33 @@ def test_tui_work_commands(box):
     t.send("/threads\r")
     assert t.wait_for(r"Threads", 10), t.screen.text()
     t.send("d")
-    assert t.wait_for(r"t1 changed 3 files since it started", 10), t.screen.text()
-    t.send("/diff t1\r")
-    assert t.wait_for(r"t1 changed 3 files since it started", 10), t.screen.text()
-    assert t.wait_for(r"M\s+value\.txt\s+\+1 -1", 5) and t.wait_for(r"A\s+after\.txt\s+\+1 -0", 5), t.screen.text()
-    assert t.wait_for(r"\+200", 5) and "made.txt" in t.screen.text(), t.screen.text()
+    assert t.wait_for(r"\nwt  3 files  \+3 -1\n", 10), t.screen.text()
+    t.send("/diff wt\r")
+    assert t.wait_for(r"wt  3 files  \+3 -1\n[\s\S]*\nwt  3 files  \+3 -1\n", 10), t.screen.text()
+    assert t.wait_for(r"New after\.txt  \+1 -0\n[\s\S]*New made\.txt  \+1 -0\n[\s\S]*Edit value\.txt  \+1 -1\n\s+1 - +100\n\s+1 \+ +200\n", 5), t.screen.text()
+    assert t.wait_for(r"/apply wt puts it in your folder · /discard wt throws it away", 5), t.screen.text()
     assert snapshot(box) == before, "/diff changed the folder"
-    t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 3 files to your folder", 10), t.screen.text()
-    assert t.wait_for(r"Nothing is committed", 5), t.screen.text()
-    assert t.wait_for(r"git status", 5), t.screen.text()
+    t.send("/apply wt\r")
+    assert t.wait_for(r"✓ wt  in your folder now  3 files  \+3 -1\n  Nothing is committed", 10), t.screen.text()
     assert box.read("value.txt") == "200\n" and box.read("made.txt") == "made\n" and box.read("after.txt") == "after\n"
     assert box.read("mine.txt") == "one\ntwo\n" and box.read("notes.txt") == "not committed\n"
     assert git(box, "rev-parse", "HEAD") == before[1], "a commit was made in the folder"
     assert " M value.txt" in git(box, "status", "--porcelain"), git(box, "status", "--porcelain")
     [name] = worktrees(box)
     after_apply = snapshot(box)
-    # The plan comes first, and nothing goes until it is said again.
-    t.send("/discard t1\r")
-    assert t.wait_for(r"Discarding removes the worktree", 10), t.screen.text()
-    assert t.wait_for(r"Nothing is removed yet: /discard t1 yes removes it", 5), t.screen.text()
-    assert worktrees(box) == [name], worktrees(box)
+    # It is asked first, and Enter keeps it.
+    t.send("/discard wt\r")
+    assert t.wait_for(r"Throw away the work of wt\? ─[\s\S]*3 files  \+3 -1  after\.txt, made\.txt, value\.txt\n\s+1 commit on pib/\S+ lost, unless you have merged it\.\n[\s\S]*❯ No, keep it", 10), t.screen.text()
+    t.send("\r")
+    assert t.wait_for(r"Ask for anything", 5) and worktrees(box) == [name], worktrees(box)
     # On the board, `D` asks the same way.
     t.send("/threads\r")
     assert t.wait_for(r"Threads", 10), t.screen.text()
     t.send("D")
-    assert t.wait_for(r"Nothing is removed yet: /discard t1 yes removes it", 10), t.screen.text()
+    assert t.wait_for(r"Throw away the work of wt\?[\s\S]*Yes, throw it away", 10), t.screen.text()
     assert worktrees(box) == [name], worktrees(box)
-    t.send("/discard t1 yes\r")
-    assert t.wait_for(r"Removed the worktree[\s\S]*its\s+branch\s+pib/", 15), t.screen.text()
+    t.send("2\r")
+    assert t.wait_for(r"✓ wt  its work is thrown away", 15), t.screen.text()
     assert worktrees(box) == [], worktrees(box)
     assert git(box, "for-each-ref", "--format=%(refname)", "refs/heads/pib/") == "", "the branch is still there"
     assert snapshot(box) == after_apply, "/discard changed the folder"
@@ -147,12 +145,13 @@ def test_tui_columns_work_keys(box):
     see(r"✓ hero +made it")
     t.send("\x1b[C")
     t.send("d")
-    see(r"t1 changed 2 files since it started")
+    see(r"hero  2 files  \+2 -1")
     t.send("D")
-    see(r"Nothing is removed yet: /discard t1 yes removes it")
+    see(r"Throw away the work of hero\?[\s\S]*❯ No, keep it")
+    t.send("\x1b", 0.3)
     assert not os.path.exists(os.path.join(box.work, "made.txt"))
     t.send("a")
-    see(r"Applied 2 files to your folder")
+    see(r"✓ hero  in your folder now  2 files  \+2 -1")
     assert box.read("made.txt") == "made\n" and box.read("value.txt") == "200\n"
     end(t)
     assert len(worktrees(box)) == 1, worktrees(box)
@@ -171,11 +170,11 @@ def test_tui_work_in_the_folder(box):
     after = snapshot(box)
     assert after != before and box.read("value.txt") == "300\n"
     t.send("/diff t1\r")
-    assert t.wait_for(r"t1 works in your folder, so it has no worktree", 10), t.screen.text()
-    assert t.wait_for(r"Files pib saw it change: value\.txt", 5) and t.wait_for(r"\+300", 5), t.screen.text()
+    assert t.wait_for(r"inplace  1 file  \+1 -1\n[\s\S]*Edit value\.txt  \+1 -1\n[\s\S]*\+ +300", 10), t.screen.text()
+    assert t.wait_for(r"inplace works in your folder, so this is what your folder has changed", 5), t.screen.text()
     assert snapshot(box) == after, "/diff changed the folder"
     t.send("/apply t1\r")
-    assert t.wait_for(r"has no worktree to apply", 10), t.screen.text()
+    assert t.wait_for(r"inplace works in your folder, so it has no worktree to apply", 10), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
     assert snapshot(box) == after and worktrees(box) == []
@@ -204,7 +203,7 @@ def test_tui_work_linked_folder(box):
     before = subprocess.run(["git", "-C", main, "status", "--porcelain"], check=True, env=box.env, capture_output=True, text=True).stdout
     t = thread_in(box, "echo new >src/new.txt")
     t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 1 file to your folder \(src/new\.txt\)", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  in your folder now  1 file  \+1 -0", 15), t.screen.text()
     assert os.path.exists(os.path.join(box.work, "src", "new.txt")), "the changes did not reach the linked folder"
     assert not os.path.exists(os.path.join(main, "src", "new.txt")), "the changes went to the checkout"
     assert subprocess.run(["git", "-C", main, "status", "--porcelain"], check=True, env=box.env, capture_output=True, text=True).stdout == before
@@ -221,7 +220,7 @@ def test_tui_work_noprefix(box):
     git(box, "config", "diff.submodule", "log")
     t = thread_in(box, "mkdir -p src && echo new >src/new.txt")
     t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 1 file to your folder \(src/new\.txt\)", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  in your folder now  1 file  \+1 -0", 15), t.screen.text()
     assert box.read("src/new.txt") == "new\n" and not os.path.exists(os.path.join(box.work, "new.txt"))
     assert git(box, "status", "--porcelain", "-uall", "--", "src") == "?? src/new.txt", git(box, "status", "--porcelain", "-uall")
     t.send("\x04")
@@ -254,9 +253,10 @@ def test_tui_work_forced_file(box):
     t = thread_in(box, "mkdir dist && echo built >dist/out && git add -f dist/out && git commit -qm built")
     t.send("/discard t1\r")
     # The plan names it among the changed files, not only the command that the thread ran.
-    assert t.wait_for(r"since it started \(\+1 -0\): dist/out", 15), t.screen.text()
+    assert t.wait_for(r"Throw away the work of w\?[\s\S]*1 file  \+1 -0  dist/out", 15), t.screen.text()
+    t.send("\x1b", 0.3)
     t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 1 file to your folder \(dist/out\)", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  in your folder now  1 file  \+1 -0", 15), t.screen.text()
     assert box.read("dist/out") == "built\n"
     t.send("\x04")
     assert t.close() == 0, t.status
@@ -267,7 +267,7 @@ def test_tui_work_after_discard(box):
     repo(box)
     t = thread_in(box, "echo x >src/b")
     t.send("/discard t1 yes\r")
-    assert t.wait_for(r"Removed the worktree", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  its work is thrown away", 15), t.screen.text()
     t.send("/go t1\r")
     assert t.wait_for(r"Write to it", 10), t.screen.text()
     t.send("still here?\r")
@@ -294,7 +294,7 @@ def test_tui_work_diff_escapes(box):
     t = thread_in(box, r"printf 'a\033]0;HACKED\007\033[31mred\n' >src/e.txt 2>/dev/null || { mkdir -p src; printf 'a\033]0;HACKED\007\033[31mred\n' >src/e.txt; }")
     start = len(t.raw)
     t.send("/diff t1\r")
-    assert t.wait_for(r"changed 1 file", 15), t.screen.text()
+    assert t.wait_for(r"\nw  1 file  \+1 -0", 15), t.screen.text()
     assert b"\x1b]0;HACKED" not in t.raw[start:], "an escape of the file reached the terminal"
     t.send("\x04")
     assert t.close() == 0, t.status
@@ -318,14 +318,14 @@ def test_tui_work_second_apply(box):
     repo(box)
     t = thread_in(box, "echo 200 > value.txt; echo made > made.txt")
     t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 2 files to your folder", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  in your folder now  2 files  ", 15), t.screen.text()
     t.send("/go t1\r")
     assert t.wait_for(r"Write to it", 5), t.screen.text()
     t.send(scn(call("bash", command="echo more >> made.txt; echo third > third.txt"), say("went on")) + "\r")
     assert t.wait_for(r"\n\s*went on\s*\n", 15), t.screen.text()
     t.send("/main\r")
     t.send("/apply t1\r")
-    assert t.wait_for(r"Applied 2 files, changed since the last /apply, to your folder", 15), t.screen.text()
+    assert t.wait_for(r"✓ w  in your folder now  2 files, new since the last /apply", 15), t.screen.text()
     assert (box.read("value.txt"), box.read("made.txt"), box.read("third.txt"), box.read("mine.txt")) == ("200\n", "made\nmore\n", "third\n", "one\ntwo\n")
     t.send("/apply t1\r")
     assert t.wait_for(r"nothing new since the last /apply", 15), t.screen.text()

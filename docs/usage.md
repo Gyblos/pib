@@ -356,7 +356,7 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 | Enter | Go into it |
 | `m` | Send it a message |
 | `s` | Stop it and the threads under it. It asks first |
-| `d`, `a`, `D` | Show what it changed, apply it to your folder, or say what discarding would remove: nothing goes until `/discard <id> yes` |
+| `d`, `a`, `D` | Show what it changed, apply it to your folder, or throw it away: it says what would go and asks first |
 | Tab, Esc, `q` | Back to the chat |
 
 ### Colors and fonts
@@ -545,6 +545,7 @@ A command that the model runs starts without the provider keys in its environmen
 
 The first time you start pib in a folder that has files for the agent, it lists them and asks whether you trust the folder: `AGENTS.md`, `CLAUDE.md` (also in the folders above), `.agents/skills`, settings, skills, prompts and system prompts in `.pib/` or `.pi/`, and each [plugin](plugins.md) in `.pib/plugins/`, which you also have to allow. Until you do, they are left out. Your own files, in your home and in pib's directory, are always used.
 
+- It starts at "Leave those files out, this time only", so Enter risks nothing. A number goes to its answer, and Enter gives it; Ctrl+C leaves pib.
 - Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
 - If `trust.json` is there but cannot be read or is not valid, no folder is trusted, whatever `defaultProjectTrust` says, and pib writes nothing to it until you fix or remove it. `--approve` still works.
 - With `--mode rpc --threads`, pib asks [the program that drives it](rpc.md#trust).

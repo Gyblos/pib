@@ -1,0 +1,173 @@
+/// The questions that come before the interface: whether a folder is trusted, and what to do with a session that
+/// is open elsewhere. They look and work like its lists. A terminal that can't show them gets the plain question
+/// with numbers of `trust.blood`.
+namespace pib;
+
+/// The answer to a question.
+enum First {
+    Chose { id: str },
+    /// Esc: whoever asks says what that means.
+    Left,
+    /// Ctrl+C, Ctrl+D or the end of the terminal: pib ends.
+    Ended,
+    /// The question could not be shown here.
+    Unseen,
+}
+
+/// The screen of its own: what was on the terminal is there again afterwards.
+priv const ASKING_ON: str = "\u{1b}[?1049h\u{1b}[?7l\u{1b}[>1u"
+priv const ASKING_OFF: str = "\u{1b}[<u\u{1b}[?7h\u{1b}[?25h\u{1b}[?1049l"
+
+priv fn size_of(term: std.os.Fd) -> (u64, u64) needs { std.sys.Tty } {
+    let size: Option<std.sys.Winsize> = try {
+        Option.Some(std.sys.Tty.winsize(term)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if size is .Some(s) && s.cols > 0 && s.rows > 0 { (s.cols.to_u64(), s.rows.to_u64()) } else { (80, 24) }
+}
+
+/// Asks `p` on a screen of its own, before there is an interface. `body` says what it is about in that many columns
+/// and rows.
+priv fn ask_alone(config: Config, move p: Picker, body: fn(str, u64, u64) -> Vec<str>, about: str) -> First needs { Sys, std.sys.Tty, Termios } {
+    if few_characters() { return .Unseen }
+    let term: std.os.Fd = try {
+        std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?
+    } catch {
+        std.sys.IoError { .. } => return .Unseen,
+    }
+    // What was typed before the question was there does not answer it.
+    let early: std.bytes.Bytes = std.bytes.Bytes.new()
+    let before: TerminalMode = match take_terminal(term, mut early) {
+        .Some(mode) => mode,
+        .None => {
+            std.sys.Fs.close_quiet(move term)
+            return .Unseen
+        },
+    }
+    let depth: Depth = color_depth()
+    let theme: Theme = ui_theme(config.settings, wants_dark(theme_here(config.settings.theme, depth)), depth, false)
+    let keys: KeyReader = new_key_reader()
+    let b: Bindings = load_bindings(std.path.join(config.dir, "keybindings.json"))
+    ui_write(ASKING_ON)
+    let said: First = .Ended
+    let shown: str = ""
+    loop {
+        let (width, height) = size_of(term)
+        p.body = body(about, width, height)
+        let (lines, row, _) = p.lines(width, height)
+        let screen: str = "\u{1b}[?25l\u{1b}[H"
+        for k in 0..std.num.min(lines.len(), height) { screen.push("${if k > 0 { "\r\n" } else { "" }}\u{1b}[K${theme.paint(lines[k])}") }
+        screen.push("\u{1b}[J\u{1b}[${row + 1};1H")
+        if screen != shown {
+            ui_write(screen)
+            shown = screen
+        }
+        // Now and then the window is measured again.
+        if !read_stdin(mut keys.pending, 200000000) { break }
+        let over: bool = false
+        // A lone Esc is one when nothing follows it.
+        let flush: bool = keys.pending.len() > 0 && keys.pending.len() < 3
+        if flush { let _ = read_stdin(mut keys.pending, 30000000) }
+        loop {
+            let press: Press = keys.next(flush && keys.pending.len() < 3) ?? break
+            if press.key == "ctrl+c" || press.key == "ctrl+d" {
+                over = true
+                break
+            }
+            match p.press(b, press) {
+                .Chosen => { said = .Chose { id: p.selected_id() }; over = true },
+                .Cancelled => { said = .Left; over = true },
+                _ => {},
+            }
+            if over { break }
+        }
+        if over { break }
+    }
+    ui_write(ASKING_OFF)
+    give_terminal_back(term, before)
+    std.sys.Fs.close_quiet(move term)
+    said
+}
+
+/// What the question about a folder is about: the folder, its files, and what they can do. The names take the rows that
+/// are left, and it says how many more there are.
+priv fn trust_body(about: str, width: u64, height: u64) -> Vec<str> {
+    let f: Vec<str> = std.text.split(about, "\n")
+    let room: u64 = if width > 12 { width - 4 } else { 8 }
+    let out: Vec<str> = [fitted_path(f[0], room), "", "It has files that tell the agent how to behave:"]
+    let after: Vec<str> = ["In a folder you don't know, they could make the agent run harmful commands."]
+    if f[1] == "plugins" { after.push("Its plugins are programs: each one runs only after you allow it with /plugins, also in a folder that you trust.") }
+    // The title, the answers with a line before them, and the keys.
+    let taken: u64 = out.len() + 9
+    for line in after { taken += wrap_text(line, room).len() }
+    let most: u64 = if height > taken + 1 { height - taken } else { 1 }
+    let (row, rows): (str, u64) = ("", 0)
+    for k in 2..f.len() {
+        let next: str = if row.len() == 0 { cut_text(f[k], room) } else { "$row  ${f[k]}" }
+        if text_width(next) > (if rows + 1 >= most && k + 1 < f.len() && room > 30 { room - 14 } else { room }) {
+            if rows + 1 >= most {
+                row = "$row  and ${f.len() - k} more"
+                break
+            }
+            out.push("$BOLD$row$PLAIN")
+            rows += 1
+            next = cut_text(f[k], room)
+        }
+        row = next
+    }
+    out.push("$BOLD$row$PLAIN")
+    for line in after { out.push(line.clone()) }
+    out
+}
+
+/// Asks the user whether `cwd` is trusted, starting at the answer that risks nothing, and saves it. Returns `yes` or
+/// `no`, or nothing when they left pib.
+pub fn ask_trust_first(o: Options, config: Config, cwd: str) -> Option<str> needs { Sys, std.sys.Tty, Termios } {
+    let choices: Vec<Choice> = []
+    for (k, text) in trust_choices(config, cwd) { choices.push(Choice { id: "$k", text: text.clone() }) }
+    let p: Picker = new_picker("trust", "Do you trust this folder?", choices, "")
+    p.question = true
+    p.help = "↑↓ or 1-${p.choices.len()} choose · Enter answers · Ctrl+C leaves"
+    let about: str = "${one_line(short_path(cwd, config.home))}\n${if project_plugin_dirs(cwd, config.home, config.dir).len() > 0 { "plugins" } else { "" }}"
+    for name in project_resources(cwd, config.home, config.dir, runs_pi(o)) { about.push("\n${one_line(name)}") }
+    match ask_alone(config, move p, trust_body, about) {
+        .Chose { id } => {
+            let (answer, problem) = settle_trust(config, cwd, std.text.parse_u64(id) ?? 0)
+            if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
+            .Some(answer)
+        },
+        .Left => .Some("no"),
+        .Ended => .None,
+        .Unseen => .Some(ask_trust(o, config, cwd)),
+    }
+}
+
+priv fn busy_body(about: str, _width: u64, _height: u64) -> Vec<str> { [about.clone()] }
+
+/// Asks what to do with a session that is open in another pib: 1 to work on a copy, 2 to start a new one, or 0 to leave.
+pub fn ask_busy_first(config: Config, which: str) -> u64 needs { Sys, std.sys.Tty, Termios } {
+    let about: str = "If both went on with it, what one of them says would be lost."
+    let p: Picker = new_picker("busy", "$which is open in another pib", [Choice { id: "1", text: "Work on a copy of it" }, Choice { id: "2", text: "Start a new session" }, Choice { id: "0", text: "Leave" }], "")
+    p.question = true
+    p.help = "↑↓ or 1-3 choose · Enter answers · Esc leaves"
+    match ask_alone(config, move p, busy_body, about) {
+        .Chose { id } => std.text.parse_u64(id) ?? 0,
+        .Unseen => {
+            let _ = out_text("$which is open in another pib. $about\n\n  1  Work on a copy of it\n  2  Start a new session\n  3  Leave\n")
+            ask_number(3) % 3
+        },
+        _ => 0,
+    }
+}
+
+test "the question about a folder names its files, and says how many don't fit" {
+    let files: str = ""
+    for k in 0..40 { files.push("\n.pib/skills/number-$k") }
+    let body: Vec<str> = trust_body("~/work/shop\n$files", 60, 20)
+    assert body[0] == "~/work/shop" && without_codes(body[3], "").starts_with(".pib/skills/number-0") && body.len() <= 12
+    let names: str = without_codes(body[body.len() - 2], "")
+    assert names.contains(" and ") && names.ends_with(" more") && text_width(names) <= 56
+    let few: Vec<str> = trust_body("/w\nplugins\nAGENTS.md\n.pi/settings.json", 80, 30)
+    assert without_codes(few[3], "") == "AGENTS.md  .pi/settings.json" && few[5].contains("plugins are programs") && few.len() == 6
+}

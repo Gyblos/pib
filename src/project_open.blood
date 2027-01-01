@@ -85,7 +85,7 @@ fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: s
     let config: Config = Config { dir, home, settings: load_settings(all[at].hub.config.dir), models: [] }
     let answer: str = if trust.len() > 0 { trust.clone() } else { find_trust(mine, config, p.folder) }
     if answer == "ask" {
-        ask_on_shelf(mut all[at].ui, p.id, chat, trust_question(mine, config, p.folder), trust_answers(config, p.folder))
+        ask_on_shelf(mut all[at].ui, p.id, chat, trust_question(mine, config, p.folder), trust_choices(config, p.folder))
         return at
     }
     config.use_project(p.folder, answer)

@@ -619,7 +619,7 @@ pictures|Show images in the terminal|true false
 skills|Offer skills as commands|true false
 quiet|Quiet start|false header true
 trust|Folders nobody decided about|ask always never
-escape|Escape twice in an empty box|tree fork none
+escape|Esc twice in an empty box|tree fork none
 filter|What /tree shows first|default no-tools user-only labeled-only all
 padding|Space at the sides of the box|0 1 2 3
 rows|Suggestions at once|3 5 7 10 15 20"
@@ -657,11 +657,21 @@ priv fn setting_value(s: Settings, id: str) -> str {
     "${s.network.idle_ms} ms"
 }
 
+/// A value as it is said in the list. What is saved stays as pi writes it.
+priv fn said_value(id: str, value: str) -> str {
+    if id == "escape" { return if value == "none" { "nothing" } else { "/$value" } }
+    if id == "theme" || id == "threads" || id == "icons" { return value.clone() }
+    for (is, said) in [("true", "yes"), ("false", "no"), ("one-at-a-time", "one at a time"), ("disabled", "no limit"), ("no-tools", "no tools"), ("user-only", "only yours"), ("labeled-only", "only with a label")] {
+        if value == is { return said.clone() }
+    }
+    if value == "all" && id != "filter" { "all at once" } else { value.clone() }
+}
+
 priv fn setting_choices(ui: Ui) -> Vec<Choice> {
     let out: Vec<Choice> = []
     for line in std.text.split(SETTINGS_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
-        out.push(Choice { id: f[0].clone(), text: "${f[1]}${std.text.repeat(" ", 42 - f[1].len())}", note: setting_value(ui.settings, f[0]) })
+        out.push(Choice { id: f[0].clone(), text: f[1].clone(), note: said_value(f[0], setting_value(ui.settings, f[0])) })
     }
     out
 }
@@ -669,6 +679,7 @@ priv fn setting_choices(ui: Ui) -> Vec<Choice> {
 /// `selected` is the row where the cursor starts, or "" for the first.
 fn open_settings(mut ui: Ui, selected: str) {
     let p: Picker = new_picker("settings", "Settings", setting_choices(ui), selected)
+    p.table = true
     p.help = "Enter or Space to change · Esc to finish · the rest is in settings.json"
     ui.picker = .Some(p)
 }
@@ -941,6 +952,8 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         start_share(mut ui, mut h)
     } else if kind == "busy" && id == "copy" {
         ui_reopen_copy(mut ui, mut h, p.about, "The session is open in another pib: this is a copy of it")
+    } else if kind == "discard" {
+        if id == "yes" { ask_for_work(mut ui, mut h, h.find(p.about) ?? 0, "discard", true) }
     } else if kind == "plugin" {
         plugin_answered(mut ui, mut h, p.about, id == "yes")
     } else if kind == "program" || kind == "call" {
