@@ -209,30 +209,38 @@ fn settle_trust(config: Config, cwd: str, choice: u64) -> (str, str) needs { std
     ("no", "")
 }
 
+/// A number from 1 to `count` that the user types on the terminal, or 0 when there is no more input.
+fn ask_number(count: u64) -> u64 needs { std.os.Libc, std.sys.Stdio } {
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let _ = out_text("\nChoose 1-$count: ")
+        let line: Option<str> = .None
+        while line is .None {
+            line = take_line(mut input)
+            if line is .None && !read_stdin(mut input, 1000000000) {
+                let _ = out_text("\n")
+                return 0
+            }
+        }
+        let choice: u64 = std.text.parse_u64((line ?? "").trim()) ?? 0
+        if choice >= 1 && choice <= count {
+            let _ = out_text("\n")
+            return choice
+        }
+    }
+}
+
 /// Asks the user on the terminal, saves the answer, and returns `yes` or `no`.
 pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     let answers: Vec<str> = trust_answers(config, cwd)
     let text: str = "${trust_question(o, config, cwd)}\n"
     for k in 0..answers.len() { text.push("  ${k + 1}  ${answers[k]}\n") }
     let _ = out_text(text)
-    let input: std.bytes.Bytes = std.bytes.Bytes.new()
-    loop {
-        let _ = out_text("\nChoose 1-${answers.len()}: ")
-        let line: Option<str> = .None
-        while line is .None {
-            line = take_line(mut input)
-            if line is .None && !read_stdin(mut input, 1000000000) {
-                let _ = out_text("\n")
-                return "no"
-            }
-        }
-        let choice: u64 = std.text.parse_u64((line ?? "").trim()) ?? 0
-        if choice < 1 || choice > answers.len() { continue }
-        let (answer, problem) = settle_trust(config, cwd, choice)
-        if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
-        let _ = out_text("\n")
-        return answer
-    }
+    let choice: u64 = ask_number(answers.len())
+    if choice == 0 { return "no" }
+    let (answer, problem) = settle_trust(config, cwd, choice)
+    if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
+    answer
 }
 
 test "the closest decision applies, and only to what is under it" {

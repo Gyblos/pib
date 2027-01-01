@@ -12,22 +12,57 @@ pub fn session_folder(o: Options, config: Config, cwd: str) -> str needs { std.s
     session_dir_for(std.path.join(config.dir, "sessions"), cwd)
 }
 
-priv fn open_existing(path: str) -> Session needs { std.sys.Fs } fails { SetupError } {
-    try {
+priv fn open_existing(path: str) -> (Session, Option<std.os.Fd>) from {} needs { std.sys.Fs, std.sys.Clock } fails { SetupError } {
+    // Before reading it, or someone could add to it in between.
+    let held: Option<std.os.Fd> = match move lock_session(path, SESSION_PATIENCE_MS) {
+        .Ok(got) => move got,
+        .Err(why) => fail SetupError { message: why },
+    }
+    let session: Session = try {
         open_session(path)?
     } catch {
-        SessionError { message } => fail SetupError { message },
+        SessionError { message } => {
+            let_session_go(move held)
+            fail SetupError { message }
+        },
     }
+    (session, move held)
 }
 
-pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { SetupError } {
+/// The session used last in the project at `cwd`. One file that can't be read does not keep the user
+/// from the others.
+priv fn latest_session(o: Options, config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    for file in project_sessions(o, config, cwd) {
+        if session_head(file) is .Some(_) { return file.clone() }
+        std.sys.Stdio.eprintln("Warning: $file is not a session file, so it was skipped")
+    }
+    ""
+}
+
+/// The file of the session that the options go on with, or "" when they start one.
+fn named_session(o: Options, config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { SetupError } {
+    if o.no_session || o.fork.len() > 0 { return "" }
+    if o.session.len() > 0 {
+        return match look_up_session(o, config, cwd, o.session) {
+            .Here { path } => path,
+            .Elsewhere { cwd: other, .. } => fail SetupError { message: "Session '${o.session}' belongs to another project, $other. Open it there, or copy it here with --fork ${o.session}" },
+            .Nowhere => fail SetupError { message: "No session found matching '${o.session}'" },
+        }
+    }
+    if o.continue_last || o.resume { return latest_session(o, config, cwd) }
+    if o.session_id is .Some(id) { return session_with_id(o, config, cwd, id) ?? "" }
+    ""
+}
+
+/// The session that the options name or a new one, and the lock of its file if it has one.
+pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> (Session, Option<std.os.Fd>) from {} needs { std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { SetupError } {
     let problem: str = session_option_problem(o)
     if problem.len() > 0 { fail SetupError { message: problem } }
     let id: str = o.session_id ?? ""
     let dir: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let fresh: Session = new_session(dir, cwd)
     if id.len() > 0 { fresh.use_id(id) }
-    if o.no_session { return fresh }
+    if o.no_session { return (fresh, .None) }
     if o.fork.len() > 0 {
         if id.len() > 0 && session_with_id(o, config, cwd, id) is .Some(_) { fail SetupError { message: "Session already exists with id '$id'" } }
         let from: str = match look_up_session(o, config, cwd, o.fork) {
@@ -35,31 +70,26 @@ pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> Session n
             .Elsewhere { path, .. } => path,
             .Nowhere => fail SetupError { message: "No session found matching '${o.fork}'" },
         }
-        return try {
+        let copy: Session = try {
             copy_session(from, dir, cwd, id)?
         } catch {
             SessionError { message } => fail SetupError { message },
         }
-    }
-    if o.session.len() > 0 {
-        match look_up_session(o, config, cwd, o.session) {
-            .Here { path } => {
-                if session_text(path) is .Some(text) && text.trim().len() > 0 { return open_existing(path)? }
-                fresh.file = path
-                return fresh
-            },
-            .Elsewhere { cwd: other, .. } => fail SetupError { message: "Session '${o.session}' belongs to another project, $other. Open it there, or copy it here with --fork ${o.session}" },
-            .Nowhere => fail SetupError { message: "No session found matching '${o.session}'" },
+        return match move lock_session(copy.file, 0) {
+            .Ok(held) => (copy, move held),
+            .Err(why) => fail SetupError { message: why },
         }
     }
-    if o.continue_last || o.resume {
-        for file in project_sessions(o, config, cwd) { return open_existing(file)? }
+    let named: str = named_session(o, config, cwd)?
+    // A file given by its path may be empty, or not there yet.
+    let new: bool = o.session.len() > 0 && (session_text(named) ?? "").trim().len() == 0
+    if new { fresh.file = named.clone() }
+    if named.len() > 0 && !new { return open_existing(named)? }
+    if id.len() > 0 { std.sys.Stdio.eprintln("Warning: No project session found with id '$id'; creating a new session with that id.") }
+    match move lock_session(fresh.file, SESSION_PATIENCE_MS) {
+        .Ok(held) => (fresh, move held),
+        .Err(why) => fail SetupError { message: why },
     }
-    if id.len() > 0 {
-        if session_with_id(o, config, cwd, id) is .Some(path) { return open_existing(path)? }
-        std.sys.Stdio.eprintln("Warning: No project session found with id '$id'; creating a new session with that id.")
-    }
-    fresh
 }
 
 /// The provider, model and thinking level a resumed session last used ("" when unknown).
@@ -512,9 +542,18 @@ priv fn hub_depth(name: str, fallback: u64) -> u64 needs { std.sys.Env } {
 
 /// The agent for the session that the options name.
 pub fn open_agent(o: Options, config: Config, cwd: str) -> Agent needs { Sys } fails { SetupError } {
-    let session: Session = open_or_create_session(o, config, cwd)?
+    let (session, held) = open_or_create_session(o, config, cwd)?
     if o.name.len() > 0 && session.name != o.name { session.append_name(o.name) }
-    agent_for(o, config, cwd, move session)?
+    let agent: Agent = try {
+        agent_for(o, config, cwd, move session)?
+    } catch {
+        SetupError { message } => {
+            let_session_go(move held)
+            fail SetupError { message }
+        },
+    }
+    agent.hold(move held)
+    agent
 }
 
 /// The agent for one session, with the model and the level that it used last. Under a hub it also

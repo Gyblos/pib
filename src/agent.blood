@@ -174,6 +174,9 @@ pub struct Agent {
     priv sent_at: u64 = 0
     priv overflowed: bool = false
     priv pending: Option<Pending> = .None
+    /// The lock of the file of the session, and how many times that had been made when it was taken.
+    priv held: Option<std.os.Fd> = .None
+    priv held_made: u64 = 0
 }
 
 pub fn new_agent(
@@ -185,8 +188,10 @@ pub fn new_agent(
     home: str,
     settings: Settings,
 ) -> Agent {
+    let made: u64 = session.made
     Agent {
         session,
+        held_made: made,
         model: model.clone_model(),
         system: system.clone(),
         tools,
@@ -1268,8 +1273,31 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
     }
 }
 
+/// Has the lock of its session from now on.
+fn Agent.hold(mut a: Agent, move held: Option<std.os.Fd>) needs { std.sys.Fs } {
+    let_session_go(move std.mem.replace(mut a.held, move held))
+}
+
+/// Gives its lock to whoever goes on with the session.
+fn Agent.hand_over(mut a: Agent) -> Option<std.os.Fd> { std.mem.replace(mut a.held, .None) }
+
+/// Whether it has the lock of the file at `path`.
+fn Agent.holds(a: Agent, path: str) -> bool needs { std.sys.Fs } { holds_file(a.held, path) }
+
+/// A new session gets its file with the first reply, and its lock then.
+priv fn hold_new_file(mut a: Agent) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if a.session.made == a.held_made { return }
+    a.held_made = a.session.made
+    if a.holds(a.session.file) { return }
+    match move lock_session(a.session.file, 0) {
+        .Ok(held) => a.hold(move held),
+        .Err(why) => std.sys.Stdio.eprintln("Warning: $why"),
+    }
+}
+
 /// Events queued by calls made outside `step`.
-pub fn Agent.drain(mut a: Agent) -> Vec<Event> needs { std.sys.Clock } {
+pub fn Agent.drain(mut a: Agent) -> Vec<Event> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    hold_new_file(mut a)
     let events: Vec<Event> = std.mem.replace(mut a.events, [])
     if a.plugins.list.len() > 0 { a.watch.hear(a.plugins, events) }
     events
@@ -1290,8 +1318,9 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _, counter: _,
         plugins: _, asks, checking: _, has_user: _, questions: _, stayers, watch, opening: _, added: _, sifting, sifted: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
-        run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _,
+        run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _, held, held_made: _,
     } = move owned
+    let_session_go(move held)
     match move stream {
         .Some(s) => {
             let (_, left) = s.finish()

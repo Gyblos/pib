@@ -208,7 +208,7 @@ def test_projects_own_model(box):
     end(t)
     # A chat that goes on keeps its own, and so does what was asked for in this run.
     t = start(box, "-c")
-    assert re.search(r"▌ mock/mock-model", t.screen.text()), t.screen.text()
+    assert t.wait_for(r"▌ mock/mock-model", 10), t.screen.text()
     end(t)
     t = start(box, "--model", "mock/mock-model")
     assert re.search(r"▌ mock/mock-model", t.screen.text()), t.screen.text()

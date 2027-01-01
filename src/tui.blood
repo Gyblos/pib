@@ -1196,7 +1196,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         }
         let _ = hub.prompt("main", prompt.text(), images, "followUp")
     }
-    if o.continue_last || o.session.len() > 0 { ui.replaying = true }
+    if o.continue_last || o.session.len() > 0 || o.fork.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
     hub.patience_ms = ui.crew.quiet_ms

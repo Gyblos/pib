@@ -38,6 +38,8 @@ pub struct Session {
     pub name: str = ""
     /// Whether the file already holds the header and every entry.
     pub flushed: bool = false
+    /// How many times this process has made that file.
+    made: u64 = 0
     pub parent_file: str = ""
 }
 
@@ -190,16 +192,32 @@ fn session_text(path: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// Gives a session that is not in its file yet another one: in the meantime someone has made it, for a
+/// session with the same id.
+priv fn step_aside(mut s: Session) needs { std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let more: str = random_hex(4)
+    let stem: str = if s.file.ends_with(".jsonl") { s.file[0..s.file.len() - 6].clone() } else { s.file.clone() }
+    let own: str = "$stem-$more.jsonl"
+    std.sys.Stdio.eprintln("Warning: another pib has made ${s.file} in the meantime, so this session is saved in $own")
+    s.file = own
+    s.id = "${s.id}-$more"
+}
+
 /// Writes pending entries. Like pi, nothing is written until the first assistant reply.
-priv fn flush_entry(mut s: Session, line: str, is_assistant: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn flush_entry(mut s: Session, line: str, is_assistant: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock } {
     if s.file.len() == 0 { return }
-    if s.flushed {
+    if s.flushed && path_exists(s.file) {
         append_line(s.file, line)
         return
     }
-    if !is_assistant { return }
+    if !s.flushed {
+        if !is_assistant { return }
+        if session_head(s.file) is .Some(_) { step_aside(mut s) }
+    }
+    // A file that is gone is written whole again: with this line alone nobody could open it.
     s.write_whole(s.file)
     s.flushed = true
+    s.made += 1
 }
 
 priv fn new_entry_id(s: Session) -> str needs { std.sys.Random, std.sys.Clock } {
