@@ -3,6 +3,7 @@ says no, huge messages, a slow git. `e2e.py` runs these too."""
 import os, signal, subprocess, time
 
 from e2e import PIB, alive, call, descendants, pids, results, say, scn, thinking_models
+from vt import let_pass
 
 
 def start(box, *args):
@@ -14,7 +15,7 @@ def until(what, check, seconds=15):
     end = time.time() + seconds
     while not (found := check()):
         assert time.time() < end, f"{what}: not in {seconds} s"
-        time.sleep(0.05)
+        let_pass(0.05)
     return found
 
 
