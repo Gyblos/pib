@@ -17,6 +17,9 @@ def repo(box):
     box.write("value.txt", "100\n")
     box.write("mine.txt", "one\n")
     git(box, "init", "-q", "-b", "main")
+    # The identity is the repository's, so that a commit of a thread works on any machine, not only on one with a name.
+    git(box, "config", "user.name", "e2e")
+    git(box, "config", "user.email", "e2e@example.invalid")
     git(box, "add", ".")
     git(box, "commit", "-q", "-m", "seed")
     box.write("mine.txt", "one\ntwo\n")
