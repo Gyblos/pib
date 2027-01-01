@@ -44,6 +44,26 @@ flowchart LR
 
 One turn: `agent` builds a request → the API's file writes it → `http` streams the reply → `assemble` puts it together → `agent` runs the tools it asks for and goes round again. Every step is also an event, a JSON line for whoever is listening.
 
+### Which way things may point
+
+Sessions are actors: a process each, which talk by messages. The hub is a core without a screen. Four rules keep that easy to change:
+
+1. **A file uses its own layer and those below, never one above.** So the screen can change without touching the hub.
+2. **A rule has one owner.** Whether a thread needs you, may go on or is paused is decided in one function, and everybody else asks it. Before you write a condition on the state of a thread, look for the function that has it.
+3. **Deciding and drawing are apart.** What decides returns data and is tested without a terminal. What draws gets that data and changes nothing.
+4. **Sessions are never called, only written to.**
+
+| Layer, the lowest first | What belongs there |
+|---|---|
+| `base` | Files, network, time, comparing texts. Knows nothing of pib |
+| `models` | Providers, their accounts and their settings, and the form of a message |
+| `session` | One agent: its loop, tools, plugins and saved conversation |
+| `hub` | Many agents: their mail, money, pauses, modes and worktrees |
+| `front` | What a person or another program sees: the interface, `-p`, JSON, and colors |
+| `program` | What starts it all |
+
+`tests/layers.py` keeps the first rule. The layer of each file is in `tests/layers.json`, with the uses that still point up. They are debts, and the list only gets shorter: when what two layers need is in the upper one, move it down. It does not see the other rules, which are for whoever reviews.
+
 ### What goes wrong, and what happens then
 
 `tests/e2e_swarm.py` puts many threads through what goes wrong in practice, on every change:
