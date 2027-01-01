@@ -85,7 +85,7 @@ test "what a thread changed is seen whole, committed or not" {
         let moved: Vec<str> = []
         for f in again.files { if f.kind == "R" { moved.push("${f.from} -> ${f.path} +${f.added} -${f.removed}") } }
         same_as(std.text.join(moved, " | "), "n.txt -> m.txt +1 -0")
-        assert work_note(w.clone()).starts_with("Some of its work is committed on pib/t1-abc")
+        assert work_status(w.clone()).starts_with("Some of its work is committed on pib/t1-abc")
         cleanup(dir)
     }
 }
@@ -205,7 +205,7 @@ test "what pib did not make is never removed, and a gone worktree is said to be 
         cleanup("$dir/wt")
         assert work_apply(w.clone()).state == "gone"
         assert work_diff(w.clone()) is .Err(_)
-        assert work_note(w.clone()).starts_with("Its worktree is gone")
+        assert work_status(w.clone()).starts_with("Its worktree is gone")
         cleanup(dir)
     }
 }

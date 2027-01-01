@@ -138,6 +138,10 @@ pub struct Thread {
     priv quota: Option<f64> = .None
     /// The commit its worktree starts from, or "" for the last one.
     priv base: str = ""
+    /// What its report says of its work: whether that is committed. Set when it ends.
+    pub work: str = ""
+    /// What its work changes, in a few words, when it is one of several candidates; "" when not known.
+    pub changed: str = ""
     /// Whether to read from its process without having been told to.
     priv due: bool = false
     /// Its process has been asked to end.

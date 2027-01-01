@@ -96,7 +96,7 @@ test "reports arrive together once the last thread has finished" {
         let lines: Vec<str> = prompts(sent(mut h, 0))
         assert lines.len() == 1
         assert said(lines[0], "streamingBehavior") == "followUp"
-        assert said(lines[0], "message") == "Report from thread \"name-t1\" (t1), done:\n\nfirst report\n\nReport from thread \"name-t2\" (t2), done, worktree /work/two on branch pib/t2:\n\nsecond report"
+        assert said(lines[0], "message") == "Report from thread \"name-t1\" (t1), done:\n\nfirst report\n\nReport from thread \"name-t2\" (t2), done, worktree /work/two on branch pib/t2:\n\nsecond report\n\nIts worktree is gone, so what it did can't be looked at."
         assert h.threads[0].status == .Running
         assert h.threads[0].wakes == 1
 

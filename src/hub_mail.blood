@@ -213,6 +213,7 @@ fn report_text(h: Hub, i: u64) -> str {
     let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.state()}"
     if t.worktree.len() > 0 { head.push(", worktree ${t.worktree} on branch ${t.branch}") }
     let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
+    if t.work.len() > 0 { body.push("\n\n${t.work}") }
     if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
     "$head:\n\n$body"
 }
@@ -270,6 +271,12 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     if i == 0 { return }
     hub_record(mut h, i)
     if h.threads[i].of_grind { return }
+    // Whether its work is committed, as it is when it ends: the report says so.
+    if h.threads[i].worktree.len() > 0 {
+        let spot: WorkSpot = WorkSpot { worktree: h.threads[i].worktree.clone(), branch: h.threads[i].branch.clone(), base: h.threads[i].base.clone() }
+        h.threads[i].work = work_status(spot.clone())
+        if h.threads[i].rush { h.threads[i].changed = work_summary(spot) }
+    }
     let p: u64 = match h.find(h.threads[i].parent) {
         .Some(p) => p,
         .None => return,

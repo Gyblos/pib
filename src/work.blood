@@ -10,9 +10,9 @@ namespace pib;
 
 /// Bigger outputs of git are not read: a diff that size is not something to put in a folder.
 priv const WORK_BYTES: u64 = 64000000
-/// How long a change may take, and how long a look may take.
-priv const WORK_LIMIT_MS: u64 = 120000
-priv const QUICK_MS: u64 = 20000
+/// How long a command that reads the whole worktree may take, and how long a quick look may take.
+priv const WORK_LIMIT_MS: u64 = 60000
+priv const QUICK_MS: u64 = 5000
 /// How many of the files that git ignores in a worktree are named.
 pub const NAMED_IGNORED: u64 = 20
 
@@ -335,7 +335,7 @@ pub fn work_diff(w: WorkSpot) -> Result<WorkDiff, str> needs { Sys } {
 
 /// What the report of a thread says of its work: whether it is committed, and on which branch. It looks
 /// at the index of the worktree, which is quick, and is "" when the thread had no worktree.
-pub fn work_note(w: WorkSpot) -> str needs { Sys } {
+pub fn work_status(w: WorkSpot) -> str needs { Sys } {
     if w.worktree.len() == 0 { return "" }
     let repo: str = match work_repo(w.clone()) {
         .Ok(r) => r,
@@ -350,13 +350,13 @@ pub fn work_note(w: WorkSpot) -> str needs { Sys } {
         .Err(_) => "",
     }
     let committed: bool = base.len() > 0 && work_text(head) != base
-    let files: str = if dirty == 1 { "file is" } else { "files are" }
+    let left: str = if dirty == 1 { "1 file is" } else { "$dirty files are" }
     if dirty == 0 {
         if committed { "Its work is committed on ${w.branch}." } else { "It changed nothing in its worktree." }
     } else if committed {
-        "Some of its work is committed on ${w.branch}; $dirty $files not, and they are only in its worktree at ${w.worktree}."
+        "Some of its work is committed on ${w.branch}. $left not committed, and stay in its worktree at ${w.worktree}."
     } else {
-        "Its work is not committed: $dirty $files only in its worktree, at ${w.worktree}."
+        "Its work is not committed: $left only in its worktree, at ${w.worktree}."
     }
 }
 
@@ -515,4 +515,15 @@ pub fn work_discard(w: WorkSpot) -> WorkDropped needs { Sys } {
         return WorkDropped { done: true, text: "Removed the worktree ${w.worktree}, but not its branch ${w.branch} ($why). Your folder and your branches did not change." }
     }
     WorkDropped { done: true, text: "Removed the worktree ${w.worktree} and its branch ${w.branch}. Your folder, its index and your other branches did not change." }
+}
+
+/// What a worktree changed, in a few words: "3 files +12 -4", "no change", or "" when it can't be told.
+pub fn work_summary(w: WorkSpot) -> str needs { Sys } {
+    match work_diff(w) {
+        .Ok(d) => {
+            let count: u64 = d.files.len()
+            if count == 0 { "no change" } else { "$count ${if count == 1 { "file" } else { "files" }} ${work_sums(d.files.clone())}" }
+        },
+        .Err(_) => "",
+    }
 }
