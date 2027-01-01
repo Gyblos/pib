@@ -394,6 +394,13 @@ pib --fork 01a2                    # work on a copy, even of another project's s
 pib --export session.jsonl         # turn one into a web page
 ```
 
+**One pib at a time.** If two went on with the same session, what one of them says would be lost, so a session that is open in another pib can't be opened again:
+
+- In a terminal, `pib -c` and `pib --session` say so and offer a copy, a new session, or to leave. `/resume` offers the copy, and doesn't rename or delete one that is open.
+- With `-p`, `--mode json` and `--mode rpc` pib ends with an error, and `switch_session` over RPC is refused. `--fork` works on a copy, also while the session is open.
+
+There is no lock file to clean up: the session is free as soon as its pib ends, also when it was killed. pi does not look at the lock, so don't open a session in pi while pib has it. Some network file systems have no locks, and there nothing keeps two apart.
+
 The page is plain HTML without scripts. It has everything that the session has, so look at it before you share it.
 
 ## Settings

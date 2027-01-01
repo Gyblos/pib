@@ -202,6 +202,12 @@
     "items": []
   },
   {
+    "title": "A session is for one at a time",
+    "status": "different",
+    "text": "pib does not open a session that another pib has open, and offers a copy instead. pi opens it, and what one of the two says is then left out of the conversation.",
+    "items": []
+  },
+  {
     "title": "Exported pages",
     "status": "different",
     "text": "The page that `--export` writes has no scripts and loads nothing. It shows the current branch, and not the whole tree as pi's does.",
