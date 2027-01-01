@@ -596,7 +596,7 @@ priv fn chat_head(ui: Ui, h: Hub, width: u64, alone: bool) -> str {
         .Waiting => "$DIM$ICON_QUEUED waits for ${threads_left(h, t.id)}$PLAIN",
         .Failed => "$BAD$ICON_BAD failed$PLAIN",
         .Stopped => if t.on_hold() { "$WARN$ICON_STOPPED $PLAIN${DIM}paused by the limit$PLAIN" } else { "$DIM$ICON_STOPPED stopped$PLAIN" },
-        .Done => if thread_asks(t).len() > 0 { "$BOLD$WARN?$PLAIN$WARN asks you$PLAIN" } else { "$GOOD$ICON_GOOD $PLAIN${DIM}ready$PLAIN" },
+        .Done => if thread_asks(t).len() == 0 { "$GOOD$ICON_GOOD $PLAIN${DIM}ready$PLAIN" } else if h.question_waits(i) { "$BOLD$WARN?$PLAIN$WARN asks you$PLAIN" } else { "$BOLD$WARN?$PLAIN$DIM asks$PLAIN" },
     } }
     let window: u64 = h.window_of(t.model)
     let facts: Vec<str> = []
