@@ -186,7 +186,8 @@ def test_cleanup_when_it_ends(box):
     # Once the list is closed: an Escape that the next key follows too soon is Alt and that key.
     do(t, ENTER + ESC, r"Ask for anything"), t.send(CTRL_D)
     assert t.close(SLOW) == 0 and trees(box) == [] and len(branches(box)) == 2, (trees(box), branches(box))
-    made(box, *["echo new > new.txt"] * 4, title="again")
+    # Not the same in any two: saved in the same second it would be one commit, which needs no second branch.
+    made(box, *[f"echo new{k} > new.txt" for k in range(4)], title="again")
     t = start(box)
     open_list(t, r"again")
     do(t, CTRL_D, r"Delete")
@@ -203,5 +204,5 @@ def test_cleanup_when_it_ends(box):
         do(t, ENTER, r"folders? of threads removed", SLOW)
     until(lambda: trees(box) == [], SLOW)
     work = [b for b in branches(box) if b != "main"]
-    assert len(work) == 5 and all(git(box, "show", f"{b}:new.txt") == "new" for b in work), work
+    assert sorted(git(box, "show", f"{b}:new.txt") for b in work) == ["new", "new0", "new1", "new2", "new3"], work
     end(t)
