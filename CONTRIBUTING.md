@@ -122,11 +122,12 @@ interface or -p --threads
 | `src/thread_model.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
-| `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work (`crew`), and the box, keys and lists |
+| `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work as the block draws them (`crew`), and the box, keys and lists |
 | `src/changes.blood`, `src/crew_ledger.blood` | What a thread changes on disk, also through `bash`, and whose a change is when several work in the same folder |
+| `src/crew_state.blood`, `src/pulse.blood` | What the threads at work are, as the hub keeps them: their changes, tests, questions and who needs the user, and what each one did and when |
 | `src/terminal.blood` | Taking the keyboard from the terminal, with what was already typed, and giving it back |
 | `src/effects.blood`, `src/repaint.blood` | The blood in the branches and [how a swarm appears](docs/usage.md#effects), and writing only what changed of what moves |
-| `src/board.blood`, `src/pulse.blood` | The board of threads, and what each one did and when |
+| `src/board.blood` | The board of threads |
 | `src/projects.blood`, `src/project_facts.blood`, `src/project_open.blood` | The list of projects on disk, what is known of each one, and opening them |
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/columns.blood`, `src/columns_threads.blood`, `src/columns_projects.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, the projects, and leaving the terminal as it was even if pib is killed |
