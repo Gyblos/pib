@@ -170,7 +170,7 @@ priv fn letter_ink(way: SwarmWay, k: u64, at: u64) -> str {
             ink(32 + (if step > 4 { 9 - step } else { step }))
         },
         // A spark that goes along it.
-        .Grind => if (k + 1200000 - at / 2) % 12 == 0 { GLOW.clone() } else { ink(33) },
+        .Grind => if (k + 12 - at / 2 % 12) % 12 == 0 { GLOW.clone() } else { ink(33) },
         // A dream: each letter drifts through all the lights at its own pace.
         .Delusional => [GLOW.clone(), ink(44), ink(46), ROSE.clone(), ink(45), MAUVE.clone(), ink(41)][(k * k + at / (4 + k % 3)) % 7].clone(),
     }
@@ -193,6 +193,18 @@ fn light_word(w: SwarmWord, text: str, spans: Vec<(u64, u64)>, at: u64) -> Vec<s
         out.push(line)
     }
     out
+}
+
+test "the light of a word goes on however long the machine has been on" {
+    // `at` counts from when the machine was started: a day is two million. This is more than a century.
+    for way in [SwarmWay.Swarm, .Zerg, .Cook, .Grind, .Delusional] {
+        let w: SwarmWord = SwarmWord { way, from: 0, to: 8 }
+        for at in [0u64, 2400001, 100000000000] { assert without_codes(light_word(w, "grind it", [(0, 8)], at)[0], "") == "grind it" }
+        // And it moves as it did.
+        let same: bool = true
+        for step in 1..24 { same = same && light_word(w, "grind it", [(0, 8)], step)[0] == light_word(w, "grind it", [(0, 8)], 0)[0] }
+        assert !same
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
