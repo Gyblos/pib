@@ -563,4 +563,3 @@ fn tend_crew(mut h: Hub, now: u64) {
     }
     settle_batch(mut h)
 }
-

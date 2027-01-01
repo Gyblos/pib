@@ -2,9 +2,6 @@
 /// forward a little and returns what happened, so input can be handled between steps.
 namespace pib;
 
-/// What the running agent may touch.
-pub bundle Sys = { Libcurl, Limits, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
-
 pub enum Event {
     AgentStart,
     TurnStart,
@@ -311,11 +308,6 @@ pub fn Agent.known_size(a: Agent) -> Option<u64> {
         if !known { return .None }
     }
     .Some(context_tokens(items, a.instructions()))
-}
-
-fn sleep_ns(ns: u64) needs { std.sys.Clock } {
-    let ms: u64 = ns / 1000000
-    std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
 }
 
 /// Whether nothing is left of `limit`. A sum of many small costs may fall short of what it should be

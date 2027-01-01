@@ -311,15 +311,6 @@ pub struct Hub {
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 
-/// `text` on one line, cut to about `limit` bytes.
-pub fn brief(text: str, limit: u64) -> str {
-    let flat: str = std.text.replace(std.text.replace(text, "\r", ""), "\n", " ").trim()
-    if flat.len() <= limit { return flat.clone() }
-    let end: u64 = limit
-    while end > 0 && !flat.is_char_boundary(end) { end -= 1 }
-    "${flat[0..end]}..."
-}
-
 /// `1.2s`, `45s` or `3m05s`.
 pub fn elapsed_text(ms: u64) -> str {
     if ms < 10000 { return "${ms / 1000}.${(ms % 1000) / 100}s" }
@@ -327,31 +318,6 @@ pub fn elapsed_text(ms: u64) -> str {
     if secs < 60 { return "${secs}s" }
     let rest: u64 = secs % 60
     "${secs / 60}m${if rest < 10 { "0" } else { "" }}${rest}s"
-}
-
-/// What a tool call is about, for status lines.
-pub fn tool_summary(name: str, args: std.json.Value) -> str {
-    if name == "bash" { return brief(j_str_or(args, "command", ""), 80) }
-    if name == "read" || name == "write" || name == "edit" { return brief(j_str_or(args, "path", ""), 80) }
-    if name == "ls" { return brief(j_str_or(args, "path", "."), 80) }
-    if name == "grep" || name == "find" {
-        let pattern: str = j_str_or(args, "pattern", "")
-        let glob: str = j_str_or(args, "glob", "")
-        return brief("${if name == "grep" { "/$pattern/" } else { pattern }} in ${j_str_or(args, "path", ".")}${if glob.len() > 0 { " ($glob)" } else { "" }}", 80)
-    }
-    if name == "thread_spawn" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
-    if name == "thread_swarm" {
-        let n: u64 = match args.get_view("agents") {
-            .Some(list) => list.len(),
-            .None => 0,
-        }
-        return "$n agents"
-    }
-    if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
-    if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
-    if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
-    if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
-    ""
 }
 
 fn listed(ids: Vec<str>, id: str) -> bool {
@@ -883,4 +849,10 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
         fail SetupError { message: why }
     }
     h
+}
+
+fn ran_for(t: Thread, now: u64) -> u64 {
+    if t.started_ms == 0 { return 0 }
+    let end: u64 = if t.ended_ms > t.started_ms { t.ended_ms } else { now }
+    if end > t.started_ms { end - t.started_ms } else { 0 }
 }

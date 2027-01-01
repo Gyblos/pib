@@ -53,15 +53,6 @@ priv fn call_line(name: str, args: std.json.Value) -> str {
     "[$name: ${brief(tool_summary(name, args), 60)}]"
 }
 
-fn content_said(v: std.json.Value) -> str {
-    if v.as_str() is .Some(s) { return s }
-    let out: str = ""
-    for b in parse_content(v) {
-        if b.kind == "text" { out.push(b.text) }
-    }
-    out
-}
-
 priv fn tree_node(entry: std.json.Value, mut calls: Map<str, str>) -> TreeNode {
     let kind: str = j_str_or(entry, "type", "")
     let node: TreeNode = TreeNode { id: j_str_or(entry, "id", ""), parent: .None, kind: kind.clone() }

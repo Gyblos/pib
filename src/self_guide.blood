@@ -125,3 +125,9 @@ fn Agent.explain(a: Agent, mut m: Message, mut told: Explained) needs { std.os.L
         if a.has_heard(TELLING_BLOOD) || tell_of_blood(mut m, a.tools, own_program()) { told.blood = a.session.id.clone() }
     }
 }
+
+/// A page: the name that `pib docs` takes, and its text.
+struct DocPage {
+    name: str
+    text: str
+}

@@ -293,6 +293,11 @@ Threads
   -h, --help
 "
 
+/// Whether sessions are run by pi: any engine that is not pib.
+pub fn runs_pi(o: Options) -> bool {
+    o.engine != "pib" && !o.engine.ends_with("/pib")
+}
+
 test "spending limits are dollars or none" {
     let cases: Vec<(str, f64)> = [("2.5", 2.5), ("$$3", 3.0), ("0", 0.0)]
     for good in cases {
