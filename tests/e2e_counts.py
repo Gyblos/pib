@@ -1,5 +1,5 @@
 """Tests of the lines that each thread is said to have changed, whichever tool it used. Run by tests/e2e.py."""
-import glob, os, subprocess
+import glob, json, os, subprocess
 
 from e2e import call, say, scn
 from e2e_crew import ENTER, edit, end, start, swarm
@@ -105,3 +105,12 @@ def test_counts_no_repository(box):
     see(r"\n✓ swarm it  2 of 2   \+1 -1 in 1 file ")
     see(r"Both are done\.")
     end(t)
+
+
+def test_counts_in_json(box):
+    """With --mode json a hub counts what its threads change too, so the changes of each thread are said."""
+    box.write("a.txt", "one\n")
+    p = box.pib("--mode", "json", "--threads", "--no-session", scn(call("thread_spawn", name="one", task=scn(edit("a.txt", "one", "1\n2"), say("done"))), call("thread_wait"), say("END")))
+    lines = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+    changes = [line["event"] for line in lines if line.get("type") == "thread_event" and line["event"].get("type") == "file_changes"]
+    assert len(changes) == 1 and changes[0]["files"][0]["path"].endswith("a.txt"), p.stdout
