@@ -31,7 +31,7 @@ fn gauge(used: u64, window: u64) -> str {
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
 fn thread_mark(h: Hub, t: Thread) -> str {
-    if h.plugin_waits(t.id) { return "$BOLD$WARN? $PLAIN" }
+    if h.plugin_waits(t.id) || h.asks_still(t).len() > 0 { return "$BOLD$WARN? $PLAIN" }
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED $PLAIN",
         .Done => "$GOOD$ICON_GOOD $PLAIN",
@@ -63,6 +63,7 @@ fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.status == .Queued { return "waiting its turn" }
     if t.status == .Waiting { return "waiting for ${threads_left(h, t.id)}" }
     if t.status != .Running { return t.state() }
+    if t.activity == "retrying" && t.retry is .Some(r) { return "trying again: ${one_line(r.why)}" }
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
@@ -93,8 +94,13 @@ fn name_columns(h: Hub) -> u64 {
     widest
 }
 
+/// ` in 4s (2 of 3)`: when a request is sent again, and how many times that is done.
+priv fn retry_left(t: Thread, now: u64) -> str {
+    if t.retry is .Some(r) { "${if r.at_ms > now { " in ${(r.at_ms - now + 999) / 1000}s" } else { "" }} (${r.attempt} of ${r.most})" } else { "" }
+}
+
 /// What the session is doing, for the line that says so.
-priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
+priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str needs { std.sys.Clock } {
     let t: view Thread = h.threads[i]
     if h.plugin_waits(t.id) { return "Needs you" }
     if i == 0 && t.status == .Waiting && (h.grinding() || h.dreaming()) { return h.grind_doing() }
@@ -102,7 +108,7 @@ priv fn ui_doing(ui: Ui, h: Hub, i: u64) -> str {
         return "Waiting for ${threads_left(h, t.id)}"
     }
     if t.activity == "compacting" { return "Summarizing the older part" }
-    if t.activity == "retrying" { return "Trying again" }
+    if t.activity == "retrying" { return "Trying again${retry_left(t, mono_ms())}" }
     if ui.running.len() > 0 { return "Working" }
     let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "Writing a change" } else if doing == .Writing { "Writing" } else { "Thinking" }
@@ -265,6 +271,7 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     } else if busy {
         let since: str = if ui.busy_since > 0 && now > ui.busy_since + 1000 { "$DIM  ${elapsed_text(now - ui.busy_since)}$PLAIN" } else { "" }
         state.push("${spinner(ui.spinner)} ${shimmer(ui_doing(ui, h, i), ui.light)}$since")
+        if h.threads[i].activity == "retrying" && h.threads[i].retry is .Some(r) { state.push("  $WARN${cut_text(one_line(r.why), width - 2)}$PLAIN") }
     } else if ui.view {} else if crew.len() > 0 && !crew_heads(ui, h, i) {
         state.push("$ROSE$ICON_SWARM$PLAIN$DIM Threads ${if crew_paused(h.crew, h) { "paused" } else { "at work" }}$PLAIN")
     }
@@ -374,7 +381,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
         if there { out.push_str(thumb_orders(mut ui, true)) }
         let title: str = out.to_str() ?? ""
         // The present screen is behind, and it is drawn whole when it comes back.
-        ui.drawn = Drawn {}
+        draw_anew(mut ui)
         columns_draw(mut ui, h, title)
         ui.dirty = !there && ui.thumbs.len() > 0
         ui.drawn_at = mono_ms()
@@ -393,7 +400,7 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
     if ui.shelf is .Some(s) { whole = .Some(shelf_lines(ui, s)) }
     if whole is .Some(screen) {
         // These have a screen of their own. What the chat has to print waits for them to close.
-        ui.drawn = Drawn {}
+        draw_anew(mut ui)
         let (lines, row, column) = screen
         out.push_str("\u{1b}[H")
         for k in 0..lines.len() {
@@ -410,7 +417,8 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
             out.push_str(changed)
             ui.drawn.lines = lines
         } else {
-            if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+            let rows: u64 = ui.row + sunk(ui)
+            if rows > 0 { out.push_str("\u{1b}[${rows}A") }
             out.push_str("\r\u{1b}[J")
             for line in ui.above {
                 out.push_str(ui.theme.paint(line))
@@ -428,6 +436,8 @@ fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
         if column > 0 { out.push_str("\u{1b}[${column}C") }
         out.push_str("\u{1b}[?25h")
         ui.row = row
+        ui.drawn.row = row
+        ui.drawn.column = column
         keep_tail(mut ui)
     }
     out.push_str("\u{1b}[?2026l")
@@ -466,7 +476,8 @@ fn ui_write(text: str) needs { std.sys.Stdio } {
 fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str(forget_thumbs(mut ui, false))
-    if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
+    let rows: u64 = ui.row + sunk(ui)
+    if rows > 0 { out.push_str("\u{1b}[${rows}A") }
     out.push_str("\r\u{1b}[J")
     for line in ui.above {
         out.push_str(ui.theme.paint(line))

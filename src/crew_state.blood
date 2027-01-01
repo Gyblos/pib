@@ -202,6 +202,9 @@ fn question_of(text: str) -> str {
 /// What a thread that has ended asks, or "".
 fn thread_asks(t: Thread) -> str { if t.status == .Done && !t.of_grind && t.error.len() == 0 { question_of(t.report) } else { "" } }
 
+/// The same, or "" when the user has left the question for later.
+fn Hub.asks_still(h: Hub, t: Thread) -> str { if t.id == "main" || h.left.contains(t.id) { "" } else { thread_asks(t) } }
+
 priv fn is_busy(t: Thread) -> bool { t.status == .Running || t.status == .Waiting }
 
 /// What a thread is for the user, and so where the view puts it: it needs them, it works, the spending

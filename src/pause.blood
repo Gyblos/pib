@@ -290,7 +290,7 @@ fn Hub.let_go(mut h: Hub) needs { Sys } {
         if i > 0 {
             h.threads[i].inbox = []
             taker_over(mut h, i)
-        } else { questions_over(mut h) }
+        } else { questions_over(mut h, false) }
         record_kept(mut h, i)
     }
 }

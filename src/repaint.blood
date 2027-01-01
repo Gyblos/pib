@@ -10,12 +10,85 @@ struct Drawn {
     lines: Vec<str> = []
     look: str = ""
     at: u64 = 0
+    width: u64 = 0
+    /// Where the cursor was left.
+    row: u64 = 0
+    column: u64 = 0
+}
+
+/// What a terminal does with lines that no longer fit when its window gets narrower.
+@derive(Copy, Eq)
+enum Reflow {
+    /// It cuts them.
+    Cuts
+    /// It wraps them, and the cursor goes along with its letter.
+    Wraps
+    /// The same, and a band of color is as long as the window was: Ghostty.
+    WrapsBands
+    /// It wraps them as xterm.js does, the terminal of VS Code and others.
+    WrapsLikeXtermJs
+}
+
+fn reflow_here() -> Reflow needs { std.sys.Env } {
+    for name in ["TMUX", "ZELLIJ"] { if (env_get(name) ?? "").len() > 0 { return .Wraps } }
+    for name in ["STY", "XTERM_VERSION"] { if (env_get(name) ?? "").len() > 0 { return .Cuts } }
+    let program: str = env_get("TERM_PROGRAM") ?? ""
+    for name in ["vscode", "Orca", "Hyper", "Tabby"] { if program == name { return .WrapsLikeXtermJs } }
+    if program == "ghostty" { .WrapsBands } else { .Wraps }
+}
+
+/// How many rows further down the cursor is, from the start of the live region, than where it was left:
+/// in a window that got narrower the terminal has wrapped the lines of the region.
+fn sunk(ui: Ui) -> u64 { if ui.drawn.width == 0 { 0 } else { sunk_by(ui.reflow, ui.drawn, ui.width) } }
+
+/// How many rows besides its own `line` takes in a window of `width` columns.
+priv fn rows_more(line: str, width: u64) -> u64 {
+    let long: u64 = text_width(without_codes(line, ""))
+    if long > width { (long - 1) / width } else { 0 }
+}
+
+priv fn sunk_by(how: Reflow, was: Drawn, width: u64) -> u64 {
+    if how == .Cuts || width == 0 || width >= was.width { return 0 }
+    if how != .WrapsLikeXtermJs {
+        let rows: u64 = was.column / width
+        for k in 0..was.row {
+            if k >= was.lines.len() { break }
+            rows += if how == .WrapsBands && was.lines[k].ends_with(FILL) { (was.width - 1) / width } else { rows_more(was.lines[k], width) }
+        }
+        return rows
+    }
+    // It goes from the last line up. Each row that it adds pushes the cursor down, also when it is added
+    // below it, and the line on which the cursor is at that moment stays as it is.
+    let down: u64 = 0
+    for back in 0..was.lines.len() {
+        let k: u64 = was.lines.len() - 1 - back
+        if k != was.row + down { down += rows_more(was.lines[k], width) }
+    }
+    down
+}
+
+test "the cursor is found again in a window that got narrower" {
+    let wide: str = std.text.repeat("x", 100)
+    let was: Drawn = Drawn { lines: [wide.clone(), "short", "box", wide.clone(), wide.clone()], width: 101, row: 2, column: 3 }
+    assert sunk_by(.Wraps, was, 101) == 0 && sunk_by(.Wraps, was, 120) == 0 && sunk_by(.Cuts, was, 50) == 0
+    // The line above it takes two rows, or three. Those below don't matter.
+    assert sunk_by(.Wraps, was, 100) == 0 && sunk_by(.Wraps, was, 60) == 1 && sunk_by(.Wraps, was, 40) == 2
+    // The cursor goes with its letter to the next row.
+    assert sunk_by(.Wraps, Drawn { lines: [wide.clone()], width: 101, row: 0, column: 90 }, 60) == 1
+    let band: Drawn = Drawn { lines: ["${USER_BAND}one$FILL", "two"], width: 101, row: 1, column: 3 }
+    assert sunk_by(.Wraps, band, 60) == 0 && sunk_by(.WrapsBands, band, 60) == 1 && sunk_by(.WrapsBands, band, 100) == 1
+    // The last line pushes it onto the one before, which is then left alone.
+    assert sunk_by(.WrapsLikeXtermJs, was, 60) == 2
+    assert sunk_by(.WrapsLikeXtermJs, Drawn { lines: ["box", wide.clone(), wide.clone()], width: 101, row: 0, column: 3 }, 60) == 1
 }
 
 priv fn look_of(ui: Ui) -> str { "${ui.width} ${ui.height} ${ui.theme.dark} ${ui.theme.look == .Black} ${ui.settings.icons} ${ui.settings.shine}" }
 
 /// Keeps what has just been drawn in full.
-fn note_drawn(mut ui: Ui, move lines: Vec<str>, now: u64) { ui.drawn = Drawn { lines, look: look_of(ui), at: now } }
+fn note_drawn(mut ui: Ui, move lines: Vec<str>, now: u64) { ui.drawn = Drawn { lines, look: look_of(ui), at: now, width: ui.width } }
+
+/// All has to be drawn again. Where it is stays known: another screen on top of it hides it, and no more.
+fn draw_anew(mut ui: Ui) { ui.drawn.look = "" }
 
 /// What to write to get from what is on the screen to `lines`, with the cursor going from its row to
 /// `row`; or nothing when all has to be drawn.

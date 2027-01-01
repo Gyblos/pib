@@ -609,6 +609,7 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     ui.pictures = []
+    if h.find(focus) is .Some(k) && !h.threads[k].status.unfinished() && !ui.view { ui.sent = .Some((focus.clone(), box)) }
     if ui.view && columns_send(mut ui, mut h, text, images, word, follow_up) { return }
     if !h.prompt_for(focus, text, word, images, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
