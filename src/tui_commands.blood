@@ -126,7 +126,21 @@ fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
             ui.files_at = mono_ms()
         }
         ui.menu = file_menu(text, cursor, ui.files, ui.cwd, h.config.home)
+        ui_peek(mut ui)
     }
+}
+
+/// How many items of the menu are seen. Folders get more of them, if the terminal has the room.
+fn menu_rows(ui: Ui, m: Menu) -> u64 {
+    let own: u64 = ui.settings.menu_rows
+    let tall: u64 = if ui.height > 30 { 10 } else { ui.height / 3 }
+    if m.kind == "file" && tall > own { tall } else { own }
+}
+
+priv fn ui_peek(mut ui: Ui) needs { std.sys.Fs } {
+    let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return
+    m.look(ui.width, menu_rows(ui, m))
+    ui.menu = .Some(m)
 }
 
 /// Puts the selected item in the text. What comes after a folder or a command is offered next.
@@ -141,14 +155,25 @@ priv fn ui_apply(mut ui: Ui, h: Hub, m: Menu) needs { Sys } {
     }
 }
 
+/// Chooses the item that puts `insert` in the text, if it is offered.
+priv fn ui_choose(mut ui: Ui, insert: str) needs { std.sys.Fs } {
+    let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return
+    for k in 0..m.items.len() {
+        if m.items[k].insert == insert { m.at = k }
+    }
+    ui.menu = .Some(m)
+    ui_peek(mut ui)
+}
+
 /// A key while something is offered. False when it is for the box.
 priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
     let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return false
     let b: view Bindings = ui.bindings
-    let step: u64 = if b.has("tui.select.up", key) || b.has("tui.select.down", key) { 1 } else if b.has("tui.select.pageUp", key) || b.has("tui.select.pageDown", key) { ui.settings.menu_rows } else { 0 }
+    let step: u64 = if b.has("tui.select.up", key) || b.has("tui.select.down", key) { 1 } else if b.has("tui.select.pageUp", key) || b.has("tui.select.pageDown", key) { menu_rows(ui, m) } else { 0 }
     if step > 0 {
         m.step(b.has("tui.select.up", key) || b.has("tui.select.pageUp", key), step)
         ui.menu = .Some(m)
+        ui_peek(mut ui)
         return true
     }
     if b.has("tui.select.cancel", key) && !b.has("app.clear", key) { return true }
@@ -156,7 +181,24 @@ priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
         ui_apply(mut ui, h, m)
         return true
     }
+    // At the end of a path the arrows go into a folder and out of it.
+    if m.kind == "file" && (m.moved || !m.passing) && at_path_end(ui.editor.text, ui.editor.cursor) {
+        if b.has("tui.editor.cursorRight", key) && m.items[m.at].open {
+            ui_apply(mut ui, h, m)
+            return true
+        }
+        if b.has("tui.editor.cursorLeft", key) && m.above(ui.editor.text, ui.editor.cursor) is .Some(up) {
+            ui.editor.complete(m.from, up.0)
+            ui_offer(mut ui, h)
+            ui_choose(mut ui, up.1)
+            return true
+        }
+    }
     if b.has("tui.select.confirm", key) {
+        if m.kind == "file" && m.items[m.at].open {
+            ui.editor.complete(m.from, one_line(m.items[m.at].whole))
+            return true
+        }
         if m.kind == "command" {
             ui.editor.complete(m.from, m.items[m.at].insert)
             return false
@@ -476,6 +518,32 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     true
 }
 
+/// The images among what was dropped.
+fn pictures_of(ui: Ui, drops: Vec<Drop>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if ui.settings.tuning.no_images { return out }
+    for d in drops {
+        for (path, block) in ui.pictures {
+            if path == d.path { out.push(block.clone()) }
+        }
+    }
+    out
+}
+
+/// Puts what was dropped in the box by its name. False if that is no place for it: a command takes the
+/// path as it is.
+priv fn ui_drop(mut ui: Ui, h: Hub, paths: Vec<str>) -> bool needs { Sys } {
+    let text: str = ui.editor.text.clone()
+    let command: bool = text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text
+    if paths.len() == 0 || paths.len() > 50 || command || text.starts_with("!") { return false }
+    let (drops, pictures) = take_drops(paths, ui.cwd, h.config.home, ui.editor.enclosed())
+    for p in pictures { ui.pictures.push(p.clone()) }
+    ui.editor.enclose(drops)
+    ui.menu = .None
+    thumb_of_drop(mut ui)
+    true
+}
+
 priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
     if ui.editor.text.trim().len() == 0 {
@@ -483,10 +551,15 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     // Only where it was typed: what is pasted may say anything.
-    let word: Option<SwarmWord> = if ui.focus == "main" && recipient(ui, h) == "main" { find_swarm(ui.editor.text) } else { .None }
+    let word: Option<SwarmWord> = if ui.focus == "main" && recipient(ui, h) == "main" { find_swarm(ui.editor.typed()) } else { .None }
+    // A path that was dropped is no command, though it starts like one.
+    let drops: Vec<Drop> = ui.editor.enclosed()
+    let named: bool = drops.len() > 0 && ui.editor.text.trim().starts_with(drops[0].label)
+    let images: Vec<Block> = pictures_of(ui, drops)
+    let box: Shot = ui.editor.kept()
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
-    if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
+    if !named && text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
         if ui_command(mut ui, mut h, text.trim()) { return }
         if !calls_plugin(ui, h, text) {
             ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)")
@@ -504,24 +577,24 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     if lacks_account(h) {
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         ask_account(mut ui, h)
         return
     }
     if h.capped.len() > 0 {
         ui_say(mut ui, WARN, "", "${h.capped}. ${if h.offer() is .Some(more) { "Enter in an empty box adds $$${money_limit(more)} and continues, " } else { "" }}${h.capped_advice()}")
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         return
     }
     let problem: str = h.swarm_problem(word)
     if problem.len() > 0 {
         ui_say(mut ui, WARN, "", problem)
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         return
     }
-    if ui.view && columns_send(mut ui, mut h, text, word, follow_up) { return }
-    let none: Vec<Block> = []
-    if !h.prompt_for(focus, text, word, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
+    ui.pictures = []
+    if ui.view && columns_send(mut ui, mut h, text, images, word, follow_up) { return }
+    if !h.prompt_for(focus, text, word, images, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
 }
 
@@ -560,8 +633,9 @@ fn ui_dequeued(mut ui: Ui, mut h: Hub, id: str, data: std.json.Value) needs { Sy
     ui_say(mut ui, DIM, "  ", "Restored $n queued message${if n > 1 { "s" } else { "" }} to editor")
 }
 
-priv fn ui_paste_clipboard(mut ui: Ui) needs { Sys } {
+priv fn ui_paste_clipboard(mut ui: Ui, h: Hub) needs { Sys } {
     let (kind, text) = read_clipboard()
+    if (kind == "files" || kind == "image") && ui_drop(mut ui, h, dropped_paths(text, h.config.home)) { return }
     if kind == "files" {
         let paths: Vec<str> = std.text.split(text, "\n")
         let shell: bool = ui.editor.text.starts_with("!")
@@ -667,7 +741,7 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
     } else if name == "message.dequeue" {
         ui_ask(mut h, focus, "u-queue", "clear_queue", [])
     } else if name == "clipboard.pasteImage" {
-        ui_paste_clipboard(mut ui)
+        ui_paste_clipboard(mut ui, h)
     } else if name.starts_with("session.") {
         let _ = ui_command(mut ui, mut h, "/${name[8..]}")
     }
@@ -741,6 +815,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
             return
         }
     }
+    if key.pasted && ui_drop(mut ui, h, dropped_paths(key.text, h.config.home)) { return }
     let before: str = ui.editor.text.clone()
     let at: u64 = ui.editor.cursor
     if key.key.len() == 0 && !key.pasted && key.text.len() < 200 {
@@ -757,6 +832,11 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     ui.menu = .None
     // Going through the history offers nothing: the arrows are for that.
     if ui.editor.browsing is .None && !key.pasted { ui_offer(mut ui, h) }
+    if ui.editor.text == before && ui.menu is .Some(m) {
+        let there: Menu = m.clone()
+        there.passing = true
+        ui.menu = .Some(there)
+    }
 }
 
 /// Tab completes what is before the cursor: at once when there is only one way.

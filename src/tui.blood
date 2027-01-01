@@ -27,6 +27,11 @@ struct Ui {
     dirty: bool = true
     drawn_at: u64 = 0
     editor: Editor
+    /// The images dropped on the box, by path. They go with the next message, if it still names them.
+    pictures: Vec<(str, Block)> = []
+    /// How the images look that are or were on screen, and whether the terminal shows them itself.
+    thumbs: Vec<Thumb> = []
+    sharp: bool = false
     keys: KeyReader
     focus: str = "main"
     /// `/name` commands from the `prompts` folders.
@@ -901,6 +906,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let at: u64 = 0
     let watch: ProjectWatch = ProjectWatch { dir: all[0].hub.config.dir.clone() }
     let broom: Broom = Broom {}
+    let easel: Easel = Easel {}
     let visit: Option<SignIn> = .None
     let guard: Option<std.sys.IoChild> = .None
     // What it has to undo.
@@ -909,7 +915,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     let calm: u64 = 0
     loop {
         if all[at].hub.shown != all[at].ui.focus { all[at].hub.shown = all[at].ui.focus.clone() }
-        let active: bool = leader_steady(all[at]) || all[at].ui.word is .Some(_) || watch.busy() || broom.busy()
+        let active: bool = leader_steady(all[at]) || all[at].ui.word is .Some(_) || watch.busy() || broom.busy() || easel.busy()
         let elsewhere: bool = false
         if all.len() > 1 {
             let outlets: Vec<i32> = []
@@ -943,7 +949,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         let wait: u64 = if all[at].ui.wish.len() > 0 { 0 } else { ui_patience(all[at].ui, active, typed, reading, watched) }
         // Counting what has changed in the projects wakes nobody up when it ends, and how long it took says
         // when to do it again.
-        if (watch.busy() || broom.busy()) && wait > COUNT_WAIT_NS { wait = COUNT_WAIT_NS }
+        if (watch.busy() || broom.busy() || easel.busy()) && wait > COUNT_WAIT_NS { wait = COUNT_WAIT_NS }
         let heard: bool = step_leader(mut all, at, wait)
         for k in 0..all.len() {
             if k == at { continue }
@@ -969,6 +975,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         follow_leaders(mut all, at, now)
         follow_projects(mut watch, mut all, at, typed)
         follow_cleaning(mut broom, mut all, at)
+        follow_thumbs(mut easel, mut all[at].ui)
         if interrupted(watcher) || all[at].ui.quit && sure_to_quit(mut all, at, now) { break }
         if all[at].ui.dirty && (typed || now >= all[at].ui.drawn_at + 16 || all[at].hub.idle()) {
             draw_leader(mut all[at], now)
@@ -992,6 +999,7 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
         draw_leader(mut all[at], mono_ms())
     }
     broom.close()
+    easel.close()
     watch.close()
     drop_sign_in(move visit)
     let _ = close_columns(mut all[at].ui, mut all[at].hub)
@@ -1040,7 +1048,7 @@ fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs {
     let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
     Ui {
         theme, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
-        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
+        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(), sharp: sharp_images(config.settings.image_way),
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
     }
 }

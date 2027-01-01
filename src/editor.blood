@@ -3,10 +3,22 @@
 namespace pib;
 
 /// The text as it was, to come back to.
-priv struct Shot {
+struct Shot {
     text: str
     cursor: u64
     pastes: Vec<str>
+    drops: Vec<Drop>
+}
+
+/// A file or folder that was dropped on the box, which the text only names.
+struct Drop {
+    /// How the text names it, such as `▣ mockup.png`.
+    label: str
+    path: str
+    /// What is sent in its place.
+    text: str
+    /// What the line under the box says of it.
+    note: str = ""
 }
 
 pub struct Editor {
@@ -29,6 +41,8 @@ pub struct Editor {
     jump: str = ""
     /// Long pastes, which the text only names: `[paste #1 +20 lines]` is the first.
     pastes: Vec<str> = []
+    /// What was dropped, also what the text no longer names: undo may bring it back.
+    drops: Vec<Drop> = []
     /// The column that moving up and down tries to keep.
     column: Option<u64> = .None
 }
@@ -36,8 +50,22 @@ pub struct Editor {
 /// Undo goes back at most this many steps.
 priv const UNDO_STEPS: u64 = 200
 
-/// Where the paste marker that starts at `at` ends, if there is one.
+/// The dropped file that the text names at `at`: of several, the one with the longest name.
+priv fn drop_at(e: Editor, at: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for k in 0..e.drops.len() {
+        if e.text[at..].starts_with(e.drops[k].label) && (found is .None || (found is .Some(b) && e.drops[k].label.len() > e.drops[b].label.len())) { found = .Some(k) }
+    }
+    found
+}
+
+/// Where the long paste or the dropped file that starts at `at` ends, if there is one.
 priv fn marker_end(e: Editor, at: u64) -> Option<u64> {
+    if drop_at(e, at) is .Some(k) { return .Some(at + e.drops[k].label.len()) }
+    paste_end(e, at)
+}
+
+priv fn paste_end(e: Editor, at: u64) -> Option<u64> {
     if e.pastes.len() == 0 || !e.text[at..].starts_with("[paste #") { return .None }
     let close: u64 = find_at(e.text, "]", at) ?? return .None
     let words: Vec<str> = std.text.split(e.text[at + 8..close].clone(), " ")
@@ -69,8 +97,15 @@ priv fn drop_paste(mut e: Editor, gone: u64) {
     e.cursor = before.len()
 }
 
-/// Where the paste marker that has `at` inside it, or that ends there, starts.
+/// Where the long paste or the dropped file that has `at` inside it, or that ends there, starts.
 priv fn marker_start(e: Editor, at: u64) -> Option<u64> {
+    for d in e.drops {
+        let most: u64 = if d.label.len() < at { d.label.len() } else { at }
+        for back in 1..most + 1 {
+            if !e.text.is_char_boundary(at - back) { continue }
+            if drop_at(e, at - back) is .Some(k) && e.drops[k].label == d.label { return .Some(at - back) }
+        }
+    }
     if e.pastes.len() == 0 { return .None }
     let bytes: [u8] = e.text
     let i: u64 = at
@@ -186,7 +221,7 @@ priv fn word_stop(e: Editor, at: u64) -> u64 {
 }
 
 priv fn shot_of(e: Editor) -> Shot {
-    Shot { text: e.text.clone(), cursor: e.cursor, pastes: e.pastes.clone() }
+    Shot { text: e.text.clone(), cursor: e.cursor, pastes: e.pastes.clone(), drops: e.drops.clone() }
 }
 
 /// Remembers the text as it is, for undo.
@@ -281,27 +316,83 @@ pub fn Editor.paste(mut e: Editor, pasted: str) {
     splice_text(mut e, e.cursor, e.cursor, if lines > 10 { "[paste #${e.pastes.len()} +$lines lines]" } else { "[paste #${e.pastes.len()} $chars chars]" })
 }
 
-/// The text with every long paste in its place.
+/// The text with every long paste and every dropped file in its place.
 pub fn Editor.expanded(e: Editor) -> str {
-    if e.pastes.len() == 0 { return e.text.clone() }
+    if e.pastes.len() == 0 && e.drops.len() == 0 { return e.text.clone() }
     let out: str = ""
+    let from: u64 = 0
     let at: u64 = 0
-    loop {
-        let next: u64 = find_at(e.text, "[paste #", at) ?? break
-        out.push(e.text[at..next])
-        match marker_end(e, next) {
+    while at < e.text.len() {
+        match marker_end(e, at) {
             .Some(end) => {
-                out.push(e.pastes[marker_number(e, next) - 1])
+                out.push(e.text[from..at])
+                out.push(if drop_at(e, at) is .Some(k) { e.drops[k].text } else { e.pastes[marker_number(e, at) - 1] })
                 at = end
+                from = end
             },
-            .None => {
-                out.push("[")
-                at = next + 1
-            },
+            .None => at += char_size(e.text, at),
         }
     }
-    out.push(e.text[at..])
+    out.push(e.text[from..])
     out
+}
+
+/// Names what was dropped where the cursor is, apart from the words around.
+fn Editor.enclose(mut e: Editor, drops: Vec<Drop>) {
+    if drops.len() == 0 { return }
+    remember(mut e)
+    e.jump = ""
+    e.last = ""
+    let labels: Vec<str> = []
+    for d in drops {
+        labels.push(d.label.clone())
+        let there: bool = false
+        for old in e.drops { there = there || old.label == d.label }
+        if !there { e.drops.push(d.clone()) }
+    }
+    let before: str = if e.cursor > 0 && char_kind(char_at(e.text, char_before(e.text, e.cursor))) == 1 || marker_start(e, e.cursor) is .Some(_) { " " } else { "" }
+    let after: str = if e.cursor < e.text.len() && char_kind(char_at(e.text, e.cursor)) == 0 && char_at(e.text, e.cursor) != 10 { "" } else { " " }
+    splice_text(mut e, e.cursor, e.cursor, "$before${std.text.join(labels, " ")}$after")
+}
+
+priv fn char_before(text: str, at: u64) -> u64 {
+    let i: u64 = at - 1
+    while i > 0 && !text.is_char_boundary(i) { i -= 1 }
+    i
+}
+
+/// What was dropped and is still in the text, in its order.
+fn Editor.enclosed(e: Editor) -> Vec<Drop> {
+    let out: Vec<Drop> = []
+    if e.drops.len() == 0 { return out }
+    let at: u64 = 0
+    while at < e.text.len() {
+        if drop_at(e, at) is .Some(k) {
+            let there: bool = false
+            for d in out { there = there || d.label == e.drops[k].label }
+            if !there { out.push(e.drops[k].clone()) }
+            at += e.drops[k].label.len()
+        } else { at += char_size(e.text, at) }
+    }
+    out
+}
+
+/// What the user typed: spaces stand for the names of what was dropped, which may say anything.
+fn Editor.typed(e: Editor) -> str {
+    let out: str = e.text.clone()
+    for d in e.enclosed() { out = std.text.replace(out, d.label, std.text.repeat(" ", d.label.len())) }
+    out
+}
+
+/// The box as it is, and putting that back.
+fn Editor.kept(e: Editor) -> Shot { shot_of(e) }
+
+fn Editor.put_back(mut e: Editor, shot: Shot) {
+    e.text = shot.text.clone()
+    e.cursor = shot.cursor
+    e.pastes = shot.pastes.clone()
+    e.drops = shot.drops.clone()
+    e.browsing = .None
 }
 
 pub fn Editor.set(mut e: Editor, text: str) {
@@ -312,6 +403,7 @@ pub fn Editor.set(mut e: Editor, text: str) {
     e.browsing = .None
     e.draft = .None
     e.pastes = []
+    e.drops = []
     e.last = ""
     e.jump = ""
     e.column = .None
@@ -358,6 +450,7 @@ priv fn browse(mut e: Editor, back: bool) {
                     e.text = d.text.clone()
                     e.cursor = d.cursor
                     e.pastes = d.pastes.clone()
+                    e.drops = d.drops.clone()
                 }
                 return
             }
@@ -558,6 +651,7 @@ pub fn Editor.apply(mut e: Editor, action: str) {
         e.text = shot.text.clone()
         e.cursor = shot.cursor
         e.pastes = shot.pastes.clone()
+        e.drops = shot.drops.clone()
         return
     }
     if name == "deleteToLineEnd" {
@@ -601,7 +695,7 @@ pub fn Editor.apply(mut e: Editor, action: str) {
         if at > 0 {
             remember(mut e)
             let from: u64 = previous_boundary(e, at)
-            let gone: u64 = if marker_end(e, from) is .Some(_) { marker_number(e, from) } else { 0 }
+            let gone: u64 = if paste_end(e, from) is .Some(_) { marker_number(e, from) } else { 0 }
             splice_text(mut e, from, at, "")
             if gone > 0 { drop_paste(mut e, gone) }
         }
@@ -786,6 +880,27 @@ test "a long paste is named, moves as one and is sent whole" {
     e.type_text("at")
     e.paste("/tmp/a")
     assert e.text == "at /tmp/a"
+}
+
+test "a dropped file is named, moves as one and is sent as its path" {
+    let e: Editor = Editor {}
+    e.type_text("make it like")
+    e.enclose([Drop { label: "▣ a.png", path: "/x/a.png", text: "/x/a.png" }, Drop { label: "▣ a.pn", path: "/x/a.pn", text: "/x/a.pn" }])
+    assert e.text == "make it like ▣ a.png ▣ a.pn " && e.expanded() == "make it like /x/a.png /x/a.pn "
+    assert e.typed() == "make it like ${std.text.repeat(" ", 9)} ${std.text.repeat(" ", 8)} "
+    e.apply("deleteCharBackward")
+    e.apply("cursorLeft")
+    assert e.cursor == "make it like ▣ a.png ".len()
+    e.apply("cursorLeft")
+    e.apply("deleteCharBackward")
+    assert e.text == "make it like  ▣ a.pn" && e.enclosed().len() == 1
+    e.apply("undo")
+    assert e.enclosed().len() == 2 && e.rows(8).len() > 2
+    for r in e.rows(8) { assert !e.text[r.from..r.to].starts_with(" a.p") }
+    let shot: Shot = e.kept()
+    assert e.take() == "make it like /x/a.png /x/a.pn" && e.enclosed().len() == 0
+    e.put_back(shot)
+    assert e.enclosed().len() == 2
 }
 
 test "lines wrap at spaces and count wide characters twice" {

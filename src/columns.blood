@@ -244,7 +244,7 @@ fn close_columns(mut ui: Ui, mut h: Hub) -> str needs { Sys } {
     h.watched = false
     let at: str = ui.focus.clone()
     swap_page(mut ui, mut c.away[0])
-    if c.entered { ui_write(VIEW_OFF) }
+    if c.entered { ui_write("${forget_thumbs(mut ui, true)}$VIEW_OFF") }
     ui.drawn = Drawn {}
     let (wide, height): (u64, u64) = (c.wide, ui.height)
     ui_measure(mut ui, wide, height)
