@@ -454,7 +454,13 @@ def test_projects_run_nothing_of_the_repository(box):
     git(bad, "config", "filter.y.clean", program)
     box.write(".gitattributes", "* filter=y\n", bad)
     os.utime(bad + "/notes.txt")
-    until(t, lambda: "+1" not in row(t, "Bad"), 12)
+    # A pib that has just started asks git right away; one that has asked already waits longer the slower
+    # that git was. The branch comes with the count, so once it is there nothing more is to come.
+    t.close(0)
+    assert not os.path.exists(trap), open(trap).read()
+    t = start(box)
+    do(t, "/projects\r", r"Bad .*· main")
+    assert "+1" not in row(t, "Bad"), t.screen.text()
     t.close(0)
     assert not os.path.exists(trap), open(trap).read()
 
