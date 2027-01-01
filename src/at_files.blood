@@ -309,9 +309,8 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str
     for k in first..last {
         let i: view MenuItem = m.items[k]
         let spans: Vec<Span> = at_row(i, k == m.at, widest)
-        let (icon, tint): (str, str) = file_icon(i.text)
         // What says that a folder is empty is neither a file nor a folder.
-        let lead: str = if i.open || i.file.len() > 0 { "$tint$icon$PLAIN " } else { "" }
+        let lead: str = if i.open || i.file.len() > 0 { "${if k == m.at { BOLD } else { DIM }}${file_icon(i.text)}$PLAIN " } else { "" }
         let line: str = "${if k == m.at { "$ACCENT❯$PLAIN " } else { "  " }}$lead${spans_line(spans)}"
         let used: u64 = text_width(spans_text(spans)) + 4
         if i.note.len() > 0 && widest + notes + 6 <= whole {
