@@ -2,6 +2,12 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
+## Unreleased
+
+### Fixed
+
+- When a plugin that stays running died but had left something open, the next question to it waited 5 seconds and was lost. Now it starts again and gets it. ([#72](https://github.com/gilbertsahumada/pib/issues/72))
+
 ## 0.1.2-alpha (2027-01-01)
 
 ### New
