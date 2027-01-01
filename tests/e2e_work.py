@@ -31,7 +31,7 @@ def snapshot(box):
     """What belongs to the user and may not change while pib looks at a thread: status, HEAD, the branches that
     are not pib's, and the files themselves."""
     return (git(box, "status", "--porcelain"), git(box, "rev-parse", "HEAD"),
-            git(box, "for-each-ref", "--format=%(refname)", "refs/heads", "--exclude=refs/heads/pib/*"),
+            [r for r in git(box, "for-each-ref", "--format=%(refname)", "refs/heads").split() if not r.startswith("refs/heads/pib/")],
             box.read("mine.txt"), box.read("value.txt"), box.read("notes.txt"))
 
 
