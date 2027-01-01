@@ -11,6 +11,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - pib speaks plainer: `/settings` says "yes", "no limit" or "one at a time" and keeps its values in one column, `/help` is aligned, an error says what could not be done, and output that is cut says which key shows it all. ([#91](https://github.com/gilbertsahumada/pib/pull/91))
 - In a narrow window, or with a long path, the first lines no longer break in pieces. ([#91](https://github.com/gilbertsahumada/pib/pull/91))
 - While a request is sent again there is one line that says when and why, and an error is said once. A message that got no answer goes back to the box. ([#88](https://github.com/gilbertsahumada/pib/pull/88))
+- `/diff` shows what a thread did as the edits of a chat, with colors, line numbers and its name. `/discard` asks with a list that starts at "No, keep it", instead of a second command. ([#92](https://github.com/gilbertsahumada/pib/pull/92))
 
 ### Fixed
 

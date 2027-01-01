@@ -15,16 +15,18 @@ fn work_offers(h: Hub) -> Vec<(str, str)> {
     out
 }
 
-/// Runs `/diff`, `/apply` or `/discard` for the thread that `rest` names. `/discard` removes nothing unless it is told
-/// `yes`. Those that change something refuse while the thread is at work.
+/// What a thread is called in a command: its name, or its id when another one has that name too.
+priv fn thread_word(h: Hub, i: u64) -> str {
+    let name: str = h.threads[i].name.clone()
+    if name.len() > 0 && one_line(name) == name && h.find(name) is .Some(k) && k == i { name } else { h.threads[i].id.clone() }
+}
+
+/// Runs `/diff`, `/apply` or `/discard` for the thread that `rest` names. `/discard` asks before it removes anything,
+/// unless it is told `yes`. Those that change something refuse while the thread is at work.
 fn work_command(mut ui: Ui, mut h: Hub, command: str, rest: str) needs { Sys } {
-    let words: Vec<str> = std.text.split(rest.trim(), " ")
-    let name: str = words[0].clone()
-    let verb: str = command[1..].clone()
-    if name.len() == 0 {
-        no_thread(mut ui, command, name)
-        return
-    }
+    let name: str = rest.trim().clone()
+    let yes: bool = command == "/discard" && name.ends_with(" yes") && h.find(name) is .None
+    if yes { name = name[0..name.len() - 4].trim().clone() }
     let i: u64 = match h.find(name) {
         .Some(found) => found,
         .None => {
@@ -32,13 +34,19 @@ fn work_command(mut ui: Ui, mut h: Hub, command: str, rest: str) needs { Sys } {
             return
         },
     }
-    let id: str = h.threads[i].id.clone()
-    let why: str = ask_work(mut h, i, verb, words.len() > 1 && words[1] == "yes", "")
+    ask_for_work(mut ui, mut h, i, command[1..], yes)
+}
+
+/// Asks the hub for the work of thread `i`. The answer comes as an event.
+fn ask_for_work(mut ui: Ui, mut h: Hub, i: u64, verb: str, yes: bool) needs { Sys } {
+    let why: str = ask_work(mut h, i, verb, yes, "")
+    let who: str = thread_word(h, i)
     if why.len() > 0 {
-        ui_say(mut ui, BAD, "", "$why.")
+        ui_say(mut ui, BAD, "", "${by_name(why, h.threads[i].id, who)}.")
         return
     }
-    ui_say(mut ui, DIM, "  ", if command == "/diff" { "Looking at $id's work…" } else if command == "/apply" { "Checking $id's work against your folder…" } else { "Looking at what $command would remove…" })
+    ui.git_does = if verb == "apply" { "Putting the work of $who in your folder" } else if yes { "Throwing away the work of $who" } else { "Looking at the work of $who" }
+    ui.git_since = mono_ms()
 }
 
 /// The key `d`, `a` or `D` on the board or in the columns, for the thread `id`.
@@ -47,89 +55,209 @@ fn work_key(mut ui: Ui, mut h: Hub, id: str, key: str) needs { Sys } {
     work_command(mut ui, mut h, command, id)
 }
 
-/// Says in the chat what came of `/diff`, `/apply` or `/discard`: a refusal stands out, and a change that went in too.
-fn work_say(mut ui: Ui, run: WorkRun) {
-    let (state, d): (str, WorkDiff) = (run.state.clone(), work_diff_of(run.look.clone(), run.look.base.clone()))
-    let text: str = if run.kind == "diff" && (state == "diff" || state == "nothing") { work_diff_text(run.thread, d, run.busy) } else if state == "plan" {
-        "${work_plan_of(run, d)}\nNothing is removed yet: /discard ${run.thread} yes removes it."
-    } else if state == "folder" {
+/// What the hub says of thread `id`, with the name that the user knows it by.
+priv fn by_name(text: str, id: str, who: str) -> str {
+    let said: str = std.text.replace(text, ": $id ", ": $who ")
+    if said.starts_with("$id ") { "$who${said[id.len()..]}" } else { said }
+}
+
+/// Says in the chat what came of `/diff`, `/apply` or `/discard`. What `/discard` would remove is a question, when
+/// the page is the one in `front` and nothing is being written there.
+fn work_say(mut ui: Ui, h: Hub, run: WorkRun, front: bool) {
+    ui.git_does = ""
+    let i: u64 = h.find(run.thread) ?? return
+    let who: str = thread_word(h, i)
+    let d: WorkDiff = work_diff_of(run.look.clone(), run.look.base.clone())
+    let place: CardPlace = CardPlace { whole: true, ..ui_place(ui) }
+    ui_flush(mut ui)
+    if run.state == "folder" {
+        let parts: Vec<PatchPart> = patch_parts(std.text.from_utf8_lossy(run.look.patch.view_of()))
         let names: Vec<str> = []
         let folder: str = "${run.spot.worktree}/"
         for f in run.paths { names.push(if f.starts_with(folder) { f[folder.len()..].clone() } else { f.clone() }) }
-        "${run.thread} works in your folder, so it has no worktree. Files pib saw it change: ${std.text.join(names, ", ")}. Your folder's diff for them:\n${std.text.from_utf8_lossy(run.look.patch.view_of())}"
-    } else { run.text.clone() }
-    let style: str = if state == "applied" || state == "removed" { GOOD } else if state == "nothing" || state == "already" || state == "plan" || state == "diff" || state == "folder" { DIM } else { WARN }
-    ui_say(mut ui, style, "  ", printable(text))
-}
-
-/// Text with the control characters that a terminal would obey taken out: a file can hold an escape.
-priv fn printable(text: str) -> str {
-    let b: Vec<u8> = std.bytes.of_str(text)
-    let out: Vec<u8> = []
-    for k in 0..b.len() {
-        out.push(if b[k] < 32u8 && b[k] != 10u8 && b[k] != 9u8 { 63u8 } else { b[k] })
-    }
-    std.text.from_utf8_lossy(out.view_of())
-}
-
-/// What `/diff` shows: the files that changed, then the patch, cut short.
-fn work_diff_text(id: str, d: WorkDiff, busy: bool) -> str {
-    let out: Vec<str> = []
-    if d.files.len() == 0 {
-        out.push("$id changed nothing since it started.")
-    } else {
-        out.push("$id changed ${work_files_word(d.files.len())} since it started:")
-        for k in 0..d.files.len() {
-            if k >= NAMED_IGNORED * 2 {
-                out.push("  … ${d.files.len() - k} more")
-                break
-            }
-            let f: WorkFile = d.files[k].clone()
-            let name: str = if f.from.len() > 0 { "${f.from} -> ${f.path}" } else { f.path.clone() }
-            let size: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "+${f.added} -${f.removed}" }
-            out.push("  ${f.kind}  $name  $size")
+        ui_card(mut ui, work_card(who, files_of(parts), parts, place, "", ""))
+        ui_say(mut ui, DIM, "  ", "$who works in your folder, so this is what your folder has changed in the files it touched: ${std.text.join(names, ", ")}")
+    } else if run.kind == "diff" && (run.state == "diff" || run.state == "nothing") {
+        if d.files.len() == 0 {
+            ui_say(mut ui, DIM, "  ", "$who changed nothing since it started")
+        } else {
+            ui_card(mut ui, work_card(who, d.files, patch_parts(std.text.from_utf8_lossy(d.patch.view_of())), place, if run.busy { "still at work" } else { "" }, d.base))
+            ui_blank(mut ui)
         }
+        for line in ignored_lines(d) { ui_say(mut ui, DIM, "  ", line) }
+        if d.files.len() > 0 && !run.busy { ui_say(mut ui, DIM, "  ", "/apply $who puts it in your folder · /discard $who throws it away") }
+    } else if run.state == "plan" {
+        let body: Vec<str> = work_plan(run, d)
+        if !front || ui.picker is .Some(_) || ui.editor.text.len() > 0 {
+            ui_say(mut ui, DIM, "  ", "Throw away the work of $who?\n${std.text.join(body, "\n")}\nNothing is gone yet: /discard $who yes throws it away")
+            return
+        }
+        let p: Picker = new_picker("discard", "Throw away the work of $who?", [
+            Choice { id: "no", text: "No, keep it" },
+            Choice { id: "yes", text: "Yes, throw it away" },
+        ], "no")
+        p.about = run.thread.clone()
+        p.question = true
+        p.body = body
+        p.help = "↑↓ or 1-2 choose · Enter · Esc keeps it"
+        ui.picker = .Some(p)
+        ui.dirty = true
+    } else if run.state == "applied" {
+        ui_blank(mut ui)
+        ui_line(mut ui, "$GOOD$ICON_GOOD$PLAIN ${said_work(who, run.files, ui_room(ui), "in your folder now", if run.since { "new since the last /apply" } else { "" })}")
+        ui_say(mut ui, DIM, "  ", "Nothing is committed: that is up to you. Its own copy stays until you /discard it.")
+    } else if run.state == "removed" && run.text.contains(" and its branch ") {
+        ui_blank(mut ui)
+        ui_line(mut ui, "$GOOD$ICON_GOOD$PLAIN $BOLD${cut_text(one_line(who), 40)}$PLAIN  its work is thrown away")
+        ui_say(mut ui, DIM, "  ", "Its copy of the project and its branch are gone. Your folder did not change.")
+    } else {
+        ui_say(mut ui, if run.state == "nothing" || run.state == "already" { DIM } else { WARN }, "  ", by_name(run.text, run.thread, who))
     }
-    if !d.ignored_known { out.push("The files that git ignores in it could not be listed: they may be there too.") }
-    if d.ignored_count > 0 { out.push("  ${d.ignored_count} ${if d.ignored_count == 1 { "file" } else { "files" }} that git ignores are not in it: /discard names them.") }
-    if busy { out.push("$id is still at work: this is what it has so far.") }
-    if d.patch.len() > 0 {
-        let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(d.patch.view_of()).trim(), "\n")
+}
+
+/// `search  in your folder now  1 file  +1 -1`, in `width` columns.
+priv fn said_work(who: str, files: Vec<WorkFile>, width: u64, what: str, more: str) -> str {
+    let (added, removed): (u64, u64) = (0, 0)
+    for f in files {
+        added += f.added
+        removed += f.removed
+    }
+    let size: str = "  ${work_files_word(files.len())}${if more.len() > 0 { ", $more" } else { "" }}"
+    let sums: str = "  +$added -$removed"
+    let said: str = if what.len() > 0 { "  $what" } else { "" }
+    let used: u64 = text_width(said) + text_width(size) + text_width(sums) + 4
+    "$BOLD${cut_text(one_line(who), if width > used + 8 { width - used } else { 8 })}$PLAIN$said$DIM$size$PLAIN  $GOOD+$added $BAD-$removed$PLAIN"
+}
+
+/// What changed in one file, from a patch of git: its lines as `diff_card` takes them, with their numbers.
+struct PatchPart {
+    path: str
+    kind: str = "M"
+    lines: Vec<str> = []
+    added: u64 = 0
+    removed: u64 = 0
+    binary: bool = false
+}
+
+/// The numbers of `@@ -3,7 +3,9 @@`: where the lines start, and how many there are.
+priv fn hunk_range(word: str) -> (u64, u64) {
+    let parts: Vec<str> = std.text.split(word, ",")
+    (std.text.parse_u64(parts[0]) ?? 0, if parts.len() > 1 { std.text.parse_u64(parts[1]) ?? 0 } else { 1 })
+}
+
+priv fn patch_parts(patch: str) -> Vec<PatchPart> {
+    let out: Vec<PatchPart> = []
+    // How many lines of the hunk are left on each side: a line that goes may look like the start of a file.
+    let (old_left, new_left, old_at, new_at): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for line in std.text.split(patch, "\n") {
+        if line.starts_with("diff --git ") && old_left + new_left == 0 {
+            let at: u64 = std.text.rfind(line, " b/") ?? continue
+            out.push(PatchPart { path: line[at + 3..].clone() })
+            continue
+        }
+        if out.len() == 0 { continue }
+        let k: u64 = out.len() - 1
+        if old_left + new_left > 0 {
+            if line.starts_with("\\") { continue }
+            if line.starts_with("-") {
+                out[k].lines.push("-$old_at ${line[1..]}")
+                out[k].removed += 1
+                old_at += 1
+                old_left = old_left.saturating_sub(1)
+            } else if line.starts_with("+") {
+                out[k].lines.push("+$new_at ${line[1..]}")
+                out[k].added += 1
+                new_at += 1
+                new_left = new_left.saturating_sub(1)
+            } else {
+                out[k].lines.push(" $new_at ${if line.len() > 0 { line[1..].clone() } else { "" }}")
+                old_at += 1
+                new_at += 1
+                old_left = old_left.saturating_sub(1)
+                new_left = new_left.saturating_sub(1)
+            }
+        } else if line.starts_with("@@ -") {
+            let words: Vec<str> = std.text.split(line, " ")
+            if words.len() < 3 { continue }
+            let (a, b) = (hunk_range(words[1][1..]), hunk_range(words[2][1..]))
+            old_at = a.0
+            old_left = a.1
+            new_at = b.0
+            new_left = b.1
+            if out[k].lines.len() > 0 { out[k].lines.push("...") }
+        } else if line.starts_with("new file mode") { out[k].kind = "A" } else if line.starts_with("deleted file mode") { out[k].kind = "D" } else if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") { out[k].binary = true }
+    }
+    out
+}
+
+priv fn files_of(parts: Vec<PatchPart>) -> Vec<WorkFile> {
+    let out: Vec<WorkFile> = []
+    for p in parts { out.push(WorkFile { path: p.path.clone(), kind: p.kind.clone(), added: p.added, removed: p.removed, text: !p.binary }) }
+    out
+}
+
+/// The work of a thread as the edits of a chat: a line that says who and how much, and each file with its lines.
+/// `state` goes after it, and `base` is the commit that the changes are counted from.
+priv fn work_card(who: str, files: Vec<WorkFile>, parts: Vec<PatchPart>, place: CardPlace, state: str, base: str) -> Vec<str> {
+    let out: Vec<str> = ["${said_work(who, files, place.width, "", "")}${if state.len() > 0 { "  $WARN$state$PLAIN" } else { "" }}"]
+    let (shown, left): (u64, u64) = (0, 0)
+    for k in 0..files.len() {
+        let f: view WorkFile = files[k]
+        if k >= NAMED_IGNORED * 2 {
+            out.push("  $DIM… ${plural(files.len() - k, "more file")}$PLAIN")
+            break
+        }
+        let (verb, icon): (str, str) = if f.kind == "A" { ("New", ICON_WRITE.clone()) } else if f.kind == "D" { ("Delete", ICON_EDIT.clone()) } else if f.from.len() > 0 { ("Rename", ICON_EDIT.clone()) } else { ("Edit", ICON_EDIT.clone()) }
+        let title: Vec<Span> = [span(BOLD, verb), span("", " ${if f.from.len() > 0 { "${one_line(f.from)} → " } else { "" }}${one_line(f.path)}")]
+        let note: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "$SOFT$GOOD+${f.added} $BAD-${f.removed}" }
         out.push("")
-        for k in 0..lines.len() {
-            if k >= SHOWN_PATCH_LINES {
-                out.push("… ${lines.len() - k} more lines are left out: git diff ${work_short(d.base.clone())} shows them in the worktree.")
-                break
-            }
-            out.push(lines[k].clone())
+        out.push(title_line("${if f.kind == "D" { BAD } else { GOOD }}$icon$PLAIN", title, note, place.width))
+        // Git names the files in the same order in all that it says of them.
+        let lines: Vec<str> = []
+        if parts.len() == files.len() { lines = parts[k].lines.clone() } else {
+            for p in parts { if p.path == f.path { lines = p.lines.clone() } }
         }
+        let room: u64 = SHOWN_PATCH_LINES - shown
+        if lines.len() > room {
+            left += lines.len() - room
+            lines.truncate(room)
+        }
+        shown += lines.len()
+        if lines.len() > 0 { for line in diff_card(std.text.join(lines, "\n"), f.path, place).0 { out.push(line.clone()) } }
     }
-    std.text.join(out, "\n")
+    if left > 0 { out.push("  $DIM… ${plural(left, "more line")}${if base.len() > 0 { ": git diff ${work_short(base)} shows them in its worktree" } else { "" }}$PLAIN") }
+    out
 }
 
-/// What `/discard` says of what it would remove, before it is told to.
-fn work_plan_of(run: WorkRun, d: WorkDiff) -> str {
+/// What is said of the files that git ignores, which are not in the changes.
+priv fn ignored_lines(d: WorkDiff) -> Vec<str> {
+    if !d.ignored_known { return ["The files that git ignores in it could not be listed: there may be some too."] }
+    if d.ignored_count == 0 { return [] }
+    ["${plural(d.ignored_count, "file")} that git ignores ${if d.ignored_count == 1 { "is" } else { "are" }} not in it: ${work_names(d.ignored, 3)}"]
+}
+
+/// What `/discard` says of what it would remove, before it does.
+fn work_plan(run: WorkRun, d: WorkDiff) -> Vec<str> {
     let look: WorkLook = run.look.clone()
-    let lines: Vec<str> = ["Discarding removes the worktree at ${run.spot.worktree} and its branch ${run.spot.branch}. Gone with them:"]
+    let lines: Vec<str> = []
     if d.files.len() > 0 {
-        lines.push("  ${work_files_word(d.files.len())} changed since it started (${work_sums(d.files.clone())}): ${work_names(work_file_names(d.files.clone()), 8)}")
+        lines.push("${work_files_word(d.files.len())}  ${work_sums(d.files)}  ${one_line(work_names(work_file_names(d.files), 8))}")
     } else {
-        lines.push("  no file changed since it started")
+        lines.push("It changed no file.")
     }
     if look.head_branch == run.spot.branch {
-        if look.commits > 0 { lines.push("  ${look.commits} ${if look.commits == 1 { "commit" } else { "commits" }} on ${run.spot.branch}: lost, unless you have merged them") }
+        if look.commits > 0 { lines.push("${plural(look.commits, "commit")} on ${run.spot.branch}: lost, unless you have merged ${if look.commits == 1 { "it" } else { "them" }}.") }
     } else {
         let on: str = if look.head_branch.len() == 0 { "no branch" } else { look.head_branch.clone() }
-        lines.push("  its HEAD is on $on, not on ${run.spot.branch}: $on is not touched, and its commits stay there")
+        lines.push("It was working on $on, not on ${run.spot.branch}: $on is not touched, and its commits stay there.")
     }
     if !d.ignored_known {
-        lines.push("  the files that git ignores in it are not known: they may go too")
+        lines.push("The files that git ignores in it are not known: they may go too.")
     } else if d.ignored_count > 0 {
-        let more: str = if d.ignored_count > d.ignored.len() { " and more" } else { "" }
-        lines.push("  ${work_files_word(d.ignored_count)} that git ignores, not in the diff: ${std.text.join(d.ignored.clone(), ", ")}$more")
+        lines.push("${plural(d.ignored_count, "file")} that git ignores: ${one_line(work_names(d.ignored, 8))}${if d.ignored_count > d.ignored.len() { "…" } else { "" }}")
     }
-    lines.push("Your folder (${look.origin}), its index and your branches do not change.")
-    std.text.join(lines, "\n")
+    lines.push("Its copy of the project goes, with its branch. Your folder does not change.")
+    lines
 }
 
 /// The candidates of a megacook side by side: what each said it did, its files and lines, its cost and its time.
