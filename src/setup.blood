@@ -506,6 +506,7 @@ pub fn build_system_prompt(o: Options, config: Config, cwd: str, tools: Vec<Tool
         append: std.text.join(append, "\n\n"),
         context_files: if o.no_context_files { no_files } else { load_context_files(cwd, config.dir, config.home, config.trusted()) },
         skills: session_skills(o, config, cwd),
+        references: if o.no_context_files { "" } else { references_section(read_references(config.dir, cwd).all) },
     }
     system_prompt(parts, tools)
 }

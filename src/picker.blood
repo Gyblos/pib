@@ -11,8 +11,16 @@ struct Choice {
     /// Between both, in yellow: a label.
     mark: str = ""
     style: str = ""
+    /// After the note, in red: what is wrong with it.
+    alert: str = ""
     /// What else a search finds it by.
     extra: str = ""
+}
+
+/// A line of a form.
+struct Field {
+    label: str
+    value: Editor
 }
 
 struct Picker {
@@ -39,6 +47,9 @@ struct Picker {
     /// A question with its answers: there is nothing to search, and a number goes to an answer. What it is about goes in `body`.
     question: bool = false
     body: Vec<str> = []
+    /// A form in the place of the list: its fields and the one that is being written. What it is about goes in `body`.
+    fields: Vec<Field> = []
+    field: u64 = 0
     /// The notes are values, which go one under the other.
     table: bool = false
     /// Something to say under the list.
@@ -108,6 +119,58 @@ fn Picker.ask(mut p: Picker, asking: str, asked: str, about: str, start: str) {
     p.answer.set(start)
 }
 
+fn Picker.add_field(mut p: Picker, label: str, value: str) {
+    let e: Editor = Editor {}
+    e.set(one_line(value))
+    p.fields.push(Field { label: label.clone(), value: e })
+}
+
+/// What is written in the field `label`, or "" if there is none.
+fn Picker.written(p: Picker, label: str) -> str {
+    for f in p.fields { if f.label == label { return f.value.text.trim().clone() } }
+    ""
+}
+
+/// A key on a form. Enter goes through the fields that are left and accepts it at the last one.
+priv fn Picker.form_press(mut p: Picker, b: Bindings, key: Press) -> Pick {
+    let n: u64 = p.fields.len()
+    if !key.pasted {
+        if b.has("tui.select.cancel", key.key) { return .Cancelled }
+        if b.has("tui.select.confirm", key.key) {
+            if p.field + 1 >= n { return .Chosen }
+            p.field += 1
+            return .Nothing
+        }
+        if b.has("tui.select.down", key.key) || b.has("tui.input.tab", key.key) {
+            p.field = (p.field + 1) % n
+            return .Nothing
+        }
+        if b.has("tui.select.up", key.key) || key.key == "shift+tab" {
+            p.field = (p.field + n - 1) % n
+            return .Nothing
+        }
+    }
+    let _ = p.fields[p.field].value.field_key(b, key)
+    .Nothing
+}
+
+priv fn Picker.form_lines(p: Picker, width: u64, mut out: Vec<str>) -> (u64, u64) {
+    let widest: u64 = 0
+    for f in p.fields { if text_width(f.label) > widest { widest = text_width(f.label) } }
+    let room: u64 = if width > widest + 10 { width - widest - 6 } else { 4 }
+    let (row, column): (u64, u64) = (0, 0)
+    for k in 0..p.fields.len() {
+        let here: bool = k == p.field
+        let (text, at) = field_part(p.fields[k].value, here, room)
+        if here {
+            row = out.len()
+            column = widest + 4 + at
+        }
+        out.push("${if here { "$ACCENT❯$PLAIN " } else { "  $DIM" }}${padded(p.fields[k].label, widest)}$PLAIN  $text")
+    }
+    (row, if column < width { column } else { width - 1 })
+}
+
 /// Types into a one-line field. False when the key is for something else.
 fn Editor.field_key(mut e: Editor, b: Bindings, p: Press) -> bool {
     if p.pasted || (p.text.len() > 0 && !p.key.contains("ctrl+")) {
@@ -122,6 +185,7 @@ fn Editor.field_key(mut e: Editor, b: Bindings, p: Press) -> bool {
 
 fn Picker.press(mut p: Picker, b: Bindings, key: Press) -> Pick {
     p.warning = ""
+    if p.fields.len() > 0 { return p.form_press(b, key) }
     if p.asking.len() > 0 {
         if b.has("tui.select.cancel", key.key) {
             p.asking = ""
@@ -216,6 +280,15 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         out.push("$DIM  Enter to accept · Esc to go back$PLAIN")
         return (out, at, column + 2)
     }
+    if p.fields.len() > 0 {
+        for line in p.body { for part in wrap_text(line, if width > 12 { width - 4 } else { 8 }) { out.push("  $part") } }
+        if out.len() > 1 { out.push("") }
+        let (row, column) = p.form_lines(width, mut out)
+        out.push("")
+        if p.warning.len() > 0 { for part in wrap_text(p.warning, if width > 6 { width - 2 } else { 8 }) { out.push("$WARN  $part$PLAIN") } }
+        for part in wrap_text(p.help, if width > 6 { width - 2 } else { 8 }) { out.push("$DIM  $part$PLAIN") }
+        return (out, row, column)
+    }
     let (rows, _row, column) = p.search.drawn(100000)
     for line in p.body { for part in wrap_text(line, if width > 12 { width - 4 } else { 8 }) { out.push("  $part") } }
     let field: u64 = out.len()
@@ -255,6 +328,7 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         line.push("$DIM$lead$PLAIN$WARN$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
         let rest: u64 = if left > text_width(text) + 3 { left - text_width(text) - 2 } else { 0 }
         if note.len() > 0 && (rest > 3 || rest >= text_width(note)) { line.push("$DIM  ${cut_text(note, rest)}$PLAIN") }
+        if c.alert.len() > 0 && rest > text_width(note) + 8 { line.push("$BAD  ${cut_text(c.alert, rest - text_width(note) - 2)}$PLAIN") }
         out.push(if chosen { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }
     if n == 0 { out.push("$DIM  ${if p.choices.len() == 0 { "Nothing here yet" } else { "Nothing fits" }}$PLAIN") }

@@ -1,0 +1,173 @@
+/// The references of a project on screen: the question when a folder is dropped, the form of one, and
+/// the list of `/references`.
+namespace pib;
+
+priv const NAME_LABEL: str = "Name"
+priv const USE_LABEL: str = "When to use it"
+priv const PATH_LABEL: str = "Folder or file"
+
+/// The form of a reference. What is being kept goes in `asked`, or in a field of its own when `path` is "".
+/// `about` is the name it has in the list, or "" for a new one.
+priv fn reference_form(title: str, old: str, r: Reference, home: str, asks_path: bool) -> Picker {
+    let p: Picker = new_picker("reference", title, [], "")
+    p.about = old.clone()
+    p.asked = r.path.clone()
+    if asks_path { p.add_field(PATH_LABEL, short_path(r.path, home)) }
+    p.add_field(NAME_LABEL, r.name)
+    p.add_field(USE_LABEL, r.about)
+    p.help = "Enter saves it · Esc goes back"
+    p
+}
+
+/// A name for what is at `path`: `gyblos-design` is Gyblos design.
+priv fn usual_name(path: str) -> str {
+    let name: str = last_part(path)
+    let dot: u64 = std.text.rfind(name, ".") ?? 0
+    if dot > 0 { name = name[0..dot].clone() }
+    name = std.text.replace(std.text.replace(name, "-", " "), "_", " ").trim().clone()
+    if name.len() == 0 { return last_part(path) }
+    let first: str = ""
+    for ch in name.chars() {
+        std.text.push_char(mut first, ch)
+        break
+    }
+    "${std.text.upper(first)}${name[first.len()..]}"
+}
+
+/// A folder has been dropped on the box: asks once whether to keep it.
+fn ask_reference(mut ui: Ui, h: Hub, path: str) needs { std.sys.Fs } {
+    if ui.picker is .Some(_) { return }
+    ui.references = read_references(h.config.dir, ui.cwd)
+    if !ui.references.asks_about(path, ui.cwd, h.config.home) { return }
+    let p: Picker = reference_form("Keep ${short_path(path, h.config.home)} as a reference of this project?", "", Reference { name: usual_name(path), path: path.clone() }, h.config.home, false)
+    p.field = 1
+    p.before = "drop"
+    p.help = "Enter saves it · Esc uses it only in this message"
+    ui.picker = .Some(p)
+}
+
+priv fn reference_choices(all: Vec<Reference>, home: str) -> Vec<Choice> {
+    let widest: u64 = 0
+    for r in all { if text_width(short_path(r.path, home)) > widest { widest = text_width(short_path(r.path, home)) } }
+    let out: Vec<Choice> = []
+    for r in all {
+        let path: str = padded(short_path(r.path, home), widest)
+        out.push(Choice { id: r.name.clone(), text: r.name.clone(), alert: if r.missing { "not there any more" } else { "" }, note: if r.missing { "$path " } else if r.about.len() > 0 { "$path   ${r.about}" } else { path }, extra: r.about.clone() })
+    }
+    out
+}
+
+fn open_references(mut ui: Ui, h: Hub, selected: str) needs { std.sys.Fs } {
+    ui.references = read_references(h.config.dir, ui.cwd)
+    if ui.references.problem.len() > 0 {
+        let why: str = ui.references.problem.clone()
+        ui_say(mut ui, BAD, "", why)
+        return
+    }
+    let p: Picker = new_picker("references", "References of ${last_part(ui.references.home)}", reference_choices(ui.references.all, h.config.home), selected)
+    p.table = true
+    let (new, gone) = (ui.bindings.shown("app.reference.new"), ui.bindings.shown("app.reference.remove"))
+    p.help = if ui.references.all.len() > 0 { "Enter changes it · $new adds one · $gone takes it off, and deletes no file" } else { "$new adds one, or drop a folder on the box" }
+    ui.picker = .Some(p)
+}
+
+/// The form of the reference `name` of the list.
+fn change_reference(mut ui: Ui, name: str) needs { std.sys.Env } {
+    for r in ui.references.all {
+        if r.name != name { continue }
+        let p: Picker = reference_form("Change ${r.name}", r.name, r, ui.home, true)
+        p.field = 2
+        ui.picker = .Some(p)
+        return
+    }
+}
+
+/// The keys of the list. Returns whether it stays open, if the key was for it.
+fn references_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
+    if ui.bindings.has("app.reference.new", key) {
+        ui.picker = .Some(reference_form("New reference of ${last_part(ui.references.home)}", "", Reference { name: "", path: "" }, h.config.home, true))
+        return .Some(false)
+    }
+    if !ui.bindings.has("app.reference.remove", key) { return .None }
+    let name: str = p.selected_id()
+    if name.len() == 0 { return .Some(true) }
+    let why: str = forget_reference(h.config.dir, ui.references.home, name)
+    let at: u64 = p.at
+    ui.references = read_references(h.config.dir, ui.cwd)
+    p.offer(reference_choices(ui.references.all, h.config.home), "")
+    p.at = if at < p.shown.len() { at } else if p.shown.len() > 0 { p.shown.len() - 1 } else { 0 }
+    p.warning = if why.len() > 0 { why } else { "Took $name off. Its files are where they were" }
+    .Some(true)
+}
+
+/// What is dropped on the field of the path is written plainly, and Tab completes what is typed there. On
+/// the way to the next field the name follows the path, if it has none. Returns whether that is all.
+fn path_key(ui: Ui, h: Hub, mut p: Picker, key: Press) -> bool needs { std.sys.Fs } {
+    if p.fields[p.field].label != PATH_LABEL { return false }
+    let done: bool = tab_path(ui, h, mut p, key)
+    let typed: str = p.written(PATH_LABEL)
+    if typed.ends_with("/") { typed = typed[0..typed.len() - 1].clone() }
+    let leaves: bool = !done && !key.pasted && (ui.bindings.has("tui.select.confirm", key.key) || ui.bindings.has("tui.select.down", key.key) || ui.bindings.has("tui.input.tab", key.key))
+    if leaves && typed.len() > 0 && p.written(NAME_LABEL).len() == 0 { p.fields[1].value.set(usual_name(typed)) }
+    done
+}
+
+priv fn tab_path(ui: Ui, h: Hub, mut p: Picker, key: Press) -> bool needs { std.sys.Fs } {
+    if key.pasted {
+        let paths: Vec<str> = dropped_paths(key.text, h.config.home)
+        if paths.len() != 1 { return false }
+        p.fields[p.field].value.set(short_path(paths[0], h.config.home))
+        return true
+    }
+    if !ui.bindings.has("tui.input.tab", key.key) { return false }
+    let typed: str = p.fields[p.field].value.text.clone()
+    if typed.len() == 0 { return false }
+    let items: Vec<MenuItem> = folder_items(TypedPath { from: 0, at_sign: false, quoted: false, path: typed.clone() }, ui.cwd, h.config.home)
+    if items.len() == 0 { return false }
+    let folder: str = typed[0..if typed.contains("/") { (std.text.rfind(typed, "/") ?? 0) + 1 } else { 0 }].clone()
+    let whole: str = "$folder${items[0].text}"
+    if whole == typed { return false }
+    p.fields[p.field].value.set(whole)
+    true
+}
+
+/// The form is accepted. Returns whether it stays open.
+fn reference_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
+    let r: Reference = Reference { name: p.written(NAME_LABEL), path: p.asked.clone(), about: p.written(USE_LABEL) }
+    let asks_path: bool = p.fields[0].label == PATH_LABEL
+    if asks_path {
+        let typed: str = p.written(PATH_LABEL)
+        if typed.len() == 0 {
+            p.warning = "Write the folder or the file to keep"
+            p.field = 0
+            return true
+        }
+        r.path = std.path.normalize(absolute(expand_home(typed, h.config.home), ui.cwd))
+        while r.path.len() > 1 && r.path.ends_with("/") { r.path = r.path[0..r.path.len() - 1].clone() }
+        if r.name.len() == 0 { r.name = usual_name(r.path) }
+    }
+    let why: str = save_reference(h.config.dir, ui.references.home, r, p.about)
+    if why.len() > 0 {
+        p.warning = why
+        return true
+    }
+    h.tell_reference(r)
+    ui.references = read_references(h.config.dir, ui.cwd)
+    if p.before == "drop" { ui_say(mut ui, DIM, "  ", "Kept ${r.name}: it comes first in @, and /references has it") } else { open_references(mut ui, h, r.name) }
+    false
+}
+
+/// The form was left.
+fn reference_left(mut ui: Ui, h: Hub, p: Picker) needs { Sys } {
+    if p.before == "drop" {
+        let why: str = refuse_reference(h.config.dir, ui.references.home, p.asked)
+        if why.len() > 0 { ui_say(mut ui, BAD, "", why) }
+        ui.references = read_references(h.config.dir, ui.cwd)
+    } else {
+        open_references(mut ui, h, p.about)
+    }
+}
+
+test "a reference gets a name from its path" {
+    assert usual_name("/x/gyblos-design") == "Gyblos design" && usual_name("/x/payments.md") == "Payments" && usual_name("/x/.config") == ".config" && usual_name("/x/été_2") == "Été 2"
+}

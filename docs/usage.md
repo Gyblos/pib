@@ -49,6 +49,7 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/projects`, `/project` | Your [projects](#projects): what each one does, and a form to make one |
 | `/plugins` | The [plugins](plugins.md) you have, allow one or remove it |
+| `/references` | Folders and files from outside that you want [at hand](#references) in this project |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help` | |
 | `/exit`, `/quit` | Leave pib |
@@ -60,7 +61,7 @@ Commands, their arguments and files after `@` are offered while you type: the ar
 
 `@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, [images too](#seeing-images), except those that may have keys, like `.env`. An [icon](#icons) says what each one is: a folder, text, code, an image, sound or video, a configuration, an archive, or something that may have keys.
 
-Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
+Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project. The [references](#references) you have saved come first.
 
 ### Dropping files
 
@@ -69,6 +70,18 @@ Drop files or folders on the terminal, as many as you want, or paste them with C
 Images go with the message, so the model sees them at once, also the preview of a screenshot that macOS deletes right after. One that is too big for providers, or in a format they don't take such as HEIC, goes smaller: macOS does that by itself, and Linux with ImageMagick. Under the box you see what happens to each one.
 
 After `!`, or where a command takes a path, such as `/import`, you get the path as it is.
+
+### References
+
+A reference is a folder or a file from outside that you want at hand in a project: a design system, another repository, the documents of an API. It has a name and, if you like, when to use it.
+
+Drop a folder from outside and pib asks whether to keep it. Enter saves it, and Esc uses it only in this message: pib does not ask about that folder again in this project. For a file, or to write the path yourself, use `/references`, which lists those of the project. There Enter changes one, Ctrl+N adds one, and Ctrl+D takes it off and deletes no file. One that was moved or deleted says "not there any more".
+
+In `@` they come first, and typing their name finds them. → opens a folder, and Enter puts the path in your message.
+
+The model and its threads get a short list, with each name, path and use, and read one when it fits the task. Nothing of what is in them is sent until then. One that you save during a chat is told with your next message, and threads that are already at work don't hear of it. `--no-context-files` leaves the list out.
+
+They belong to the repository, and its worktrees have them too. They are kept in `references.json` in the configuration directory, on your computer and not in the repository, because the paths are yours.
 
 ### Seeing images
 
@@ -504,7 +517,7 @@ pib --exclude-tools bash                               # all but this one
 
 Unlike pi, `write` and `edit` refuse to change what configures pib, so that a model misled by a file or a web page can't quietly send your key to another server or change what later sessions do. In the configuration directory, and always in `~/.pib`, these are:
 
-- `models.json`, `auth.json`, `settings.json`, `trust.json`, `keybindings.json` and `projects.json`
+- `models.json`, `auth.json`, `settings.json`, `trust.json`, `keybindings.json`, `projects.json` and `references.json`
 - `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
 - `bin/` and `pib-threads.ts`, which are run
 - `plugins/`, `plugins.json` and `plugin-cache/`, the [plugins](plugins.md) that you allowed
