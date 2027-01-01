@@ -167,10 +167,6 @@ pub fn Config.trusted(c: Config) -> bool {
     c.trust == "yes"
 }
 
-pub fn env_get(name: str) -> Option<str> needs { std.sys.Env } {
-    std.sys.Env.var_non_empty(name)
-}
-
 /// `PIB_AGENT_DIR`, then pi's `PI_CODING_AGENT_DIR`, then `~/.pib`.
 pub fn agent_dir(home: str) -> str needs { std.sys.Env } {
     let explicit: str = match env_get("PIB_AGENT_DIR") {
@@ -819,6 +815,11 @@ pub fn split_thinking(pattern: str) -> (str, str) {
         }
     }
     (pattern.clone(), "")
+}
+
+/// Whether an entry of a list of tools adds one (`+name`) or takes one away (`-name`).
+fn changes_tools(entry: str) -> bool {
+    entry.starts_with("+") || entry.starts_with("-")
 }
 
 test "a thinking level can follow the model" {

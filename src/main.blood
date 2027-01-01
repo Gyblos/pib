@@ -21,13 +21,6 @@ priv fn list_models(config: Config, search: str) needs { std.sys.Stdio } {
     }
 }
 
-fn column(text: str, width: u64) -> str {
-    let out: str = text.clone()
-    while out.len() < width { out.push(" ") }
-    if out.len() == text.len() { out.push(" ") }
-    out
-}
-
 /// Asks what to do when the session that the options go on with is open in another pib, and changes
 /// them to that. False when the user leaves.
 priv fn settle_busy_session(mut o: Options, config: Config, cwd: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {

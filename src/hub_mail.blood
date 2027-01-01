@@ -582,3 +582,8 @@ fn start_queued(mut h: Hub) needs { Sys } {
         }
     }
 }
+
+/// Whether a queued message is a thread's rather than the user's.
+fn from_thread(text: str) -> bool {
+    text.starts_with("Report from thread") || text.starts_with("[Message from")
+}

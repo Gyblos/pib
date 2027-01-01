@@ -13,13 +13,6 @@ pub struct EditPair {
     pub new_text: str
 }
 
-struct Match {
-    edit: u64
-    at: u64
-    len: u64
-    new_text: str
-}
-
 pub fn normalize_lf(text: str) -> str {
     if !text.contains("\r") { return text.clone() }
     std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
@@ -105,14 +98,6 @@ pub fn fuzzy_normalize(text: str) -> str {
     out.to_str() ?? text.clone()
 }
 
-pub fn find_at(s: str, needle: str, from: u64) -> Option<u64> {
-    try {
-        Option.Some(std.text.find_from(s, needle, from)?)
-    } catch {
-        _ => .None,
-    }
-}
-
 /// Non-overlapping occurrences, like `split(needle).length - 1`.
 priv fn occurrences(content: str, needle: str) -> u64 {
     if needle.len() == 0 { return 0 }
@@ -142,21 +127,6 @@ priv fn fuzzy_find(content: str, old_text: str) -> Option<(u64, u64, bool)> {
 
 priv fn tool_fail(message: str) fails { ToolError } {
     fail ToolError { message: message.clone() }
-}
-
-/// Byte spans of each line including its newline.
-fn spans_with_endings(content: str) -> Vec<(u64, u64)> {
-    let b: [u8] = content
-    let spans: Vec<(u64, u64)> = []
-    let start: u64 = 0
-    for i in 0..b.len() {
-        if b[i] == '\n' {
-            spans.push((start, i + 1))
-            start = i + 1
-        }
-    }
-    if start < b.len() { spans.push((start, b.len())) }
-    spans
 }
 
 /// Applies sorted, non-overlapping replacements to `content[from..to]`.

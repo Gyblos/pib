@@ -2,11 +2,6 @@
 /// the thread tools, and they reach the hub through pi's extension-UI dialogs, as pib's own do.
 namespace pib;
 
-/// Whether sessions are run by pi: any engine that is not pib.
-pub fn runs_pi(o: Options) -> bool {
-    o.engine != "pib" && !o.engine.ends_with("/pib")
-}
-
 priv fn tools_json() -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_array()

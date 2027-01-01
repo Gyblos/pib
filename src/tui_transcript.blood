@@ -314,14 +314,3 @@ fn ui_history(mut ui: Ui, h: Hub, messages: std.json.Value) {
     ui.musing = false
     ui.turn = Turn { cost: ui.turn.cost, on_plan: ui.turn.on_plan }
 }
-
-/// The text of a tool result as the protocol carries it.
-fn ui_content_text(result: std.json.Value) -> str {
-    let out: str = ""
-    if result.get_view("content") is .Some(c) {
-        for b in parse_content(c) {
-            if b.kind == "text" { out.push(b.text) }
-        }
-    }
-    out
-}

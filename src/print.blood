@@ -1,14 +1,6 @@
 /// `-p` and `--mode json`: answer the messages given on the command line and exit.
 namespace pib;
 
-pub fn interrupted(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
-    try {
-        std.sys.Signals.try_recv(watcher)? is .Some(_)
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
 /// The text and images of `@file` arguments, in pi's `<file>` form.
 priv fn file_blocks(files: Vec<str>, cwd: str, home: str) -> (str, Vec<Block>) needs { std.sys.Fs } fails { SetupError } {
     let text: str = ""

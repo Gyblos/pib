@@ -1,0 +1,51 @@
+/// What pib may touch of the machine, and small things asked of it: its variables, its paths and whether
+/// somebody pressed Ctrl+C.
+namespace pib;
+
+/// What the running agent may touch.
+pub bundle Sys = { Libcurl, Limits, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.sys.Poll }
+
+pub fn env_get(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}
+
+/// The directory holding `path` ("." for a bare name).
+pub fn parent_dir(path: str) -> str {
+    let b: [u8] = path
+    let i: u64 = b.len()
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    if i == 0 { "." } else if i == 1 { "/" } else { path[0..i - 1].clone() }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// `path` with its symbolic links resolved, or as given when it cannot be.
+fn real_path(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { .. } => path.clone(),
+    }
+}
+
+fn drop_folder(path: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(path)?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+pub fn interrupted(watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    try {
+        std.sys.Signals.try_recv(watcher)? is .Some(_)
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

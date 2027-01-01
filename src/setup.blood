@@ -298,11 +298,6 @@ fn comma_list(text: str) -> Vec<str> {
     out
 }
 
-/// Whether an entry of a list of tools adds one (`+name`) or takes one away (`-name`).
-fn changes_tools(entry: str) -> bool {
-    entry.starts_with("+") || entry.starts_with("-")
-}
-
 /// Applies the entries that add or take away to `names`.
 priv fn change_tools(names: Vec<str>, entries: Vec<str>) -> Vec<str> {
     let out: Vec<str> = names.clone()
@@ -609,6 +604,19 @@ priv fn chosen_names(o: Options, s: Settings) -> str {
     std.text.join(out, " ")
 }
 
+/// Tells the main session of an interface to start without a model. Its value says nothing.
+pub const AWAITS_ACCOUNT: str = "PIB_AWAITS_ACCOUNT"
+
+pub const NO_ACCOUNT: str = "connect a provider first, with /login"
+
+/// What stands for the model while there is none. Nothing is ever sent to it.
+fn no_model() -> Model {
+    // With a price, because a spending limit is no reason to stay out: it counts for the one that comes.
+    Model { provider: "", id: "", name: "", api: "", base_url: "", priced: true }
+}
+
+pub fn Model.is_missing(m: Model) -> bool { m.id.len() == 0 }
+
 test "tools are chosen as in pi" {
     let set: Settings = Settings { default_tools: .Some(["+grep", "-write"]) }
     assert chosen_names(Options {}, Settings {}) == "read bash edit write"
@@ -622,4 +630,10 @@ test "tools are chosen as in pi" {
     assert chosen_names(Options {}, Settings { default_tools: .Some([]) }) == ""
     assert chosen_names(Options { tools: "read,+ls" }, Settings {}).contains("cannot be mixed")
     assert chosen_names(Options { tools: "+l*" }, Settings {}).contains("exact tool names")
+}
+
+test "what stands for a missing model fits a spending limit and is not taken for one" {
+    let m: Model = no_model()
+    assert m.is_missing() && m.priced
+    assert !Model { provider: "p", id: "m", name: "", api: "", base_url: "" }.is_missing()
 }

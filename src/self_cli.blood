@@ -49,12 +49,6 @@ pub fn run_self(args: Vec<str>) -> u8 needs { Sys, std.sys.Signals } {
 // ---------------------------------------------------------------------------------------------
 // The documentation
 
-/// A page: the name that `pib docs` takes, and its text.
-struct DocPage {
-    name: str
-    text: str
-}
-
 /// The pages among `files`. Those that start with settings for the site are only its own.
 fn doc_pages(files: Vec<SelfFile>) -> Vec<DocPage> {
     let out: Vec<DocPage> = []
