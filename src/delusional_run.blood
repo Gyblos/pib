@@ -466,8 +466,7 @@ priv fn unpick(mut h: Hub, n: u64) {
 /// The session waits for the answer to this call.
 priv fn hold_session(mut h: Hub, call_id: str) needs { Sys } {
     // A month: it has reasons of its own to end.
-    h.threads[0].wait = .Some(Wait { call_id: call_id.clone(), ids: [DELUSION_ID], deadline_ms: mono_ms() + 30 * 86400000 })
-    h.threads[0].status = .Waiting
+    h.threads[0].wait_for(move Wait { call_id: call_id.clone(), ids: [DELUSION_ID], deadline_ms: mono_ms() + 30 * 86400000 })
     announce(mut h, 0, "waiting")
 }
 
@@ -481,8 +480,7 @@ priv fn tell_session(mut h: Hub, text: str, wrong: bool) needs { Sys } {
         if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
         if h.capped.len() > 0 { record_kept(mut h, 0) }
     } else if wrong {
-        h.threads[0].wait = .None
-        h.threads[0].status = .Running
+        let _ = h.threads[0].wait_over()
         answer(mut h, 0, call_id, text, true)
     } else {
         check_wait(mut h, 0, false)
@@ -558,7 +556,7 @@ priv fn start_part(mut h: Hub, n: u64, part: str, name: str, task: str, amount: 
 /// Whether an agent has ended, with its process, which may still have something at work in its folder.
 priv fn part_over(mut h: Hub, id: str) -> bool needs { std.sys.Process, std.sys.Clock } {
     let i: u64 = h.find(id) ?? return true
-    if h.threads[i].status.unfinished() || h.threads[i].on_hold() || h.threads[i].preparing { return false }
+    if h.threads[i].has_work() || h.threads[i].preparing { return false }
     if h.workers[i] is .None { return true }
     if !h.threads[i].closing { shut_down(mut h, i) }
     false
@@ -1128,7 +1126,7 @@ priv fn end_parts(mut h: Hub, n: u64) needs { Sys } {
     let threads: Vec<str> = h.delusions[n].at_work()
     let waiting: bool = false
     for id in threads {
-        if h.find(id) is .Some(i) && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) { let _ = h.stop(id) }
+        if h.find(id) is .Some(i) && h.threads[i].has_work() { let _ = h.stop(id) }
         waiting = !part_over(mut h, id) || waiting
     }
     if waiting { return }

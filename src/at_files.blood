@@ -216,16 +216,6 @@ fn at_path_end(text: str, cursor: u64) -> bool {
 /// What this needs at least to be worth it.
 const PEEK_WIDTH: u64 = 84
 
-/// A name whose file may hold keys: it is not for the screen, which others may see.
-priv fn holds_keys(path: str) -> bool {
-    let n: str = std.text.lower(last_part(path))
-    if n.ends_with(".example") || n.ends_with(".sample") { return false }
-    for e in [".pem", ".key", ".p12", ".pfx", ".keystore"] {
-        if n.ends_with(e) { return true }
-    }
-    n.starts_with(".env") || n.starts_with("id_") || n == ".npmrc" || n == ".netrc" || n.starts_with("credentials") || n.starts_with("secrets") || n == "auth.json"
-}
-
 /// The first lines of the file at `path`, in their colors.
 priv fn peek_lines(path: str, rows: u64) -> Vec<Vec<Span>> needs { std.sys.Fs } {
     if holds_keys(path) { return [[span(DIM, "not shown: it may have keys")]] }
@@ -313,16 +303,19 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str
         widest = if text_width(m.items[k].text) > widest { text_width(m.items[k].text) } else { widest }
         notes = if text_width(m.items[k].note) > notes { text_width(m.items[k].note) } else { notes }
     }
-    let room: u64 = if whole > notes + 6 { whole - notes - 4 } else { whole - 2 }
+    // The mark of the one that is chosen and the icon take two columns each.
+    let room: u64 = if whole > notes + 8 { whole - notes - 6 } else { whole - 4 }
     if widest > room { widest = room }
     for k in first..last {
         let i: view MenuItem = m.items[k]
         let spans: Vec<Span> = at_row(i, k == m.at, widest)
-        let line: str = "${if k == m.at { "$ACCENT❯$PLAIN " } else { "  " }}${spans_line(spans)}"
-        let used: u64 = text_width(spans_text(spans)) + 2
-        if i.note.len() > 0 && widest + notes + 4 <= whole {
-            line.push("${std.text.repeat(" ", widest + 4 - used)}$DIM${i.note}$PLAIN")
-            used = widest + 4 + text_width(i.note)
+        // What says that a folder is empty is neither a file nor a folder.
+        let lead: str = if i.open || i.file.len() > 0 { "${if k == m.at { BOLD } else { DIM }}${file_icon(i.text)}$PLAIN " } else { "" }
+        let line: str = "${if k == m.at { "$ACCENT❯$PLAIN " } else { "  " }}$lead${spans_line(spans)}"
+        let used: u64 = text_width(spans_text(spans)) + 4
+        if i.note.len() > 0 && widest + notes + 6 <= whole {
+            line.push("${std.text.repeat(" ", widest + 6 - used)}$DIM${i.note}$PLAIN")
+            used = widest + 6 + text_width(i.note)
         }
         if peeks {
             line.push(std.text.repeat(" ", if whole > used { whole - used } else { 1 }))
@@ -394,5 +387,4 @@ test "what was typed is marked, and a path is cut at its start" {
     assert text == "…s/pay/PayButton.tsx" && cut == 13
     let row: Vec<Span> = at_row(MenuItem { insert: "", text: "src/components/pay/PayButton.tsx", mark: Mark { from: 22, to: 28 } }, false, 20)
     assert row.len() == 3 && row[1].text == "Button" && spans_text(row) == "…s/pay/PayButton.tsx"
-    assert holds_keys("/a/.env.local") && holds_keys("x/server.pem") && !holds_keys(".env.example") && !holds_keys("environment.ts")
 }

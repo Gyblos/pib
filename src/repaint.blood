@@ -12,7 +12,7 @@ struct Drawn {
     at: u64 = 0
 }
 
-priv fn look_of(ui: Ui) -> str { "${ui.width} ${ui.height} ${ui.theme.dark} ${ui.theme.look == .Black} ${ui.theme.icons} ${ui.settings.shine}" }
+priv fn look_of(ui: Ui) -> str { "${ui.width} ${ui.height} ${ui.theme.dark} ${ui.theme.look == .Black} ${ui.settings.icons} ${ui.settings.shine}" }
 
 /// Keeps what has just been drawn in full.
 fn note_drawn(mut ui: Ui, move lines: Vec<str>, now: u64) { ui.drawn = Drawn { lines, look: look_of(ui), at: now } }

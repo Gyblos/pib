@@ -121,6 +121,7 @@ interface or -p --threads
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood`, `src/aside.blood` | Sessions, compaction and side questions |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood`, `src/hub_route.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, their tools, and who takes each question |
+| `src/thread_life.blood` | The states of a thread and every way from one to another |
 | `src/pause_view.blood` | The pause at the limit as it is seen, and the Enter that goes on |
 | `src/orders.blood` | What a word in a message (`swarm it`, `grind it`, `delusional:`) asks for, and what the model is told about it |
 | `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |

@@ -17,52 +17,7 @@ priv const WAIT_WAS_CUT: str = "[Message from pib]\nThe spending limit cut your 
 /// The same when it was a plan of the user that had nothing left.
 priv fn go_on_text(text: str, plan: bool) -> str { if plan { std.text.replace(text, "The spending limit", "The limit of the user's plan") } else { text.clone() } }
 
-/// What the pause found a session doing.
-@derive(Copy, Eq)
-enum Halt {
-    /// It is not paused.
-    Not,
-    /// It had only messages that it had not begun with, such as the task of a thread in the queue.
-    Queued,
-    Running,
-    /// In a tool call that waits for its threads.
-    Blocked,
-    /// It had stopped until its threads finish.
-    Waiting,
-}
-
-priv fn Halt.text(h: Halt) -> str {
-    match h {
-        .Not => "",
-        .Queued => "queued",
-        .Running => "running",
-        .Blocked => "blocked",
-        .Waiting => "waiting",
-    }
-}
-
-priv fn recorded_halt(text: str) -> Halt {
-    for h in [Halt.Queued, Halt.Running, Halt.Blocked, Halt.Waiting] {
-        if h.text() == text { return h }
-    }
-    .Not
-}
-
-fn Thread.on_hold(t: Thread) -> bool { t.halt != .Not }
-
-/// Its status in a word, for people and models.
-fn Thread.state(t: Thread) -> str { if t.on_hold() { "paused" } else { t.status.text() } }
-
 priv fn count_of(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
-
-/// How many messages for the model are among `lines`.
-priv fn prompts_in(lines: Vec<str>) -> u64 {
-    let n: u64 = 0
-    for line in lines {
-        if j_str_or(j_parse(line) ?? .Null, "type", "") == "prompt" { n += 1 }
-    }
-    n
-}
 
 // ---------------------------------------------------------------------------------------------
 // Stopping
@@ -147,12 +102,7 @@ priv fn halt(mut h: Hub, i: u64) needs { Sys } {
     drop_questions(mut h, i)
     let status: ThreadStatus = h.threads[i].status
     let there: bool = h.workers[i] is .Some(_) && !h.threads[i].closing
-    if status.unfinished() {
-        // What was sent to one whose process is ending has not begun.
-        h.threads[i].halt = if status == .Queued || h.threads[i].closing { .Queued } else if status == .Running { .Running } else if h.threads[i].wait is .Some(_) { .Blocked } else { .Waiting }
-        h.threads[i].wait = .None
-        h.threads[i].activity = ""
-    }
+    h.threads[i].pause(mono_ms())
     // The main one may be at something that is not a turn, such as a summary.
     if there && (i == 0 || h.threads[i].halt == .Running || h.threads[i].halt == .Blocked) {
         h.threads[i].halting = true
@@ -162,8 +112,6 @@ priv fn halt(mut h: Hub, i: u64) needs { Sys } {
         if i > 0 && h.threads[i].session_file.len() > 0 && path_exists(h.threads[i].session_file) { shut_down(mut h, i) }
     }
     if status.unfinished() && i > 0 {
-        h.threads[i].status = .Stopped
-        h.threads[i].ended_ms = mono_ms()
         if !h.threads[i].halting { announce(mut h, i, "stopped") }
     } else if status == .Waiting && h.threads[0].halt == .Waiting {
         // It has no turn under way that could end.
@@ -223,8 +171,7 @@ fn halt_settled(mut h: Hub, i: u64) needs { Sys } {
     if i == 0 && (h.grinding() || h.dreaming()) { left = true }
     // It had to choose among the ideas and nothing else would wake it.
     let chooses: bool = i == 0 && h.dreaming() && !h.dreaming_alone()
-    h.threads[i].halt = if h.threads[i].held.len() > 0 { .Queued } else if chooses { .Running } else if left { .Waiting } else { .Not }
-    if h.threads[i].on_hold() {
+    if h.threads[i].pause_after_turn(chooses, left) {
         record_kept(mut h, i)
         if i > 0 { return }
         h.threads[0].error = h.capped.clone()
@@ -237,8 +184,7 @@ fn halt_settled(mut h: Hub, i: u64) needs { Sys } {
 /// Keeps a message for a session that can't hear it now.
 fn hold_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
-    h.threads[i].held.push(user_line(h.requests, text, 0, behavior, images))
-    if !h.threads[i].on_hold() { h.threads[i].halt = .Queued }
+    h.threads[i].keep(user_line(h.requests, text, 0, behavior, images))
     record_kept(mut h, i)
     warn(mut h, i, "${if h.plan_is_out() { "Your plan" } else { "The spending limit" }} is used up: your message is kept for when you let it go on")
 }
@@ -340,8 +286,7 @@ fn Hub.let_go(mut h: Hub) needs { Sys } {
     h.held_over = false
     for i in 0..h.threads.len() {
         if !h.threads[i].on_hold() { continue }
-        h.threads[i].halt = .Not
-        h.threads[i].held = []
+        h.threads[i].forget_rest()
         if i > 0 {
             h.threads[i].inbox = []
             taker_over(mut h, i)
@@ -378,21 +323,13 @@ fn release(mut h: Hub, plan: bool) needs { Sys } {
                 for n in h.threads[i].inbox { notes.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: n.overdue }) }
                 h.threads[i].inbox = notes
             }
-            begin_again(mut h, i, .Waiting)
+            h.threads[i].go_on(.Waiting)
             announce(mut h, i, "waiting")
         } else {
             rouse(mut h, i, if was == .Running || was == .Blocked { go_on_text(GO_ON, plan) } else { "" })
         }
         record_kept(mut h, i)
     }
-}
-
-priv fn begin_again(mut h: Hub, i: u64, status: ThreadStatus) {
-    h.threads[i].halt = .Not
-    h.threads[i].status = status
-    h.threads[i].ended_ms = 0
-    h.threads[i].error = ""
-    h.threads[i].unacked = prompts_in(h.threads[i].held)
 }
 
 /// Gives session `i` what it had left, after `note` if there is one. A thread gets it when its turn
@@ -406,15 +343,15 @@ priv fn rouse(mut h: Hub, i: u64, note: str) needs { Sys } {
         h.threads[i].held = lines
     }
     if prompts_in(h.threads[i].held) == 0 && !h.threads[i].preparing {
-        h.threads[i].halt = .Not
+        h.threads[i].unpause()
         return
     }
     if i > 0 {
-        begin_again(mut h, i, .Queued)
+        h.threads[i].go_on(.Queued)
         if h.threads[i].preparing { prepare_again(mut h, i) }
         return
     }
-    begin_again(mut h, 0, .Running)
+    h.threads[0].go_on(.Running)
     if h.workers[0] is .None {
         if !launch(mut h, 0) { session_lost(mut h, 0, "") }
         return
@@ -487,8 +424,7 @@ fn read_kept(mut t: Thread, doc: std.json.Value) {
             if list.at_view(k) is .Some(n) { t.inbox.push(Note { from: j_str_or(n, "from", ""), text: j_str_or(n, "text", "") }) }
         }
     }
-    // A try of `grind it` has no folder any more.
-    t.halt = if t.of_grind { .Not } else { recorded_halt(j_str_or(doc, "paused", "")) }
+    t.pause_again(j_str_or(doc, "paused", ""))
     t.held = if t.on_hold() { text_list(doc, "held") ?? [] } else { [] }
     t.preparing = t.on_hold() && j_bool_or(doc, "preparing", false)
     t.fork = j_bool_or(doc, "fork", false)
@@ -531,7 +467,7 @@ fn take_over(mut h: Hub) needs { Sys } {
         h.threads[0].paused = true
         return
     }
-    h.threads[0].halt = .Not
+    h.threads[0].unpause()
     let held: Vec<str> = std.mem.replace(mut h.threads[0].held, [])
     h.threads[0].unacked += prompts_in(held)
     for line in held { let _ = tell(mut h, 0, line) }

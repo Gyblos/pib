@@ -346,8 +346,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         settle_thread(mut h, k, i, "", j_str_or(job, "context", "fresh") == "fork")
     }
     h.swarm = .Some(StartedSwarm { way, each, ids: ids.clone() })
-    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + 86400000 })
-    h.threads[i].status = .Waiting
+    h.threads[i].wait_for(move Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + 86400000 })
     announce(mut h, i, "waiting")
     check_wait(mut h, i, false)
 }

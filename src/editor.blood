@@ -12,7 +12,7 @@ struct Shot {
 
 /// A file or folder that was dropped on the box, which the text only names.
 struct Drop {
-    /// How the text names it, such as `▣ mockup.png`.
+    /// How the text names it, its icon and `mockup.png`.
     label: str
     path: str
     /// What is sent in its place.
