@@ -118,9 +118,13 @@ pub struct WorkRun {
     /// The paths of a `folder` run, as the folder names them.
     pub paths: Vec<str> = []
     pub look: WorkLook = WorkLook {}
-    /// What the check found (`there`, `fits` or `nofit`), and the folder's status then.
+    /// What the check found (`there`, `same`, `fits` or `nofit`), and the folder's status then.
     pub verdict: str = ""
     pub now: Vec<u8> = []
+    /// Whether an earlier apply is in the folder: then the files are those that changed since.
+    pub since: bool = false
+    /// The folder's status against what that apply left.
+    pub mine: Vec<u8> = []
     /// What the run ended with: its state, the text for the user, the files and the branch.
     pub state: str = ""
     pub text: str = ""
@@ -162,7 +166,8 @@ progs() {
 
 /// Looks at a worktree and the folder it was made from, and writes what it finds into `$gd/pib-look`. Its
 /// first line is `look <folder>`, or the reason why nothing was looked at. `$5` is how far it looks: `state`
-/// (what is committed and what is not), `files` (also which files changed) or `patch`.
+/// (what is committed and what is not), `files` (also which files changed), `patch`, or `apply`, which keeps
+/// those objects until it is over.
 ///
 /// To compare a folder that is not committed, git makes an object of each file. Those go to a folder of the
 /// look, which is removed at its end: in the repository they would stay long after the worktree has gone.
@@ -183,7 +188,7 @@ head=$(g -C "$w" rev-parse HEAD 2>/dev/null) || fail "its worktree has no commit
 headb=$(g -C "$w" symbolic-ref -q --short HEAD 2>/dev/null) || headb=""
 out="$gd/pib-look"
 seen=
-trap 'rm -rf "$out/objects" "$out/index"; [ -n "$seen" ] || rm -rf "$out"' EXIT
+trap 'rm -f "$out/index"; [ "$how" = apply ] || rm -rf "$out/objects"; [ -n "$seen" ] || rm -rf "$out"' EXIT
 rm -rf "$out" && mkdir "$out" || fail "pib could not make a folder in the repository of $top_o"
 g -C "$w" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/dirty" 2>/dev/null || fail "git could not read the state of its worktree"
 commits=$(g -C "$w" rev-list --count "$base..HEAD" 2>/dev/null) || commits=0
@@ -191,6 +196,8 @@ tree=
 if [ "$how" != state ]; then
 objects=$(g -C "$w" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || fail "git could not say where the repository of $top_o keeps its files"
 mkdir -p "$out/objects/info" && printf '%s\n' "$objects" > "$out/objects/info/alternates" || fail "pib could not make a folder in the repository of $top_o"
+# What an earlier apply left is there already, and is not written again.
+kept=$(cd "$gd/pib-applied/objects" 2>/dev/null && pwd -P) && printf '%s\n' "$kept" >> "$out/objects/info/alternates"
 export GIT_OBJECT_DIRECTORY="$out/objects"
 idx="$out/index"
 # The copy keeps the time of the index: git trusts a file whose size and time are those of its entry, unless the index is older.
@@ -200,7 +207,7 @@ GIT_INDEX_FILE="$idx" g -C "$w" add -A >/dev/null 2>&1 || fail "git could not re
 tree=$(GIT_INDEX_FILE="$idx" g -C "$w" write-tree 2>/dev/null) || fail "git could not write what its worktree has"
 g -C "$w" diff-tree -r -z --raw -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/raw" 2>/dev/null || fail "git could not tell what changed"
 g -C "$w" diff-tree -r -z --numstat -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/numstat" 2>/dev/null || fail "git could not count what changed"
-[ "$how" != patch ] || g -C "$w" diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$out/patch" 2>/dev/null || fail "git could not make the patch of the changes"
+[ "$how" = files ] || g -C "$w" diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$out/patch" 2>/dev/null || fail "git could not make the patch of the changes"
 if g -C "$w" ls-files -o -i --exclude-standard --directory -z > "$out/ignored" 2>/dev/null; then :; else : > "$out/ignored"; echo unknown > "$out/ignored.unknown"; fi
 fi
 printf 'worktree=%s\norigin=%s\nbranch=%s\nbase=%s\nhead=%s\nheadbranch=%s\ntree=%s\ncommits=%s\n' "$top_w" "$top_o" "$branch" "$base" "$head" "$headb" "$tree" "$commits" > "$out/facts"
@@ -210,19 +217,56 @@ echo "look $out"
 
 /// Asks whether the changes fit the folder the thread was made from: first whether they are there already,
 /// then whether they apply. The folder's status is written to `$dir/now`, so that the decision sees it as it is.
+///
+/// After an earlier apply, what counts is what came after it, file by file: each one is compared with how that
+/// apply left it or, if the user has undone it, with how the thread found it. Those make the tree `$from`, and
+/// the listings and the patch are made again from there; `$dir/since` says so. `$dir/mine` is the status of the
+/// folder against that tree, to tell what the user did to a file from what the apply did.
 priv const WORK_CHECK: str = r#"
-top=$1; out=$2
+top=$1; out=$2; base=$3; tree=$4
 g -C "$top" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/now" 2>/dev/null || fail "git could not read the state of your folder"
+before=$(cat "$out/../pib-applied/tree" 2>/dev/null) || before=
+if [ -n "$before" ]; then
+  lost="git could not tell what changed since the last /apply"
+  a() { GIT_INDEX_FILE="$out/index" GIT_OBJECT_DIRECTORY="$out/objects" g -C "$top" "$@" 2>/dev/null; }
+  # The entries of the user's own index save git from reading every file again.
+  tree_in() { cp -p "$(g -C "$top" rev-parse --absolute-git-dir)/index" "$out/index" 2>/dev/null; a read-tree -m "$1" || { rm -f "$out/index"; a read-tree "$1"; }; }
+  # Without -z git puts strange names between quotes, one to a line, and reads them back like that.
+  a diff-tree -r --raw --no-abbrev --no-renames "$base" "$before" > "$out/first" &&
+  cut -f 2- "$out/first" > "$out/names" &&
+  tree_in "$base" && a update-index --add --remove --replace --stdin < "$out/names" && found=$(a write-tree) &&
+  a diff-tree -r --raw --no-abbrev --no-renames "$base" "$found" > "$out/there" &&
+  awk -F '\t' 'FILENAME == ARGV[1] { there[$2] = 1; next } !($2 in there) { split($1, f, " "); print substr(f[1], 2) " " f[3] "\t" $2 }' "$out/there" "$out/first" > "$out/undone" &&
+  tree_in "$before" && a update-index --replace --index-info < "$out/undone" && from=$(a write-tree) || fail "$lost"
+  if [ "$from" = "$tree" ]; then rm -f "$out/index"; echo same; exit 0; fi
+  if [ "$from" != "$(a rev-parse "$base^{tree}")" ]; then
+    a status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/mine" &&
+    a diff-tree -r -z --raw -M --no-ext-diff --no-textconv "$from" "$tree" > "$out/raw" &&
+    a diff-tree -r -z --numstat -M --no-ext-diff --no-textconv "$from" "$tree" > "$out/numstat" &&
+    a diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$from" "$tree" > "$out/patch" || fail "$lost"
+    echo yes > "$out/since"
+  fi
+  rm -f "$out/index"
+fi
 if g -C "$top" apply --reverse --check "$out/patch" >/dev/null 2>&1; then echo there; exit 0; fi
 if g -C "$top" apply --check "$out/patch" > "$out/why" 2>&1; then echo fits; exit 0; fi
 echo nofit
 head -n 1 "$out/why"
 "#
 
-/// Puts the changes in the folder: all of them or none, since git applies a patch that way.
+/// Puts the changes in the folder: all of them or none, since git applies a patch that way. What was applied is
+/// kept beside the worktree, for the next apply to count from, and goes with it.
 priv const WORK_APPLY: str = r#"
-top=$1; out=$2
-if g -C "$top" apply "$out/patch" > "$out/why" 2>&1; then echo applied; exit 0; fi
+top=$1; out=$2; tree=$3
+if g -C "$top" apply "$out/patch" > "$out/why" 2>&1; then
+  echo applied
+  keep="$out/../pib-applied"
+  rm -f "$keep/tree"
+  rm -rf "$out/objects/info"
+  mkdir -p "$keep/objects" && cp -Rf "$out/objects/." "$keep/objects/" && printf '%s\n' "$tree" > "$keep/tree" || rm -rf "$keep"
+  rm -rf "$out/objects"
+  exit 0
+fi
 echo failed
 head -n 1 "$out/why"
 "#
@@ -258,12 +302,15 @@ pub fn work_script(run: WorkRun) -> (str, Vec<str>) {
     let all: Vec<str> = []
     if run.step == "look" {
         // Every thread that ends is looked at, so that look does no more than its report needs.
-        let how: str = if run.kind == "report" && !run.summary { "state" } else if run.kind == "diff" || run.kind == "apply" { "patch" } else { "files" }
+        let how: str = if run.kind == "report" && !run.summary { "state" } else if run.kind == "diff" { "patch" } else if run.kind == "apply" { "apply" } else { "files" }
         for a in [run.spot.worktree.clone(), run.spot.origin.clone(), run.spot.branch.clone(), run.spot.base.clone(), how] { all.push(a.clone()) }
         return ("$WORK_PRELUDE$WORK_LOOK", all)
     }
     if run.step == "check" || run.step == "apply" {
-        for a in [run.look.origin.clone(), run.dir.clone()] { all.push(a.clone()) }
+        all.push(run.look.origin.clone())
+        all.push(run.dir.clone())
+        if run.step == "check" { all.push(run.look.base.clone()) }
+        all.push(run.look.tree.clone())
         return (if run.step == "check" { "$WORK_PRELUDE$WORK_CHECK" } else { "$WORK_PRELUDE$WORK_APPLY" }, all)
     }
     if run.step == "commit" {
@@ -536,8 +583,18 @@ pub fn work_advance(mut run: WorkRun, output: str, ok: bool) needs { Sys } {
         run.step = ""
         run.verdict = if ok { first.clone() } else { "failed" }
         run.now = file_bytes("${run.dir}/now")
+        run.since = file_bytes("${run.dir}/since").len() > 0
+        if run.since {
+            run.mine = file_bytes("${run.dir}/mine")
+            run.look.raw = file_bytes("${run.dir}/raw")
+            run.look.numstat = file_bytes("${run.dir}/numstat")
+            run.files = work_diff_of(run.look.clone(), run.look.base.clone()).files
+        }
         let clash: Vec<str> = work_clashes(run.clone())
-        if run.verdict == "there" {
+        if run.verdict == "same" {
+            run.state = "already"
+            run.text = "Nothing was applied: it did nothing new since the last /apply."
+        } else if run.verdict == "there" {
             run.state = "already"
             run.text = "Nothing was applied: these changes are in your folder already."
         } else if clash.len() > 0 {
@@ -562,7 +619,7 @@ pub fn work_advance(mut run: WorkRun, output: str, ok: bool) needs { Sys } {
         if ok && first == "applied" {
             run.state = "applied"
             let names: str = work_names(work_file_names(run.files.clone()), 8)
-            run.text = "Applied ${work_files_word(run.files.len())} to your folder ($names), ${work_sums(run.files.clone())}. Nothing is committed: look at them with git status and git diff, and commit them yourself. ${run.spot.branch} stays until you /discard it."
+            run.text = "Applied ${work_files_word(run.files.len())}${if run.since { ", changed since the last /apply," } else { "" }} to your folder ($names), ${work_sums(run.files.clone())}. Nothing is committed: look at them with git status and git diff, and commit them yourself. ${run.spot.branch} stays until you /discard it."
         } else {
             run.state = "failed"
             run.text = "Nothing was applied: git did not apply it (${reason})."
@@ -694,6 +751,15 @@ priv fn work_clashes(run: WorkRun) -> Vec<str> {
     let own: Vec<str> = []
     for entry in work_parts(run.now.clone()) {
         if entry.len() > 3 { own.push(entry[3..].clone()) }
+    }
+    // After an earlier apply, a file is changed because of that, unless it is also not as that left it: the second
+    // letter tells.
+    if run.since {
+        let mine: Vec<str> = []
+        for entry in work_parts(run.mine.clone()) {
+            if entry.len() > 3 && entry[1..2] != " " { mine.push(entry[3..].clone()) }
+        }
+        own.retain({ p => mine.contains(p) })
     }
     let clash: Vec<str> = []
     for p in work_paths(run.files.clone()) {
