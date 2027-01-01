@@ -8,7 +8,7 @@ title: pib
 Write one line and start as many agents as you want. pib is one small program for the terminal: [pi](https://github.com/earendil-works/pi), rewritten in [Blood](https://github.com/anomalyco/blood), with swarms.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/gilbertsahumada/pib/main/install.sh | sh
 cd ~/my-project
 pib --max-cost 5
 ```
@@ -42,4 +42,4 @@ Before you press Enter, pib says how many agents start and about what they cost.
 
 ## Before you trust it
 
-pib is an alpha: things will change and break. It runs the commands that the model asks for with your permissions, without a sandbox. Use it in a folder that is in git, and set a [spending limit](usage.md#spending-limit). If something fails, [open an issue](https://github.com/Gyblos/pib/issues).
+pib is an alpha: things will change and break. It runs the commands that the model asks for with your permissions, without a sandbox. Use it in a folder that is in git, and set a [spending limit](usage.md#spending-limit). If something fails, [open an issue](https://github.com/gilbertsahumada/pib/issues).

@@ -1,6 +1,6 @@
 # pib as a desktop app: a prototype
 
-One window with projects, the conversation and its threads, written in Blood with its `ui` package. It is here to see whether `ui` is enough for the app of [issue 51](https://github.com/Gyblos/pib/issues/51).
+One window with projects, the conversation and its threads, written in Blood with its `ui` package. It is here to see whether `ui` is enough for the app of [issue 51](https://github.com/gilbertsahumada/pib/issues/51).
 
 **No pib is behind it.** Everything it shows is made up in `demo.blood`: no model answers, no command runs and no file is read but the fonts.
 

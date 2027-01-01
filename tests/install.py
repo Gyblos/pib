@@ -185,7 +185,7 @@ def test_carries_itself(github, new):
         run = lambda *args: subprocess.run([p.pib, *args], env=p.env, cwd=p.home, capture_output=True, text=True, timeout=60)
         docs = run("docs")
         if not github.carries:
-            assert docs.returncode == 1 and "https://gyblos.github.io/pib/" in docs.stderr, docs
+            assert docs.returncode == 1 and "https://gilbertsahumada.github.io/pib/" in docs.stderr, docs
             return
         assert docs.returncode == 0 and re.search(r"^usage +Using pib: Installing, ", docs.stdout, re.M), docs
         assert run("self", "unpack", "source").returncode == 0

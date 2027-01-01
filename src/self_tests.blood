@@ -78,7 +78,7 @@ test "the rest of what is written after pib is for the model" {
 
 test "only a message that names pib brings where it explains itself" {
     for yes in ["how do I change the colors of pib?", "Pib is slow", "change pib's prompt", "change pib’s prompt", "¿qué hace pib?", "pib: a new theme", "run pib -c"] { std.test.assert_eq(yes, names_pib(yes), true) }
-    for no in ["el PIB de Chile", "open src/pib.ts", "/usr/bin/pib fails", "cd ~/.pib", "the \"pib\" key", "pib_total = 3", "pibe", "pib-probe", "fix the build", "github.com/Gyblos/pib", ""] { std.test.assert_eq(no, names_pib(no), false) }
+    for no in ["el PIB de Chile", "open src/pib.ts", "/usr/bin/pib fails", "cd ~/.pib", "the \"pib\" key", "pib_total = 3", "pibe", "pib-probe", "fix the build", "github.com/gilbertsahumada/pib", ""] { std.test.assert_eq(no, names_pib(no), false) }
     let m: Message = user_message("change pib", 1)
     assert !tell_of_self(mut m, [read_spec()], "/x/my pib") && m.text() == "change pib"
     assert tell_of_self(mut m, [bash_spec()], "/x/my pib") && m.text().contains("ask '/x/my pib': `docs` lists")
