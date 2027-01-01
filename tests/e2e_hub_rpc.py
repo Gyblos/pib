@@ -378,7 +378,8 @@ def works(c, command, name="w", **more):
     """A thread of the main session that runs `command`, and has ended."""
     c.ask("prompt", message=scn(call("thread_spawn", name=name, task=scn(call("bash", command=command), say("did it")), **more), call("thread_wait"), say("OVER " + name)))
     c.until(f"{name} over", lambda: "OVER " + name in c.said())
-    return next(id for id, t in c.threads.items() if t["name"] == name)
+    # What a session says comes at once, and the state a little later.
+    return c.until(f"{name} in the state", lambda: next((id for id, t in c.threads.items() if t.get("name") == name and t.get("status") == "done"), None))
 
 
 def refused(c, kind, **fields):
@@ -457,7 +458,7 @@ def test_hub_rpc_work_refused(box):
     assert m["data"]["state"] == "moved_on" and m["data"]["committedOn"] == c.threads[moved]["branch"], m
     assert git(box, "show", m["data"]["committedOn"] + ":value.txt") == "200" and box.read("value.txt") == "the user's\n"
     c.ask("prompt", message=scn(call("thread_spawn", name="busy", worktree=True, task=scn(call("bash", command="echo 1 > value.txt; sleep 60"), say("never"))), call("thread_wait"), say("never")))
-    c.until("the file", lambda: any(t["name"] == "busy" and t["activity"] for t in c.threads.values()))
+    c.until("the file", lambda: any(t.get("name") == "busy" and t.get("activity") for t in c.threads.values()))
     busy = next(id for id, t in c.threads.items() if t["name"] == "busy")
     c.until("its change", lambda: [f["path"] for f in c.ask("thread_diff", thread=busy)["files"]] == ["value.txt"])
     assert c.ask("thread_diff", thread=busy)["atWork"]
