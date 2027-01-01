@@ -146,15 +146,20 @@ judge() {
 # What was true when they were judged may not be any more: another cleaning can be about to delete the very
 # branch that has the work. So git deletes each only if, in the same step, the one that has its work is there.
 drop_branches() {
-  open=$(at_home worktree list --porcelain) || return
+  [ -n "$drops" ] || return
+  # It can fail for a moment, while another cleaning takes a folder away.
+  n=0
+  until open=$(at_home worktree list --porcelain); do n=$((n + 1)); [ $n -lt 9 ] || { unsure=1; return; }; sleep 0.1; done
   for gone in $drops; do
     case "$gone" in refs/heads/pib/*) ;; *) continue ;; esac
-    printf '%s\n' "$open" | grep -qxF "branch $gone" && continue
     b=${gone#refs/heads/}; n=0
-    while find_tip "$b" && [ -n "$tip" ]; do
+    while :; do
       n=$((n + 1))
-      if [ $n -gt 9 ] || ! elsewhere "$b"; then stays "$b"; break; fi
-      { [ -z "$witness" ] || echo "verify $witness"; echo "delete $gone $tip"; } | at_home update-ref --stdin && { at_home config --remove-section "branch.$b"; break; }
+      if find_tip "$b"; then
+        [ -n "$tip" ] || break
+        if [ $n -gt 9 ] || printf '%s\n' "$open" | grep -qxF "branch $gone" || ! elsewhere "$b"; then stays "$b"; break; fi
+        { [ -z "$witness" ] || echo "verify $witness"; echo "delete $gone $tip"; } | at_home update-ref --stdin && { at_home config --remove-section "branch.$b"; break; }
+      elif [ $n -gt 9 ]; then unsure=1; break; fi
       sleep 0.1
     done
   done

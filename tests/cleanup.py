@@ -445,17 +445,19 @@ def test_crowd(b):
     assert not here, (seed, [n for n in names if b.there(n)], b.names())
 
 
-def test_git_fails(b):
-    """Each call of git fails in turn, as on a full disk or in a folder that somebody deletes: nothing goes that is not elsewhere."""
-    real = shutil.which("git")
-    def script(where, body):
-        b.put(b.top, where, body)
-        os.chmod(os.path.join(b.top, where), 0o755)
-    script("bin/git", f"""#!/bin/sh
+def failing_git(b):
+    """A git in `bin` that counts its calls in the file $CALLS, and fails at the one that $FAILS says."""
+    b.put(b.top, "bin/git", f"""#!/bin/sh
 n=$(($(cat "$CALLS" 2>/dev/null || echo 0) + 1)); echo $n >"$CALLS"
 [ $n != "$FAILS" ] || exit 128
-exec {real} "$@"
+exec {shutil.which("git")} "$@"
 """)
+    os.chmod(os.path.join(b.top, "bin/git"), 0o755)
+
+
+def test_git_fails(b):
+    """Each call of git fails in turn, as on a full disk or in a folder that somebody deletes: nothing goes that is not elsewhere."""
+    failing_git(b)
     def one(job):
         kind, k = job
         name = f"{kind}{k}-aa11"
@@ -488,6 +490,25 @@ exec {real} "$@"
             count = one((kind, 0))
             assert count > 9, (kind, count)
             list(pool.map(one, [(kind, k) for k in range(1, count + 1)]))
+
+
+def test_gone_is_true(b):
+    """Git also fails for a moment when another cleaning takes a folder away. A branch that stays because of that is never said to be gone."""
+    failing_git(b)
+    making = threading.Lock()
+    def one(k):
+        name = f"t{k}-aa11"
+        with making:
+            b.tree(name)
+        calls = os.path.join(b.top, f"calls-{k}")
+        r = b.run("clear", name, env={**ENV, "PATH": f"{b.top}/bin:{ENV['PATH']}", "CALLS": calls, "FAILS": str(k)})
+        assert r["state"] != "gone" or not b.there(name) and f"pib/{name}" not in b.names(), (k, r, b.names())
+        with open(calls) as f:
+            return int(f.read())
+    count = one(0)
+    assert count > 9, count
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        list(pool.map(one, range(1, count + 1)))
 
 
 def test_stale_lock(b):
