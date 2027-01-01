@@ -2,7 +2,7 @@
 """End-to-end tests for pib against the scripted mock LLM (no real model is ever called).
 
 usage: python3 tests/e2e.py [NAME ...]     (PIB=path overrides the binary under test, JOBS=n how
-many run at once)
+many run at once, PART=1/2 runs the first half of them, for two machines)
 
 The `pi_engine_*` tests drive a real pi (PI=path, else `pi` on PATH) against the mock and are
 skipped when there is none.
@@ -2082,6 +2082,21 @@ def test_rpc_own_commands(box):
 
 # --------------------------------------------------------------------------------------------
 
+# Builds pib twice, with every core: a third of the processor time of all the tests. Beside it the others would starve.
+ALONE = ["self_generations"]
+# They wait for most of their time. First, so that none is left for the end, and no machine has them all.
+LONG = ["columns_projects_quiet", "light_sleep", "effects_same_end", "projects_widths", "effects_play", "effects_once", "plugin_events_tick_and_sleep",
+        "delusional_pause_measuring", "light_sleep_after_an_effect", "crew_narrow", "delusional_doubts", "plugins_made_in_blood"]
+
+
+def share(tests, part):
+    """The tests of one machine: `2/3` is the second of three. Together they have each test once."""
+    k, n = map(int, part.split("/"))
+    assert 1 <= k <= n, part
+    first = {name: i for i, name in enumerate(ALONE + LONG)}
+    return sorted(tests, key=lambda t: first.get(t[0], len(first)))[k - 1::n]
+
+
 def main():
     wanted = sys.argv[1:]
     import e2e_columns, e2e_columns_projects, e2e_counts, e2e_crew, e2e_delusional, e2e_effects, e2e_grind, e2e_leaders, e2e_light, e2e_login, e2e_pause, e2e_plan, e2e_plugin_events, e2e_plugin_ts, e2e_plugins, e2e_projects, e2e_review, e2e_self, e2e_swarm, e2e_thread_model, e2e_tui
@@ -2092,6 +2107,7 @@ def main():
     if not PI:
         print("skip pi_engine_*: no pi found (set PI=path)")
         tests = [(n, f) for n, f in tests if not n.startswith("pi_engine_")]
+    tests = share(tests, os.environ.get("PART", "1/1"))
     failed = []
 
     def run(name, test):
@@ -2107,8 +2123,11 @@ def main():
             print(f"ok   {name}  {time.time() - start:.1f}s", flush=True)
             box.close(True)
 
+    for name, test in tests:
+        if name in ALONE:
+            run(name, test)
     with ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
-        for one in [pool.submit(run, name, test) for name, test in tests]:
+        for one in [pool.submit(run, name, test) for name, test in tests if name not in ALONE]:
             one.result()
     print(f"{len(tests) - len(failed)}/{len(tests)} passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed or not tests else 0)

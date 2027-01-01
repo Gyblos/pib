@@ -432,9 +432,10 @@ def test_plugin_stays_and_wakes_pib(box):
     ring("later")
     soon(t, r"\n *later\b")
     asleep(t)
-    # Another process with other numbers.
+    # Another process with other numbers. What the first had started has to be gone too: it would take the next word, and nobody hears it.
+    was = set(pids_of(box, "crier"))
     os.kill(pids_of(box, "crier")[0], signal.SIGKILL)
-    until("it to start again", lambda: len(pids_of(box, "crier")) == 2 or t.pump(0.05))
+    until("it to start again", lambda: len(set(pids_of(box, "crier")) - was) == 2 and not was & set(pids_of(box, "crier")) or t.pump(0.05))
     asleep(t)
     ring("again")
     soon(t, r"\n *again\b")
