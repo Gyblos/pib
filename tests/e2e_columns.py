@@ -157,6 +157,25 @@ def test_columns_notes(box):
     end(t)
 
 
+def test_columns_notes_of_one_at_work(box):
+    """Also what was said to a thread that had not finished when pib quit."""
+    t, see = view(box)
+    t.send(scn(spawn("hero", say("The hero is ready.")), say("On its way.")) + ENTER)
+    see(r"The hero is ready\.[\s\S]*noted: Report from")
+    t.send(RIGHT + ENTER)
+    see(r"▌ Write to hero…")
+    t.send("the small one " + scn(call("bash", command="sleep 30")) + ENTER)
+    see(r"Run sleep 30")
+    end(t)
+    t = box.term("-c", **WIDE)
+    assert t.wait_for(r"/help|On its way")
+    t.send("and now?" + ENTER)
+    assert t.wait_for(r"noted: and now\?"), t.screen.text()
+    text = asked(box)[-1]
+    assert "the small one" in text and "pib was closed before it was done" in text, text
+    end(t)
+
+
 def test_columns_recipient(box):
     """Tab changes who gets the message: a new thread, or one that is there. The limit of threads at once holds."""
     t, see = view(box, "--max-threads", "1")

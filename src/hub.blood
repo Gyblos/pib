@@ -756,6 +756,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_grind(mut h, "pib was closed")
     park_delusion(mut h, "pib was closed")
     finish_work(mut h)
+    keep_direct(mut h)
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
