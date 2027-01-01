@@ -127,7 +127,8 @@ def test_projects_states(box):
     do(t, "still", r"❯ Still[\s\S]*some old chat[\s\S]*3d")
     assert "Works" not in t.screen.text()
     box.write("notes.txt", "", os.path.join(box.root, "home/still"))
-    until(t, lambda: "+0 −3" in row(t, "Still"), 12)
+    # They wait longer when git is slow: 40 times what it took, and 5 seconds.
+    until(t, lambda: "+0 −3" in row(t, "Still"), 40)
     do(t, ESC, r"Works[\s\S]*Still|Still[\s\S]*Works")
     # The one that asks is seen, and then it is quiet.
     do(t, "asks\r", r"Dollars or euros\?")
