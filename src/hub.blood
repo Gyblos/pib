@@ -386,7 +386,7 @@ fn session_message(mut h: Hub, i: u64, m: Message) needs { Sys } {
     if i == 0 && m.role == "assistant" {
         h.answering = true
         // Text and nothing else to do: that is its answer to all it had read.
-        if m.stop_reason == "stop" { questions_over(mut h) }
+        if m.stop_reason == "stop" { questions_over(mut h, false) }
     }
     if m.role == "assistant" {
         let text: str = m.text()

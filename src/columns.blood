@@ -430,7 +430,7 @@ fn receipt_lines(ui: Ui, h: Hub, id: str, now: u64, width: u64) -> Vec<str> {
     let rows: Vec<(str, str)> = []
     let main: str = "${leader_ink(ui.leader)}${cut_text(chat_name(ui, h, 0), 18)}$PLAIN"
     if q.takers.len() == 0 {
-        if q.ended == 0 && h.threads[0].on_hold() { rows.push(("$WARN$ICON_STOPPED $main$DIM  paused, it goes on with this$PLAIN", "")) } else if q.read == 0 { rows.push(("$FAINT$ICON_QUEUED $PLAIN$main$DIM  reads it at its next step$PLAIN", "")) } else if q.ended == 0 { rows.push(("${leader_ink(ui.leader)}● $main$DIM  is on it$PLAIN", whole_time(now - q.read))) } else { rows.push(("$GOOD$ICON_GOOD $main$DIM  answered in ${took_text(q.ended - q.read)}$PLAIN", "")) }
+        if q.ended == 0 && h.threads[0].on_hold() { rows.push(("$WARN$ICON_STOPPED $main$DIM  paused, it goes on with this$PLAIN", "")) } else if q.read == 0 { rows.push(("$FAINT$ICON_QUEUED $PLAIN$main$DIM  reads it at its next step$PLAIN", "")) } else if q.ended == 0 { rows.push(("${leader_ink(ui.leader)}● $main$DIM  is on it$PLAIN", whole_time(now - q.read))) } else if q.failed { rows.push(("$BAD$ICON_BAD $main$DIM  could not answer$PLAIN", "")) } else { rows.push(("$GOOD$ICON_GOOD $main$DIM  answered in ${took_text(q.ended - q.read)}$PLAIN", "")) }
     }
     if q.takers.len() > 4 {
         let (over, failed): (u64, u64) = (0, 0)

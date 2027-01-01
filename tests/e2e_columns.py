@@ -137,6 +137,17 @@ def test_columns_direct(box):
     end(t)
 
 
+def test_columns_failure(box):
+    """A question that got an error was not answered, and the line under it says so. The next one may be."""
+    settings(box, retry={"enabled": False})
+    t, see = view(box)
+    t.send(scn({"status": 400, "times": 9}) + ENTER)
+    see(r"╰─✗ \S+  could not answer[\s\S]*Error: 400 ")
+    t.send("and now?" + ENTER)
+    see(r"╰─✓ \S+  answered in ")
+    end(t)
+
+
 def test_columns_notes(box):
     """What the main session has not been told when pib quits, it is told when the session goes on."""
     t, see = view(box)
