@@ -38,6 +38,7 @@ Before you press Enter, pib says how many agents start and about what they cost.
 - [Threads and swarms](threads.md): how agents share the work, ask you things and report back.
 - [Models and accounts](providers.md): 40 providers, a ChatGPT plan, or a model on your own computer.
 - [Plugins](plugins.md): ask pib for one, and allow it after seeing what it can reach.
+- [Driving pib from another program](rpc.md): threads, questions and limits over JSON, for an app or a script.
 - [Compared with pi](performance.md): what was measured, and what the numbers don't say.
 
 ## Before you trust it

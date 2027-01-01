@@ -28,14 +28,15 @@ flowchart LR
 - **With nothing at work, pib sleeps** until a key, a line or the end of a session, a signal or another size of the window, and so does each session. What changes only because time passes, such as a hint that goes away, is in `rest_until`: anything new of that kind has to be there too, or it shows late.
 - **Each leader has a hub of its own.** With [several in one terminal](usage.md#several-leaders), one loop serves them all: the hub on screen also listens for the others, and only the spending is shared.
 - **A [project](usage.md#projects) is only a name for a folder.** `projects` keeps the list, `project_facts` finds out the rest from git, the session files and the leaders, and returns it all as a `ProjectState`; `projects_view` draws that. Another view, such as a column, needs only `project_states`.
+- **Another program can take the place of the interface.** `hub_rpc` does over [JSON](rpc.md) what the keyboard does, and sends what `hub_state` says of each thread, only the fields that change. What waits to be read is in `outbox`, so that a slow reader holds up no session.
 - A single session without threads (`-p`, `--mode rpc`) has no hub: it is just the session process.
 
 ### Inside a session
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `board` `crew` `columns*` `terminal_guard` `testing` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` |
-| Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `crew_state` `crew_ledger` `pulse` |
+| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `hub_rpc` `outbox` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `board` `crew` `columns*` `terminal_guard` `testing` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` |
+| Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `hub_state` `crew_state` `crew_ledger` `pulse` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` `aside` |
 | Plugins | [What the user adds](plugins.md): what is allowed, compiling it, one program for each question, and those that stay | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |

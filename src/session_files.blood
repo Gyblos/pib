@@ -42,7 +42,7 @@ fn session_head(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
 }
 
 /// When `path` was last written, in milliseconds.
-priv fn written_at(path: str) -> i64 needs { std.sys.Fs } {
+fn written_at(path: str) -> i64 needs { std.sys.Fs } {
     try {
         std.sys.Fs.stat(path)?.modified.ns
     } catch {

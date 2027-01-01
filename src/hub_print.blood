@@ -34,7 +34,7 @@ priv fn hub_progress(hub: Hub, e: HubEvent) needs { std.sys.Stdio } {
 }
 
 /// The JSON line for one event: the main session's as they are, a thread's wrapped.
-priv fn hub_json(e: HubEvent) -> str {
+fn hub_json(e: HubEvent) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     if e.kind == "status" || e.kind == "notice" {
         w.begin_object()
@@ -44,7 +44,7 @@ priv fn hub_json(e: HubEvent) -> str {
         w.end_object()
         return w.finish()
     }
-    if e.kind == "response" || e.kind == "handled" || e.kind == "batch" { return "" }
+    if e.kind == "response" || e.kind == "handled" || e.kind == "batch" || e.kind == RAW_ANSWER { return "" }
     if e.thread == "main" { return e.data.encode() }
     w.begin_object()
     w.field_str("type", "thread_event")

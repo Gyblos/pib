@@ -39,6 +39,8 @@ def cache(box):
     return sorted(os.listdir(os.path.join(box.agent, "plugin-cache"))) if os.path.exists(os.path.join(box.agent, "plugin-cache")) else []
 
 
+# A plugin in Blood is compiled from nothing in each test: 5 s alone, and much more beside others that do the same.
+COMPILED = 150
 HOOK = [{"kind": "tool_call", "name": "bash"}]
 
 
@@ -831,7 +833,7 @@ def test_plugins_made_by_asking(box):
     make = scn(call("bash", command=f"'{PIB}' plugins guide"), call("write", path=draft, content=code),
                call("bash", command=f"'{PIB}' plugins check {draft} && '{PIB}' plugins try {draft} '{question}'"), say(f"Now write /plugins allow {draft}"))
     t.send("make me a plugin that hides secrets " + make + ENTER)
-    until("the last reply", lambda: len(box.mock.requests()) == 4, 40)
+    until("the last reply", lambda: len(box.mock.requests()) == 4, COMPILED)
     assert t.wait_for(r"\n\s*Now write /plugins allow", 10), t.screen.text()
     first = box.mock.requests()[0]["lastUser"]
     assert f"first run '{os.path.realpath(PIB)}' plugins guide" in first and "pib-note" not in t.screen.text(), first
@@ -840,13 +842,13 @@ def test_plugins_made_by_asking(box):
     assert not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box)
     # Not now: nothing stays.
     t.send(f"/plugins allow {draft}\r")
-    assert t.wait_for(r"looks at every call to bash[\s\S]*only answer[\s\S]*Let the plugin no-secrets run\?", 40), t.screen.text()
+    assert t.wait_for(r"looks at every call to bash[\s\S]*only answer[\s\S]*Let the plugin no-secrets run\?", COMPILED), t.screen.text()
     t.send(ENTER)
     assert t.wait_for(r"no-secrets stays out", 10), t.screen.text()
     assert not os.path.exists(os.path.join(box.agent, "plugins.json")) and not cache(box), cache(box)
     # And now yes, for this same session.
     t.send(f"/plugins allow {draft}\r")
-    assert t.wait_for(r"Let the plugin no-secrets run\?[\s\S]*Allow it", 40, 12), t.screen.text()
+    assert t.wait_for(r"Let the plugin no-secrets run\?[\s\S]*Allow it", COMPILED, 12), t.screen.text()
     t.send("\x1b[A" + ENTER)
     assert t.wait_for(r"no-secrets runs from the next call on", 10), t.screen.text()
     os.remove(draft)
