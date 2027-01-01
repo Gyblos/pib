@@ -402,14 +402,14 @@ def test_crowd(b):
     """Folders that share their work in every way, four that clean all of them in any order, and some of those killed."""
     seed = int(os.environ.get("SEED") or random.randrange(10**9))
     dice, want, names = random.Random(seed), set(), []
-    for k in range(5):
+    for k in range(8):
         # A chain: each has what those before it have, and maybe something more, committed or not.
         before = "main"
-        for j in range(3):
+        for j in range(2 + k % 4 // 3):
             name = f"c{k}x{j}-aa11"
             t = os.path.join(b.trees, name.replace("aa11", b.id))
             b.git("worktree", "add", "-q", t, "-b", f"pib/{name}", before)
-            how = dice.choice(["same", "commit", "loose", "both"])
+            how = dice.choice(["same", "same", "commit", "loose", "both"] if j else ["commit", "both"])
             for kind in {"same": [], "commit": ["in"], "loose": ["out"], "both": ["in", "out"]}[how]:
                 file = f"{kind}{k}{j}.txt"
                 b.put(t, file), want.add(file)
@@ -418,8 +418,10 @@ def test_crowd(b):
             before = f"pib/{name}"
             names.append(name)
     def clean(n):
-        order = names[:]
-        random.Random(seed + n).shuffle(order)
+        # Those that start together are in different folders of the same chain, if they are as fast.
+        order = names[n % 4:] + names[:n % 4]
+        if n > 3:
+            random.Random(seed + n).shuffle(order)
         args = [a.replace("aa11", b.id) for n in order for a in (os.path.join(b.trees, n), f"pib/{n}", b.repo)]
         p = subprocess.Popen([SH, "-c", SCRIPT, "sh", "clear", "", b.trees, *args], cwd="/", env=ENV, stdout=subprocess.DEVNULL, start_new_session=True)
         if n % 2:
