@@ -1,0 +1,47 @@
+/// The themes: what is behind everything, and the grays of the text. The reds are in both.
+namespace pibapp;
+
+@derive(Copy, Eq)
+enum Theme { Black, Blood }
+
+@derive(Copy)
+struct Look {
+    bg: u32
+    panel: u32
+    /// A row under the pointer, and the one that is open.
+    hover: u32
+    here: u32
+    /// Behind what you said, and behind code.
+    user: u32
+    code: u32
+    selection: u32
+    edge: u32
+    field: u32
+    /// The message when a word in it has a power.
+    power: u32
+    button: u32
+    /// The dots of a thread that the blood has not reached.
+    dry: u32
+    text: u32
+    soft: u32
+    faint: u32
+    strong: u32
+}
+
+priv const BLACK: Look = Look {
+    bg: 0x000000, panel: 0x0b0b0c, hover: 0x161618, here: 0x1d1d20, user: 0x151517, code: 0x0e0e10
+    selection: 0x7d1128, edge: 0x2c2c30, field: 0x0f0f11, power: 0x25080f, button: 0x242428, dry: 0x2b2b2f
+    text: 0xe4e4e6, soft: 0x9c9ca2, faint: 0x75757c, strong: 0xffffff
+}
+
+priv const BLOOD: Look = Look {
+    bg: 0x120c0e, panel: 0x170f12, hover: 0x26151b, here: 0x331621, user: 0x2b1620, code: 0x1d1317
+    selection: 0x7a1c33, edge: 0x4b2a35, field: 0x241419, power: 0x3d1420, button: 0x3d2530, dry: 0x4a1522
+    text: 0xe9dcd9, soft: 0xa8969c, faint: 0x6e5a64, strong: 0xfff3ec
+}
+
+fn Theme.look(t: Theme) -> Look { match t { .Black => BLACK, .Blood => BLOOD } }
+
+fn Theme.name(t: Theme) -> str { match t { .Black => "Black", .Blood => "Blood" } }
+
+fn Theme.other(t: Theme) -> Theme { match t { .Black => .Blood, .Blood => .Black } }

@@ -1,0 +1,417 @@
+/// What is on the screen: projects, the conversation and threads.
+namespace pibapp;
+
+const FACE: u8 = 16
+const FACE_BOLD: u8 = 17
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn Ink.color(i: Ink, look: Look) -> ui.Color {
+    rgb(match i {
+        .Text => look.text
+        .Soft => look.soft
+        .Faint => look.faint
+        .Red => 0xdc1f3a
+        .Hot => 0xff4258
+        .Pink => 0xff5e90
+        .Rose => 0xff93ae
+        .Cream => look.strong
+        .Gold => 0xf3cf7c
+        .Mint => 0x8fe0c0
+        .Orange => 0xff9a52
+        .Lilac => 0xd3b3e0
+    })
+}
+
+priv fn font(bold: bool) -> ui.Font {
+    ui.Font { size_pt: PT, face: if bold { FACE_BOLD } else { FACE }, explicit_face: true }
+}
+
+/// Text that is as high as a row and is not cut into lines.
+priv fn words(look: Look, mut v: ui.View<Msg>, key: str, text: str, ink: Ink, bold: bool) {
+    let style: ui.StyleId = v.style(ui.Style { color: .Some(ink.color(look)), font: font(bold) })
+    v.text(key, text, style)
+}
+
+priv fn clock(ms: u64) -> str {
+    let s: u64 = ms / 1000
+    if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
+}
+
+priv fn money(thousandths: u64) -> str {
+    let rest: str = "${1000 + thousandths % 1000}"
+    "$$${thousandths / 1000}.${rest[1..4]}"
+}
+
+priv fn Thread.mark(t: Thread) -> (str, Ink) {
+    match t.phase {
+        .Asking => ("?", .Gold)
+        .Working => ("●", t.ink)
+        .Waiting => ("\u{F2B05}", .Faint)
+        .Ready => ("\u{F2B02}", .Mint)
+        .Idle => ("·", .Faint)
+        .Stopped => ("\u{F2B04}", .Faint)
+    }
+}
+
+priv fn Thread.time(t: Thread, now: u64) -> str {
+    match t.phase {
+        .Working | .Asking => clock(if now > t.since { now - t.since } else { 0 })
+        .Waiting => ""
+        _ => clock(t.took)
+    }
+}
+
+priv fn Thread.changes(t: Thread) -> str {
+    if t.files == 0 { return "no files changed" }
+    "+${t.added} -${t.removed} · ${t.files} ${if t.files == 1 { "file" } else { "files" }}"
+}
+
+/// A thread in the conversation: how it is now.
+fn thread_line(s: State, ix: u64) -> Rich {
+    let t: view Thread = s.projects[s.project].threads[ix]
+    let r: Rich = Rich {}
+    let (mark, ink): (str, Ink) = t.mark()
+    r.add("  $mark ", ink, true)
+    r.add(t.name, t.ink, true)
+    match t.phase {
+        .Asking => r.add("  needs you", .Gold, false)
+        .Working => r.add("  ${t.steps[t.step]}", .Soft, false)
+        .Waiting => r.add("  waits for another thread", .Faint, false)
+        .Ready | .Idle => r.add("  answered in ${clock(t.took)}", .Soft, false)
+        .Stopped => r.add("  stopped", .Faint, false)
+    }
+    r
+}
+
+priv fn paint_segs(look: Look, mut v: ui.View<Msg>, text: str, segs: [Seg], x: f32, y: f32) {
+    for s in segs {
+        let at: ui.Rect = ui.Rect { x: x + s.col.to_f32() * LETTER, y, w: (s.end - s.start).to_f32() * LETTER + 8.0, h: ROW }
+        let _ = v.paint_text(text[s.start..s.end], ui.PaintText { at, color: s.ink.color(look), font: font(s.bold) })
+    }
+}
+
+/// The part of the conversation that can be seen: the rest costs nothing.
+priv fn conversation(s: State, mut v: ui.View<Msg>) {
+    let c: view Chat = s.chat()
+    let width: f32 = s.w - s.left_w() - s.right_w()
+    let room: f32 = s.chat_h()
+    let first: u64 = (s.scroll / ROW).to_u64()
+    let last: u64 = first + (room / ROW).to_u64() + 2
+    let last: u64 = if last < c.lines.len() { last } else { c.lines.len() }
+    let clip: ui.StyleId = v.style(ui.Style { clip_children: true })
+    v.col("chat", ui.Box { w: .Fill, h: .Fixed(room), style: clip }) { mut v =>
+        for i in first..last {
+            let y: f32 = 8.0 + i.to_f32() * ROW - s.scroll
+            match c.lines[i].band {
+                .None => {}
+                .User => {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: SIDE - 10.0, y: y - 3.0, w: width - SIDE * 2.0 + 20.0, h: ROW + 6.0 }, fill: rgb(s.theme.look().user) })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: SIDE - 10.0, y: y - 3.0, w: 3.0, h: ROW + 6.0 }, fill: Ink.Hot.color(s.theme.look()) })
+                }
+                .Code => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: SIDE - 2.0, y: y - 3.0, w: width - SIDE * 2.0 + 12.0, h: ROW + 6.0 }, fill: rgb(s.theme.look().code) }) }
+            }
+        }
+        // After all of what is behind the lines, which is a little higher than a line.
+        for i in first..last {
+            let y: f32 = 8.0 + i.to_f32() * ROW - s.scroll
+            let wide: u64 = if c.lines[i].thread is .Some(ix) { width_of(thread_line(s, ix).text) } else { width_of(c.lines[i].text) }
+            if s.selection.on_line(i, wide) is .Some((from, to)) {
+                let x: f32 = SIDE + (c.lines[i].pad + from).to_f32() * LETTER
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: (to - from).to_f32() * LETTER, h: ROW }, fill: rgb(s.theme.look().selection) })
+            }
+        }
+        // Where this is in the whole conversation.
+        let all: f32 = c.lines.len().to_f32() * ROW + 16.0
+        if all > room {
+            let high: f32 = std.f32.max(room * room / all, 28.0)
+            let y: f32 = s.scroll / (all - room) * (room - high)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: width - 9.0, y, w: 5.0, h: high }, fill: rgb(s.theme.look().edge), radius: 2.5 })
+        }
+        for i in first..last {
+            let y: f32 = 8.0 + i.to_f32() * ROW - s.scroll
+            if c.lines[i].thread is .Some(ix) {
+                let r: Rich = thread_line(s, ix)
+                paint_segs(s.theme.look(), mut v, r.text, r.segs, SIDE, y)
+                let t: view Thread = s.projects[s.project].threads[ix]
+                let time: str = if t.phase == .Working || t.phase == .Asking { t.time(s.now) } else { "" }
+                let _ = v.paint_text(time, ui.PaintText { at: ui.Rect { x: width - SIDE - width_of(time).to_f32() * LETTER, y, w: 90.0, h: ROW }, color: Ink.Faint.color(s.theme.look()), font: font(false) })
+                continue
+            }
+            paint_segs(s.theme.look(), mut v, c.lines[i].text, c.lines[i].segs, SIDE + c.lines[i].pad.to_f32() * LETTER, y)
+        }
+        if s.plague is .Some(from) { plague(s, mut v, width, room, s.now - from) }
+    }
+    v.on_input { move e =>
+        // They are already from the corner of the conversation.
+        let x: f32 = e.x
+        let y: f32 = e.y
+        match e.kind {
+            .Wheel { dy, precise, .. } => .Send(Msg.Wheel { dy: if precise { dy } else { dy * ROW * 3.0 } })
+            .Down { button, clicks } => if button == .Left { .Send(Msg.Press { x, y, clicks }) } else { .Pass }
+            .Move => if s.dragging { .Send(Msg.Drag { x, y }) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(Msg.Release)
+            _ => .Pass
+        }
+    }
+}
+
+/// `zerg it`: it grows from the message until it covers the conversation, and dries up from there.
+priv fn plague(s: State, mut v: ui.View<Msg>, width: f32, room: f32, age: u64) {
+    let over: ui.StyleId = v.style(ui.Style { overlay: true, blocks_input: false })
+    let cell: f32 = 13.0
+    v.col("plague", ui.Box { w: .Fill, h: .Fill, style: over }) { mut v =>
+        let t: f32 = age.to_f32()
+        let across: u64 = (width / cell).to_u64() + 1
+        let down: u64 = (room / cell).to_u64() + 1
+        let reach: f32 = std.f32.hypot(width, room) + 160.0
+        let front: f32 = t / 1250.0 * reach
+        let dry: f32 = (t - 1500.0) / 1300.0 * reach
+        for cy in 0..down {
+            for cx in 0..across {
+                let n: u64 = cy * 211 + cx
+                let x: f32 = cx.to_f32() * cell
+                let y: f32 = cy.to_f32() * cell
+                let far: f32 = std.f32.hypot(x - 60.0, room - y) + chance(n).to_f32() * 0.16
+                if far > front || far < dry { continue }
+                let old: f32 = front - far
+                let grown: f32 = std.f32.min(old / 130.0, 1.0)
+                let beat: f32 = 0.5 + 0.5 * std.f32.sin(t / 120.0 + chance(n + 9).to_f32() * 0.0063 + x * 0.018)
+                let color: ui.Color = if old < 46.0 {
+                    ui.Color.mix_srgb(rgb(0xffe6a3), rgb(0xff4258), old / 46.0)
+                } else {
+                    ui.Color.mix_srgb(rgb(0x5d0d1d), rgb(0xdc1f3a), beat * 0.85)
+                }
+                let size: f32 = cell * (0.25 + 1.2 * grown + 0.1 * beat)
+                let gap: f32 = (cell - size) / 2.0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + gap, y: y + gap, w: size, h: size }, fill: color, radius: size * 0.42 })
+            }
+        }
+    }
+}
+
+/// The blood of a thread that works: dots that light up as it goes by.
+priv fn flow(look: Look, mut v: ui.View<Msg>, ink: Ink, seed: u64) {
+    let low: ui.Color = rgb(look.dry)
+    let high: ui.Color = ui.Color.mix_srgb(ink.color(look), rgb(0xff4258), 0.5)
+    v.canvas("flow", ui.Size { w: 76.0, h: 14.0 }) { mut c, time =>
+        let t: f32 = time.cycle_ms(1700) * 6.2832 + seed.to_f32() * 1.7
+        for x in 0..19u64 {
+            for y in 0..4u64 {
+                let wave: f32 = 0.5 + 0.5 * std.f32.sin(t - x.to_f32() * 0.42 - y.to_f32() * 0.25)
+                let px: f32 = c.bounds.x + 1.5 + x.to_f32() * 4.0
+                let py: f32 = c.bounds.y + 1.5 + y.to_f32() * 3.6
+                c.line(ui.canvas.Pt { x: px, y: py }, ui.canvas.Pt { x: px + 1.9, y: py }, ui.canvas.StrokeStyle { width: 1.9, ink: ui.Color.mix_srgb(low, high, wave * wave) })
+            }
+        }
+    }
+}
+
+priv fn card(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let t: view Thread = s.projects[s.project].threads[ix]
+    let here: bool = s.thread == .Some(ix)
+    let style: ui.StyleId = v.style(ui.Style {
+        bg: .Some(if here { rgb(s.theme.look().here) } else { rgb(s.theme.look().panel) })
+        hover_bg: .Some(rgb(s.theme.look().hover))
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.col_ix(ix, ui.Box { gap: 2.0, style }) { mut v =>
+        v.on_click(Msg.Thread { ix })
+        v.row("top", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+            let (mark, ink): (str, Ink) = t.mark()
+            // An icon is drawn a little over its column: the space leaves room for it.
+            words(s.theme.look(), mut v, "mark", "$mark ", ink, true)
+            words(s.theme.look(), mut v, "name", cut(t.name, 16), t.ink, true)
+            if t.phase == .Working { v.row("blood", ui.Box { w: .Hug, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => flow(s.theme.look(), mut v, t.ink, ix) } }
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            words(s.theme.look(), mut v, "time", t.time(s.now), .Faint, false)
+        }
+        if t.phase == .Idle { return }
+        let below: str = match t.phase {
+            .Asking => t.question.clone()
+            .Waiting => "waits for another thread"
+            .Ready => "${t.changes()} · ${money(t.cost)}"
+            _ => t.steps[t.step].clone()
+        }
+        v.row("below", ui.Box { pad: ui.Insets { left: 17.6 } }) { mut v =>
+            words(s.theme.look(), mut v, "text", cut(below, 35), if t.phase == .Asking { .Cream } else { .Soft }, false)
+        }
+    }
+}
+
+priv fn group(s: State, mut v: ui.View<Msg>, title: str, phase: Phase) {
+    let p: view Project = s.projects[s.project]
+    if p.count(phase) == 0 { return }
+    v.col(title, ui.Box { gap: 2.0 }) { mut v =>
+        v.row("title", ui.Box { pad: ui.Insets.xy(10.0, 3.0) }) { mut v => words(s.theme.look(), mut v, "text", title, .Faint, false) }
+        for i in 0..p.threads.len() { if p.threads[i].phase == phase { card(s, mut v, i) } }
+    }
+}
+
+priv fn threads(s: State, mut v: ui.View<Msg>) {
+    let side: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().panel)) })
+    v.col("threads", ui.Box { w: .Fixed(RIGHT), h: .Fill, style: side }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 12.0, pad: ui.Insets.xy(20.0, 0.0) }) { mut v =>
+            words(s.theme.look(), mut v, "title", "Threads", .Cream, true)
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            let p: view Project = s.projects[s.project]
+            let asks: u64 = p.count(.Asking)
+            let work: u64 = p.count(.Working)
+            if asks > 0 { words(s.theme.look(), mut v, "asks", "? $asks", .Gold, true) }
+            if work > 0 { words(s.theme.look(), mut v, "work", "● $work", .Rose, false) }
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: 10.0, right: 10.0, bottom: 12.0 } }) { mut v =>
+            group(s, mut v, "NEEDS YOU", .Asking)
+            group(s, mut v, "WORKING", .Working)
+            group(s, mut v, "WAITING", .Waiting)
+            group(s, mut v, "READY TO READ", .Ready)
+            group(s, mut v, "IDLE", .Idle)
+            if s.projects[s.project].threads.len() == 0 {
+                v.row("none", ui.Box { pad: ui.Insets.xy(10.0, 4.0) }) { mut v => words(s.theme.look(), mut v, "text", "No threads yet", .Faint, false) }
+            }
+        }
+    }
+}
+
+priv fn projects(s: State, mut v: ui.View<Msg>) {
+    let side: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().panel)) })
+    v.col("projects", ui.Box { w: .Fixed(LEFT), h: .Fill, style: side }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 8.0, pad: ui.Insets { left: BUTTONS, right: 20.0 } }) { mut v =>
+            words(s.theme.look(), mut v, "mark", "◆", .Hot, true)
+            words(s.theme.look(), mut v, "pib", "pib", .Rose, true)
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            words(s.theme.look(), mut v, "demo", "sample data", .Faint, false)
+        }
+        v.col("list", ui.Box { gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            for i in 0..s.projects.len() {
+                let p: view Project = s.projects[i]
+                let here: bool = i == s.project
+                let style: ui.StyleId = v.style(ui.Style {
+                    bg: .Some(if here { rgb(s.theme.look().here) } else { rgb(s.theme.look().panel) })
+                    hover_bg: .Some(rgb(s.theme.look().hover))
+                    radius: 7.0
+                    pad: ui.Insets.xy(10.0, 7.0)
+                })
+                v.col_ix(i, ui.Box { gap: 3.0, style }) { mut v =>
+                    v.on_click(Msg.Project { ix: i })
+                    v.row("top", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                        words(s.theme.look(), mut v, "name", p.name, if here { .Hot } else { .Text }, true)
+                        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                        let asks: u64 = p.count(.Asking)
+                        let work: u64 = p.count(.Working)
+                        if asks > 0 { words(s.theme.look(), mut v, "asks", "? $asks", .Gold, true) }
+                        if work > 0 { words(s.theme.look(), mut v, "work", "● $work", .Rose, false) }
+                    }
+                    words(s.theme.look(), mut v, "path", "${p.path} · ${p.branch}", .Faint, false)
+                }
+            }
+        }
+        v.col("rest", ui.Box { w: .Fill, h: .Fill }) { mut _v => }
+        let style: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().panel)), hover_bg: .Some(rgb(s.theme.look().hover)), radius: 7.0, pad: ui.Insets.xy(10.0, 7.0) })
+        v.row("foot", ui.Box { pad: ui.Insets { left: 10.0, right: 10.0, bottom: 12.0 } }) { mut v =>
+            v.row("theme", ui.Box { align: .Center, gap: 10.0, style }) { mut v =>
+                v.on_click(Msg.Theme)
+                words(s.theme.look(), mut v, "mark", "◆", .Red, false)
+                words(s.theme.look(), mut v, "name", s.theme.name(), .Soft, false)
+                v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+                words(s.theme.look(), mut v, "key", "⌘T", .Faint, false)
+            }
+        }
+    }
+}
+
+priv fn header(s: State, mut v: ui.View<Msg>) {
+    let p: view Project = s.projects[s.project]
+    v.row("head", ui.Box { h: .Fixed(HEAD), align: .Center, gap: 12.0, pad: ui.Insets { left: if s.left_w() > 0.0 { SIDE } else { BUTTONS }, right: SIDE } }) { mut v =>
+        if s.thread is .Some(ix) {
+            let t: view Thread = p.threads[ix]
+            let back: ui.StyleId = v.style(ui.Style { hover_bg: .Some(rgb(s.theme.look().hover)), bg: .Some(rgb(s.theme.look().bg)), radius: 6.0, pad: ui.Insets.xy(8.0, 4.0) })
+            v.row("back", ui.Box { w: .Hug, style: back }) { mut v =>
+                v.on_click(Msg.Main)
+                words(s.theme.look(), mut v, "text", "‹ ${p.name}", .Soft, false)
+            }
+            words(s.theme.look(), mut v, "name", t.name, t.ink, true)
+            let (mark, ink): (str, Ink) = t.mark()
+            words(s.theme.look(), mut v, "mark", "$mark ", ink, true)
+            words(s.theme.look(), mut v, "files", t.changes(), .Soft, false)
+        } else {
+            words(s.theme.look(), mut v, "name", p.name, .Hot, true)
+            words(s.theme.look(), mut v, "mark", "●", .Mint, false)
+            words(s.theme.look(), mut v, "free", "free, you can keep asking", .Soft, false)
+        }
+        v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+        let cost: u64 = 0
+        for t in p.threads { cost += t.cost }
+        words(s.theme.look(), mut v, "cost", "${money(cost)} of $$20", .Faint, false)
+    }
+}
+
+priv fn footer(s: State, mut v: ui.View<Msg>) {
+    v.col("foot", ui.Box { h: .Fixed(FOOT), gap: 8.0, pad: ui.Insets { left: SIDE - 10.0, right: SIDE - 10.0, top: 6.0, bottom: 8.0 } }) { mut v =>
+        let p: view Project = s.projects[s.project]
+        if s.thread is .Some(ix) {
+            let t: view Thread = p.threads[ix]
+            if t.phase == .Asking {
+                let box: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().user)), radius: 9.0, border_w: 1.0, border: .Some(Ink.Gold.color(s.theme.look()).with_alpha(0.5)), pad: ui.Insets.xy(14.0, 9.0) })
+                v.col("ask", ui.Box { gap: 9.0, style: box }) { mut v =>
+                    v.row("what", ui.Box { gap: 12.0 }) { mut v =>
+                        words(s.theme.look(), mut v, "q", t.question, .Cream, true)
+                        words(s.theme.look(), mut v, "c", t.command, .Gold, false)
+                    }
+                    v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+                        let yes: ui.StyleId = v.style(ui.Style { bg: .Some(Ink.Red.color(s.theme.look())), hover_bg: .Some(Ink.Hot.color(s.theme.look())), color: .Some(Ink.Cream.color(s.theme.look())), font: font(true), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0) })
+                        let no: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().button)), hover_bg: .Some(rgb(s.theme.look().edge)), color: .Some(Ink.Text.color(s.theme.look())), font: font(false), radius: 6.0, pad: ui.Insets.xy(14.0, 6.0) })
+                        v.button_styled("yes", "Let it run", yes, Msg.Answer { yes: true })
+                        v.button_styled("no", "Don't run it", no, Msg.Answer { yes: false })
+                    }
+                }
+                return
+            }
+        }
+        let power: u64 = if s.thread is .None { power_of(s.field.value) } else { 0 }
+        let box: ui.StyleId = v.style(ui.Style {
+            bg: .Some(rgb(if power > 0 { s.theme.look().power } else { s.theme.look().field }))
+            border_w: 1.0
+            border: .Some(if power > 0 { Ink.Hot.color(s.theme.look()) } else { rgb(s.theme.look().edge) })
+            radius: 9.0
+            pad: ui.Insets.xy(12.0, 6.0)
+        })
+        v.col("box", ui.Box { style: box }) { mut v =>
+            let plain: ui.StyleId = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.field.value.len() == 0 { Ink.Faint.color(s.theme.look()) } else if power > 0 { Ink.Rose.color(s.theme.look()) } else { Ink.Cream.color(s.theme.look()) }), caret_ink: .Some(Ink.Hot.color(s.theme.look())), font: font(false) })
+            let hint: str = if s.thread is .Some(ix) { "Tell ${p.threads[ix].name} something…" } else { "Ask ${p.name} for anything…" }
+            v.text_field("field", hint, s.field, ui.FieldSpec { h: .Fixed(28.0), style: plain }) { move change => Msg.Field { change: move change } }
+        }
+        v.row("under", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            if s.copied > 0 {
+                words(s.theme.look(), mut v, "copied", "\u{F2B02} ${s.copied} characters copied", .Mint, false)
+            } else if power > 0 {
+                words(s.theme.look(), mut v, "power", "$power agents at once, each in its own worktree", .Hot, true)
+            } else if s.thread is .Some(ix) {
+                words(s.theme.look(), mut v, "to", "to ${p.threads[ix].name} · Esc goes back", .Soft, false)
+            } else {
+                words(s.theme.look(), mut v, "to", "to ${p.name}, it chooses the thread", .Soft, false)
+            }
+            v.row("gap", ui.Box { w: .Fill }) { mut _v => }
+            words(s.theme.look(), mut v, "lines", "${s.chat().lines.len()} lines", .Faint, false)
+        }
+    }
+}
+
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let all: ui.StyleId = v.style(ui.Style { bg: .Some(rgb(s.theme.look().bg)) })
+    v.row("root", ui.Box { w: .Fill, h: .Fill, style: all }) { mut v =>
+        if s.left_w() > 0.0 { projects(s, mut v) }
+        v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            header(s, mut v)
+            conversation(s, mut v)
+            footer(s, mut v)
+        }
+        if s.right_w() > 0.0 { threads(s, mut v) }
+    }
+    v.key(.Enter, ui.Mods {}, Msg.Submit)
+    v.key(.Escape, ui.Mods {}, Msg.Main)
+    v.key(ui.KeyIn.Char { ch: 99 }, ui.Mods { cmd: true }, Msg.Copy)
+    v.key(ui.KeyIn.Char { ch: 116 }, ui.Mods { cmd: true }, Msg.Theme)
+}
