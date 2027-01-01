@@ -130,6 +130,8 @@ def test_session_same_new_file(box):
     """Two that start with the same file, when it is not there yet, don't both write in it."""
     file = os.path.join(box.work, "nightly.jsonl")
     a, b = Rpc(box, "--session", file), Rpc(box, "--session", file)
+    # Once it answers, it has looked for the file.
+    b.ask("get_state")
     a.say("one")
     b.say("two")
     own = b.file()
