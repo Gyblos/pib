@@ -26,6 +26,8 @@ priv struct Told {
 priv struct Desk {
     out: Outbox
     asked: Vec<Asked> = []
+    /// What the client asked of the work of a thread, which the hub answers when git has.
+    works: Vec<Asked> = []
     numbered: u64 = 0
     told: Vec<Told> = []
     told_run: Vec<(str, str)> = []
@@ -164,7 +166,16 @@ priv fn pass_answer(mut d: Desk, mut h: Hub, e: HubEvent) needs { Sys } {
 /// Whether an event only brings text, or output, that comes whole later.
 priv fn on_its_way(kind: str) -> bool { kind == "message_update" || kind == "tool_execution_update" }
 
+/// Answers what the client asked about the work of a thread.
+priv fn answer_work(mut d: Desk, run: WorkRun) {
+    for a in d.works {
+        if a.own == run.asked { answer_client(mut d, a.id, a.kind, a.thread, work_json(run), if work_went_well(run.state) { "" } else { run.text }) }
+    }
+    d.works.retain({ a => a.own != run.asked })
+}
+
 priv fn pass_event(mut d: Desk, mut h: Hub, e: HubEvent) needs { Sys } {
+    if e.work is .Some(run) { answer_work(mut d, run) }
     if on_its_way(e.kind) {
         // It changes nothing of the state but who is heard.
         if d.out.behind() || e.thread != "main" && !d.follows_all && !d.follows.contains(e.thread) { return }
@@ -282,6 +293,15 @@ priv fn leave_session(mut h: Hub, i: u64, command: std.json.Value, kind: str) ->
     ""
 }
 
+/// Takes a command about the work of a thread, which is answered when it has been looked at.
+priv fn take_work(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, kind: str, id: str) needs { Sys } {
+    let thread: str = h.threads[i].id.clone()
+    d.numbered += 1
+    let own: str = "$CLIENT_IDS${d.numbered}"
+    let why: str = ask_work(mut h, i, kind["thread_".len()..], j_bool_or(command, "yes", false), own)
+    if why.len() > 0 { answer_client(mut d, id, kind, thread, "", why) } else { d.works.push(Asked { own, id: id.clone(), thread, kind: kind.clone() }) }
+}
+
 /// Does `command` if it is about the hub: `.Ok` has what to answer with, and nothing when it is for a session.
 priv fn hub_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, kind: str) -> Option<Result<str, str>> needs { Sys } {
     let id: str = h.threads[i].id.clone()
@@ -375,6 +395,10 @@ priv fn take_command(mut d: Desk, mut h: Hub, line: str) needs { Sys } {
             answer_client(mut d, id, kind, named, "", "There is no thread \"$named\"")
             return
         }
+    }
+    if kind == "thread_diff" || kind == "thread_apply" || kind == "thread_discard" {
+        take_work(mut d, mut h, i, command, kind, id)
+        return
     }
     let thread: str = if job { "main" } else { h.threads[i].id.clone() }
     match hub_command(mut d, mut h, i, command, kind) {
@@ -486,7 +510,7 @@ pub fn run_hub_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.Signal
             code = 1
             break
         }
-        if !d.out.open || eof && (d.asked.len() == 0 || now >= gone_at + LAST_ANSWERS_MS) { break }
+        if !d.out.open || eof && (d.asked.len() + d.works.len() == 0 || now >= gone_at + LAST_ANSWERS_MS) { break }
     }
     if d.out.open {
         tell_state(mut d, hub, mono_ms())

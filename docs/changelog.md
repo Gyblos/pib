@@ -5,7 +5,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 ## Unreleased
 
 - **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. ([#61](https://github.com/gilbertsahumada/pib/pull/61))
-- **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
+- **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, what they changed, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
 
 ## 0.1.1-alpha (2027-01-01)
 
