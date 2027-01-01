@@ -127,6 +127,8 @@ struct Ui {
     branch: str = ""
     /// The colors the terminal had before pib put its own.
     had: Vec<str> = []
+    /// How many times it has been asked for its background and has not answered.
+    owed: u64 = 0
     /// The title of the window, whether the user looks at it, and whether something ended meanwhile.
     title: str = ""
     looking: bool = true
@@ -785,7 +787,8 @@ priv fn ui_step_out(mut all: Vec<Leader>, at: u64, term: std.os.Fd, saved: Termi
         std.time.sleep(std.time.millis(20))
     }
     if take_terminal(term, mut all[at].ui.keys.pending) is .None { all[at].ui.quit = true }
-    ui_write("$SCREEN_ON${ground_on(all[at].ui.theme.look)}")
+    ui_write(SCREEN_ON)
+    if all[at].ui.theme.look != .Own { put_ground(mut all[at].ui) }
     if chat.len() > 0 { open_columns(mut all[at].ui, mut all[at].hub, chat, away) }
     all[at].ui.dirty = true
 }
@@ -1085,20 +1088,6 @@ priv fn ui_loop(mut all: Vec<Leader>, o: Options, origin: str, term: std.os.Fd, 
     at
 }
 
-/// Asks the terminal what its background is. Nobody waits for the answer: `ui_ground` takes it when it
-/// comes, and some terminals never give one.
-fn ask_background(chosen: str) needs { std.sys.Stdio } {
-    if !theme_decides(chosen) { ui_write("\u{1b}]11;?\u{1b}\\") }
-}
-
-/// The terminal has said whether its background is dark. When that is not what was thought, the colors
-/// are others.
-fn ui_ground(mut ui: Ui, dark: bool) {
-    if theme_decides(ui.settings.theme) || dark == ui.theme.dark { return }
-    ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
-    print_again(mut ui)
-}
-
 /// Paints again what pib has printed, as long as all of it is still on the screen.
 fn print_again(mut ui: Ui) {
     ui.dirty = true
@@ -1190,10 +1179,10 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
             return 1
         },
     }
-    let theme: Theme = ui_theme(config.settings, wants_dark(config.settings.theme), color_depth(), few_characters())
-    ui_write("$SCREEN_ON${ground_on(theme.look)}")
-    ask_background(config.settings.theme)
+    let theme: Theme = ui_theme(config.settings, wants_dark(theme_here(config.settings.theme, color_depth())), color_depth(), few_characters())
+    ui_write(SCREEN_ON)
     let ui: Ui = new_ui(o, config, cwd, move theme)
+    put_ground(mut ui)
     ui.keys.pending.push_bytes(typed.view_of())
     ui_measure(mut ui, 80, 24)
     ui_follow_size(mut ui, mut hub, term)

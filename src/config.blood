@@ -115,7 +115,7 @@ pub struct Settings {
     // How the interface behaves.
     pub hide_thinking: bool = false
     /// `dark`, `light`, or anything else for what suits the terminal.
-    pub theme: str = "system"
+    pub theme: str = "black"
     /// The font of the terminal has the icons of `fonts/`.
     pub icons: bool = false
     /// A light goes over what is working.

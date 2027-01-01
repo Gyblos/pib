@@ -281,8 +281,7 @@ fn ui_reload(mut ui: Ui, mut h: Hub) needs { Sys } {
     let colors: str = ui.settings.theme.clone()
     ui.settings = h.config.settings.clone()
     if ui.settings.theme != colors {
-        dress(mut ui, wants_dark(ui.settings.theme))
-        ask_background(ui.settings.theme)
+        dress(mut ui)
     }
     ui.bindings = load_bindings(std.path.join(h.config.dir, "keybindings.json"))
     ui.templates = session_templates(h.options, h.config, ui.cwd)
@@ -678,8 +677,7 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
 
 fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     if key.key == "terminal-report" {
-        note_color(mut ui.had, key.text)
-        if key.text.starts_with("11;") && dark_reply(key.text) is .Some(dark) { ui_ground(mut ui, dark) }
+        hear_ground(mut ui, key.text)
         return
     }
     if key.key == "focus-in" || key.key == "focus-out" {
