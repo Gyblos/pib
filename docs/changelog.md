@@ -6,6 +6,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 - **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. ([#61](https://github.com/gilbertsahumada/pib/pull/61))
 - **Go through your project with `@`.** The arrows open folders and go back, typing searches files and folders by name, and the file you are on is shown beside the list. ([#69](https://github.com/gilbertsahumada/pib/pull/69))
+- **Icons for files and folders.** `@` and what you drop say at a glance what each thing is. In Ghostty, Kitty and WezTerm there is nothing to install. ([#78](https://github.com/gilbertsahumada/pib/pull/78))
 - **Drop files on the terminal.** The box shows a short name instead of a long path, and the model sees the images. Those that are too big go smaller. ([#73](https://github.com/gilbertsahumada/pib/pull/73))
 - **See the images you drop.** Small under the box, and beside the list of `@`. Sharp in Ghostty and Kitty, in blocks of color in other terminals. ([#77](https://github.com/gilbertsahumada/pib/pull/77))
 - **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))

@@ -606,7 +606,7 @@ steering|Messages while it works|one-at-a-time all
 followUp|Messages for when it ends|one-at-a-time all
 thinking|Hide what it thinks|false true
 theme|Colors|system dark light black blood
-icons|Icons, with the Pib Mono font|false true
+icons|Icons|auto pib-mono nerd-font off
 shine|A light over what is working|true false
 effects|Blood in the branches, and effects|on off
 swarm|Effect of swarm it|veins swarm off
@@ -634,7 +634,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "followUp" { return order(s.follow_all) }
     if id == "thinking" { return "${s.hide_thinking}" }
     if id == "theme" { return s.theme.clone() }
-    if id == "icons" { return "${s.icons}" }
+    if id == "icons" { return s.icons.clone() }
     if id == "shine" { return "${s.shine}" }
     if id == "effects" { return if s.effects { "on" } else { "off" } }
     if id == "swarm" { return s.swarm_effect.clone() }
@@ -708,9 +708,9 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
             dress(mut ui)
         }
     } else if id == "icons" {
-        if ui_saved(mut ui, h, "", "icons", next) {
-            ui.settings.icons = on
-            ui.theme.icons = on
+        if ui_saved(mut ui, h, "", "icons", if next == "pib-mono" { "true" } else if next == "off" { "false" } else { quoted }) {
+            ui.theme.icons = icon_font(next)
+            ui.settings.icons = next
         }
     } else if id == "shine" {
         if ui_saved(mut ui, h, "", "shine", next) {

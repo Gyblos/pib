@@ -58,7 +58,7 @@ Commands, their arguments and files after `@` are offered while you type: the ar
 
 ### Files with `@`
 
-`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, [images too](#seeing-images), except those that may have keys, like `.env`.
+`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, [images too](#seeing-images), except those that may have keys, like `.env`. An [icon](#icons) says what each one is: a folder, text, code, an image, sound or video, a configuration, an archive, or something that may have keys.
 
 Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
 
@@ -376,11 +376,23 @@ What pib printed stays in the terminal after it ends, in colors for a dark backg
 
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 
-The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 24 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
+#### Icons
+
+The font is the one of your terminal: a program can't choose it. Any monospaced font works.
+
+| Terminal | Icons |
+|---|---|
+| Ghostty, Kitty, WezTerm | Those of [Nerd Fonts](https://www.nerdfonts.com) for files and tools, which these terminals have inside: nothing to install |
+| Others, and inside tmux, screen or Zellij | Characters that most fonts have, such as `▸` and `▣`. If your font is a Nerd Font, choose `nerd-font` |
+| Any, with Pib Mono | Its own, everywhere in pib |
+
+`/settings` → Icons changes them: `auto`, `pib-mono`, `nerd-font` or `off`.
+
+**Pib Mono** is Roboto Mono with 31 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
 
 1. Install the four files of [`fonts/`](../fonts). On macOS: `cp fonts/PibMono-*.ttf ~/Library/Fonts/`. On Linux: copy them to `~/.local/share/fonts/` and run `fc-cache`.
 2. Choose "Pib Mono" in the settings of your terminal.
-3. In pib, `/settings` → Icons, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it is off until you say so.
+3. In pib, `/settings` → Icons → `pib-mono`, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it waits until you say so.
 
 A light goes over the tools and threads that are working, and leaves them in their own colors when they end. `/settings` → "A light over what is working", or `"shine": false`, turns it off.
 
@@ -468,7 +480,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
-| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark`, `light`, `black` or `blood`; whether your font has the icons; the light over what is working |
+| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark`, `light`, `black` or `blood`; the [icons](#icons), `auto`, `true` for Pib Mono, `nerd-font` or `false`; the light over what is working |
 | `effects`, `swarmEffect`, `zergEffect`, `megacookEffect` | Blood in the branches, and [how a swarm appears](#effects) |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 
