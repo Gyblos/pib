@@ -383,3 +383,8 @@ test "a look leaves nothing in the repository: neither copies of the files nor w
         cleanup(dir)
     }
 }
+
+test "the card of the candidates is text for the terminal: who reads JSON gets no event without a type for it" {
+    let data: std.json.Value = j_parse("{\"kind\":\"cook\",\"state\":\"\"}") ?? .Null
+    assert hub_json(HubEvent { thread: "t3", kind: "work", data, text: "megacook · 3 candidates" }) == ""
+}
