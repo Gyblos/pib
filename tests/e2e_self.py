@@ -1,5 +1,5 @@
 """What pib carries of itself: the documentation, its source, and building the next one. Run by tests/e2e.py."""
-import os, re, shutil, signal, subprocess, time
+import errno, os, re, shutil, signal, subprocess, time
 
 from e2e import PIB, ROOT, call, say, scn
 
@@ -40,7 +40,15 @@ def files(folder):
 
 
 def run(box, *args, program=PIB, **env):
-    return subprocess.run([program, *args], cwd=box.work, env={**box.env, **env}, capture_output=True, text=True, timeout=600)
+    for _ in range(50):
+        try:
+            return subprocess.run([program, *args], cwd=box.work, env={**box.env, **env}, capture_output=True, text=True, timeout=600)
+        except OSError as e:
+            # Just copied, and a program that another test started at that moment still has it open to write.
+            if e.errno != errno.ETXTBSY:
+                raise
+            time.sleep(.1)
+    raise AssertionError(f"{program} is busy")
 
 
 with open(os.path.join(ROOT, "package.blood")) as f:
