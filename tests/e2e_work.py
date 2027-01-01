@@ -84,7 +84,7 @@ def test_tui_work_commands(box):
     assert t.wait_for(r"Nothing is removed yet: /discard t1 yes removes it", 10), t.screen.text()
     assert worktrees(box) == [name], worktrees(box)
     t.send("/discard t1 yes\r")
-    assert t.wait_for(r"Removed the worktree[\s\S]*its branch pib/", 15), t.screen.text()
+    assert t.wait_for(r"Removed the worktree[\s\S]*its\s+branch\s+pib/", 15), t.screen.text()
     assert worktrees(box) == [], worktrees(box)
     assert git(box, "for-each-ref", "--format=%(refname)", "refs/heads/pib/") == "", "the branch is still there"
     assert snapshot(box) == after_apply, "/discard changed the folder"
