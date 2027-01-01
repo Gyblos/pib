@@ -274,6 +274,9 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("sessionFile", t.session_file)
     w.field_str("worktree", t.worktree)
     w.field_str("branch", t.branch)
+    if t.base.len() > 0 { w.field_str("base", t.base) }
+    if t.origin.len() > 0 { w.field_str("origin", t.origin) }
+    if t.work.len() > 0 { w.field_str("work", t.work) }
     if t.no_worktree { w.field_bool("noWorktree", true) }
     w.field_str("report", t.report)
     w.field_str("error", t.error)
@@ -371,6 +374,9 @@ fn load_record(mut h: Hub) needs { Sys } {
             session_file: j_str_or(doc, "sessionFile", ""),
             worktree: j_str_or(doc, "worktree", ""),
             branch: j_str_or(doc, "branch", ""),
+            base: j_str_or(doc, "base", ""),
+            origin: j_str_or(doc, "origin", ""),
+            work: j_str_or(doc, "work", ""),
             report: j_str_or(doc, "report", ""),
             error: j_str_or(doc, "error", ""),
             turns: j_u64_or(doc, "turns", 0),

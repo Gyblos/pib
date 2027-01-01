@@ -144,6 +144,12 @@ pub struct Thread {
     priv quota: Option<f64> = .None
     /// The commit its worktree starts from, or "" for the last one.
     priv base: str = ""
+    /// The folder that the thread was made from: where its changes go back to.
+    pub origin: str = ""
+    /// What its report says of its work: whether that is committed. Set when it ends.
+    pub work: str = ""
+    /// What its work changes, in a few words, when it is one of several candidates; "" when not known.
+    pub changed: str = ""
     /// Whether to read from its process without having been told to.
     priv due: bool = false
     /// Its process has been asked to end.
@@ -234,6 +240,10 @@ pub struct Hub {
     pub delusions: Vec<Delusion> = []
     /// Its command at work: `git`, the check or the measurement, never two at once.
     priv judge: Option<BashJob> = .None
+    /// The work on what threads changed, one step at a time: the first run is the one whose step is at work.
+    priv works: Vec<WorkRun> = []
+    priv work_job: Option<BashJob> = .None
+    priv work_now: Option<WorkRun> = .None
     priv workers: Vec<Option<Worker>> = []
     priv jobs: Vec<SideJob> = []
     /// `git`, at work on the first of `jobs`.
@@ -665,7 +675,7 @@ fn read_worker(mut h: Hub, i: u64) needs { Sys } {
 /// Reads the sessions, waiting at most about `wait_ns` for output, and returns what happened.
 pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     let wait: u64 = if h.events.len() > 0 { 0 } else { wait_ns }
-    let blind: bool = h.jobs.len() > 0 || h.judge is .Some(_)
+    let blind: bool = h.jobs.len() > 0 || h.judge is .Some(_) || h.work_job is .Some(_) || h.works.len() > 0 || h.work_now is .Some(_)
     for i in 0..h.workers.len() {
         if h.workers[i] is .None { continue }
         if h.threads[i].due { wait = 0 }
@@ -685,6 +695,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     step_jobs(mut h)
     step_grind(mut h)
     step_delusion(mut h)
+    step_works(mut h)
     let now: u64 = mono_ms()
     for p in 0..h.threads.len() {
         let due: bool = match h.threads[p].wait {
@@ -716,7 +727,7 @@ pub fn Hub.watch_user(mut h: Hub, alarms: Vec<i32>) -> bool needs { std.sys.Poll
 /// end, a key or a signal. Nothing when it can't be left alone at all.
 fn Hub.rests_until(h: Hub, now: u64) -> Option<u64> needs { std.sys.Clock } {
     if !h.wakes_up || !h.idle() || h.listening() || h.events.len() > 0 || h.plugin_questions.len() > 0 { return .None }
-    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) { return .None }
+    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) || h.work_job is .Some(_) || h.works.len() > 0 { return .None }
     let until: u64 = now + LONG_SLEEP_NS / 1000000
     for i in 0..h.threads.len() {
         if h.workers[i] is .None { continue }
@@ -776,10 +787,14 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
         crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h
     match move making {
+        .Some(job) => { let _ = job.into_result() },
+        .None => {},
+    }
+    match move work_job {
         .Some(job) => { let _ = job.into_result() },
         .None => {},
     }

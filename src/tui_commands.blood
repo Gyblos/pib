@@ -6,6 +6,9 @@ priv const COMMAND_LIST: str = "threads||the board: what every thread is doing
 go|<id or name>|watch and talk to a thread
 main||go back to the main session
 stop|<id or name>|stop a thread and the ones under it
+diff|<thread>|what a thread changed in its worktree, as a diff
+apply|<thread>|put what a thread changed in your folder, without committing it
+discard|<thread>|remove a thread's worktree and branch, after saying what goes
 leader|[name or folder]|start another main session beside this one
 leaders||every leader of this terminal, as cards
 columns||the chat and its threads side by side, or back
@@ -90,6 +93,8 @@ priv fn offered_arguments(ui: Ui, h: Hub, command: str) -> Vec<(str, str)> needs
         if command == "/stop" && h.dreaming() { out.push((DELUSION_ID, "all its agents")) }
         if command == "/stop" && h.grinding() { out.push((GRIND_ID, "all its tries")) }
         for k in 1..h.threads.len() { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
+    } else if command == "/diff" || command == "/apply" || command == "/discard" {
+        for offer in work_offers(h) { out.push(offer.clone()) }
     } else if command == "/project" {
         for offer in offered_projects(h.config.dir) { out.push(offer.clone()) }
     } else if command == "/trust" {
@@ -433,6 +438,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
             },
             .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
         }
+    } else if command == "/diff" || command == "/apply" || command == "/discard" {
+        work_command(mut ui, mut h, command, rest)
     } else if command == "/abort" {
         h.abort(focus)
     } else if command == "/model" {
