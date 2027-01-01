@@ -493,6 +493,7 @@ def test_tui_colors(box):
         return t.raw.decode()
 
     dark, light = "38;2;171;149;159", "38;2;111;91;100"
+    settings(box, theme="system")
     assert dark in drawn(COLORTERM="truecolor")
     assert light in drawn("\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b[?62;c", COLORTERM="truecolor")
     assert light in drawn(COLORTERM="truecolor", COLORFGBG="0;15")
@@ -515,8 +516,8 @@ class Colors:
     OWN = {"10": "rgb:1111/1111/1111", "11": "rgb:ffff/fdfd/f6f6", "12": "rgb:9d2c/9d2c/9d2c"}
     ORDER = re.compile(rb"\x1b\](\d+)(?:;([^\x07\x1b]*))?\x1b\\")
 
-    def __init__(self, t, goes_back=False):
-        self.t, self.now, self.at, self.goes_back = t, dict(self.OWN), 0, goes_back
+    def __init__(self, t, goes_back=False, takes="10 11 12"):
+        self.t, self.now, self.at, self.goes_back, self.takes = t, dict(self.OWN), 0, goes_back, takes
 
     def follow(self, seconds=0.4):
         end, open_ = time.time() + seconds, True
@@ -528,7 +529,8 @@ class Colors:
                 if name in self.OWN and said == "?":
                     self.t.send(f"\x1b]{name};{self.now[name]}\x07", 0)
                 elif name in self.OWN:
-                    self.now[name] = said
+                    if name in self.takes:
+                        self.now[name] = said
                 elif name[1:] in self.OWN and self.goes_back:
                     self.now[name[1:]] = self.OWN[name[1:]]
         return self.now["11"]
@@ -543,7 +545,8 @@ def test_tui_looks(box):
     box.env["COLORTERM"] = "truecolor"
     for look, ground, ink in (("black", BLACK_GROUND, GREY), ("blood", BLOOD_GROUND, REDDISH)):
         for goes_back in (True, False):
-            settings(box, theme=look)
+            # Black is the one that pib has unless you say otherwise.
+            settings(box, **({} if look == "black" else {"theme": look}))
             t = box.term("--no-threads")
             colors = Colors(t, goes_back)
             assert colors.follow(1) == ground and colors.now["10"] != colors.OWN["10"], colors.now
@@ -563,12 +566,28 @@ def test_tui_looks(box):
         t = box.term("--no-threads")
         assert t.wait_for(r"/help", 8), t.screen.text()
         t.send("\x04")
-        assert t.close() == 0 and not re.search(rb"\x1b\]1[012];|\x1b\]11[012]", t.raw), t.raw
+        assert t.close() == 0 and not re.search(rb"\x1b\]1[012];[^?]|\x1b\]11[012]", t.raw), t.raw
         box.env = before
+
+
+def test_tui_looks_not_taken(box):
+    """A light terminal that keeps its background gets the colors that can be read on it."""
+    box.env["COLORTERM"] = "truecolor"
+    t = box.term("--no-threads")
+    colors = Colors(t, takes="10 12")
+    colors.follow(1)
+    assert t.wait_for(r"/help", 8), t.screen.text()
+    start = len(t.raw)
+    t.send("hello" + ENTER)
+    assert t.wait_for(r"noted: hello", 8), t.screen.text()
+    assert ON_LIGHT in t.raw and GREY not in t.raw[start:] and colors.now == colors.OWN, colors.now
+    t.send("\x04")
+    assert t.close() == 0, t.status
 
 
 def test_tui_looks_in_settings(box):
     """Each look comes as it is chosen, over what was printed, and the terminal's own after the last."""
+    settings(box, theme="system")
     box.env["COLORTERM"] = "truecolor"
     t = box.term("--no-threads")
     colors = Colors(t)
@@ -601,7 +620,6 @@ def test_tui_looks_given_back(box):
     from vt import Term
     import e2e
     box.env.update(PS1="shell$ ", BASH_SILENCE_DEPRECATION_WARNING="1", TERM="xterm-256color", COLORTERM="truecolor")
-    settings(box, theme="black")
     t = Term(["/bin/bash", "--norc", "--noprofile", "-i"], env=box.env, cwd=box.work, rows=40, cols=130)
     box.terms.append(t)
     colors = Colors(t)

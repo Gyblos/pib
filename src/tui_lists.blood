@@ -673,9 +673,7 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
     } else if id == "theme" {
         if ui_saved(mut ui, h, "", "theme", quoted) {
             ui.settings.theme = next.clone()
-            dress(mut ui, wants_dark(next))
-            // The answer comes as a key, when it does.
-            ask_background(next)
+            dress(mut ui)
         }
     } else if id == "icons" {
         if ui_saved(mut ui, h, "", "icons", next) {
