@@ -841,7 +841,12 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
         .Ok(got) => move got,
         .Err(why) => fail SetupError { message: why },
     }
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd), crew: Crew { quiet_ms: quiet_wait() }, tries: Crew { quiet_ms: quiet_wait() } }
+    // Every hub counts what its threads change, for the view and for --mode json. Only a -p that prints
+    // text shows none of it, so it does not count.
+    let options: Options = o.clone()
+    options.counts_changes = !(o.print && o.mode != "json")
+    let quiet: u64 = quiet_wait()
+    let h: Hub = Hub { options, config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd), crew: Crew { quiet_ms: quiet }, tries: Crew { quiet_ms: quiet }, patience_ms: quiet }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

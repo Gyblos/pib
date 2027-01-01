@@ -610,7 +610,6 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     let config: Config = load_config()
     let trust: str = if n.trust.len() > 0 { n.trust.clone() } else { find_trust(mine, config, cwd) }
     mine.awaits_account = true
-    mine.counts_changes = true
     use_project_model(mut mine, config.dir, cwd)
     let undecided: bool = trust == "ask"
     config.use_project(cwd, if undecided { "no" } else { trust })
@@ -646,7 +645,6 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     ui_plugin_notice(mut ui, hub)
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
-    hub.patience_ms = hub.crew.quiet_ms
     let watched: bool = hub.watch_user(all[at].hub.alarms)
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)

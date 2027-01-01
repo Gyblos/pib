@@ -1069,7 +1069,6 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let start: Options = o.clone()
         start.resume = false
         start.awaits_account = true
-        start.counts_changes = true
         use_project_model(mut start, config.dir, cwd)
         start_hub(start, config, cwd)?
     } catch {
@@ -1125,7 +1124,6 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if o.continue_last || o.session.len() > 0 || o.fork.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
-    hub.patience_ms = hub.crew.quiet_ms
     let bell: Bell = open_bell()
     let watched: bool = hub.watch_user([signal_outlet(watcher), bell.fd])
     let all: Vec<Leader> = []
