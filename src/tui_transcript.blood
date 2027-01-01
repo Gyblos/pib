@@ -255,16 +255,16 @@ fn ui_sum_up(mut ui: Ui, h: Hub, took: u64) {
     ui_line(mut ui, "$DIM${std.text.join(parts, " · ")}$PLAIN")
 }
 
-fn ui_history(mut ui: Ui, h: Hub, messages: std.json.Value) {
+/// Shows the end of a conversation, of which `earlier` messages did not come.
+fn ui_history(mut ui: Ui, h: Hub, messages: std.json.Value, earlier: u64) {
     let n: u64 = j_len(messages)
-    // The view scrolls by itself, so it can have more of it; and it is all it has.
-    let most: u64 = if ui.view { 400 } else { 40 }
+    let most: u64 = if ui.view { VIEW_HISTORY } else { SCREEN_HISTORY }
     let from: u64 = if n > most { n - most } else { 0 }
     if ui.view { clear_page(mut ui) }
     let extras: Vec<Extra> = if ui.view && ui.focus == "main" { ui.extras.clone() } else { [] }
     let told: u64 = 0
     let calls: Vec<ToolCall> = []
-    if from > 0 { ui_say(mut ui, DIM, "", "… $from earlier messages") }
+    if from + earlier > 0 { ui_say(mut ui, DIM, "", "… ${from + earlier} earlier messages") }
     for k in from..n {
         let m: Message = match messages.at_view(k) {
             .Some(v) => parse_message(v),

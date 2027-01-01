@@ -138,12 +138,6 @@ priv fn model_data(m: Model) -> str {
     w.finish()
 }
 
-priv fn history_of(agent: Agent) -> Vec<Message> {
-    let out: Vec<Message> = []
-    for item in agent.session.context() { out.push(item.message.clone_message()) }
-    out
-}
-
 priv fn mode_name(all: bool) -> str {
     if all { "all" } else { "one-at-a-time" }
 }
@@ -164,7 +158,7 @@ priv fn state_data(r: Rpc, agent: Agent) -> str {
     w.field_str("sessionId", agent.session.id)
     if agent.session.name.len() > 0 { w.field_str("sessionName", agent.session.name) }
     w.field_bool("autoCompactionEnabled", agent.settings.compaction)
-    w.field_u64("messageCount", history_of(agent).len())
+    w.field_u64("messageCount", agent.session.context_count())
     w.field_u64("pendingMessageCount", agent.queued())
     w.end_object()
     w.finish()
@@ -1048,12 +1042,14 @@ priv fn question_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, 
     if kind == "get_state" {
         ok(mut r, id, kind, state_data(r, agent))
     } else if kind == "get_messages" {
-        let messages: Vec<Message> = history_of(agent)
+        // Whoever shows a long session needs only its end.
+        let (items, earlier) = agent.session.context_end(j_u64(command, "last") ?? agent.session.entries.len() + 1)
         ok(mut r, id, kind, field_object({ mut w => {
             w.key("messages")
             w.begin_array()
-            for m in messages { write_message(mut w, m) }
+            for item in items { write_message(mut w, item.message) }
             w.end_array()
+            if earlier > 0 { w.field_u64("earlier", earlier) }
         } }))
     } else if kind == "get_session_stats" {
         ok(mut r, id, kind, stats_data(agent, j_bool_or(command, "parts", false)))

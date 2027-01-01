@@ -11,6 +11,10 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - **See the images you drop.** Small under the box, and beside the list of `@`. Sharp in Ghostty and Kitty, in blocks of color in other terminals. ([#77](https://github.com/gilbertsahumada/pib/pull/77))
 - **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
 
+### Better
+
+- A long session opens in two thirds of the time and memory. (#PR)
+
 ### Fixed
 
 - A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))

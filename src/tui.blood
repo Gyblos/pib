@@ -241,9 +241,17 @@ priv fn ui_context_parts(mut ui: Ui, parts: std.json.Value, used: u64, window: u
 }
 
 /// Asks the focused session for its history, to show it.
+/// How much of a conversation a page shows again: the view scrolls by itself, so it can have more of it,
+/// and it is all it has. The present screen has less, as it prints it.
+const VIEW_HISTORY: u64 = 400
+const SCREEN_HISTORY: u64 = 40
+
+/// Asks for the end of what has been said. Both kinds of page take it from the same answer.
+priv fn ask_history(mut h: Hub, id: str) needs { Sys } { let _ = h.command(id, "{\"type\":\"get_messages\",\"last\":$VIEW_HISTORY}") }
+
 fn ui_replay(mut ui: Ui, mut h: Hub) needs { Sys } {
     ui.replaying = true
-    let _ = h.command(ui.focus, r#"{"type":"get_messages"}"#)
+    ask_history(mut h, ui.focus)
 }
 
 fn ui_refresh_state(mut h: Hub, id: str) needs { Sys } {
@@ -277,7 +285,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         if ui.replaying && id == ui.focus {
             ui.replaying = false
             learn_clock(mut ui.clock)
-            if inner.get_view("messages") is .Some(m) { ui_history(mut ui, h, m) }
+            if inner.get_view("messages") is .Some(m) { ui_history(mut ui, h, m, j_u64(inner, "earlier") ?? 0) }
             // The view starts empty, and this is what a new person needs to read.
             if ui.view && id == "main" && lacks_account(h) { ui_welcome(mut ui) }
         }
@@ -1128,7 +1136,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let _ = hub.prompt("main", prompt.text(), images, "followUp")
     }
     if o.continue_last || o.session.len() > 0 || o.fork.len() > 0 { ui.replaying = true }
-    if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
+    if ui.replaying { ask_history(mut hub, "main") }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
     let bell: Bell = open_bell()
     let watched: bool = hub.watch_user([signal_outlet(watcher), bell.fd])
