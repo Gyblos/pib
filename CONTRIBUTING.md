@@ -6,7 +6,18 @@ pib itself can help you: ask it to change pib, and it reads `pib self guide` for
 
 ## Setup
 
-[Build pib from source](README.md#build-it-from-source). The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip.
+You need the Xcode Command Line Tools on macOS with Apple Silicon, or Clang 16 or newer and the libcurl headers on Linux (`sudo apt install clang libcurl4-openssl-dev` on Ubuntu 24.04). The first build takes about half a minute.
+
+```sh
+curl -fsSL https://blood-lang.org/install.sh | sh      # Blood, if you don't have it
+export PATH="$HOME/.blood/bin:$PATH"
+git clone https://github.com/gilbertsahumada/pib.git
+cd pib
+blood build pib.main -o bin/pib
+bin/pib
+```
+
+The tests also need Node, Python 3 and `git`; there is nothing to install with npm or pip. While you work:
 
 ```sh
 blood check                             # type-check, almost instant

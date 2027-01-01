@@ -2,7 +2,15 @@
 
 [Installing](#installing) · [Commands](#commands-in-the-interface) · [The view with columns](#the-view-with-columns) · [Several leaders](#several-leaders) · [Projects](#projects) · [The board](#the-board-of-threads) · [Colors and fonts](#colors-and-fonts) · [Without the interface](#without-the-interface) · [Keys and configuration](#keys-and-configuration) · [Sessions](#sessions) · [Settings](#settings) · [Tools](#tools) · [Project trust](#project-trust) · [Spending limit](#spending-limit) · [Its own documentation and source](#its-own-documentation-and-source) · [Good to know](#good-to-know)
 
-`pib --help` lists every option.
+```sh
+pib                                       # interactive
+pib -c                                    # continue the latest session of this folder
+pib -p "summarize this repository"        # answer and exit
+pib --model sonnet:high                   # model and thinking level
+pib --help                                # everything else
+```
+
+In the interface, `/help` lists the commands and Esc interrupts.
 
 ## Installing
 
@@ -629,7 +637,7 @@ pib carries this documentation and the source that it was built from. Reading th
 | `pib docs` | Lists the pages, `pib docs usage` prints one, and `pib docs find spending limit` prints each line that has those words, as `page:line: text` |
 | `pib docs blood` | Lists the topics of the documentation of [Blood](https://blood-lang.org), the language that pib is written in, and `pib docs blood traps` prints one. If its compiler is installed, that is the compiler's own, right for your version. If not, it is the one that this pib was built with, and it says which |
 | `pib self unpack <folder>` | Writes the source, with its tests, in a new or empty folder |
-| `pib self build <folder>` | Compiles the source in a folder, with what you changed, and leaves the program in its `bin/pib`. That one carries the changed source, and can build the next. It needs [Blood](https://blood-lang.org) and takes about as long as [a build from source](../README.md#build-it-from-source) |
+| `pib self build <folder>` | Compiles the source in a folder, with what you changed, and leaves the program in its `bin/pib`. That one carries the changed source, and can build the next. It needs [Blood](https://blood-lang.org) and takes about as long as [a build from source](../CONTRIBUTING.md#setup) |
 | `pib self guide` | How to change pib, step by step, for the model or for you |
 
 So you can ask pib about itself, or to change itself: "how do I make pib use less color?", "unpack pib's source and add a command that...". A message that names pib brings the model a line that says where all this is, once in each session. Other messages bring nothing, and "PIB" in capitals does not count.
