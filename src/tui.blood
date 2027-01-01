@@ -24,6 +24,7 @@ struct Ui {
     row: u64 = 0
     /// The live region as it is there.
     drawn: Drawn = Drawn {}
+    reflow: Reflow = .Wraps
     dirty: bool = true
     drawn_at: u64 = 0
     editor: Editor
@@ -1083,7 +1084,7 @@ priv fn escape_wait() -> u64 needs { std.sys.Env } {
 fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs { std.sys.Fs, std.sys.Env } {
     let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
     Ui {
-        theme, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
+        theme, reflow: reflow_here(), urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
         editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(), sharp: sharp_images(config.settings.image_way),
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
     }
