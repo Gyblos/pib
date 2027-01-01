@@ -28,6 +28,32 @@ fn column(text: str, width: u64) -> str {
     out
 }
 
+/// Asks what to do when the session that the options go on with is open in another pib, and changes
+/// them to that. False when the user leaves.
+priv fn settle_busy_session(mut o: Options, config: Config, cwd: str) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let path: str = try {
+        named_session(o, config, cwd)?
+    } catch {
+        // Whoever opens it says so.
+        SetupError { .. } => return true,
+    }
+    if path.len() == 0 || !open_elsewhere(path, SESSION_PATIENCE_MS) { return true }
+    if o.resume {
+        // The list comes next, where the user chooses one.
+        o.starts_anew = true
+        return true
+    }
+    let which: str = if o.continue_last { "The last session of this folder" } else { "This session" }
+    let _ = out_text("$which is open in another pib. If both went on with it, what one of them says would be lost.\n\n  1  Work on a copy of it\n  2  Start a new session\n  3  Leave\n")
+    let choice: u64 = ask_number(3)
+    if choice != 1 && choice != 2 { return false }
+    o.fork = if choice == 1 { path } else { "" }
+    o.session = ""
+    o.session_id = .None
+    o.continue_last = false
+    true
+}
+
 priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
     if plugin_arguments(std.os.args()) { return run_plugins(std.os.args()) }
     if self_arguments(std.os.args()) { return run_self(std.os.args()) }
@@ -112,6 +138,7 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
         let notice: str = plan_notice(m)
         if notice.len() > 0 { std.sys.Stdio.eprintln(notice) }
     }
+    if interactive && !settle_busy_session(mut o, config, cwd) { return 0 }
     let watcher: std.sys.SignalWatcher = try {
         std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
     } catch {

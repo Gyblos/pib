@@ -212,10 +212,13 @@ priv fn ui_import(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     }
     match import_session(resolve_tool_path(path, ui.cwd, h.config.home), h.folder) {
         .Ok(file) => {
-            h.forget_threads()
-            ui.focus = "main"
+            // One that is already in the folder of sessions is not copied.
+            if !h.has_session(file) && open_elsewhere(file, 300) {
+                ui_say(mut ui, BAD, "", "$path is open in another pib")
+                return
+            }
             ui_say(mut ui, DIM, "  ", "Session imported from: $path")
-            ui_ask(mut h, "main", "u-open", "switch_session", [("sessionPath", j_quote(file))])
+            ui_go_to(mut ui, mut h, file)
         },
         .Err(why) => ui_say(mut ui, BAD, "", "Failed to import session: $why"),
     }

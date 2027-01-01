@@ -43,7 +43,7 @@ pub fn stored_entry(path: str, provider: str) -> std.json.Value needs { std.sys.
     }
 }
 
-priv fn same_file(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn same_file(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let held: std.sys.Stat = std.sys.Fs.stat_fd(fd)?
     let there: std.sys.Stat = std.sys.Fs.stat(path)?
     held.inode == there.inode && held.dev == there.dev && held.inode_hi == there.inode_hi

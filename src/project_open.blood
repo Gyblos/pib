@@ -89,6 +89,7 @@ fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: s
         return at
     }
     config.use_project(p.folder, answer)
+    let busy: bool = false
     if o.no_session {
         if chat.len() > 0 {
             project_says(mut all[at].ui, "This run keeps no sessions (--no-session), so it can't go on with one")
@@ -96,12 +97,18 @@ fn open_project(mut all: Vec<Leader>, at: u64, o: Options, origin: str, asked: s
         }
     } else if chat.len() == 0 {
         for file in project_sessions(o, config, p.folder) {
-            chat = file.clone()
+            busy = open_elsewhere(file, 300)
+            if !busy { chat = file.clone() }
             break
         }
+    } else if open_elsewhere(chat, 300) {
+        project_says(mut all[at].ui, "This chat is open in another pib")
+        return at
     }
     if all[at].ui.shelf is .Some(_) { close_shelf(mut all[at].ui) }
-    start_leader(mut all, at, o, origin, NewLeader { cwd: p.folder.clone(), session: chat, trust })
+    let to: u64 = start_leader(mut all, at, o, origin, NewLeader { cwd: p.folder.clone(), session: chat, trust })
+    if busy && to != at { ui_say(mut all[to].ui, WARN, "", "The latest chat of ${p.name} is open in another pib, so this is a new one. /resume offers a copy of it") }
+    to
 }
 
 // ---------------------------------------------------------------------------------------------

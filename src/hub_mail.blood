@@ -371,6 +371,8 @@ fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
 }
 
 fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
+    // pi makes the file of a new session with the first reply.
+    if i == 0 { hold_for_pi(mut h) }
     drop_questions(mut h, i)
     if h.threads[i].unacked > 0 { return }
     // It has tried again as often as it may: not every plan says why it takes no more.
