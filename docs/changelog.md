@@ -2,6 +2,12 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
+## Unreleased
+
+### Better
+
+- A very fast answer shows sooner, with less than half of the processor time. ([#83](https://github.com/gilbertsahumada/pib/pull/83))
+
 ## 0.1.2-alpha (2027-01-01)
 
 ### New

@@ -270,6 +270,18 @@ priv fn simple_char(c: u32) -> str {
     std.text.from_scalar(c)
 }
 
+/// What ends the styles that are `on`: weight, slant, line below, line through and color. A long answer
+/// has thousands of these, and the terminal reads every byte. Without knowing them, `all` are ended.
+priv fn soft_end(on: [bool; 5], all: str) -> str {
+    let out: str = ""
+    for k in 0..5u64 {
+        if !on[k] { continue }
+        if out.len() > 0 { out.push(";") }
+        out.push(["22", "23", "24", "29", "39"][k])
+    }
+    if out.len() > 0 { out } else { all.clone() }
+}
+
 /// `text` as the terminal has to get it.
 fn Theme.paint(t: Theme, text: str) -> str {
     let source: str = if t.simple || t.icons == .None { without_icons(text, t.simple) } else if t.icons == .Nerd { nerd_icons(text) } else { text.clone() }
@@ -282,18 +294,22 @@ fn Theme.paint(t: Theme, text: str) -> str {
     let out: str = std.text.with_capacity(source.len() * 2)
     let from: u64 = 0
     let i: u64 = 0
+    // What is on since a style began, to end only that.
+    let on: [bool; 5] = [false; 5]
     while i + 5 < b.len() {
         if !(b[i] == 27 && b[i + 1] == '[' && b[i + 2] == '9' && b[i + 5] == 'm') {
             i += 1
             continue
         }
         out.push(source[from..i])
-        let code: view str = t.codes[((b[i + 3] - '0').to_u64() * 10 + (b[i + 4] - '0').to_u64()) % 100]
+        let name: u64 = ((b[i + 3] - '0').to_u64() * 10 + (b[i + 4] - '0').to_u64()) % 100
+        let code: view str = t.codes[name]
         if code.len() > 0 {
             out.push("\u{1b}[")
-            out.push(code)
+            if name == 1 { out.push(soft_end(on, t.codes[1])) } else { out.push(code) }
             out.push("m")
         }
+        if name < 2 { on = [false; 5] } else if code.len() > 0 && !(name >= 20 && name < 30) { on[if code == "2" { 0 } else if name < 6 { name - 2 } else { 4 }] = true }
         i += 6
         from = i
     }
@@ -358,6 +374,10 @@ test "a name becomes the color of the theme, or nothing" {
     assert new_theme(true, .None, false).paint("a${BAD}b$PLAIN") == "ab\u{1b}[0m"
     assert new_theme(false, .Many, false).paint(GOOD) == "\u{1b}[38;5;29m"
     assert new_theme(true, .Few, true).paint("${BAD}❯ é$PLAIN") == "\u{1b}[93m> é\u{1b}[0m"
+    // Only what was on is ended, and a band stays.
+    assert all.paint("$USER_BAND${BAD}b$SOFT") == "\u{1b}[48;2;43;22;32m\u{1b}[38;2;255;154;82mb\u{1b}[39m"
+    assert all.paint("$BOLD${ACCENT}b$SOFT${ITALIC}c$SOFT$SOFT") == "\u{1b}[1m\u{1b}[38;2;255;66;88mb\u{1b}[22;39m\u{1b}[3mc\u{1b}[23m\u{1b}[22;23;24;29;39m"
+    assert new_theme(true, .Few, false).paint("${DIM}b$SOFT") == "\u{1b}[2mb\u{1b}[22m"
     assert all.paint("\u{1b}[2K\u{1b}[9") == "\u{1b}[2K\u{1b}[9"
 }
 
