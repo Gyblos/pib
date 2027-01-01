@@ -1,0 +1,844 @@
+/// What a session leaves on the disk besides its own file: the conversations of its threads, their
+/// worktrees and their branches, and how all that goes away without losing anyone's work.
+namespace pib;
+
+/// Looks at folders that pib made for its threads, or takes them away. `$1` is `look` or `clear`, `$2`
+/// what the user has agreed to lose, `$3` the folder they are all in; then, for each one, its path, its
+/// branch and a folder of its repository. It writes a line for each: what came of it, its path, the
+/// branches that stay, its size in KB, why, and the repository.
+///
+///     gone    nothing in it was missing elsewhere
+///     saved   what was missing is on the branches, which stay
+///     asks    it has files that git does not keep: the user has to say
+///     lost    nothing of it can be saved: the user has to say
+///     busy    something runs there
+///     stuck   nobody but the user can tell what to do with it
+///
+/// Nothing leaves this machine, and only branches that start with `pib/` are written or deleted.
+const CLEAN_SCRIPT: str = r#"
+export GIT_TERMINAL_PROMPT=0
+how=$1; agreed=$2; root=$3; shift 3
+here=$(cd "$root" && pwd -P)
+name_it() { GIT_ID=$(git config user.email); [ -n "$GIT_ID" ] || export GIT_AUTHOR_NAME=pib GIT_AUTHOR_EMAIL=pib@localhost GIT_COMMITTER_NAME=pib GIT_COMMITTER_EMAIL=pib@localhost; }
+flat() { printf '%s' "$1" | tr '\t\n' '  '; }
+say() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$tree" "$(flat "${kept# }")" "${size:-0}" "$(flat "$2")" "$(flat "$repo")"; }
+# Where every process is: `c` and its name or number, then `n` and its folder.
+if [ -d /proc/self ]; then
+  places=$(ls -l /proc/[0-9]*/cwd | sed -n 's|.* /proc/\([0-9]*\)/cwd -> \(.*\)|c\1\
+n\2|p')
+else
+  lsof=$(command -v lsof || echo /usr/sbin/lsof)
+  places=$("$lsof" -w -a -d cwd -Fcn)
+fi
+# Who is in the folder called $1. The names have random letters, so the end of the path is enough.
+inside() {
+  printf '%s\n' "$places" | awk -v t="/$1" '/^c/ { c = substr($0, 2) } /^n/ { p = substr($0, 2); i = index(p, t); if (i) { e = substr(p, i + length(t), 1); if (e == "" || e == "/") { print c; exit } } }'
+}
+beside() { for f in "$@"; do [ -e "$up$f" ] && return 0; done; return 1; }
+# Whether what git ignores at $1 can be made again, or is the same as in the repository.
+remade() {
+  q=${1%/}; n=${q##*/}; up=${q%"$n"}
+  case "/$q/" in */node_modules/*|*/.next/*|*/.nuxt/*|*/.svelte-kit/*|*/.turbo/*|*/.parcel-cache/*|*/.swc/*|*/.astro/*|*/__pycache__/*|*/.pytest_cache/*|*/.mypy_cache/*|*/.ruff_cache/*|*/.tox/*|*/.gradle/*|*/.cache/*) return 0 ;; esac
+  case "$n" in
+    .DS_Store|*.pyc|*.tsbuildinfo|next-env.d.ts|.eslintcache) return 0 ;;
+    .venv|venv) [ -f "$q/pyvenv.cfg" ] && return 0 ;;
+    target) beside Cargo.toml pom.xml && return 0 ;;
+    dist|build|out|coverage) beside package.json pyproject.toml setup.py build.gradle build.gradle.kts && return 0 ;;
+  esac
+  [ -L "$q" ] && return 0
+  [ -f "$q" ] && [ -f "$repo/$q" ] && cmp -s "$q" "$repo/$q"
+}
+# What would be lost: what git ignores and nothing makes again, and what looks like a key, which no commit should have.
+ignored() {
+  last=
+  git ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory | tr '\0' '\n' | while IFS= read -r p; do
+    [ -n "$last" ] && case "$p" in "$last"*) continue ;; esac
+    case "$p" in */) last=$p ;; esac
+    remade "$p" || printf '%s\n' "$p"
+  done
+}
+secrets() {
+  git ls-files -z --others --exclude-standard | tr '\0' '\n' | while IFS= read -r p; do
+    case "${p##*/}" in
+      *.example|*.sample|*.template) ;;
+      .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa*|id_ed25519*|credentials.json|.npmrc|.netrc) printf '%s\n' "$p" ;;
+    esac
+  done
+}
+# The names in $1, one in each line, as a sentence.
+names() { printf '%s\n' "$1" | awk 'NR <= 4 { s = s (NR > 1 ? ", " : "") $0 } END { if (NR > 4) s = s " and " NR - 4 " more"; printf "%s", s }'; }
+# The user's own work, where a branch may already be: the folder of the repository and the main branches.
+mains() { git --git-dir="$common" rev-parse -q --verify HEAD; git for-each-ref --format='%(objectname)' refs/heads/main refs/heads/master 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master'; }
+# Whether everything in the branch $1 is somewhere else, not counting those that go too.
+elsewhere() {
+  tip=$(git rev-parse -q --verify "refs/heads/$1^{commit}") || return 0
+  other=$(git for-each-ref --contains "$tip" --format='%(refname)' refs/heads 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master' | while IFS= read -r ref; do
+    case "$drops refs/heads/$1 " in (*" $ref "*) ;; (*) echo "$ref"; break ;; esac
+  done)
+  [ -n "$other" ] && return 0
+  # Merged as one commit: merging it again would change nothing.
+  for m in $(mains | sort -u); do
+    base=$(git merge-base "$m" "$tip") || continue
+    [ "$(git rev-parse "$base^{tree}")" != "$(git rev-parse "$tip^{tree}")" ] || continue
+    again=$(git merge-tree --write-tree "$m" "$tip") && [ "$again" = "$(git rev-parse "$m^{tree}")" ] && return 0
+  done
+  return 1
+}
+count() { n=$(grep -c .); if [ "$n" = 1 ]; then echo "1 file"; else echo "$n files"; fi; }
+# Decides about the branch $1, once.
+judge() {
+  case "$judged" in *" $1 "*) return ;; esac
+  judged="$judged $1 "
+  if elsewhere "$1"; then drops="$drops refs/heads/$1 "; return; fi
+  base=$(git merge-base "$(git --git-dir="$common" rev-parse HEAD)" "$tip") || base=$tip
+  kept="$kept${kept:+,} $1 ($(git diff --name-only --no-renames "$base" "$tip" | count))"
+}
+drop_branches() {
+  for ref in $drops; do
+    case "$ref" in refs/heads/pib/*) git --git-dir="$common" branch -q -D "${ref#refs/heads/}" ;; esac
+  done
+}
+done_with() { if [ -n "$kept" ]; then say saved; else say gone; fi; }
+# Takes the folder away, once nothing of it is missing elsewhere.
+take_away() {
+  cd "${tree%/*}" || return
+  git --git-dir="$common" worktree remove --force "$tree" || { chmod -R u+w "$tree"; rm -rf "$tree"; git --git-dir="$common" worktree remove --force "$tree"; }
+  if [ -e "$tree" ]; then say stuck "not all of it could be deleted"; return; fi
+  rm -f "$mark"
+  drop_branches
+  done_with
+}
+# Somebody ended pib while it took the folder away, and its work was safe already. That only counts if
+# nobody has been there since: what is missing was deleted, and there is nothing new.
+half_gone() {
+  own=$(sed -n 1p "$mark"); common=$(sed -n 2p "$mark")
+  [ -d "$own" ] && cd "$tree" || return 1
+  [ -z "$(git --git-dir="$own" --work-tree="$tree" status --porcelain --untracked-files=all | grep -v '^ D')" ] || return 1
+  repo=${common%/.git}
+  loses=$(export GIT_DIR="$own" GIT_WORK_TREE="$tree"; flat "$(names "$(ignored)")")
+  cd "$common" || return 1
+  for b in $(sed -n 3p "$mark"); do judge "$b"; done
+  return 0
+}
+one() {
+  tree=$1; branch=$2; from=$3; size=0; repo=; kept=; drops=; judged=; loses=
+  name=${tree##*/}; mark=$here/.cleared-$name
+  case "$name" in ''|.*|*[!A-Za-z0-9._-]*) say stuck "it is not a folder that pib made"; return ;; esac
+  [ "${tree%/*}" = "$root" ] || [ -n "$here" ] && [ "$(cd "${tree%/*}" && pwd -P)" = "$here" ] || [ "${tree%/*}" = "$root" ] || { say stuck "it is not a folder that pib made"; return; }
+  case "$branch" in pib/?*) ;; *) branch= ;; esac
+  if [ ! -e "$tree" ] && [ ! -L "$tree" ]; then
+    cd "$from" && common=$(git rev-parse --path-format=absolute --git-common-dir) || { say gone; return; }
+    repo=${common%/.git}
+    [ -z "$branch" ] || judge "$branch"
+    if [ "$how" = clear ]; then git worktree remove --force "$tree"; drop_branches; rm -f "$mark"; fi
+    done_with; return
+  fi
+  [ ! -L "$tree" ] && [ -d "$tree" ] || { say stuck "it is not a folder that pib made"; return; }
+  size=$(du -sk "$tree" | cut -f1)
+  [ -n "$places" ] || { say stuck "there is no way to tell whether something runs there"; return; }
+  who=$(inside "$name")
+  if [ -n "$who" ]; then [ -r "/proc/$who/comm" ] && who=$(cat "/proc/$who/comm"); say busy "$who"; return; fi
+  if [ -f "$mark" ]; then
+    if half_gone; then
+      if [ -n "$loses" ] && { [ "$how" != clear ] || [ "$agreed" != "$loses" ]; }; then kept=; say asks "$loses"; return; fi
+      if [ "$how" = clear ]; then take_away; else done_with; fi
+      return
+    fi
+    kept=; drops=; judged=; repo=
+  fi
+  why=
+  case "$name" in grind-*|delusional-*)
+    pid=${name#*-}; pid=${pid%%-*}
+    if kill -0 "$pid"; then say busy pib; return; fi
+    why="it is what a ${name%%-*} that was cut short left" ;;
+  esac
+  cd "$tree" && own=$(git rev-parse --path-format=absolute --git-dir) && common=$(git rev-parse --path-format=absolute --git-common-dir) && [ -f .git ] && [ -z "$(git rev-parse --show-prefix)" ] && [ "$own" != "$common" ] && git rev-parse -q --verify HEAD >/dev/null || why="git no longer knows it"
+  if [ -n "$why" ]; then
+    if [ "$how" != clear ] || [ "$agreed" != "$why" ]; then say lost "$why"; return; fi
+    cd "${tree%/*}" || return
+    if [ "$why" = "git no longer knows it" ]; then rm -rf "$tree"; else shut "$common" "$tree"; fi
+    if [ -e "$tree" ]; then say stuck "not all of it could be deleted"; else say gone; fi
+    return
+  fi
+  repo=${common%/.git}
+  name_it
+  [ ! -f "$own/locked" ] || { say stuck "it is locked in git"; return; }
+  for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
+    [ ! -e "$own/$f" ] || { say stuck "git is in the middle of something there"; return; }
+  done
+  inner=$(git ls-files --others --exclude-standard | grep '/$' | head -n 1)
+  [ -n "$inner" ] || inner=$(git ls-files -s | sed -n 's/^160000 [^	]*	//p' | while IFS= read -r p; do [ ! -e "$p/.git" ] || { echo "$p"; break; }; done)
+  [ -z "$inner" ] || { say stuck "there is another repository in it, $inner"; return; }
+  unseen=$(git ls-files -v | sed -n 's/^[a-zS] //p' | while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p"; break; }; done)
+  [ -z "$unseen" ] || { say stuck "git was told not to look at $unseen"; return; }
+  keys=$(secrets)
+  loses=$(flat "$(names "$(ignored; [ -z "$keys" ] || printf '%s\n' "$keys")")")
+  head=$(git symbolic-ref -q --short HEAD)
+  if [ -n "$loses" ] && { [ "$how" != clear ] || [ "$agreed" != "$loses" ]; }; then say asks "$loses"; return; fi
+  if [ "$how" = look ]; then
+    if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+      base=$(git merge-base "$(git --git-dir="$common" rev-parse HEAD)" HEAD) || base=HEAD
+      kept=" ${branch:-pib/$name} ($({ git diff --name-only --no-renames "$base"; git ls-files --others --exclude-standard; } | sort -u | count))"
+    fi
+    case "$head" in pib/*) [ -n "$kept" ] || judge "$head" ;; esac
+    [ -z "$branch" ] || [ -n "$kept" ] || judge "$branch"
+    done_with; return
+  fi
+  # Nobody is there, so a lock is of a git that was killed.
+  rm -f "$own/index.lock"
+  printf '%s\n' "$keys" | while IFS= read -r p; do [ -z "$p" ] || rm -f "$p"; done
+  git add -A || { say stuck "git could not take what is in it"; return; }
+  new=$(git write-tree) && at=$(git rev-parse HEAD) || { say stuck "git could not take what is in it"; return; }
+  apart=
+  if [ "$new" != "$(git rev-parse 'HEAD^{tree}')" ]; then
+    at=$(git commit-tree "$new" -p HEAD -m "Keep what ${name%-*} left unsaved") || { say stuck "git could not commit what is in it"; return; }
+    apart=1
+  fi
+  case "$head" in
+    pib/*) if [ -n "$apart" ]; then git update-ref "refs/heads/$head" "$at" || { say stuck "git could not commit what is in it"; return; }; fi; judge "$head" ;;
+    *)
+      # It is on no branch, or on one of the user's, which is not for pib to change.
+      if [ -n "$apart" ] || [ -z "$(git for-each-ref --count=1 --contains "$at" refs/heads refs/remotes refs/tags)" ]; then
+        to=${branch:-pib/$name}-unsaved; n=1
+        until git update-ref "refs/heads/$to" "$at" 0000000000000000000000000000000000000000; do n=$((n + 1)); [ $n -lt 20 ] || { say stuck "git could not commit what is in it"; return; }; to=${branch:-pib/$name}-unsaved-$n; done
+        git update-ref --no-deref HEAD "$at"
+        judge "$to"
+      fi ;;
+  esac
+  [ -z "$branch" ] || judge "$branch"
+  [ -z "$(git status --porcelain --untracked-files=all)" ] || { say stuck "it changed meanwhile"; return; }
+  printf '%s\n%s\n%s\n' "$own" "$common" "$judged" >"$mark" || { say stuck "git could not commit what is in it"; return; }
+  take_away
+}
+while [ $# -gt 2 ]; do ( one "$1" "$2" "$3" ); shift 3; done
+[ "$how" = look ] || rmdir "$root"
+exit 0
+"#
+
+/// A folder to look at, or to take away.
+struct Sweep {
+    clear: bool = false
+    /// What the user has agreed to lose.
+    agreed: str = ""
+    tree: str
+    branch: str = ""
+    /// A folder of its repository, for when its own is not there.
+    cwd: str = ""
+    /// The thread's.
+    name: str = ""
+}
+
+/// What came of it: a line of the script.
+struct Swept {
+    state: str
+    tree: str
+    kept: str = ""
+    kb: u64 = 0
+    why: str = ""
+    repo: str = ""
+}
+
+fn swept_lines(text: str) -> Vec<Swept> {
+    let out: Vec<Swept> = []
+    for line in std.text.split(text, "\n") {
+        let f: Vec<str> = std.text.split(line, "\t")
+        if f.len() != 6 { continue }
+        out.push(Swept { state: f[0].clone(), tree: f[1].clone(), kept: f[2].clone(), kb: std.text.parse_u64(f[3].trim()) ?? 0, why: f[4].clone(), repo: f[5].clone() })
+    }
+    out
+}
+
+/// `340 KB`, `1.4 GB`.
+fn disk_text(kb: u64) -> str {
+    if kb < 1024 { return "$kb KB" }
+    let (unit, name): (u64, str) = if kb < 1024 * 1024 { (1024, "MB") } else { (1024 * 1024, "GB") }
+    let tenth: u64 = (kb % unit) * 10 / unit
+    if kb / unit >= 10 || tenth == 0 { "${kb / unit} $name" } else { "${kb / unit}.$tenth $name" }
+}
+
+/// Why a folder is still there, after its name.
+priv fn why_left(s: Swept) -> str {
+    if s.state == "asks" { "git does not keep ${s.why}" } else if s.state == "busy" { "${s.why} runs there" } else { s.why.clone() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a session has
+
+/// What is kept of the threads of one session.
+priv struct Trace {
+    id: str
+    /// The session's own file, or "" when it is gone.
+    main: str = ""
+    /// It was written lately: a session that has just begun may have no file of its own yet.
+    fresh: bool = false
+    sweeps: Vec<Sweep> = []
+    /// The conversations of its threads, and what pib noted of them.
+    files: Vec<str> = []
+}
+
+priv fn folder_of(path: str) -> str { path[0..std.text.rfind(path, "/") ?? 0].clone() }
+
+/// Reads the record of the threads of session `id` in `folder`. What it says was written by pib, but
+/// nothing outside the folder of the threads is taken for one of their files.
+priv fn read_trace(folder: str, id: str) -> Trace needs { std.sys.Fs } {
+    let t: Trace = Trace { id: id.clone() }
+    if id.len() == 0 || id.contains("/") { return t }
+    let own: str = std.path.join(folder, "threads")
+    let record: str = std.path.join(own, "$id.jsonl")
+    let rows: Vec<(str, str, Sweep)> = []
+    for line in std.text.split(read_text_file(record) ?? "", "\n") {
+        let doc: std.json.Value = j_parse(line) ?? continue
+        let thread: str = j_str_or(doc, "id", "")
+        if !thread.starts_with("t") { continue }
+        let row: (str, str, Sweep) = (thread.clone(), j_str_or(doc, "sessionFile", ""), Sweep { tree: j_str_or(doc, "worktree", ""), branch: j_str_or(doc, "branch", ""), cwd: j_str_or(doc, "cwd", ""), name: one_line(j_str_or(doc, "name", "")) })
+        // The last line of a thread is the one that counts.
+        rows.retain({ r => r.0 != thread })
+        rows.push(row)
+    }
+    for r in rows {
+        if r.2.tree.len() > 0 { t.sweeps.push(r.2.clone()) }
+        if r.1.ends_with(".jsonl") && folder_of(r.1) == own && path_exists(r.1) { t.files.push(r.1.clone()) }
+    }
+    for file in list_session_files(own) {
+        // Its record, and those of its grinds, whose names go on after the id.
+        if last_part(file).starts_with("$id.") { t.files.push(file.clone()) }
+    }
+    t
+}
+
+/// What the threads of the session in the file `path` have left.
+fn session_trace(path: str) -> (Vec<Sweep>, Vec<str>) needs { std.sys.Fs } {
+    let head: std.json.Value = session_head(path) ?? return ([], [])
+    let t: Trace = read_trace(folder_of(path), j_str_or(head, "id", ""))
+    let (sweeps, home): (Vec<Sweep>, str) = (t.sweeps.clone(), j_str_or(head, "cwd", ""))
+    for s in mut sweeps {
+        // A thread's own folder may be the one that is missing.
+        if s.cwd.len() == 0 || !path_exists(s.cwd) { s.cwd = home.clone() }
+    }
+    (sweeps, t.files.clone())
+}
+
+/// Whether the user has opened pib in that folder: it is theirs too then.
+priv fn lives_in(config: Config, tree: str) -> bool needs { std.sys.Fs } {
+    list_session_files(session_dir_for(std.path.join(config.dir, "sessions"), tree)).len() > 0
+}
+
+/// Moves files to the bin if the system has a program for it, and deletes them otherwise.
+priv fn discard_files(files: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    if files.len() == 0 { return }
+    let _ = run_quietly("trash", files, 30)
+    for f in files {
+        if !path_exists(f) { continue }
+        try {
+            std.sys.Fs.remove(f)?
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+}
+
+/// Deletes the session at `path` with the conversations of its threads, and sees to their folders as the
+/// settings say. Returns why it could not, or "".
+fn ui_delete_session(mut ui: Ui, h: Hub, path: str) -> str needs { Sys } {
+    let (sweeps, files) = session_trace(path)
+    let why: str = discard_file(path)
+    if why.len() > 0 { return why }
+    discard_files(files)
+    let mine: Vec<Sweep> = []
+    for s in sweeps {
+        if path_exists(s.tree) && lives_in(h.config, s.tree) {
+            ui_say(mut ui, DIM, "  ", "${short_path(s.tree, h.config.home)} stays: a session of yours works there")
+        } else {
+            mine.push(s.clone())
+        }
+    }
+    if mine.len() == 0 { return "" }
+    if ui.settings.cleanup == "automatic" {
+        for s in mine { ui.sweeps.push(Sweep { clear: true, ..s.clone() }) }
+        return ""
+    }
+    let there: Vec<Sweep> = []
+    for s in mine {
+        if path_exists(s.tree) { there.push(s.clone()) }
+    }
+    if there.len() == 0 { return "" }
+    if ui.settings.cleanup == "never" {
+        ui_say(mut ui, DIM, "  ", "${how_many_of(there.len(), "folder", "folders")} of its threads ${if there.len() == 1 { "stays" } else { "stay" }} in ${short_path(folder_of(there[0].tree), h.config.home)}. /clean shows what is there")
+    } else {
+        for t in there { ui.to_ask.push(t.clone()) }
+    }
+    ""
+}
+
+/// The question before a session is deleted.
+fn delete_question(name: str, path: str) -> str needs { std.sys.Fs } {
+    let there: u64 = 0
+    for s in session_trace(path).0 {
+        if path_exists(s.tree) { there += 1 }
+    }
+    if there == 0 { return "Delete \"$name\"?" }
+    "Delete \"$name\"? Its threads have ${how_many_of(there, "folder", "folders")} of their own"
+}
+
+// ---------------------------------------------------------------------------------------------
+// One after the other
+
+/// How many folders are looked at in one go.
+priv const LOOKS: u64 = 8
+/// How long the end of pib waits for the folders that are on their way out.
+priv const LAST_WAIT_MS: u64 = 20000
+
+/// What to say once all is done.
+struct Tally {
+    removed: u64 = 0
+    kb: u64 = 0
+    kept: Vec<str> = []
+    left: Vec<str> = []
+    /// The folders that the user has to decide about.
+    asks: Vec<Sweep> = []
+}
+
+/// What takes the folders away, for all the leaders: one at a time, so that two branches with the same
+/// work never go at once.
+struct Broom {
+    queue: Vec<Sweep> = []
+    doing: Vec<Sweep> = []
+    job: Option<BashJob> = .None
+    tally: Tally = Tally {}
+}
+
+fn Broom.busy(b: Broom) -> bool { b.job is .Some(_) || b.queue.len() > 0 }
+
+priv fn Broom.keep(mut b: Broom, move job: BashJob) needs { std.sys.Process } {
+    match move std.mem.replace(mut b.job, .Some(move job)) {
+        .Some(old) => { let _ = old.into_result() },
+        .None => {},
+    }
+}
+
+/// Starts with the next ones in line.
+priv fn Broom.begin(mut b: Broom, config: Config) needs { Sys } {
+    b.doing = [b.queue.remove(0) ?? return]
+    while !b.doing[0].clear && b.doing.len() < LOOKS && b.queue.len() > 0 && !b.queue[0].clear { b.doing.push(b.queue.remove(0) ?? break) }
+    let args: Vec<str> = ["-c", "$GIT_SHARED$CLEAN_SCRIPT", "pib", if b.doing[0].clear { "clear" } else { "look" }, b.doing[0].agreed.clone(), std.path.join(config.dir, "worktrees")]
+    for s in b.doing {
+        args.push(s.tree.clone())
+        args.push(s.branch.clone())
+        args.push(s.cwd.clone())
+    }
+    b.keep(run_in_shell("", args, config.dir, 1800.0, [], config.settings.hidden_env, std.sys.Stream.MergeStdout, ""))
+}
+
+/// Goes on with what there is to do, waiting at most `wait_ns`, and returns what has just been done.
+priv fn Broom.step(mut b: Broom, config: Config, wait_ns: u64) -> Vec<(Sweep, Swept)> needs { Sys } {
+    let job: BashJob = match move std.mem.replace(mut b.job, .None) {
+        .Some(running) => running,
+        .None => {
+            b.begin(config)
+            return []
+        },
+    }
+    job.step(wait_ns)
+    if !job.done {
+        b.keep(move job)
+        return []
+    }
+    let lines: Vec<Swept> = swept_lines(bench_run(move job).text)
+    let out: Vec<(Sweep, Swept)> = []
+    for s in std.mem.replace(mut b.doing, []) {
+        let came: Swept = Swept { state: "stuck", tree: s.tree.clone(), why: "it could not be looked at" }
+        for l in lines {
+            if l.tree == s.tree { came = l.clone() }
+        }
+        out.push((s.clone(), came))
+    }
+    out
+}
+
+/// Notes what came of taking a folder away, for when all are done.
+priv fn Tally.note(mut b: Tally, order: Sweep, s: Swept, home: str) {
+    if s.state == "gone" || s.state == "saved" {
+        // One that somebody had deleted by hand takes no room.
+        if s.kb > 0 { b.removed += 1 }
+        b.kb += s.kb
+        if s.kept.len() > 0 { b.kept.push(s.kept.clone()) }
+    } else if s.state == "asks" || s.state == "lost" {
+        b.asks.push(order.clone())
+    } else {
+        b.left.push("${short_path(s.tree, home)}: ${why_left(s)}")
+    }
+}
+
+/// What there is to say, once.
+priv fn Tally.told(mut b: Tally) -> Vec<str> {
+    let out: Vec<str> = []
+    if b.removed > 0 { out.push("${how_many_of(b.removed, "folder", "folders")} of threads removed, ${disk_text(b.kb)} freed") }
+    if b.kept.len() > 0 { out.push("Work that is not merged stays on this machine: ${std.text.join(b.kept, ", ")}") }
+    for l in b.left { out.push("Not touched: $l") }
+    b.removed = 0
+    b.kb = 0
+    b.kept = []
+    b.left = []
+    out
+}
+
+/// Takes the orders of all the leaders, goes on with them and says what came of them to leader `at`.
+fn follow_cleaning(mut b: Broom, mut all: Vec<Leader>, at: u64) needs { Sys } {
+    for l in mut all {
+        for s in std.mem.replace(mut l.ui.sweeps, []) { b.queue.push(s.clone()) }
+    }
+    if b.busy() {
+        for (s, came) in b.step(all[at].hub.config, 0) {
+            if s.clear { b.tally.note(s, came, all[at].ui.home) }
+            for l in mut all { litter_news(mut l.ui, s, came) }
+        }
+        if b.busy() { return }
+        for line in b.tally.told() { ui_say(mut all[at].ui, DIM, "  ", line) }
+        for t in std.mem.replace(mut b.tally.asks, []) { all[at].ui.to_ask.push(t.clone()) }
+    }
+    // The question waits until nothing else is under the cursor.
+    if all[at].ui.to_ask.len() == 0 || all[at].ui.picker is .Some(_) || all[at].ui.editor.text.len() > 0 || all[at].ui.board is .Some(_) || all[at].ui.lobby is .Some(_) || all[at].ui.shelf is .Some(_) { return }
+    let only: Vec<Sweep> = std.mem.replace(mut all[at].ui.to_ask, [])
+    show_folders(mut all[at], only)
+}
+
+priv fn show_folders(mut l: Leader, only: Vec<Sweep>) needs { Sys } { open_clean(mut l.ui, l.hub, only) }
+
+/// pib ends: what was on its way goes, for a while. The rest is left whole, and `/clean` finds it.
+fn Broom.finish(mut b: Broom, config: Config) -> Vec<str> needs { Sys } {
+    b.queue.retain({ s => s.clear })
+    let until: u64 = mono_ms() + LAST_WAIT_MS
+    while b.busy() && mono_ms() < until {
+        for (s, came) in b.step(config, 50000000) {
+            if s.clear { b.tally.note(s, came, config.home) }
+        }
+    }
+    let more: u64 = b.queue.len() + (if b.job is .Some(_) { b.doing.len() } else { 0 }) + b.tally.asks.len()
+    match move std.mem.replace(mut b.job, .None) {
+        .Some(job) => { let _ = job.into_result() },
+        .None => {},
+    }
+    let out: Vec<str> = b.tally.told()
+    if more > 0 { out.push("${how_many_of(more, "folder", "folders")} of threads left: /clean shows them") }
+    out
+}
+
+fn Broom.close(move b: Broom) needs { std.sys.Process } {
+    let Broom { queue: _, doing: _, job, tally: _ } = move b
+    match move job {
+        .Some(running) => { let _ = running.into_result() },
+        .None => {},
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// /clean
+
+/// A line of `/clean`.
+struct Leftover {
+    sweep: Sweep
+    /// The session it is of, when that is still there.
+    owner: str = ""
+    seen: Option<Swept> = .None
+    /// It is being taken away.
+    going: bool = false
+}
+
+/// What `/clean` shows.
+struct Litter {
+    rows: Vec<Leftover> = []
+    /// The conversations of threads whose session is gone.
+    talks: Vec<str> = []
+    talks_kb: u64 = 0
+}
+
+/// Every record of threads that there is, and the files that belong to no session.
+priv fn all_traces(h: Hub) -> (Vec<Trace>, Vec<str>) needs { Sys } {
+    let folders: Vec<str> = []
+    let root: str = std.path.join(h.config.dir, "sessions")
+    try {
+        for e in std.sys.Fs.list(root)? { folders.push(std.path.join(root, e.name)) }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    if h.folder.len() > 0 && !folders.contains(h.folder) { folders.push(h.folder.clone()) }
+    let traces: Vec<Trace> = []
+    let orphans: Vec<str> = []
+    let now: u64 = now_ms()
+    for folder in folders {
+        let files: Vec<str> = list_session_files(std.path.join(folder, "threads"))
+        if files.len() == 0 { continue }
+        let mains: Map<str, str> = Map.new()
+        for main in list_session_files(folder) {
+            if session_head(main) is .Some(head) { mains.insert(j_str_or(head, "id", ""), main.clone()) }
+        }
+        let taken: Map<str, bool> = Map.new()
+        for file in files {
+            // A thread's conversation starts as any session; a record does not.
+            if session_head(file) is .Some(_) { continue }
+            let name: str = last_part(file)
+            let id: str = name[0..find_at(name, ".", 0) ?? name.len()].clone()
+            if name != "$id.jsonl" { continue }
+            let t: Trace = read_trace(folder, id)
+            t.main = mains.get(id) ?? ""
+            t.fresh = id == h.threads[0].session_id || (written_at(file) / 1000000).to_u64() + 3600000 > now
+            if t.main.len() > 0 || t.fresh {
+                for f in t.files { taken.insert(f.clone(), true) }
+            }
+            traces.push(t)
+        }
+        for file in files {
+            if !taken.contains(file) && (written_at(file) / 1000000).to_u64() + 3600000 < now { orphans.push(file.clone()) }
+        }
+    }
+    (traces, orphans)
+}
+
+priv fn files_kb(files: Vec<str>) -> u64 needs { std.sys.Fs } {
+    let bytes: u64 = 0
+    for f in files {
+        try {
+            bytes += std.sys.Fs.stat(f)?.len
+        } catch {
+            std.sys.IoError { .. } => {},
+        }
+    }
+    (bytes + 1023) / 1024
+}
+
+/// Finds what is left in the folder of worktrees and among the conversations.
+priv fn find_litter(h: Hub) -> Litter needs { Sys } {
+    let out: Litter = Litter {}
+    let root: str = std.path.join(h.config.dir, "worktrees")
+    let (traces, orphans) = all_traces(h)
+    out.talks_kb = files_kb(orphans)
+    out.talks = orphans
+    let names: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list(root)? {
+            if !e.name.starts_with(".") { names.push(e.name.clone()) }
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    names.sort()
+    for name in names {
+        let row: Leftover = Leftover { sweep: Sweep { tree: std.path.join(root, name) } }
+        for t in traces {
+            for s in t.sweeps {
+                if last_part(s.tree) != name { continue }
+                row.sweep.branch = s.branch.clone()
+                row.sweep.cwd = s.cwd.clone()
+                row.sweep.name = s.name.clone()
+                if t.id == h.threads[0].session_id {
+                    row.owner = "this session"
+                } else if t.main.len() > 0 {
+                    let c: SessionCard = session_card(t.main) ?? SessionCard { path: "", id: "", cwd: "" }
+                    row.owner = "\"${cut_text(one_line(if c.name.len() > 0 { c.name.clone() } else { c.first.trim().clone() }), 30)}\""
+                } else if t.fresh {
+                    row.owner = "a session that has just begun"
+                }
+            }
+        }
+        if row.owner.len() == 0 && lives_in(h.config, row.sweep.tree) { row.owner = "a session of yours that works there" }
+        out.rows.push(row)
+    }
+    out
+}
+
+/// Whether it can go without asking anything.
+priv fn harmless(r: Leftover) -> bool {
+    if r.owner.len() > 0 || r.going { return false }
+    if r.seen is .Some(s) { s.state == "gone" || s.state == "saved" } else { false }
+}
+
+priv fn row_note(r: Leftover) -> str {
+    let s: Swept = match r.seen {
+        .Some(seen) => seen.clone(),
+        .None => return "looking…",
+    }
+    if r.going { return "${disk_text(s.kb)} · on its way out" }
+    let out: str = disk_text(s.kb)
+    if s.state == "gone" { out.push(" · nothing in it is missing elsewhere") } else if s.state == "saved" { out.push(" · its work stays on ${s.kept}") } else { out.push(" · ${why_left(s)}") }
+    if r.owner.len() > 0 { out.push(" · of ${r.owner}") }
+    out
+}
+
+/// What a folder is called: as its thread if pib knows, and else by its own name.
+priv fn sweep_name(s: Sweep) -> str { if s.name.len() > 0 { s.name.clone() } else { last_part(s.tree) } }
+
+priv fn clean_choices(l: Litter) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let (kb, n, looking): (u64, u64, bool) = (l.talks_kb, 0, false)
+    for r in l.rows {
+        if r.seen is .None { looking = true }
+        if harmless(r) && r.seen is .Some(s) {
+            n += 1
+            kb += s.kb
+        }
+    }
+    if n > 0 || l.talks.len() > 0 {
+        let what: Vec<str> = []
+        if n > 0 { what.push(how_many_of(n, "folder", "folders")) }
+        if l.talks.len() > 0 { what.push(how_many_of(l.talks.len(), "conversation", "conversations")) }
+        out.push(Choice { id: "all", text: "Everything that loses nothing", note: "${std.text.join(what, " and ")}, ${disk_text(kb)}${if looking { ", and looking for more" } else { "" }}", style: GOOD })
+    }
+    for r in l.rows {
+        let repo: str = if r.seen is .Some(s) { last_part(s.repo) } else { "" }
+        out.push(Choice { id: r.sweep.tree.clone(), text: "${if repo.len() > 0 { "$repo · " } else { "" }}${sweep_name(r.sweep)}", note: row_note(r), extra: r.sweep.tree.clone() })
+    }
+    if l.talks.len() > 0 { out.push(Choice { id: "talks", text: "Conversations of threads whose session is gone", note: "${l.talks.len()}, ${disk_text(l.talks_kb)}" }) }
+    out
+}
+
+/// Shows what is left, or `only` some folders of a session that was just deleted.
+fn open_clean(mut ui: Ui, h: Hub, only: Vec<Sweep>) needs { Sys } {
+    let found: Litter = find_litter(h)
+    if only.len() > 0 {
+        // Their record went with the session: only these orders still know whose they were.
+        found.rows = []
+        for s in only {
+            if path_exists(s.tree) { found.rows.push(Leftover { sweep: Sweep { clear: false, agreed: "", ..s.clone() } }) }
+        }
+        found.talks = []
+        found.talks_kb = 0
+    }
+    if found.rows.len() == 0 && found.talks.len() == 0 {
+        if only.len() == 0 { ui_say(mut ui, DIM, "  ", "Nothing is left over: no folders of threads, and no conversations without their session") }
+        return
+    }
+    for r in found.rows { ui.sweeps.push(r.sweep.clone()) }
+    let p: Picker = new_picker("clean", if only.len() > 0 { "Folders of the session you deleted" } else { "What sessions have left on the disk" }, clean_choices(found), "")
+    p.help = "Enter deletes it · Esc leaves it as it is"
+    ui.litter = found
+    ui.picker = .Some(p)
+    ui.dirty = true
+}
+
+/// What is known now of one of the folders on the list.
+priv fn litter_news(mut ui: Ui, order: Sweep, came: Swept) {
+    let gone: bool = order.clear && (came.state == "gone" || came.state == "saved")
+    if gone { ui.litter.rows.retain({ r => r.sweep.tree != came.tree }) }
+    for r in mut ui.litter.rows {
+        if r.sweep.tree != came.tree { continue }
+        r.seen = .Some(came.clone())
+        r.going = false
+    }
+    show_litter(mut ui)
+}
+
+priv fn show_litter(mut ui: Ui) {
+    let p: Picker = match std.mem.replace(mut ui.picker, .None) {
+        .Some(open) => open,
+        .None => return,
+    }
+    if p.kind == "clean" {
+        // Until the user moves, the cursor is on the first line, whatever that is.
+        let on: str = if p.at == 0 { "" } else { p.selected_id() }
+        let at: u64 = p.at
+        p.offer(clean_choices(ui.litter), on)
+        if on.len() > 0 && p.selected_id() != on { p.at = if at < p.shown.len() { at } else if p.shown.len() > 0 { p.shown.len() - 1 } else { 0 } }
+        ui.dirty = true
+        if p.choices.len() == 0 { return }
+    }
+    ui.picker = .Some(p)
+}
+
+priv fn send_away(mut ui: Ui, tree: str, agreed: str) {
+    for r in mut ui.litter.rows {
+        if r.sweep.tree != tree || r.going { continue }
+        r.going = true
+        ui.sweeps.push(Sweep { clear: true, agreed: agreed.clone(), ..r.sweep.clone() })
+    }
+}
+
+priv fn drop_talks(mut ui: Ui) needs { Sys } {
+    let files: Vec<str> = std.mem.replace(mut ui.litter.talks, [])
+    discard_files(files)
+    ui_say(mut ui, DIM, "  ", "${how_many_of(files.len(), "conversation", "conversations")} removed, ${disk_text(ui.litter.talks_kb)}")
+    ui.litter.talks_kb = 0
+}
+
+/// Enter on a line of `/clean`. Returns whether the list stays.
+fn clean_chosen(mut ui: Ui, mut p: Picker, id: str) -> bool needs { Sys } {
+    if id == "all" || id == "talks" {
+        if ui.litter.talks.len() > 0 { drop_talks(mut ui) }
+        let ready: Vec<str> = []
+        for r in ui.litter.rows {
+            if id == "all" && harmless(r) { ready.push(r.sweep.tree.clone()) }
+        }
+        for t in ready { send_away(mut ui, t, "") }
+        p.offer(clean_choices(ui.litter), "")
+        return p.choices.len() > 0
+    }
+    for r in ui.litter.rows.clone() {
+        if r.sweep.tree != id { continue }
+        let s: Swept = match r.seen {
+            .Some(seen) => seen.clone(),
+            .None => {
+                p.warning = "It is still being looked at"
+                return true
+            },
+        }
+        if r.going { return true }
+        if s.state == "busy" || s.state == "stuck" {
+            p.warning = "It can't go: ${why_left(s)}"
+            return true
+        }
+        if harmless(r) {
+            send_away(mut ui, id, "")
+            p.offer(clean_choices(ui.litter), id)
+            return true
+        }
+        let asked: Vec<str> = []
+        if r.owner.len() > 0 { asked.push("Its threads can't go on without it, and it is of ${r.owner}.") }
+        if s.state == "asks" { asked.push("It has ${s.why}, which git does not keep: that would be gone.") }
+        if s.state == "lost" { asked.push("Nothing of it can be saved: ${s.why}.") }
+        asked.push("Delete ${sweep_name(r.sweep)}?")
+        p.ask("clean", std.text.join(asked, " "), id, "")
+        return true
+    }
+    true
+}
+
+/// The user has said yes.
+fn clean_agreed(mut ui: Ui, mut p: Picker, id: str) {
+    let agreed: str = ""
+    for r in ui.litter.rows {
+        if r.sweep.tree == id && r.seen is .Some(s) && (s.state == "asks" || s.state == "lost") { agreed = s.why.clone() }
+    }
+    send_away(mut ui, id, agreed)
+    p.offer(clean_choices(ui.litter), id)
+}
+
+test "what the script says, and how it is told" {
+    let rows: Vec<Swept> = swept_lines("gone\t/w/t1-ab\t\t1468006\t\t/r/shop\nnoise\nsaved\t/w/t2-cd\tpib/t2 (1 file)\t340\t\t/r/shop\nasks\t/w/t3-ef\t\t2048\t.env, data/\t/r/shop\n")
+    assert rows.len() == 3 && rows[1].kept == "pib/t2 (1 file)" && rows[2].why == ".env, data/"
+    let b: Tally = Tally {}
+    for r in rows { b.note(Sweep { tree: r.tree.clone(), branch: "pib/x" }, r, "/home") }
+    assert b.asks.len() == 1 && b.asks[0].tree == "/w/t3-ef" && b.asks[0].branch == "pib/x"
+    let said: Vec<str> = b.told()
+    assert said.len() == 2 && said[0] == "2 folders of threads removed, 1.4 GB freed"
+    assert said[1] == "Work that is not merged stays on this machine: pib/t2 (1 file)"
+    assert b.told().len() == 0
+    assert disk_text(5) == "5 KB" && disk_text(1024) == "1 MB" && disk_text(1536) == "1.5 MB" && disk_text(20000) == "19 MB" && disk_text(6 * 1024 * 1024) == "6 GB"
+}
+
+test "only what loses nothing and is of no session goes at once" {
+    let seen: fn(str) -> Option<Swept> = { state => .Some(Swept { state: state.clone(), tree: "/w/t1", kb: 1024, why: "x", repo: "/r/shop" }) }
+    let l: Litter = Litter { rows: [
+        Leftover { sweep: Sweep { tree: "/w/t1" }, seen: seen("gone") },
+        Leftover { sweep: Sweep { tree: "/w/t2" }, seen: seen("saved") },
+        Leftover { sweep: Sweep { tree: "/w/t3" }, seen: seen("saved"), owner: "\"Login\"" },
+        Leftover { sweep: Sweep { tree: "/w/t4" }, seen: seen("asks") },
+        Leftover { sweep: Sweep { tree: "/w/t5" }, seen: seen("busy") },
+        Leftover { sweep: Sweep { tree: "/w/t6" } },
+    ], talks: ["/s/a.jsonl"], talks_kb: 10 }
+    let list: Vec<Choice> = clean_choices(l)
+    assert list.len() == 8 && list[0].id == "all" && list[0].note == "2 folders and 1 conversation, 2 MB, and looking for more"
+    assert list[3].note.ends_with("of \"Login\"") && list[4].note.contains("git does not keep x") && list[5].note.contains("x runs there") && list[6].note == "looking…"
+    l.rows = [l.rows[4].clone()]
+    l.talks = []
+    l.talks_kb = 0
+    assert clean_choices(l).len() == 1
+}

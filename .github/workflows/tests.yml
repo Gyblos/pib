@@ -68,6 +68,9 @@ jobs:
       - name: Installing it, from a stand-in for the releases
         run: python3 tests/install.py
 
+      - name: Cleaning up loses nothing
+        run: python3 tests/cleanup.py
+
       - name: Install pi, to compare with it
         run: |
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@$PI_VERSION"

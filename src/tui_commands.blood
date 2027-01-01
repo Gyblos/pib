@@ -20,6 +20,7 @@ thinking|[level]|choose how much it thinks
 settings||change the settings
 new||start a new session
 resume|[search]|go on with an earlier session
+clean||what sessions have left on the disk, and deleting it
 tree||see the whole session, go on from any point of it
 fork||a new session from before one of your messages
 clone||a new session with everything in this one
@@ -414,6 +415,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_send(mut h, "main", "new_session", "", "")
     } else if command == "/resume" {
         open_resume(mut ui, h, rest, false)
+    } else if command == "/clean" {
+        open_clean(mut ui, h, [])
     } else if command == "/tree" {
         ui_ask(mut h, focus, "u-tree", "get_entries", [])
     } else if command == "/fork" {

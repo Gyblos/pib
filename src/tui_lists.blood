@@ -383,7 +383,7 @@ priv fn resume_key(mut ui: Ui, h: Hub, mut p: Picker, key: str) -> Option<bool> 
         } else if opened_by(ui, chosen.id) is .Some(k) {
             p.warning = "Leader ${k + 1} has it open"
         } else {
-            p.ask("delete", "Delete \"${cut_text(one_line(chosen.text), 60)}\"?", chosen.id, "")
+            p.ask("delete", delete_question(cut_text(one_line(chosen.text), 60), chosen.id), chosen.id, "")
         }
         return .Some(true)
     } else {
@@ -585,6 +585,7 @@ swarm|Effect of swarm it|veins swarm off
 zerg|Effect of zerg it|plague stampede off
 megacook|Effect of megacook|fire charge off
 idle|How long a provider may be silent|30s 1m 2m 5m disabled
+cleanup|Folders of threads, without their session|automatic ask never
 images|Never send images|false true
 skills|Offer skills as commands|true false
 quiet|Quiet start|false header true
@@ -610,6 +611,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "swarm" { return s.swarm_effect.clone() }
     if id == "zerg" { return s.zerg_effect.clone() }
     if id == "megacook" { return s.cook_effect.clone() }
+    if id == "cleanup" { return s.cleanup.clone() }
     if id == "images" { return "${s.tuning.no_images}" }
     if id == "skills" { return "${s.skill_commands}" }
     if id == "quiet" { return if s.quiet.len() > 0 { s.quiet.clone() } else { "false" } }
@@ -695,6 +697,8 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
         if ui_saved(mut ui, h, "", "zergEffect", quoted) { ui.settings.zerg_effect = next }
     } else if id == "megacook" {
         if ui_saved(mut ui, h, "", "megacookEffect", quoted) { ui.settings.cook_effect = next }
+    } else if id == "cleanup" {
+        if ui_saved(mut ui, h, "", "cleanup", quoted) { ui.settings.cleanup = next }
     } else if id == "images" {
         if ui_saved(mut ui, h, "images", "blockImages", next) {
             ui.settings.tuning.no_images = on
@@ -865,6 +869,7 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         p.offer(setting_choices(ui), id)
         return true
     }
+    if kind == "clean" { return clean_chosen(mut ui, mut p, id) }
     if kind == "scope" {
         let on: bool = false
         if ui.chosen_models is .Some(list) { on = !list.contains(id) }
@@ -933,8 +938,10 @@ priv fn list_answered(mut ui: Ui, mut h: Hub, mut p: Picker, text: str) -> bool 
             ui_rename(mut ui, mut h, about, text)
             fill_resume(ui, h, mut p)
         }
+    } else if asked == "clean" {
+        clean_agreed(mut ui, mut p, about)
     } else if asked == "delete" {
-        let why: str = discard_file(about)
+        let why: str = ui_delete_session(mut ui, h, about)
         if why.len() > 0 {
             p.warning = why
         } else {

@@ -169,11 +169,30 @@ The model gets these tools:
 
 - If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups. At the [spending limit](usage.md#spending-limit) everything pauses, and the reports wait with the threads until you go on.
 - Limits: 4 threads at once (`--max-threads`; the agents of a swarm don't count), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot. A finished one that gets a message from another session waits for its turn too; when you write to it yourself, it starts at once.
-- With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.** If it can't be made, the thread fails and takes no messages: it would work in the folder of the others.
+- With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. It stays until you [delete the session](#what-is-left-on-the-disk). If it can't be made, the thread fails and takes no messages: it would work in the folder of the others.
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
 - `edit` and `write` lock the file, so two threads can change it at the same time without losing either change. Commands run with `bash` don't use the lock: for work on the same files, prefer worktrees.
 - Threads are saved next to the session and are still available when it is resumed.
 - Threads are available in the UI (on by default; `--no-threads` turns them off) and in `-p` / `--mode json` with `--threads`. `--mode rpc` on its own does not offer them.
+
+## What is left on the disk
+
+A thread with a worktree has a whole copy of your project, and with its `node_modules` that can be gigabytes. Nothing of it goes while the session is there, because you may go on with it. When you delete the session (`/resume`, then Ctrl+D on it), the conversations of its threads go too, and each worktree like this:
+
+| How pib finds the folder | What it does |
+|---|---|
+| Nothing was changed, or the work is already in your main branch or another one, also if it was merged as one commit (squash) | Deletes the folder and its `pib/...` branch |
+| It has work that is nowhere else, committed or not | Commits what was not, on a `pib/...` branch. Deletes the folder and keeps the branch |
+| It has files that git ignores and no tool makes again, such as `.env` or `data/`, or new files that look like keys | Asks you first. `node_modules`, `.next`, `target`, a `dist` beside a `package.json` and the like don't count, nor does a `.env` that is the same as yours |
+| Something runs there, you have opened pib there, or git is in the middle of a merge | Leaves it, and says why |
+
+Everything happens on your machine: pib **pushes nothing** and never writes to your branches. To get at what was kept, switch to the branch or merge it.
+
+`/clean` shows what is left, how big it is and whose it is, also from before pib did this. Its first line takes all that loses nothing. If pib is killed halfway, `/clean` goes on from there.
+
+`/settings` has three ways, `cleanup` in `settings.json`: `automatic` is the above, `ask` shows you the folders before any goes, and `never` leaves them all.
+
+The folders don't go to the bin; the conversations do, if your system has `trash`. And what counts is what the files and branches have: a commit that an agent made and then threw away with `git reset --hard` goes with the worktree.
 
 ## Who takes a question
 

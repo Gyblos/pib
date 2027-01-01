@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Does cleaning up ever lose anything? Runs the script of src/cleanup.blood by itself, without pib or a
+model, on throwaway repositories: one case for each way of losing work that we know of.
+
+    python3 tests/cleanup.py [names]"""
+import concurrent.futures, os, re, shutil, signal, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def raw(file, name):
+    with open(os.path.join(ROOT, "src", file)) as f:
+        return re.search(rf'const {name}: str = r#"(.*?)"#', f.read(), re.S)[1]
+
+
+SCRIPT = raw("grind_run.blood", "GIT_SHARED") + raw("cleanup.blood", "CLEAN_SCRIPT")
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+ENV.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+ME = dict(GIT_AUTHOR_NAME="e", GIT_AUTHOR_EMAIL="e@e.invalid", GIT_COMMITTER_NAME="e", GIT_COMMITTER_EMAIL="e@e.invalid")
+
+
+class Box:
+    def __init__(self, name):
+        # A name with a space and letters that are not plain: paths have them.
+        # The tests run at once, and a process is found by the name of its folder: `aa11` stands for another one in each.
+        self.id = os.urandom(6).hex()
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix=f"pib clean é {name}-"))
+        self.repo, self.trees = os.path.join(self.top, "my repo"), os.path.join(self.top, "worktrees")
+        os.makedirs(self.repo), os.makedirs(self.trees)
+        self.git("init", "-q", "-b", "main")
+        self.put(self.repo, ".gitignore", "node_modules/\n.env\ndata/\n.next/\ndist/\n*.log\n")
+        self.put(self.repo, "src/a.txt", "one\n"), self.put(self.repo, "package.json", "{}")
+        self.commit(self.repo, "first")
+
+    def git(self, *args, cwd=None, ok=True):
+        args = [a.replace("aa11", self.id) for a in args]
+        p = subprocess.run(["git", *args], cwd=cwd or self.repo, env={**ENV, **ME}, capture_output=True, text=True)
+        assert p.returncode == 0 or not ok, (args, p.stderr)
+        return p.stdout.strip().replace(self.id, "aa11")
+
+    def put(self, where, name, text="x\n"):
+        path = os.path.join(where, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def commit(self, where, message="work"):
+        self.git("add", "-A", cwd=where), self.git("commit", "-qm", message, cwd=where)
+
+    def tree(self, name="t1-aa11"):
+        path = os.path.join(self.trees, name)
+        self.git("worktree", "add", "-q", path, "-b", f"pib/{name}")
+        return path.replace("aa11", self.id)
+
+    def run(self, how, *names, agreed="", **options):
+        args = [a for n in names or ["t1-aa11"] for a in (os.path.join(self.trees, n), f"pib/{n}", self.repo)]
+        args = [a.replace("aa11", self.id) for a in args]
+        p = subprocess.run([options.get("shell", "/bin/sh"), "-c", SCRIPT, "sh", how, agreed, self.trees, *args], cwd="/", env=ENV, capture_output=True, text=True, timeout=50)
+        keys = ("state", "tree", "kept", "kb", "why", "repo")
+        rows = [dict(zip(keys, line.split("\t"))) for line in p.stdout.replace(self.id, "aa11").splitlines()]
+        assert len(rows) == max(1, len(names)) and all(len(r) == 6 for r in rows), (p.stdout, p.stderr)
+        return rows if len(names) > 1 else rows[0]
+
+    def both(self, state, **options):
+        """What `look` foretells is what `clear` does, and looking changes nothing."""
+        before = (self.branches(), self.git("worktree", "list"), self.git("count-objects"))
+        seen = self.run("look", **options)
+        assert before == (self.branches(), self.git("worktree", "list"), self.git("count-objects")), "looking changed something"
+        done = self.run("clear", **options)
+        assert seen["state"] == done["state"] == state, (seen, done)
+        assert seen["kept"] == done["kept"] and seen["why"] == done["why"], (seen, done)
+        return done
+
+    def branches(self):
+        return self.git("for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines()
+
+    def names(self):
+        return [b.split()[0] for b in self.branches()]
+
+    def show(self, branch, file):
+        return self.git("show", f"{branch}:{file}")
+
+    def there(self, name="t1-aa11"):
+        return os.path.exists(os.path.join(self.trees, name.replace("aa11", self.id)))
+
+
+def test_nothing_changed(b):
+    b.put(b.tree(), "node_modules/z/index.js")
+    r = b.both("gone")
+    assert not b.there() and b.names() == ["main"] and len(b.git("worktree", "list").splitlines()) == 1 and not os.path.exists(b.trees)
+    assert int(r["kb"]) > 0 and r["repo"] == b.repo, r
+
+
+def test_unsaved(b):
+    t = b.tree()
+    b.put(t, "src/a.txt", "two\n"), b.put(t, "new/file é.txt", "new\n"), os.remove(os.path.join(t, "package.json"))
+    r = b.both("saved")
+    assert r["kept"] == "pib/t1-aa11 (3 files)" and not b.there(), r
+    assert b.show("pib/t1-aa11", "src/a.txt") == "two" and b.show("pib/t1-aa11", "new/file é.txt") == "new"
+    assert "package.json" not in b.git("ls-tree", "--name-only", "pib/t1-aa11")
+    assert b.git("log", "-1", "--format=%an %s", "pib/t1-aa11") == "pib Keep what t1 left unsaved"
+
+
+def test_staged_and_then_changed(b):
+    t = b.tree()
+    b.put(t, "src/a.txt", "two\n"), b.git("add", "-A", cwd=t), b.put(t, "src/a.txt", "three\n")
+    assert b.both("saved")["kept"] == "pib/t1-aa11 (1 file)" and b.show("pib/t1-aa11", "src/a.txt") == "three"
+
+
+def test_committed(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t)
+    tip = b.git("rev-parse", "HEAD", cwd=t)
+    b.both("saved")
+    assert b.git("rev-parse", "pib/t1-aa11") == tip
+
+
+def test_merged(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), b.put(b.repo, "c.txt"), b.commit(b.repo), b.git("merge", "-q", "--no-edit", "pib/t1-aa11")
+    b.both("gone")
+    assert b.names() == ["main"] and os.path.exists(os.path.join(b.repo, "b.txt"))
+
+
+def test_squashed(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), b.put(t, "b.txt", "y\n"), b.commit(t)
+    b.git("merge", "-q", "--squash", "pib/t1-aa11"), b.git("commit", "-qm", "all at once"), b.put(b.repo, "c.txt"), b.commit(b.repo)
+    b.both("gone")
+    assert b.names() == ["main"]
+
+
+def test_merged_and_then_more(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), b.git("merge", "-q", "pib/t1-aa11"), b.put(t, "late.txt", "late\n")
+    assert b.both("saved")["kept"] == "pib/t1-aa11 (1 file)" and b.show("pib/t1-aa11", "late.txt") == "late"
+
+
+def test_merged_and_undone(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), b.git("merge", "-q", "--squash", "pib/t1-aa11"), b.git("commit", "-qm", "in"), b.git("revert", "--no-edit", "HEAD")
+    b.both("saved")
+    assert b.show("pib/t1-aa11", "b.txt") == "x"
+
+
+def test_done_and_undone(b):
+    """Its commits add up to nothing, but there is something in them."""
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), os.remove(os.path.join(t, "b.txt")), b.commit(t)
+    b.both("saved")
+    assert b.show("pib/t1-aa11~1", "b.txt") == "x"
+
+
+def test_same_commit_twice(b):
+    """Two branches with the same work: each has it, so either could go, but not both."""
+    t = b.tree()
+    b.put(t, "b.txt"), b.commit(t), b.git("switch", "-qc", "pib/other", cwd=t)
+    b.both("saved")
+    assert [n for n in b.names() if n != "main" and b.show(n, "b.txt") == "x"]
+
+
+def test_same_commit_in_two_threads(b):
+    t, u = b.tree(), b.tree("t2-bb22")
+    b.put(t, "b.txt"), b.commit(t), b.git("reset", "-q", "--hard", "pib/t1-aa11", cwd=u)
+    assert [r["state"] for r in b.run("clear", "t1-aa11", "t2-bb22")] == ["gone", "saved"]
+    assert b.names() == ["main", "pib/t2-bb22"] and b.show("pib/t2-bb22", "b.txt") == "x"
+
+
+def test_ignored_files(b):
+    t = b.tree()
+    b.put(t, ".env", "KEY=1\n"), b.put(t, "data/a.csv"), b.put(t, "data/deep/b.csv"), b.put(t, "node_modules/z/i.js"), b.put(t, ".next/x"), b.put(t, "dist/x")
+    r = b.both("asks")
+    assert r["why"] == ".env, data/" and os.path.exists(os.path.join(t, "data/deep/b.csv")), r
+    # A yes to something else is no yes to this.
+    assert b.run("clear", agreed=".env")["state"] == "asks" and b.there()
+    b.put(t, "src/a.txt", "two\n")
+    assert b.run("clear", agreed=".env, data/")["state"] == "saved" and not b.there() and b.show("pib/t1-aa11", "src/a.txt") == "two"
+
+
+def test_ignored_but_the_same(b):
+    """Copied from the repository, and still as it is there."""
+    t = b.tree()
+    for where in (b.repo, t):
+        b.put(where, ".env", "KEY=1\n")
+    assert b.run("look")["state"] == "gone"
+    b.put(t, ".env", "KEY=2\n")
+    assert b.both("asks")["why"] == ".env"
+
+
+def test_many_ignored(b):
+    t = b.tree()
+    for k in range(6):
+        b.put(t, f"{k}.log")
+    assert b.both("asks")["why"] == "0.log, 1.log, 2.log, 3.log and 2 more"
+
+
+def test_builds_without_a_project(b):
+    """A `dist` that no tool made is somebody's."""
+    t = b.tree()
+    b.put(t, "notes/dist/report.txt")
+    assert b.both("asks")["why"] in ("notes/", "notes/dist/")
+
+
+def test_keys_are_not_committed(b):
+    t = b.tree()
+    b.put(t, "app/.env.local", "KEY=1\n"), b.put(t, "app/.env.example", "KEY=\n"), b.put(t, "b.txt")
+    assert b.both("asks")["why"] == "app/.env.local"
+    assert b.run("clear", agreed="app/.env.local")["kept"] == "pib/t1-aa11 (2 files)"
+    assert ".env.local" not in b.git("ls-tree", "-r", "--name-only", "pib/t1-aa11") and b.show("pib/t1-aa11", "app/.env.example") == "KEY="
+
+
+def test_users_branch(b):
+    """The agent went to a branch of the user's: what it left unsaved goes to one of pib's."""
+    t = b.tree()
+    b.git("switch", "-qc", "feature/login", cwd=t), b.put(t, "b.txt"), b.commit(t), b.put(t, "c.txt")
+    tip = b.git("rev-parse", "feature/login")
+    r = b.run("clear")
+    assert r["state"] == "saved" and r["kept"] == "pib/t1-aa11-unsaved (2 files)", r
+    assert b.git("rev-parse", "feature/login") == tip and b.show("pib/t1-aa11-unsaved", "c.txt") == "x" and "pib/t1-aa11" not in b.names()
+
+
+def test_no_branch(b):
+    t = b.tree()
+    b.git("switch", "-q", "--detach", cwd=t), b.put(t, "b.txt"), b.commit(t)
+    b.git("branch", "pib/t1-aa11-unsaved", "main")
+    r = b.run("clear")
+    assert r["kept"] == "pib/t1-aa11-unsaved-2 (1 file)" and b.show("pib/t1-aa11-unsaved-2", "b.txt") == "x", r
+
+
+def test_in_the_middle(b):
+    t = b.tree()
+    b.put(t, "src/a.txt", "two\n"), b.commit(t), b.put(b.repo, "src/a.txt", "three\n"), b.commit(b.repo), b.git("merge", "main", cwd=t, ok=False)
+    assert "in the middle" in b.both("stuck")["why"] and b.there()
+
+
+def test_another_repository_inside(b):
+    t = b.tree()
+    b.put(t, "lib/inner/x.txt"), b.git("init", "-q", cwd=os.path.join(t, "lib/inner")), b.commit(os.path.join(t, "lib/inner"))
+    assert b.both("stuck")["why"].endswith("lib/inner/") and os.path.exists(os.path.join(t, "lib/inner/x.txt"))
+
+
+def test_hidden_from_git(b):
+    t = b.tree()
+    b.git("update-index", "--assume-unchanged", "src/a.txt", cwd=t), b.put(t, "src/a.txt", "two\n")
+    assert b.both("stuck")["why"].endswith("src/a.txt") and b.there()
+
+
+def test_locked(b):
+    b.git("worktree", "lock", b.tree())
+    assert b.both("stuck")["why"] == "it is locked in git"
+
+
+def test_running(b):
+    t = b.tree()
+    p = subprocess.Popen(["sleep", "30"], cwd=os.path.join(t, "src"))
+    try:
+        time.sleep(0.2)
+        assert b.both("busy")["why"] == "sleep" and b.there()
+    finally:
+        p.kill(), p.wait()
+    assert b.run("clear")["state"] == "gone"
+
+
+def test_not_ours(b):
+    """Folders of the user's, also if a record says that they are a thread's."""
+    mine = os.path.join(b.top, "mine")
+    b.git("worktree", "add", "-q", mine, "-b", "mine"), b.put(mine, "b.txt")
+    os.symlink(mine, os.path.join(b.trees, "t1-aa11")), b.put(b.trees, "t2-bb22/b.txt"), b.put(b.trees, "t3-cc33", "a file\n")
+    for how in ("look", "clear"):
+        states = []
+        for path in (mine, os.path.join(b.trees, "..", "mine"), b.repo, os.path.join(b.trees, "t1-aa11"), os.path.join(b.trees, "t2-bb22"), os.path.join(b.trees, "t3-cc33"), b.trees, "/", ""):
+            p = subprocess.run(["/bin/sh", "-c", SCRIPT, "sh", how, "", b.trees, path, "main", b.repo], cwd="/", env=ENV, capture_output=True, text=True)
+            states.append(p.stdout.split("\t")[0])
+        assert states == ["stuck"] * 4 + ["lost"] + ["stuck"] * 4, states
+    assert all(os.path.exists(os.path.join(p, "b.txt")) for p in (mine, os.path.join(b.trees, "t2-bb22"))) and b.names() == ["main", "mine"]
+
+
+def test_repository_gone(b):
+    b.put(b.tree(), "b.txt"), shutil.rmtree(b.repo), os.makedirs(b.repo)
+    for how in ("look", "clear"):
+        assert b.run(how)["why"] == "git no longer knows it" and b.there()
+    assert b.run("clear", agreed="git no longer knows it")["state"] == "gone" and not b.there()
+
+
+def test_folder_gone(b):
+    """Somebody deleted the folder by hand: its branch and what git knows of it are left."""
+    t, u = b.tree(), b.tree("t2-bb22")
+    b.put(u, "b.txt"), b.commit(u), shutil.rmtree(t), shutil.rmtree(u)
+    assert [r["state"] for r in b.run("clear", "t1-aa11", "t2-bb22")] == ["gone", "saved"]
+    assert b.names() == ["main", "pib/t2-bb22"] and len(b.git("worktree", "list").splitlines()) == 1
+
+
+def test_read_only_files(b):
+    t = b.tree()
+    b.put(t, "node_modules/z/i.js"), os.chmod(os.path.join(t, "node_modules/z"), 0o500)
+    assert b.run("clear")["state"] == "gone" and not b.there()
+
+
+def test_grind_left_over(b):
+    b.git("worktree", "add", "-q", "--detach", os.path.join(b.trees, "grind-999999-ab")), b.git("worktree", "add", "-q", os.path.join(b.trees, f"grind-{os.getpid()}-ab-try-1"), "-b", f"pib/grind-{os.getpid()}-ab-try-1")
+    assert [r["state"] for r in b.run("clear", "grind-999999-ab", f"grind-{os.getpid()}-ab-try-1")] == ["lost", "busy"]
+    assert b.run("clear", "grind-999999-ab", agreed="it is what a grind that was cut short left")["state"] == "gone"
+
+
+def test_killed(b):
+    """Whenever it is killed, doing it again ends well and nothing is missing."""
+    want = {f"n{k}.txt" for k in range(20)}
+    for k in range(12):
+        name = f"t{k}-aa11"
+        t = b.tree(name)
+        for file in want:
+            b.put(t, file)
+        for j in range(300):
+            b.put(t, f"node_modules/m{j}/i.js")
+        args = ["/bin/sh", "-c", SCRIPT, "sh", "clear", "", b.trees, t, f"pib/{os.path.basename(t)}", b.repo]
+        p = subprocess.Popen(args, cwd="/", env=ENV, stdout=subprocess.DEVNULL, start_new_session=True)
+        time.sleep(0.25 + 0.09 * k)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        p.wait()
+        cut = b.there(name)
+        assert b.run("look", name)["state"] == "saved"
+        r = b.run("clear", name)
+        assert r["state"] == "saved" and not b.there(name), (k, cut, r)
+        assert want <= set(b.git("ls-tree", "--name-only", f"pib/{name}").splitlines()), (k, r)
+
+
+def test_half_deleted(b):
+    """Killed while deleting: what git had put in the folder to find its way may be the first thing to go."""
+    want = ["src/a.txt", "b.txt"]
+    for k, new in enumerate(("", "late.txt", ".env")):
+        name = f"t{k}-aa11"
+        t = b.tree(name)
+        b.put(t, "b.txt"), b.commit(t)
+        own, common = (b.git("rev-parse", "--path-format=absolute", w, cwd=t).replace("aa11", b.id) for w in ("--git-dir", "--git-common-dir"))
+        b.put(b.trees, f".cleared-{os.path.basename(t)}", f"{own}\n{common}\n pib/{os.path.basename(t)} \n")
+        os.remove(os.path.join(t, "src/a.txt"))
+        if not new:
+            os.remove(os.path.join(t, ".git"))
+        else:
+            b.put(t, new, "late\n")
+        r = b.run("clear", name)
+        if new == ".env":
+            assert r["state"] == "asks" and b.there(name), r
+            continue
+        assert r["state"] == "saved" and not b.there(name), r
+        tip = f"pib/{name}" + ("~1" if new else "")
+        assert all(b.show(tip, f) for f in want) and (not new or b.show(f"pib/{name}", new) == "late"), r
+    assert [f for f in os.listdir(b.trees) if f.startswith(".cleared")] == [f".cleared-t2-{b.id}"]
+
+
+def test_stale_lock(b):
+    t = b.tree()
+    b.put(t, "b.txt"), b.put(b.repo, f".git/worktrees/{os.path.basename(t)}/index.lock", "")
+    assert b.both("saved") and b.show("pib/t1-aa11", "b.txt") == "x"
+
+
+def test_other_shells(b):
+    for k, shell in enumerate(s for s in ("/bin/bash", "/bin/dash") if os.path.exists(s)):
+        t = b.tree(f"t{k}-aa11")
+        b.put(t, "b.txt")
+        assert b.run("clear", f"t{k}-aa11", shell=shell)["kept"] == f"pib/t{k}-aa11 (1 file)"
+
+
+def run(name):
+    b = Box(name)
+    try:
+        globals()["test_" + name](b)
+        return name, ""
+    except Exception:
+        import traceback
+        return name, traceback.format_exc()
+    finally:
+        subprocess.run(["chmod", "-R", "u+w", b.top]), shutil.rmtree(b.top, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    names = sys.argv[1:] or [n[5:] for n in list(globals()) if n.startswith("test_")]
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", 6))) as pool:
+        bad = [f"FAIL {n}\n{why}" for n, why in pool.map(run, names) if why]
+    print("\n".join(bad + [f"{len(names) - len(bad)}/{len(names)} passed"]))
+    sys.exit(bool(bad))

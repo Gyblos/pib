@@ -40,6 +40,7 @@ You can also download the archive from [Releases](https://github.com/Gyblos/pib/
 | `/new`, `/resume`, `/clone`, `/name` | Start a session, go on with another one, copy it, name it |
 | `/tree` | The whole session with its branches. Go on from any point, with a summary of what you leave if you want |
 | `/fork` | A new session from before one of your messages |
+| `/clean` | [What sessions have left on the disk](threads.md#what-is-left-on-the-disk): the folders of their threads, how big they are, and deleting them |
 | `/export [path]`, `/import <path.jsonl>` | Save the session as a web page or as `.jsonl`; go on with a file from elsewhere |
 | `/copy`, `/share` | Copy the last reply; upload the session as a secret gist. It asks first and needs [GitHub's `gh`](https://cli.github.com/) |
 | `/compact`, `/session` | Summarize the older part now; tokens, cost and what fills the context |
@@ -404,6 +405,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 |---|---|
 | `defaultProvider`, `defaultModel`, `defaultThinkingLevel` | Where a new session starts |
 | `threadModel` | The [model of the threads](threads.md#their-model), whole and with a level if you want: `"anthropic/claude-haiku-5-5:low"`. Only yours counts, not a project's file |
+| `cleanup` | What becomes of the [folders of the threads](threads.md#what-is-left-on-the-disk) when you delete their session: `"automatic"`, `"ask"` or `"never"`. Only yours counts, not a project's file |
 | `modelThinkingLevels` | The thinking level of some models: `{"anthropic/claude-opus-5-6": "high"}` |
 | `enabledModels` | The models to switch among, as with `--models`: `["anthropic/*", "*sonnet*:high"]` |
 | `thinkingBudgets` | Tokens to think with, for models that take a number: `{"low": 3000}` |
