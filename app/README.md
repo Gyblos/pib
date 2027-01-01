@@ -32,7 +32,8 @@ bin/pibapp
 | `demo.blood` | The made-up projects and threads, to be replaced by what pib sends |
 | `app_tests.blood` | Tests of the same screen without a window: `blood test` |
 
-## What is missing in `ui` for now
+## What is missing
 
-- It has no text in several colors that can be selected, so the conversation is painted by hand. It only works with letters that are all as wide, and **a screen reader doesn't see it**.
-- The message has a single line.
+- The conversation is painted by hand, because `ui` has no text in several colors that can be selected. It only works with letters that are all as wide, and **a screen reader doesn't see it**.
+- The message has a single line. `ui` has an editor with several, `v.editor`, which the prototype doesn't use yet.
+- The buttons and rows are drawn here. `ui.kit` already has buttons, dialogs, menus, tabs, notices and more, to be used where they fit.
