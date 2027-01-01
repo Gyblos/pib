@@ -188,7 +188,8 @@ priv fn Stayers.go_on(mut c: Stayers, k: u64, wait_ns: u64) needs { std.sys.Proc
     let eof: bool = drain_out(mut child, mut c.all[k].out, wait_ns)
     read_errors(mut child, mut c.all[k].errors)
     let exit: Option<std.sys.Exit> = try {
-        if eof { child.wait_within(1000000)? } else { .None }
+        // It closes its output a moment before it ends, and how it ended is worth that moment.
+        if eof { child.wait_within(100000000)? } else { .None }
     } catch {
         std.sys.IoError { .. } => .None,
     }

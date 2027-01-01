@@ -203,9 +203,23 @@ fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sy
 
 /// Makes the worktree $2 on the new branch $3 from the repository of $1, at the commit $4 if there is
 /// one. Says how deep in it $1 is, then the commit that the worktree starts from.
+///
+/// To add one, git reads all the others, and fails if one comes or goes meanwhile, as when another pib
+/// cleans. By then it has made the branch, but no folder: that is tried again, and leaves no branch if
+/// it can't be.
 priv const WORKTREE_SCRIPT: str = r#"
 inner=$(git -C "$1" rev-parse --show-prefix 2>&1) || { printf '%s' "$inner"; exit 1; }
-said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || { printf '%s' "$said"; exit 1; }
+there() { git -C "$1" show-ref -q --verify "refs/heads/$3"; }
+half() { [ -n "$new" ] && [ ! -e "$2" ] && there "$@"; }
+new=; there "$@" || new=1
+said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || {
+  n=0; made=
+  while [ -z "$made" ] && [ $n -lt 5 ] && half "$@"; do
+    sleep 0.1; n=$((n + 1))
+    said=$(git -C "$1" worktree add "$2" "$3" 2>&1) && made=1
+  done
+  [ -n "$made" ] || { half "$@" && git -C "$1" update-ref -d "refs/heads/$3"; printf '%s' "$said"; exit 1; }
+}
 printf 'made:%s\n' "$inner"
 git -C "$2" rev-parse HEAD
 "#

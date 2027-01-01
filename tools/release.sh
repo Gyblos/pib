@@ -2,6 +2,7 @@
 # Builds what a release has. The release workflow calls it, and it works the same by hand:
 #
 #   tools/release.sh version                        the version, which is only in src/cli.blood
+#   tools/release.sh notes <version>                what docs/changelog.md says of that version
 #   tools/release.sh stub <folder>                  the libcurl.so to link with on Linux
 #   tools/release.sh build <system> <program>       macos-arm64, macos-x86_64, linux-x86_64 or linux-arm64
 #   tools/release.sh pack <system> <program> <folder>  the archive, the same bytes for the same program
@@ -75,10 +76,17 @@ pack() {
     gzip -n -9 >"$3/pib-$1.tar.gz"
 }
 
+# Without the pages beside it, a link to one goes to the site. Fails if the version is not there.
+notes() {
+  awk -v v="$1" '/^## / { on = ($2 == v) } on && !/^## / { print }' docs/changelog.md |
+    sed 's#](\([a-z-]*\)\.md#](https://gilbertsahumada.github.io/pib/\1.html#g' | grep .
+}
+
 case "${1:-}" in
   version) sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/cli.blood ;;
+  notes) notes "$2" ;;
   stub) make_stub "$2" ;;
   build) build "$2" "$3" ;;
   pack) pack "$2" "$3" "$4" ;;
-  *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
