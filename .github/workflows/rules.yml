@@ -1,0 +1,53 @@
+name: Rules
+
+# The rules of docs/architecture.md that a program can check. Apart from the tests, and for every change, so that
+# it can be required: it takes a minute and does not wait for a Mac.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install libcurl
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libcurl4-openssl-dev
+
+      - name: Read the Blood version
+        id: blood
+        run: |
+          echo "version=$(sed -n 's/.*toolchain: "\([0-9.]*\)".*/\1/p' package.blood)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: toolchain
+        with:
+          path: ~/.blood
+          key: blood-${{ steps.blood.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        env:
+          BLOOD_VERSION: ${{ steps.blood.outputs.version }}
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD_VERSION"
+
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - name: Every file keeps to its layer, and one file changes the state of a thread
+        run: python3 tests/layers.py
+      - name: The check catches each broken rule
+        run: python3 tests/layers.py --selftest

@@ -3,13 +3,15 @@
 
     python3 tests/layers.py             compare with tests/layers.json
     python3 tests/layers.py --update    take off its list what no longer points up
+    python3 tests/layers.py --selftest  break each rule in a copy, and see that it is caught
 
 `layers.json` has the layers, the lowest first, the one of each file, and the uses that point up today. That list
 only gets shorter: a new one fails, and so does one that is gone and still on the list. Tests may use anything.
 
-It also looks for whoever changes the state of a thread outside `thread_life`, which has a name for each change.
+It also looks for whoever changes the state of a thread outside `thread_life`, which has a name for each change, and
+for codes of the terminal, such as colors, written in the layers that know of no screen.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC, LIST = os.path.join(ROOT, "src"), os.path.join(ROOT, "tests", "layers.json")
@@ -41,8 +43,19 @@ def shared(src, user, used):
 
 
 LIFE = r"(?:status|halt|wait|started_ms|ended_ms)"
-# `h.threads[i].status = ...`, the same with a thread called `t`, and taking the value out of it.
-CHANGES = re.compile(rf"(?:\bthreads\[.+?\]|\bt)\.{LIFE}\s*=(?!=)|mut (?:\w+\.)*(?:threads\[.+?\]|t)\.{LIFE}\b")
+# What is a thread: `h.threads[i]`, `t`, and any name that the file says is one, such as `who: Thread`.
+NAMED = re.compile(r"\b(\w+): (?:view |mut )*Thread\b")
+
+
+def own_lines(src, name):
+    """The lines of a file with their number, without comments and without its tests."""
+    testing = False
+    with open(os.path.join(src, f"{name}.blood"), encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            testing = testing or line.startswith('test "')
+            if not testing and not line.strip().startswith("//"):
+                yield n, line
+            testing = testing and not line.startswith("}")
 
 
 def strangers(src, names):
@@ -50,10 +63,51 @@ def strangers(src, names):
     for name in names:
         if name == "thread_life":
             continue
-        with open(os.path.join(src, f"{name}.blood"), encoding="utf-8") as f:
-            for n, line in enumerate(f, 1):
-                if CHANGES.search(line.split("//")[0]):
-                    yield f"src/{name}.blood:{n}: {line.strip()[:120]}"
+        lines = list(own_lines(src, name))
+        known = "|".join(sorted({"t"} | {m for _, line in lines for m in NAMED.findall(line)}))
+        thread = rf"(?:\bthreads\[.+?\]|(?<![\w.])(?:{known}))"
+        # `h.threads[i].status = ...`, and taking the value out of it.
+        changes = re.compile(rf"{thread}\.{LIFE}\s*=(?!=)|\bmut (?:\w+\.)*{thread}\.{LIFE}\b|\bmut (?:{known})\.{LIFE}\b")
+        for n, line in lines:
+            if changes.search(line):
+                yield f"src/{name}.blood:{n}: {line.strip()[:120]}"
+
+
+def painters(src, names):
+    """Lines that write codes of the terminal by hand."""
+    for name in names:
+        for n, line in own_lines(src, name):
+            if re.search(r"\\u\{0*1b\}|\\x1b", line, re.I):
+                yield f"src/{name}.blood:{n}: {line.strip()[:120]}"
+
+
+# What each rule must catch: where it goes, what is written there, and what has to be said about it.
+BROKEN = [
+    ("hub", 'fn zz() -> str { "$DIM x" }', "hub (hub) uses paint (front)"),
+    ("words", "fn zz(h: Hub) -> u64 { h.threads.len() }", "words (base) uses hub (hub)"),
+    ("hub_mail", "fn zz(mut h: Hub) { h.threads[0].status = .Done }", "Only src/thread_life.blood"),
+    ("hub_mail", "fn zz(mut who: Thread) { who.status = .Done }", "Only src/thread_life.blood"),
+    ("tui", "fn zz(mut h: Hub) { let _ = std.mem.replace(mut h.threads[0].halt, .Not) }", "Only src/thread_life.blood"),
+    ("hub", 'fn zz() -> str { "\\u{1b}[31mred" }', "Only the layer front"),
+    ("zz_new", "namespace pib;\n\nfn zz() -> u64 { 1 }", "has no layer"),
+]
+
+
+def selftest():
+    def caught(case):
+        name, text, says = case
+        with tempfile.TemporaryDirectory(prefix="pib-rules-") as top:
+            src = os.path.join(top, "src")
+            shutil.copytree(SRC, src)
+            with open(os.path.join(src, f"{name}.blood"), "a", encoding="utf-8") as f:
+                f.write(f"\n{text}\n")
+            p = subprocess.run([sys.executable, os.path.abspath(__file__), "--src", src], capture_output=True, text=True)
+            return p.returncode != 0 and says in p.stdout + p.stderr, p.stdout + p.stderr
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        told = list(pool.map(caught, BROKEN))
+    for (name, text, _), (ok, said) in zip(BROKEN, told):
+        print(f"{'ok  ' if ok else 'FAIL'} {name}: {text.splitlines()[-1]}" + ("" if ok else f"\n{said}"))
+    sys.exit(0 if all(ok for ok, _ in told) else "a broken rule was not caught")
 
 
 def written(kept):
@@ -65,8 +119,11 @@ def written(kept):
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--update", action="store_true")
+    args.add_argument("--selftest", action="store_true")
     args.add_argument("--src", default=SRC, help=argparse.SUPPRESS)
     o = args.parse_args()
+    if o.selftest:
+        selftest()
     with open(LIST, encoding="utf-8") as f:
         kept = json.load(f)
     order, layer = kept["layers"], {name: kept["layers"].index(at) for name, at in kept["files"].items()}
@@ -79,6 +136,9 @@ def main():
     by_hand = list(strangers(o.src, names))
     if by_hand:
         sys.exit("\n".join(by_hand) + "\n\nOnly src/thread_life.blood changes the state of a thread: use what it has for this, or add it there.")
+    by_hand = list(painters(o.src, [n for n in names if order[layer[n]] not in ("front", "program")]))
+    if by_hand:
+        sys.exit("\n".join(by_hand) + "\n\nOnly the layer front has colors and codes of the terminal: return what there is to say, and let it draw that.")
 
     up = {(a, b) for a, b in found if layer[a] < layer[b]}
     known = {(a, b) for a, targets in kept["upward"].items() for b in targets}
