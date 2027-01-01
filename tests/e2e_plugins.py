@@ -761,7 +761,7 @@ def test_plugins_made_in_blood(box):
         assert "It does not compile:" in p.stderr and "std.sys" in p.stderr and not os.path.exists(os.path.join(box.work, "mark")), p.stderr
     p = box.pib("plugins", "check", box.write("tty.blood", code % (" needs { std.sys.Tty }", 'result("")'), box.root), check=1)
     assert "A plugin can't have std.sys.Tty" in p.stderr, p.stderr
-    for name, offer in (("read", "tool"), ("trust", "command")):
+    for name, offer in (("thread_spawn", "tool"), ("trust", "command")):
         p = box.pib("plugins", "check", script(box, "taken", [{"kind": offer, "name": name}], ""), check=1)
         assert "pib already has a " in p.stderr, p.stderr
     p = box.pib("plugins", "check", box.write("text", "hello", box.root), check=1)

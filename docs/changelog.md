@@ -6,7 +6,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### New
 
-- **A plugin can do the work of pib's tools.** `read`, `bash`, `edit` and the rest can run in a container or on another computer, and the model notices nothing. ([#PR](https://github.com/gilbertsahumada/pib/pull/PR))
+- **A plugin can do the work of pib's tools.** `read`, `bash`, `edit` and the rest can run in a container or on another computer, and the model notices nothing. ([#96](https://github.com/gilbertsahumada/pib/pull/96))
 
 ### Better
 
