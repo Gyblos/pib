@@ -419,6 +419,37 @@ pub fn parse_message(v: std.json.Value) -> Message {
     m
 }
 
+/// What the model and the system prompt are told about a tool.
+pub struct ToolSpec {
+    pub name: str
+    pub description: str
+    /// JSON Schema of the arguments, as JSON text.
+    pub schema: str
+    /// One line for the system prompt's tool list.
+    pub snippet: str
+    pub guidelines: Vec<str> = []
+}
+
+fn content_said(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s }
+    let out: str = ""
+    for b in parse_content(v) {
+        if b.kind == "text" { out.push(b.text) }
+    }
+    out
+}
+
+/// The text of a tool result as the protocol carries it.
+fn ui_content_text(result: std.json.Value) -> str {
+    let out: str = ""
+    if result.get_view("content") is .Some(c) {
+        for b in parse_content(c) {
+            if b.kind == "text" { out.push(b.text) }
+        }
+    }
+    out
+}
+
 test "messages round trip through pi's format" {
     let m = Message {
         role: "assistant",

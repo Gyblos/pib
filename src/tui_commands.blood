@@ -604,11 +604,6 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
 /// What pi starts from anywhere. Its other `app.` actions belong to a list.
 priv const GLOBAL_ACTIONS: str = "columns.toggle clear exit suspend thinking.cycle thinking.toggle model.cycleForward model.cycleBackward model.select tools.expand editor.external message.copy message.followUp message.dequeue clipboard.pasteImage session.new session.tree session.fork session.resume interrupt"
 
-/// Whether a queued message is a thread's rather than the user's.
-fn from_thread(text: str) -> bool {
-    text.starts_with("Report from thread") || text.starts_with("[Message from")
-}
-
 /// Puts messages that were waiting back in the box, before what is there.
 priv fn ui_restore(mut ui: Ui, texts: Vec<str>) {
     let all: Vec<str> = texts.clone()

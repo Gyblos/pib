@@ -119,6 +119,11 @@ pub fn uuid_v7() -> str needs { std.sys.Random, std.sys.Clock } {
     out
 }
 
+fn sleep_ns(ns: u64) needs { std.sys.Clock } {
+    let ms: u64 = ns / 1000000
+    std.time.sleep(std.time.millis((if ms == 0 { 1 } else { ms }).to_i64()))
+}
+
 test "iso timestamps match javascript" {
     assert iso_ms(0) == "1970-01-01T00:00:00.000Z"
     assert iso_ms(1_700_000_000_123) == "2023-11-14T22:13:20.123Z"

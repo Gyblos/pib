@@ -5,15 +5,6 @@
 /// This is no sandbox: whatever the model runs still has the user's permissions.
 namespace pib;
 
-/// `path` with its symbolic links resolved, or as given when it cannot be.
-fn real_path(path: str) -> str needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.resolve(path)?
-    } catch {
-        std.sys.IoError { .. } => path.clone(),
-    }
-}
-
 /// Whether `path` is `folder` or lies under it.
 pub fn within(path: str, folder: str) -> bool {
     path == folder || folder == "/" || path.starts_with("$folder/")

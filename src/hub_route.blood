@@ -300,6 +300,15 @@ fn question_out(mut h: Hub, id: str, data: std.json.Value) needs { Sys } {
     hub_prompt(mut h, 0, "[Message from pib]\nThe user has given this to a thread, so leave it: ${brief(h.questions[k].text, 200)}", "steer", none)
 }
 
+fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { Sys } {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", kind)
+    if name.len() > 0 { w.field_str(name, value) }
+    w.end_object()
+    let _ = h.command(id, w.finish())
+}
+
 test "a question carries its id and comes back clean" {
     let text: str = "is it fast?${route_note("ab12", true)}"
     assert route_of(text) == "ab12" && route_of("is it fast?") == ""
