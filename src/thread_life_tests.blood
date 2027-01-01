@@ -1,0 +1,239 @@
+/// The life of a thread: each way from one state to another, and many walks through what users, models and
+/// processes do, in any order.
+namespace pib;
+
+/// The process of session `i` is gone.
+priv fn process_ends(mut h: Hub, i: u64) needs { Sys } {
+    match move std.mem.replace(mut h.workers[i], .None) {
+        .Some(w) => {
+            unwatch(mut h, i)
+            drop_worker(move w)
+            session_lost(mut h, i, "")
+        },
+        .None => {},
+    }
+}
+
+/// A number below `n`, always the same ones for the same seed.
+priv fn pick_of(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed / 65536 % n
+}
+
+/// One thing that happens to session `i`. Returns what.
+priv fn something(mut h: Hub, mut seed: u64, i: u64) -> str needs { Sys } {
+    let id: str = h.threads[i].id.clone()
+    let none: Vec<Block> = []
+    let there: bool = h.workers[i] is .Some(_)
+    let at_work: bool = there && h.threads[i].status == .Running
+    let what: u64 = pick_of(mut seed, 20)
+    if what < 2 {
+        let _ = h.prompt(id, "a message", none, "steer")
+        return "prompt"
+    }
+    if what == 2 {
+        let _ = h.stop(id)
+        return "stop"
+    }
+    if what == 3 {
+        h.abort(id)
+        return "abort"
+    }
+    if what == 4 && there {
+        session_line(mut h, i, r#"{"type":"agent_start"}"#)
+        return "agent_start"
+    }
+    if what < 7 && at_work {
+        finish_turn(mut h, i)
+        return "settled"
+    }
+    if what == 7 && at_work {
+        session_line(mut h, i, r#"{"type":"agent_settled","aborted":true}"#)
+        return "settled, aborted"
+    }
+    if what < 10 && at_work {
+        reply(mut h, i, "some words", if pick_of(mut seed, 4) == 0 { 0.6 } else { 0.01 })
+        return "reply"
+    }
+    if what == 10 && there {
+        process_ends(mut h, i)
+        return "process ends"
+    }
+    if what == 11 && at_work {
+        tool_request(mut h, i, "w", "thread_wait", if pick_of(mut seed, 2) == 0 { "{}" } else { r#"{"until":"first"}"# })
+        return "thread_wait"
+    }
+    if what < 14 && at_work && h.threads.len() < 7 {
+        tool_request(mut h, i, "s", "thread_spawn", r#"{"task":"a task"}"#)
+        return "thread_spawn"
+    }
+    if what == 14 && at_work && h.threads.len() > 1 {
+        let to: str = h.threads[1 + pick_of(mut seed, h.threads.len() - 1)].id.clone()
+        tool_request(mut h, i, "m", "thread_send", "{\"to\":\"$to\",\"message\":\"a word\"}")
+        return "thread_send $to"
+    }
+    if what == 15 && h.threads[i].halting {
+        session_line(mut h, i, "{\"type\":\"response\",\"id\":\"$HALT_QUEUE_ID\",\"success\":true,\"data\":{\"steering\":[\"not heard yet\"],\"followUp\":[]}}")
+        session_line(mut h, i, r#"{"type":"agent_settled","aborted":true}"#)
+        session_line(mut h, i, "{\"type\":\"response\",\"id\":\"$HALT_DONE_ID\",\"success\":true}")
+        return "pause heard"
+    }
+    if what == 16 {
+        h.capped_at = 0
+        return "go on: ${h.go_on()}"
+    }
+    if what == 17 && h.threads[i].wait is .Some(_) {
+        check_wait(mut h, i, true)
+        return "wait times out"
+    }
+    if what == 18 && pick_of(mut seed, 4) == 0 && h.capped.len() == 0 {
+        h.let_go()
+        return "let go"
+    }
+    "-"
+}
+
+/// What the hub does at the end of each of its steps.
+priv fn hub_turns(mut h: Hub) needs { Sys } {
+    h.full_until = 0
+    flush_inboxes(mut h)
+    start_queued(mut h)
+    h.events = []
+}
+
+/// What is wrong with the state of a thread, or "".
+priv fn nonsense(h: Hub) -> str {
+    for i in 0..h.threads.len() {
+        let t: view Thread = h.threads[i]
+        if t.wait is .Some(_) && t.status != .Waiting { return "${t.id} waits for others and is ${t.status.text()}" }
+        if i > 0 && t.on_hold() && t.status.unfinished() { return "${t.id} is paused and ${t.status.text()}" }
+        if i > 0 && t.status.unfinished() && t.ended_ms > 0 { return "${t.id} is ${t.status.text()} and has ended" }
+        if i > 0 && !t.status.unfinished() && t.ended_ms == 0 { return "${t.id} is ${t.status.text()} and has not ended" }
+    }
+    ""
+}
+
+/// Says what went wrong in the walk of `seed`, with the last things that happened.
+priv fn lost_at(seed: u64, did: Vec<str>, why: str) needs { std.sys.Stdio } {
+    let last: Vec<str> = did[if did.len() > 12 { did.len() - 12 } else { 0 }..].to_vec()
+    std.sys.Stdio.eprintln("Walk $seed: $why, after ${std.text.join(last, ", ")}")
+    assert false
+}
+
+/// Everybody does what is left, and the user lets go on what is paused. Returns whether all came to an end.
+priv fn all_end(mut h: Hub) -> bool needs { Sys } {
+    for _ in 0..200 {
+        for i in 0..h.threads.len() {
+            if h.threads[i].closing || h.threads[i].halting { process_ends(mut h, i) }
+            if h.workers[i] is .Some(_) && (h.threads[i].status == .Running || h.threads[i].unacked > 0 && h.threads[i].status != .Queued) { finish_turn(mut h, i) }
+        }
+        h.capped_at = 0
+        let _ = h.go_on()
+        hub_turns(mut h)
+        if h.idle() { return true }
+    }
+    false
+}
+
+test "whatever happens to threads, their state makes sense and nobody stays at work for ever" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for k in 0..25 {
+            let first: u64 = 1000 + k * 77
+            let seed: u64 = first
+            let h: Hub = test_hub()
+            h.options.max_threads = 1 + pick_of(mut seed, 3)
+            h.limit = .Some(1.0)
+            h.step = 1.0
+            let _ = h.prompt("main", "the first message", [], "steer")
+            let did: Vec<str> = []
+            for _ in 0..120 {
+                let i: u64 = pick_of(mut seed, h.threads.len())
+                did.push("$i ${something(mut h, mut seed, i)}")
+                let bad: str = nonsense(h)
+                if bad.len() > 0 { lost_at(first, did, bad) }
+                hub_turns(mut h)
+                bad = nonsense(h)
+                if bad.len() > 0 { lost_at(first, did, "$bad once the hub had its turn") }
+            }
+            if !all_end(mut h) { lost_at(first, did, "it never ends: ${statuses(h)}") }
+            close_test_hub(move h)
+        }
+    }
+}
+
+test "a thread that is stopped just as it starts on something does not stay at work" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let t1: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, t1)
+        assert h.stop("t1") == 1
+        // Its process had written this before it heard.
+        session_line(mut h, t1, r#"{"type":"agent_start"}"#)
+        assert h.threads[t1].status == .Stopped
+        process_ends(mut h, t1)
+        assert h.threads[t1].status == .Stopped && h.idle()
+        close_test_hub(move h)
+    }
+}
+
+priv fn life_of(status: ThreadStatus) -> Thread { Thread { id: "t1", name: "t1", cwd: "/", status } }
+
+test "a pause remembers what a thread was at, and going on takes it back there" {
+    let line: str = r#"{"type":"prompt","message":"its task"}"#
+    let queued: Thread = life_of(.Queued)
+    queued.held = [line.clone()]
+    let working: Thread = life_of(.Running)
+    let blocked: Thread = life_of(.Running)
+    blocked.wait_for(move Wait { call_id: "c", ids: ["t2"], deadline_ms: 9 })
+    assert blocked.status == .Waiting
+    let resting: Thread = life_of(.Running)
+    resting.rest()
+    let over: Thread = life_of(.Done)
+    for (t, was) in [(queued, Halt.Queued), (working, Halt.Running), (blocked, Halt.Blocked), (resting, Halt.Waiting)] {
+        let one: Thread = t.clone()
+        one.pause(70)
+        assert one.halt == was && one.status == .Stopped && one.ended_ms == 70 && one.wait is .None && one.state() == "paused" && one.has_work()
+        // What its process said meanwhile changes nothing.
+        one.turn_began()
+        assert one.status == .Stopped
+        one.go_on(.Queued)
+        assert !one.on_hold() && one.status == .Queued && one.ended_ms == 0 && one.unacked == one.held.len()
+    }
+    over.pause(70)
+    assert !over.on_hold() && !over.has_work() && over.status == .Done
+    // The main session has a turn to end first.
+    let main: Thread = Thread { id: "main", name: "main", cwd: "/", status: .Running }
+    main.pause(70)
+    assert main.halt == .Running && main.status == .Running
+}
+
+test "what a thread is told while it is paused lets it go on, but not before its worktree is there" {
+    let t: Thread = life_of(.Done)
+    t.keep(r#"{"type":"prompt","message":"one"}"#)
+    assert t.halt == .Queued && t.status == .Done && t.state() == "paused"
+    t.hear()
+    assert !t.on_hold() && t.unacked == 1 && t.status == .Done
+    let early: Thread = life_of(.Queued)
+    early.preparing = true
+    early.pause(5)
+    early.hear()
+    assert early.status == .Queued && !early.on_hold()
+    let left: Thread = life_of(.Running)
+    left.keep("x")
+    left.forget_rest()
+    assert !left.on_hold() && left.held.len() == 0
+}
+
+test "a turn that there was no room for leaves a thread as it was" {
+    let t: Thread = life_of(.Queued)
+    t.begin(40)
+    assert t.status == .Running && t.started_ms == 40
+    t.miss_turn(0)
+    assert t.status == .Queued && t.started_ms == 0 && t.ended_ms == 0
+    t.begin(50)
+    t.end(.Failed, 60)
+    t.error = "why"
+    t.begin(70)
+    assert t.started_ms == 50 && t.ended_ms == 0 && t.error == ""
+}

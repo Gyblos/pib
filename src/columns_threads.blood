@@ -173,7 +173,7 @@ fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> 
     // Those of a grind or of `delusional` have their own rows in the chat, under what they are for.
     let apart: u64 = 0
     for t in h.threads {
-        if t.of_grind && (t.status.unfinished() || t.on_hold()) { apart += 1 }
+        if t.of_grind && t.has_work() { apart += 1 }
     }
     if apart > 0 {
         out.push("")
@@ -255,7 +255,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     } else if key.text == "w" {
         c.side = false
         c.hidden = !c.hidden
-    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
+    } else if key.text == "s" && i > 0 && h.threads[i].has_work() {
         c.asking = "stop"
     } else if (key.text == "d" || key.text == "a" || key.text == "D") && i > 0 {
         // The view is put away while its command runs, so the command runs once it is back.

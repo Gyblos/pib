@@ -520,38 +520,73 @@ def test_tui_at_files(box):
     os.makedirs(os.path.join(box.root, "home", "void"))
     subprocess.run(["git", "init", "-q"], cwd=box.work, env=box.env, check=True)
     ui = Ui(box)
-    ui.do("see @", r"\n  work\n❯ docs/ +1 file\n  src/ +5 files\n  README\.md +2B\n[\s\S]*→ opens it · Enter puts it in · 1/4")
+    ui.do("see @", r"\n  work\n❯ ▸ docs/ +1 file\n  ▸ src/ +5 files\n  ≡ README\.md +2B\n[\s\S]*→ opens it · Enter puts it in · 1/4")
     assert "lib" not in ui.t.screen.text(8)
-    ui.do(DOWN + right, r"▌ see @src/\n[\s\S]*\n  work › src\n❯ app/ +1 file\n  shop/ +4 files\n  → opens it · ← goes back")
-    ui.do(DOWN + right, r"▌ see @src/shop/\n[\s\S]*\n  work › src › shop\n❯ pay/")
+    ui.do(DOWN + right, r"▌ see @src/\n[\s\S]*\n  work › src\n❯ ▸ app/ +1 file\n  ▸ shop/ +4 files\n  → opens it · ← goes back")
+    ui.do(DOWN + right, r"▌ see @src/shop/\n[\s\S]*\n  work › src › shop\n❯ ▸ pay/")
     # The file that is chosen is beside the list, but not one that may have keys, nor what is not text.
-    ui.do(DOWN, r"❯ Button\.tsx +\d+B +│   return 1")
-    ui.do(DOWN, r"│ not text")
-    ui.do(DOWN, r"│ not shown: it may have keys")
+    ui.do(DOWN, r"❯ λ Button\.tsx +\d+B +│   return 1")
+    ui.do(DOWN, r"│ not text[\s\S]*❯ ▣ logo\.png")
+    ui.do(DOWN, r"│ not shown: it may have keys[\s\S]*❯ ⊘ \.env")
     assert "hush" not in ui.t.screen.text()
     # Back where one came from, and a folder can be put in too.
-    ui.do(left, r"▌ see @src/\n[\s\S]*\n  work › src\n  app/.*\n❯ shop/")
-    ui.do(left, r"▌ see @\n[\s\S]*\n  docs/.*\n❯ src/")
+    ui.do(left, r"▌ see @src/\n[\s\S]*\n  work › src\n  ▸ app/.*\n❯ ▸ shop/")
+    ui.do(left, r"▌ see @\n[\s\S]*\n  ▸ docs/.*\n❯ ▸ src/")
     ui.do(ENTER + "now", r"▌ see @src/ now\n")
     # Going by a path that is there already changes nothing, until something is chosen.
     ui.do(left * 6 + "x", r"▌ see @srxc/ now\n")
-    ui.do("\x7f" + right * 2, r"▌ see @src/ now\n[\s\S]*\n❯ app/ +1 file\n  shop/ +4 files\n  Enter puts it in")
+    ui.do("\x7f" + right * 2, r"▌ see @src/ now\n[\s\S]*\n❯ ▸ app/ +1 file\n  ▸ shop/ +4 files\n  Enter puts it in")
     ui.do(DOWN + right, r"▌ see @src/shop/ now\n")
     ui.do(CTRL_C)
-    ui.do("go @button", r"❯ src/shop/Button\.tsx\n  src/shop/pay/PayButton\.tsx\n  Enter puts it in · 1/2")
-    ui.do("\x15go @paybt", r"❯ src/shop/pay/PayButton\.tsx\n  Enter puts it in")
+    ui.do("go @button", r"❯ λ src/shop/Button\.tsx\n  λ src/shop/pay/PayButton\.tsx\n  Enter puts it in · 1/2")
+    ui.do("\x15go @paybt", r"❯ λ src/shop/pay/PayButton\.tsx\n  Enter puts it in")
     ui.do("\x15go @año" + ENTER, r'▌ go @"docs/el año\.md"')
     # Outside of the project, and out of a folder with nothing in it.
     ui.do("\x15go @~/" + right, r"▌ go @~/void/\n[\s\S]*\n  ~ › void\n❯ \(empty\)\n  ← goes back")
-    ui.do(left, r"▌ go @~/\n[\s\S]*\n  ~\n❯ void/")
+    ui.do(left, r"▌ go @~/\n[\s\S]*\n  ~\n❯ ▸ void/")
     ui.do(CTRL_C)
     ui.leave()
     # Without room for it there is no file beside the list.
     ui = Ui(box, cols=60)
-    ui.do("see @src/shop/" + DOWN, r"❯ Button\.tsx +\d+B\n")
+    ui.do("see @src/shop/" + DOWN, r"❯ λ Button\.tsx +\d+B\n")
     assert "│" not in ui.t.screen.text(12)
     ui.do(CTRL_C)
     ui.leave()
+
+
+def test_tui_icons(box):
+    """`@` marks what each thing is, with the icons that the terminal has: some have those of Nerd Fonts inside."""
+    for name in ("src/a.ts", "logo.png", "notes.md", "app.json", "clip.mp4", "old.zip", "LICENSE", ".env"):
+        box.write(name, "x\n")
+    subprocess.run(["git", "init", "-q"], cwd=box.work, env=box.env, check=True)
+    def listed(icons, **env):
+        saved = dict(box.env)
+        box.env.update(env)
+        ui = Ui(box)
+        ui.do("@", r"\n❯ %s src/ [\s\S]*\n  %s app\.json [\s\S]*\n  %s clip\.mp4 [\s\S]*\n  %s LICENSE [\s\S]*\n  %s logo\.png " % tuple(icons[:5]))
+        ui.do(DOWN * 7, r"\n  %s notes\.md [\s\S]*\n  %s old\.zip [\s\S]*\n❯ %s \.env " % tuple(icons[5:]))
+        ui.do(CTRL_C)
+        ui.leave()
+        box.env = saved
+    plain = "▸∷♪·▣≡▤⊘"
+    nerd, hugeicons = "\uf07b\uf013\uf144\uf016\uf03e\uf0f6\uf187\uf023", "".join(chr(0xF2B00 + n) for n in (12, 31, 32, 30, 28, 9, 33, 34))
+    listed(plain)
+    listed(nerd, TERM_PROGRAM="ghostty", TMUX="")
+    listed(plain, TERM_PROGRAM="ghostty", TMUX="/tmp/tmux-1/default,1,0")
+    # The settings say it for any other, and have the last word.
+    ui = Ui(box)
+    ui.do("/settings" + ENTER, r"Settings")
+    for shown, kept in (("auto", None), ("pib-mono", True), ("nerd-font", "nerd-font"), ("off", False)):
+        ui.do("Icons" if kept is None else ENTER, r"❯ Icons +%s" % shown)
+        if kept is not None:
+            assert json.loads(read(box.agent, "settings.json"))["icons"] is kept or kept == "nerd-font", kept
+    ui.do(ESC)
+    ui.leave()
+    listed(plain, TERM_PROGRAM="ghostty", TMUX="")
+    settings(box, icons="nerd-font")
+    listed(nerd)
+    settings(box, icons=True)
+    listed(hugeicons, TERM_PROGRAM="ghostty", TMUX="")
 
 
 def drop(*paths):
@@ -569,8 +604,8 @@ def test_tui_drop_files(box):
         box.write(f"n{k}.txt", "x\n")
     ui = Ui(box)
     ui.do("make it like" + drop(shot) + "with" + drop(other, os.path.join(box.work, "src/a.ts")),
-          r"▌ make it like ▣ Screenshot 1 \(2\)\.png with ▸ design/ ≡ a\.ts\n[\s\S]*"
-          r"▣ Screenshot 1 \(2\)\.png  image, \d+B · the model sees it\n +▸ design/  folder · in ~\n +≡ a\.ts  4B")
+          r"▌ make it like ▣ Screenshot 1 \(2\)\.png with ▸ design/ λ a\.ts\n[\s\S]*"
+          r"▣ Screenshot 1 \(2\)\.png  image, \d+B · the model sees it\n +▸ design/  folder · in ~\n +λ a\.ts  4B")
     # The preview of a screenshot is gone once it was dropped.
     os.remove(shot)
     ui.do("now" + ENTER, r"noted: make it like")
@@ -580,9 +615,9 @@ def test_tui_drop_files(box):
     # It goes as one, and undo brings it back. What is out of the text is out of the message.
     box.write("dot.png", PNG)
     dot = os.path.join(box.work, "dot.png")
-    ui.do(drop(dot) + drop(os.path.join(box.work, "src/a.ts")), r"▌ ▣ dot\.png ≡ a\.ts\n")
+    ui.do(drop(dot) + drop(os.path.join(box.work, "src/a.ts")), r"▌ ▣ dot\.png λ a\.ts\n")
     ui.do("\x7f\x7f", r"▌ ▣ dot\.png\n")
-    ui.do("\x1f", r"▌ ▣ dot\.png ≡ a\.ts")
+    ui.do("\x1f", r"▌ ▣ dot\.png λ a\.ts")
     ui.do("\x01\x1b[3~what" + ENTER, r"noted: what src/a\.ts")
     assert box.mock.requests()[-1]["images"] == 1, "only that of the first message"
     # A message may start with a path, which is no command, and its name starts no swarm.
@@ -663,9 +698,9 @@ def test_tui_image_preview(box):
     ui.do(ENTER, r"noted: like")
     ui.do("x", r"\n▌ x\n")
     assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
-    ui.do(CTRL_C + "see @", r"❯ a\.txt [^\n]*│ plain")
-    ui.do(DOWN, r"❯ two\.png +\S+ +│ ▀+(\n +│ ▀+)+" if ABLE else r"│ an image")
-    ui.do(UP, r"❯ a\.txt [^\n]*│ plain")
+    ui.do(CTRL_C + "see @", r"❯ ≡ a\.txt [^\n]*│ plain")
+    ui.do(DOWN, r"❯ ▣ two\.png +\S+ +│ ▀+(\n +│ ▀+)+" if ABLE else r"│ an image")
+    ui.do(UP, r"❯ ≡ a\.txt [^\n]*│ plain")
     assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
     assert not pictures_in(ui.t.raw) and not os.listdir(tmp), os.listdir(tmp)
     # It can be turned off, and a terminal without the colors has none.
@@ -945,7 +980,7 @@ def test_tui_nested_threads(box):
     see(r"context  tools    time    cost\n +◆ main .*\n ❯ ├─◆ lead .*\n   │ ├─◆ deep .*\d+% +3 .*\n   │ ╰─◆ other .*\n   ╰─◆ last ")
     see(r"── lead ─[\s\S]*2 threads under it  2 not done")
     t.send(DOWN)
-    see(r"── deep ─[\s\S]*• 3 tools  2 bash · 1 read *\n +✦ 1 skill  tidy *\n +≡ .* · trunk  github\.com/acme/shop")
+    see(r"── deep ─[\s\S]*• 3 tools  2 bash · 1 read *\n +✦ 1 skill  tidy *\n +▸ .* · trunk  github\.com/acme/shop")
     assert "secret" not in t.screen.text(), t.screen.text()
     t.send(TAB)
     see(r"\nEveryone is back\.")
@@ -1019,7 +1054,7 @@ def test_tui_menu(box):
     ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")
     ui.do("/hotkeys\r", r"In /tree[\s\S]*In lists[\s\S]*In /tree")
     # Files, by their name.
-    ui.do("see @gui", r"❯ docs/guide\.md")
+    ui.do("see @gui", r"❯ ≡ docs/guide\.md")
     ui.do(ENTER, r"▌ see @docs/guide\.md\n")
     ui.do("and @other" + TAB, r'and @"docs/other file\.md"\n')
     ui.do(CTRL_C)

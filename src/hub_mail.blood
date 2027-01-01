@@ -56,23 +56,13 @@ fn user_line(number: u64, text: str, lead: u64, behavior: str, images: Vec<Block
 }
 
 priv fn hand_over(mut h: Hub, i: u64, move line: str) needs { Sys } {
-    if h.threads[i].on_hold() {
-        // Whoever writes to it lets it go on, with what it had left.
-        h.threads[i].halt = .Not
-        h.threads[i].unacked = prompts_in(h.threads[i].held)
-        if h.threads[i].preparing { h.threads[i].status = .Queued }
-    }
+    h.threads[i].hear()
     h.threads[i].unacked += 1
     if h.threads[i].status == .Queued {
         h.threads[i].held.push(line)
         return
     }
-    if h.threads[i].wait is .None {
-        h.threads[i].status = .Running
-        h.threads[i].ended_ms = 0
-        h.threads[i].error = ""
-        if h.threads[i].started_ms == 0 { h.threads[i].started_ms = mono_ms() }
-    }
+    if h.threads[i].wait is .None { h.threads[i].begin(mono_ms()) }
     if h.workers[i] is .None || h.threads[i].closing {
         h.threads[i].held.push(line)
         if !h.threads[i].closing && !launch(mut h, i) { session_lost(mut h, i, "") }
@@ -155,7 +145,7 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
         .None => return,
     }
     h.threads[i].paused = true
-    h.threads[i].wait = .None
+    h.threads[i].drop_wait()
     if i == 0 {
         stop_grind(mut h, "you stopped it")
         stop_delusion(mut h, "you stopped it")
@@ -179,18 +169,16 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
     for child in children { count += h.stop(child) }
     let working: bool = h.threads[i].status.unfinished()
     let paused: bool = h.threads[i].on_hold()
-    h.threads[i].halt = .Not
-    h.threads[i].held = []
+    h.threads[i].forget_rest()
     h.threads[i].inbox = []
-    h.threads[i].wait = .None
+    h.threads[i].drop_wait()
     h.threads[i].unacked = 0
     h.threads[i].activity = ""
     h.threads[i].direct = []
     h.threads[i].owes = false
     if working {
         count += 1
-        h.threads[i].status = .Stopped
-        h.threads[i].ended_ms = mono_ms()
+        h.threads[i].end(.Stopped, mono_ms())
         taker_over(mut h, i)
         hub_record(mut h, i)
         announce(mut h, i, "stopped")
@@ -264,9 +252,7 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     } else {
         status
     }
-    h.threads[i].status = outcome
-    h.threads[i].activity = ""
-    h.threads[i].ended_ms = mono_ms()
+    h.threads[i].end(outcome, mono_ms())
     announce(mut h, i, outcome.text())
     if i == 0 { return }
     hub_record(mut h, i)
@@ -322,10 +308,7 @@ fn answer(mut h: Hub, i: u64, call_id: str, text: str, is_error: bool) needs { s
 
 /// Answers the `thread_wait` of session `p` with what there is.
 fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
-    let wait: Wait = match std.mem.replace(mut h.threads[p].wait, .None) {
-        .Some(w) => w,
-        .None => return,
-    }
+    let wait: Wait = h.threads[p].wait_over() ?? return
     let parts: Vec<(str, str)> = []
     let working: Vec<str> = []
     if reason.len() > 0 { parts.push(("", reason.clone())) }
@@ -358,7 +341,6 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
         }
     }
     if working.len() > 0 { parts.push(("", "Not finished yet: ${std.text.join(working, ", ")}")) }
-    h.threads[p].status = .Running
     answer(mut h, p, wait.call_id, std.text.join(fit_reports(parts), "\n\n"), false)
 }
 
@@ -397,14 +379,14 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     // The end of a turn that the limit cut, when the user has already let it go on.
     if h.threads[i].halting && !h.threads[i].on_hold() && h.capped.len() == 0 { return }
     if h.threads[i].status == .Stopped { return }
-    h.threads[i].wait = .None
+    h.threads[i].drop_wait()
     h.threads[i].activity = ""
     // What the limit cut goes on later.
     if i == 0 && !h.threads[0].on_hold() { questions_over(mut h) }
     if h.capped.len() > 0 && (aborted || h.threads[i].error.len() > 0) { h.threads[i].error = h.capped.clone() }
     let id: str = h.threads[i].id.clone()
     if !aborted && h.capped.len() == 0 && (busy_children(h, id) || h.threads[i].inbox.len() > 0) {
-        h.threads[i].status = .Waiting
+        h.threads[i].rest()
         announce(mut h, i, "waiting")
         return
     }
@@ -445,7 +427,7 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     // One that waits for its turn gets another process when it comes.
     if h.threads[i].status == .Queued { return }
     let status: ThreadStatus = h.threads[i].status
-    h.threads[i].wait = .None
+    h.threads[i].drop_wait()
     h.threads[i].unacked = 0
     if status == .Stopped { return }
     if i == 0 {
@@ -456,7 +438,7 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
         } else {
             "The session process exited"
         }
-        h.threads[0].status = .Failed
+        h.threads[0].end(.Failed, mono_ms())
         announce(mut h, 0, "failed")
         return
     }
@@ -535,9 +517,7 @@ fn requeue(mut h: Hub, i: u64) -> bool {
     if i == 0 || h.threads[i].status.unfinished() { return false }
     let (active, rushing) = at_work(h)
     if (if h.threads[i].rush { rushing } else { active }) < turn_limit(h, i) { return false }
-    h.threads[i].status = .Queued
-    h.threads[i].ended_ms = 0
-    h.threads[i].error = ""
+    h.threads[i].line_up()
     true
 }
 
@@ -545,8 +525,7 @@ fn requeue(mut h: Hub, i: u64) -> bool {
 /// have its process; one that hasn't gets it now, as its folder may not have been there earlier.
 priv fn take_turn(mut h: Hub, i: u64) -> bool needs { Sys } {
     let again: bool = h.threads[i].started_ms > 0
-    h.threads[i].status = .Running
-    if !again { h.threads[i].started_ms = mono_ms() }
+    h.threads[i].begin(mono_ms())
     if h.workers[i] is .None { return launch(mut h, i) }
     if !again {
         unwatch(mut h, i)
@@ -572,9 +551,7 @@ fn start_queued(mut h: Hub) needs { Sys } {
             announce(mut h, i, "started")
         } else if active + rushing > 0 {
             // Most likely there is no room for more processes: it can go when another one ends.
-            h.threads[i].status = .Queued
-            h.threads[i].started_ms = since
-            h.threads[i].error = ""
+            h.threads[i].miss_turn(since)
             h.full_until = mono_ms() + 500
             return
         } else {
