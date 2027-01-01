@@ -231,13 +231,18 @@ def test_crew_beside_a_grind(box):
     """The tries of a grind are in its own view, once each; other threads that work meanwhile keep their block."""
     project(box)
     t, see = start(box, rows=60)
-    jobs = [call("thread_spawn", task=scn(call("bash", command=f"sleep {n}"), say("over")), name=f"job-{n}") for n in (4, 5)]
+    # They work until the test has seen them beside the second try, which waits for them in turn.
+    seen, over = os.path.join(box.root, "seen"), os.path.join(box.root, "over")
+    until = lambda mark: f"for i in $(seq 600); do [ -e '{mark}' ] && break; sleep 0.1; done"
+    jobs = [call("thread_spawn", task=scn(call("bash", command=until(seen)), say("over")), name=f"job-{n}") for n in (4, 5)]
     t.send(scn({"parallel": jobs}, say("They are on their way.")) + ENTER)
     see(r"2 threads .* 0 of 2")
-    t.send(grind(box, "sleep 1; echo 60 > value.txt", "sleep 1.5; echo 80 > value.txt", patience=1) + ENTER)
-    text = see(r"\n\S Grinding .*\n╰─● try 2 .*\n  100 ms → 60 ms .*\n(?:.*\n){4}\n2 threads  ░+  0 of 2 .*\n├─● job-4 .*\n╰─● job-5 .*\n\n▌")
+    t.send(grind(box, "sleep 1; echo 60 > value.txt", f"{until(over)}; echo 80 > value.txt", patience=1) + ENTER)
+    text = see(r"\n\S Grinding .*\n╰─● try 2 .*\n  100 ms → 60 ms .*\n(?:.*\n){4}\n2 threads  ░+  0 of 2 .*\n├─● job-4 .*\n╰─● job-5 .*\n\n▌", 40)
     assert len(re.findall(r"● try \d", text)) == 1 and len(re.findall(r"try 1\b", text[text.rindex("SCN>>"):])) == 1, text
+    open(seen, "w").close()
     text = see(r"✓ 2 threads  2 of 2 .*\n╰─job-4  job-5 ", 15)
-    see(r"Done grinding\s+100 ms → 60 ms")
+    open(over, "w").close()
+    see(r"Done grinding\s+100 ms → 60 ms", 30)
     assert "3 threads" not in text and "4 threads" not in text, text
     end(t)

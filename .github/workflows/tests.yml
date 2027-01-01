@@ -72,6 +72,10 @@ jobs:
         if: matrix.part == 2
         run: python3 tests/install.py
 
+      - name: Cleaning up loses nothing
+        if: matrix.part == 2
+        run: python3 tests/cleanup.py
+
       - name: Install pi, to compare with it
         run: |
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@$PI_VERSION"

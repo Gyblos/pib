@@ -202,7 +202,7 @@ def test_projects_own_model(box):
     """The model of a project is for its new chats, however pib starts there."""
     keep(box, {"name": "Here", "folder": box.work, "model": "mockthr/mock-model"})
     t = start(box)
-    assert "mockthr/mock-model" in t.screen.text()
+    assert t.wait_for(r"mockthr/mock-model", 5), t.screen.text()
     do(t, "/model mock/mock-model\r", r"▌ mock/mock-model")
     do(t, scn(say("kept")) + "\r", r"kept\s*\n")
     end(t)
@@ -211,7 +211,7 @@ def test_projects_own_model(box):
     assert t.wait_for(r"▌ mock/mock-model", 10), t.screen.text()
     end(t)
     t = start(box, "--model", "mock/mock-model")
-    assert re.search(r"▌ mock/mock-model", t.screen.text()), t.screen.text()
+    assert t.wait_for(r"▌ mock/mock-model", 5), t.screen.text()
     end(t)
 
 
@@ -454,7 +454,13 @@ def test_projects_run_nothing_of_the_repository(box):
     git(bad, "config", "filter.y.clean", program)
     box.write(".gitattributes", "* filter=y\n", bad)
     os.utime(bad + "/notes.txt")
-    until(t, lambda: "+1" not in row(t, "Bad"), 12)
+    # A pib that has just started asks git right away; one that has asked already waits longer the slower
+    # that git was. The branch comes with the count, so once it is there nothing more is to come.
+    t.close(0)
+    assert not os.path.exists(trap), open(trap).read()
+    t = start(box)
+    do(t, "/projects\r", r"Bad .*· main")
+    assert "+1" not in row(t, "Bad"), t.screen.text()
     t.close(0)
     assert not os.path.exists(trap), open(trap).read()
 
