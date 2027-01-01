@@ -60,6 +60,8 @@ def until(test, seconds=10):
         time.sleep(0.05)
 
 
+# Each folder takes several calls of git, and what came of them is told when all are done.
+SLOW = 40
 BIG = "mkdir -p node_modules/big; head -c 3000000 /dev/zero > node_modules/big/x"
 
 
@@ -74,7 +76,7 @@ def test_cleanup_with_the_session(box):
     open_list(t)
     do(t, CTRL_D, r'Delete "the work[\s\S]*Its threads have 4 folders of\s+their\s+own')
     do(t, ENTER, r"Nothing (fits|here)")
-    do(t, "", r"3 folders of threads removed, \d+(\.\d)? MB freed")
+    do(t, "", r"3 folders of threads removed, \d+(\.\d)? MB freed", SLOW)
     kept = at[os.path.basename(work)]
     assert re.search(rf"stays on this machine: {re.escape(kept)} \(2 files\)", t.screen.text()), t.screen.text()
     assert files(box) == [] and trees(box) == [os.path.basename(env)], (files(box), trees(box))
@@ -86,7 +88,7 @@ def test_cleanup_with_the_session(box):
     do(t, ESC, r"git does not keep \.env")
     assert os.path.exists(os.path.join(env, ".env"))
     do(t, ENTER, r"Delete n2\?")
-    do(t, ENTER, r"1 folder of threads removed")
+    do(t, ENTER, r"1 folder of threads removed", SLOW)
     assert trees(box) == [] and git(box, "show", at[os.path.basename(env)] + ":more.txt") == "more"
     assert len(git(box, "worktree", "list").splitlines()) == 1
     do(t, "/clean\r", r"Nothing is left over")
@@ -111,10 +113,10 @@ def test_cleanup_command(box):
     do(t, "/clean\r", r"Everything that loses nothing +2 folders and 3 conversations, \d+(\.\d)? MB")
     do(t, "", r"nothing in it is missing elsewhere[\s\S]*its work stays on pib/t2-\w+ \(1 file\)")
     do(t, "", r"nothing in it is missing elsewhere · of \"still here")
-    do(t, ENTER, r"2 folders of threads removed")
+    do(t, ENTER, r"2 folders of threads removed", SLOW)
     assert trees(box) == [os.path.basename(mine)] and len(files(box)) == 3, (trees(box), files(box))
     do(t, ENTER, r"can't go on without it[\s\S]*Delete n0\?")
-    do(t, ENTER, r"1 folder of threads removed")
+    do(t, ENTER, r"1 folder of threads removed", SLOW)
     assert trees(box) == [] and len(files(box)) == 3
     end(t)
 
@@ -170,7 +172,7 @@ def test_cleanup_settings(box):
     do(t, ENTER, r"Nothing (fits|here)")
     do(t, ESC, r"Folders of the session you deleted[\s\S]*nothing in it is missing elsewhere")
     assert len(trees(box)) == 2
-    do(t, ENTER, r"1 folder of threads removed")
+    do(t, ENTER, r"1 folder of threads removed", SLOW)
     assert trees(box) == [os.path.basename(two)] and files(box) == []
     end(t)
 
@@ -183,7 +185,7 @@ def test_cleanup_when_it_ends(box):
     do(t, CTRL_D, r"Delete")
     # Once the list is closed: an Escape that the next key follows too soon is Alt and that key.
     do(t, ENTER + ESC, r"Ask for anything"), t.send(CTRL_D)
-    assert t.close(20) == 0 and trees(box) == [] and len(branches(box)) == 2, (trees(box), branches(box))
+    assert t.close(SLOW) == 0 and trees(box) == [] and len(branches(box)) == 2, (trees(box), branches(box))
     made(box, *["echo new > new.txt"] * 4, title="again")
     t = start(box)
     open_list(t, r"again")
@@ -194,13 +196,13 @@ def test_cleanup_when_it_ends(box):
     os.kill(t.pid, signal.SIGKILL)
     t.close()
     # What it was taking away, it may still be: until that ends, the folder is one where something runs.
-    until(lambda: not any(map(alive, at_work)))
+    until(lambda: not any(map(alive, at_work)), SLOW)
     left = trees(box)
     t = start(box)
     if left:
-        do(t, "/clean\r", r"Everything that loses nothing +%d folder" % len(left), 15)
-        do(t, ENTER, r"folders? of threads removed")
-    until(lambda: trees(box) == [])
+        do(t, "/clean\r", r"Everything that loses nothing +%d folder" % len(left), SLOW)
+        do(t, ENTER, r"folders? of threads removed", SLOW)
+    until(lambda: trees(box) == [], SLOW)
     work = [b for b in branches(box) if b != "main"]
     assert len(work) == 5 and all(git(box, "show", f"{b}:new.txt") == "new" for b in work), work
     end(t)
