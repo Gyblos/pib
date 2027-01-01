@@ -69,16 +69,15 @@ priv fn Hub.new_question(mut h: Hub, text: str) -> u64 needs { Sys } {
 // The main session
 
 /// Gives the main session a question. While it works, it reads it at its next step.
-fn Hub.ask_main(mut h: Hub, text: str, behavior: str) -> str needs { Sys } {
+fn Hub.ask_main(mut h: Hub, text: str, images: Vec<Block>, behavior: str) -> str needs { Sys } {
     let k: u64 = h.new_question(text)
-    h.send_question(k, behavior)
+    h.send_question(k, images, behavior)
     h.questions[k].id.clone()
 }
 
-priv fn Hub.send_question(mut h: Hub, k: u64, behavior: str) needs { Sys } {
-    let none: Vec<Block> = []
+priv fn Hub.send_question(mut h: Hub, k: u64, images: Vec<Block>, behavior: str) needs { Sys } {
     let text: str = "${h.questions[k].text}${route_note(h.questions[k].id, h.can_swarm("thread_spawn"))}"
-    let _ = h.prompt_for("main", text, .None, none, behavior)
+    let _ = h.prompt_for("main", text, .None, images, behavior)
 }
 
 /// The main session goes on with what the user just said, which may be several things at once.
@@ -167,9 +166,9 @@ fn Hub.tell_with(mut h: Hub, id: str, said: str, images: Vec<Block>, behavior: s
 }
 
 /// The same from the main chat, where the question stays with a line under it.
-fn Hub.ask_thread(mut h: Hub, id: str, said: str, behavior: str) -> str needs { Sys } {
+fn Hub.ask_thread(mut h: Hub, id: str, said: str, images: Vec<Block>, behavior: str) -> str needs { Sys } {
     let i: u64 = h.find(id) ?? return ""
-    if !h.tell_directly(id, said, behavior) { return "" }
+    if !h.tell_with(id, said, images, behavior) { return "" }
     let k: u64 = h.new_question(said)
     h.questions[k].direct = true
     h.give_question(k, i, false)
@@ -178,13 +177,14 @@ fn Hub.ask_thread(mut h: Hub, id: str, said: str, behavior: str) -> str needs { 
 
 /// Starts a thread for what the user said, without asking the main session. It knows what was said
 /// there. The limits are the same as for a thread that the model starts.
-fn Hub.open_thread(mut h: Hub, said: str) -> Result<str, str> needs { Sys } {
+fn Hub.open_thread(mut h: Hub, said: str, images: Vec<Block>) -> Result<str, str> needs { Sys } {
     if !h.can_swarm("thread_spawn") { return .Err("The thread tools are off, so there are no new threads") }
     let args: std.json.Value = j_parse("{\"task\":${j_quote(said)},\"name\":${j_quote(few_words(said))},\"context\":\"fork\"}") ?? .Null
     let problem: str = spawn_problem(h, 0, args)
     if problem.len() > 0 { return .Err(problem) }
     let t: u64 = enlist_thread(mut h, 0, args)
     h.threads[t].direct = [brief(said, 300)]
+    h.threads[t].pictures = images.clone()
     let k: u64 = h.new_question(said)
     h.questions[k].direct = true
     h.give_question(k, t, true)
@@ -263,10 +263,10 @@ fn Hub.move_question(mut h: Hub, id: str, to: str) -> str needs { Sys } {
     h.questions[k].ended = 0
     h.questions[k].direct = to != "main"
     if to == "main" {
-        h.send_question(k, "steer")
+        h.send_question(k, [], "steer")
     } else if to == "new" {
         // The question keeps its place: the one that comes with the thread is not needed.
-        match h.open_thread(text) {
+        match h.open_thread(text, []) {
             .Ok(_) => {
                 let _ = h.questions.pop() ?? return ""
                 h.give_question(k, h.threads.len() - 1, true)

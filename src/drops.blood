@@ -1,0 +1,244 @@
+/// Files and folders dropped on the terminal. It pastes their paths, each in its own way; the box
+/// shows a short name instead, and an image goes with the message, so that the model sees it.
+namespace pib;
+
+/// The size that model providers take of an image, before it is written as text.
+priv const IMAGE_LIMIT: u64 = 3500000
+/// No more is read of one to make it smaller.
+priv const IMAGE_MOST: u64 = 60000000
+/// The columns of a name in the box.
+priv const LABEL_WIDTH: u64 = 32
+
+/// The words of `text` as a shell would take them, or nothing if it is not written as one.
+priv fn shell_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let none: Vec<str> = []
+    let word: std.bytes.Bytes = std.bytes.Bytes.new()
+    let inside: bool = false
+    let quote: u8 = 0
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len() {
+        let c: u8 = b[i]
+        if quote == 0 && (c == ' ' || c == '\n' || c == '\t') {
+            if inside { out.push(word.to_str() ?? return none) }
+            word = std.bytes.Bytes.new()
+            inside = false
+        } else if quote == 0 && (c == '\'' || c == '"') {
+            quote = c
+            inside = true
+        } else if quote > 0 && c == quote {
+            quote = 0
+        } else if c == '\\' && quote != '\'' && i + 1 < b.len() {
+            i += 1
+            word.push_byte(b[i])
+            inside = true
+        } else {
+            word.push_byte(c)
+            inside = true
+        }
+        i += 1
+    }
+    if quote > 0 { return none }
+    if inside { out.push(word.to_str() ?? return none) }
+    out
+}
+
+priv fn hex_of(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// The path of a `file://` address, or the word as it is; "" if it is not a path from the root or from home.
+priv fn plain_path(word: str, home: str) -> str {
+    if word.starts_with("~/") { return std.path.join(home, word[2..].clone()) }
+    if word.starts_with("/") { return word.clone() }
+    if !word.starts_with("file://") { return "" }
+    let from: u64 = find_at(word, "/", 7) ?? return ""
+    let b: [u8] = word
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = from
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() && hex_of(b[i + 1]) is .Some(high) && hex_of(b[i + 2]) is .Some(low) {
+            out.push_byte(high * 16 + low)
+            i += 3
+        } else {
+            out.push_byte(b[i])
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn all_there(words: Vec<str>, home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for w in words {
+        let path: str = plain_path(w, home)
+        while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+        if path.len() < 2 || path.contains("\n") || !path_exists(path) { return [] }
+        out.push(path)
+    }
+    out
+}
+
+/// The files and folders that a paste is the paths of, if it is nothing else and all are there.
+fn dropped_paths(pasted: str, home: str) -> Vec<str> needs { std.sys.Fs } {
+    let text: str = pasted.trim().clone()
+    if text.len() == 0 || text.len() > 20000 { return [] }
+    let found: Vec<str> = all_there(shell_words(text), home)
+    if found.len() > 0 { return found }
+    // Some terminals, and the clipboard, write them as they are, spaces and all.
+    all_there(std.text.split(text, "\n"), home)
+}
+
+priv fn cut_name(name: str) -> str {
+    if text_width(name) <= LABEL_WIDTH { return name.clone() }
+    // The ending says what it is.
+    let dot: u64 = std.text.rfind(name, ".") ?? name.len()
+    let ending: str = if name.len() - dot <= 8 { name[dot..].clone() } else { "" }
+    "${cut_text(name[0..name.len() - ending.len()].clone(), LABEL_WIDTH - text_width(ending))}$ending"
+}
+
+priv fn folder_above(path: str) -> str { path[0..std.text.rfind(path, "/") ?? 0].clone() }
+
+/// A name for it that nothing else in the box has.
+priv fn label_for(mark: str, path: str, ending: str, taken: Vec<Drop>) -> str {
+    let name: str = one_line(cut_name(last_part(path)))
+    let tries: Vec<str> = ["$mark $name$ending", "$mark ${one_line(cut_name(last_part(folder_above(path))))}/$name$ending"]
+    for n in 2..100 { tries.push("$mark $name$ending ($n)") }
+    for label in tries {
+        let free: bool = true
+        for d in taken { free = free && (d.label != label || d.path == path) }
+        if free { return label.clone() }
+    }
+    "$mark $path$ending"
+}
+
+/// What the model reads: the path from the project, or the whole one, in quotes if it has spaces.
+priv fn sent_path(path: str, cwd: str) -> str {
+    let near: str = if cwd.len() > 1 && path.starts_with("$cwd/") { path[cwd.len() + 1..].clone() } else { path.clone() }
+    if near.contains(" ") || near.contains("\u{202f}") { "\"$near\"" } else { near }
+}
+
+/// The start of a file, enough to know what it is.
+priv fn head_of(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        // What is not a plain file could make pib wait for ever.
+        if std.sys.Fs.stat(path)?.mode & 61440u16 != 32768u16 { return [] }
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 16, mut bytes)?
+    } catch {
+        std.sys.IoError { .. } => return [],
+    }
+    let out: Vec<u8> = []
+    for c in bytes.view_of() { out.push(c) }
+    out
+}
+
+/// An image that no provider takes as it is, or is too big, as a smaller one.
+priv const SHRINK: str = r#"if [ "$(uname)" = Darwin ]; then exec sips -Z 2000 -s format jpeg -s formatOptions 85 "$1" --out "$2"; fi
+for tool in magick convert; do
+  if command -v $tool >/dev/null 2>&1; then exec $tool "$1[0]" -auto-orient -resize '2000x2000>' -quality 85 "jpg:$2"; fi
+done
+exit 1"#
+
+priv fn picture(path: str, size: u64) -> (Option<Block>, bool) needs { Sys } {
+    let mime: str = image_mime(head_of(path))
+    if mime.len() > 0 && mime != "image/bmp" && size <= IMAGE_LIMIT { return (image_from(path), false) }
+    if size > IMAGE_MOST { return (.None, false) }
+    let file: str = std.path.join(env_get("TMPDIR") ?? "/tmp", "pib-smaller-${random_hex(8)}.jpg")
+    let made: bool = if run_quietly("sh", ["-c", SHRINK, "pib", path.clone(), file.clone()], 15) is .Some(done) { done.0 == 0 } else { false }
+    let out: Option<Block> = if made { image_from(file) } else { .None }
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => {} }
+    (if out is .Some(b) && b.text.len() > IMAGE_LIMIT / 3 * 4 + 4 { .None } else { out }, true)
+}
+
+priv fn image_from(path: str) -> Option<Block> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let mime: str = image_mime(if bytes.len() < 16 { bytes[0..bytes.len()] } else { bytes[0..16] })
+    if mime.len() == 0 { .None } else { .Some(image_block(base64_text(bytes), mime)) }
+}
+
+priv fn is_picture(path: str) -> bool needs { std.sys.Fs } {
+    if image_mime(head_of(path)).len() > 0 { return true }
+    let name: str = std.text.lower(path)
+    for ending in [".heic", ".heif", ".tiff", ".tif"] { if name.ends_with(ending) { return true } }
+    false
+}
+
+/// What to put in the box for each path, and the images among them. They are read now: the preview
+/// that macOS shows of a screenshot is deleted once it was dropped.
+fn take_drops(paths: Vec<str>, cwd: str, home: str, had: Vec<Drop>) -> (Vec<Drop>, Vec<(str, Block)>) needs { Sys } {
+    let out: Vec<Drop> = []
+    let pictures: Vec<(str, Block)> = []
+    let taken: Vec<Drop> = had.clone()
+    for path in paths {
+        let folder: bool = is_directory(path)
+        let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+        let image: bool = !folder && is_picture(path)
+        let note: str = if folder { "folder" } else if image { "image, ${format_size(size)}" } else { format_size(size) }
+        if image {
+            let (block, smaller) = picture(path, size)
+            if block is .Some(b) {
+                pictures.push((path.clone(), b))
+                if smaller { note = "$note, sent smaller" }
+            } else { note = "$note, too big to show: the model gets its path" }
+        } else if !(cwd.len() > 1 && path.starts_with("$cwd/")) {
+            note = "$note · in ${short_path(folder_above(path), home)}"
+        }
+        let d: Drop = Drop { label: label_for(if image { "▣" } else if folder { "▸" } else { "≡" }, path, if folder { "/" } else { "" }, taken), path: path.clone(), text: sent_path(path, cwd), note }
+        taken.push(d.clone())
+        out.push(d)
+    }
+    (out, pictures)
+}
+
+/// The lines under the box. `unseen` is why the model gets no images, or "".
+fn drop_lines(drops: Vec<Drop>, pictures: Vec<(str, Block)>, unseen: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if drops.len() == 0 || width < 20 { return out }
+    let most: u64 = if drops.len() > 5 { 4 } else { drops.len() }
+    for k in 0..most {
+        let seen: bool = false
+        for (path, _) in pictures { seen = seen || path == drops[k].path }
+        let more: str = if !seen { "" } else if unseen.len() > 0 { " · $unseen" } else { " · the model sees it" }
+        out.push("  ${cut_text("$ROSE${drops[k].label}$PLAIN  $DIM${drops[k].note}$more$PLAIN", width - 3)}")
+    }
+    if drops.len() > most { out.push("  ${DIM}and ${drops.len() - most} more$PLAIN") }
+    out
+}
+
+test "dropped paths are read as each terminal writes them" {
+    provide { std.sys.Host } {
+        let dir: str = "/tmp/pib drop test"
+        try {
+            std.sys.Fs.make_dir_all("$dir/año (1)")?
+            std.sys.Fs.write("$dir/a b.txt", std.bytes.of_str("x"))?
+            std.sys.Fs.write("$dir/it's.txt", std.bytes.of_str("x"))?
+        } catch {
+            std.sys.IoError { .. } => { assert false },
+        }
+        let one: str = "$dir/a b.txt"
+        for written in ["/tmp/pib\\ drop\\ test/a\\ b.txt ", "'$one'", "\"$one\"", one.clone(), "file:///tmp/pib%20drop%20test/a%20b.txt\n", "file://host/tmp/pib%20drop%20test/a%20b.txt"] {
+            assert dropped_paths(written, "/none") == [one.clone()]
+        }
+        assert dropped_paths("/tmp/pib\\ drop\\ test/it\\'s.txt /tmp/pib\\ drop\\ test/año\\ \\(1\\)/ ", "/none") == ["$dir/it's.txt", "$dir/año (1)"]
+        assert dropped_paths("$one\n$dir/it's.txt", "/none") == [one.clone(), "$dir/it's.txt"]
+        assert dropped_paths("~/a\\ b.txt", dir) == [one.clone()]
+        for other in ["", "/", "a b.txt", "look at '$one'", "'$one", "/tmp/pib-not-there", "$one /tmp/pib-not-there", "http://x/tmp"] { assert dropped_paths(other, "/none").len() == 0 }
+        try { std.sys.Fs.remove_tree(dir)? } catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+test "what is dropped gets a short name that nothing else has" {
+    let had: Vec<Drop> = [Drop { label: "▣ a.png", path: "/x/one/a.png", text: "" }, Drop { label: "▣ two/a.png", path: "/x/two/a.png", text: "" }]
+    assert label_for("▣", "/x/one/a.png", "", had) == "▣ a.png" && label_for("≡", "/x/a.png", "", had) == "≡ a.png"
+    assert label_for("▣", "/y/two/a.png", "", had) == "▣ a.png (2)" && label_for("▸", "/x/api", "/", had) == "▸ api/"
+    let long: str = cut_name("${std.text.repeat("long name ", 9)}.png")
+    assert text_width(long) <= 32 && long.ends_with(".png")
+    assert sent_path("/w/src/a.ts", "/w") == "src/a.ts" && sent_path("/wide/a b.ts", "/w") == "\"/wide/a b.ts\""
+}

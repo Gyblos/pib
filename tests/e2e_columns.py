@@ -80,6 +80,34 @@ def test_columns_at_files(box):
     end(t)
 
 
+def test_columns_drop(box):
+    """An image that is dropped reaches whoever gets the message: the main session, a thread or a new one."""
+    from e2e import PNG
+    from e2e_tui import drop
+    shot = box.write("shot.png", PNG)
+    t, see = view(box)
+    seen = lambda what: [q["images"] for q in box.mock.requests() if what in (q.get("lastUser") or "")]
+    t.send("first " + drop(shot))
+    see(r"▌ first ▣ shot\.png [\s\S]*▣ shot\.png  image, \d+B · the model sees it")
+    t.send(ENTER)
+    see(r"noted: first")
+    assert seen("first shot.png") == [1], seen("first shot.png")
+    t.send(scn(spawn("hero", say("The hero is ready.")), say("On its way.")) + ENTER)
+    see(r"The hero is ready\.[\s\S]*noted: Report from")
+    t.send(TAB)
+    see(r"▌ to a new thread ")
+    t.send("second " + drop(shot) + ENTER)
+    see(r"╰─✓ second [\s\S]*answered in")
+    # The thread has the image of what was said before, and its own.
+    assert seen("second shot.png") == [2], seen("second shot.png")
+    t.send(TAB + TAB)
+    see(r"▌ to (hero|second[^,]*), directly")
+    t.send("third " + drop(shot) + ENTER)
+    see(r"noted: third")
+    assert seen("third shot.png")[0] in (1, 3), seen("third shot.png")
+    end(t)
+
+
 def test_columns_direct(box):
     """The user talks to a thread in its own chat. The main session is not woken, and gets a note with its next message."""
     t, see = view(box)

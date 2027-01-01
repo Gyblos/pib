@@ -62,6 +62,14 @@ Commands, their arguments and files after `@` are offered while you type: the ar
 
 Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
 
+### Dropping files
+
+Drop files or folders on the terminal, as many as you want, or paste them with Ctrl+V. The box shows a short name, such as `▣ mockup.png`, and the model gets the path. Backspace takes the whole name out.
+
+Images go with the message, so the model sees them at once, also the preview of a screenshot that macOS deletes right after. One that is too big for providers, or in a format they don't take such as HEIC, goes smaller: macOS does that by itself, and Linux with ImageMagick. Under the box you see what happens to each one.
+
+After `!`, or where a command takes a path, such as `/import`, you get the path as it is.
+
 ### Keys
 
 The keys are pi's; `/hotkeys` lists them all.
