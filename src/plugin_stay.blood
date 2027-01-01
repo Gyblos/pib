@@ -109,8 +109,10 @@ priv fn Stayers.place_of(mut c: Stayers, p: Plugin) -> u64 {
 }
 
 /// Starts `p`, unless it is running. Returns why it can't, or "".
-pub fn Stayers.start(mut c: Stayers, p: Plugin, program: str, cwd: str, secrets: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.os.Libc } {
+pub fn Stayers.start(mut c: Stayers, p: Plugin, program: str, cwd: str, secrets: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock, std.os.Libc } {
     let k: u64 = c.place_of(p)
+    // It may have died since it was last looked at, and a question to it would be lost.
+    c.go_on(k, 0)
     if c.all[k].child is .Some(_) { return "" }
     if c.all[k].deaths >= MOST_DEATHS { return "it ended $MOST_DEATHS times, so this session does not start it again. /reload does" }
     let cmd: std.sys.Command = std.sys.command(program)
@@ -185,11 +187,14 @@ priv fn Stayers.go_on(mut c: Stayers, k: u64, wait_ns: u64) needs { std.sys.Proc
         .None => return,
     }
     if c.all[k].input.len() > 0 { feed(mut child, mut c.all[k].input) }
-    let eof: bool = drain_out(mut child, mut c.all[k].out, wait_ns)
+    // Something that it started may hold its output open after it has died. This is asked before reading,
+    // so that all it wrote is read.
+    let gone: Option<std.sys.Exit> = try { child.try_wait()? } catch { std.sys.IoError { .. } => .None }
+    let eof: bool = drain_out(mut child, mut c.all[k].out, if gone is .Some(_) { 0 } else { wait_ns })
     read_errors(mut child, mut c.all[k].errors)
     let exit: Option<std.sys.Exit> = try {
         // It closes its output a moment before it ends, and how it ended is worth that moment.
-        if eof { child.wait_within(100000000)? } else { .None }
+        if gone is .None && eof { child.wait_within(100000000)? } else { gone }
     } catch {
         std.sys.IoError { .. } => .None,
     }
@@ -209,7 +214,7 @@ priv fn Stayers.go_on(mut c: Stayers, k: u64, wait_ns: u64) needs { std.sys.Proc
     }
     if c.all[k].out.len() > ANSWER_LIMIT {
         c.end(k, "it wrote more than ${format_size(ANSWER_LIMIT)}")
-    } else if eof {
+    } else if eof || exit is .Some(_) {
         let how: str = match exit {
             .Some(.Signal(n)) => "it crashed with signal $n",
             .Some(.Code(n)) => "it ended with code $n",

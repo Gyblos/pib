@@ -277,6 +277,31 @@ def test_plugin_stays_and_dies(box):
     until("the end of what it started", lambda: not alive(int(open(os.path.join(box.root, "child")).read())))
 
 
+def test_plugin_stays_and_leaves_a_child(box):
+    """One that was killed is started again for the next question, also when what it had started holds its output open."""
+    allow(box, stays(box, "gate", hears("tool_call", name="bash"), ANSWER, first=f"sleep 300 & echo $! >> {box.root}/child"))
+    with Client(box, "--no-session") as c:
+        for n in (1, 2):
+            began = time.time()
+            c.ask("prompt", message=scn(call("bash", command=f"echo > ok{n}"), say("END")))
+            c.until(type="agent_settled")
+            assert time.time() - began < 3 and os.path.exists(os.path.join(box.work, f"ok{n}")), results(box.mock.requests())
+            assert len(pids_of(box, "gate")) == n
+            if n == 1:
+                os.kill(pids_of(box, "gate")[0], signal.SIGKILL)
+        assert any("it crashed with signal 9" in json.dumps(e) for e in c.seen), c.seen
+        # What the first one had left goes with it.
+        left = [int(pid) for pid in open(box.root + "/child").read().split()]
+        until("the end of what it had started", lambda: not alive(left[0]))
+        assert len(left) == 2 and alive(left[1]), left
+        # One that dies with a question at hand doesn't make it wait for its time.
+        began = time.time()
+        c.ask("prompt", message=scn(call("bash", command="echo expire > no"), say("END")))
+        c.until(type="agent_settled")
+        assert time.time() - began < 3 and "it ended with code 9" in results(box.mock.requests()[-1:]), results(box.mock.requests())
+        c.close()
+
+
 def test_plugin_stays_and_speaks(box):
     """One that stays can speak first: to the user, under the box, or to the model."""
     prompt = json.dumps({"prompt": "write <<SCN " + json.dumps({"steps": [{"text": "by itself"}]}) + " SCN>>"})
