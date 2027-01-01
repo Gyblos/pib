@@ -2,6 +2,12 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
+## Unreleased
+
+### New
+
+- **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#98](https://github.com/gilbertsahumada/pib/pull/98))
+
 ## 0.1.3-alpha (2027-01-01)
 
 ### New

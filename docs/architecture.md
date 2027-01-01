@@ -35,9 +35,9 @@ flowchart LR
 
 | Part | Does | Files in `src/` |
 |---|---|---|
-| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `hub_rpc` `work_json` `outbox` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `board` `crew` `columns*` `terminal_guard` `testing` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` `pulse_view` `word_light` `pause_view` `thread_model_view` |
+| Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `hub_rpc` `work_json` `outbox` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `references_view` `board` `crew` `columns*` `terminal_guard` `testing` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` `pulse_view` `word_light` `pause_view` `thread_model_view` |
 | Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `thread_life` `orders` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `hub_state` `crew_state` `crew_ledger` `pulse` |
-| Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` `aside` |
+| Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `references` `trust` `config` `message` `events` `aside` |
 | Plugins | [What the user adds](plugins.md): what is allowed, compiling it, one program for each question, and those that stay | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` `accounts` `plans` `signin` `chatgpt` `rsa` |

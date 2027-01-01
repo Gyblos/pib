@@ -21,6 +21,8 @@ struct MenuItem {
     mark: Mark = Mark {}
     /// The file it stands for, to look at it.
     file: str = ""
+    /// The part of the list it goes in, which has a title.
+    group: str = ""
 }
 
 struct Menu {
@@ -34,6 +36,8 @@ struct Menu {
     /// Of files: the folder that is open, as it is typed, and its path by parts. Nothing in a search.
     folder: Option<str> = .None
     place: Vec<str> = []
+    /// That folder is a saved reference: the list that has it is above.
+    saved: bool = false
     /// The cursor only came by: the arrows go on through the text until an item is chosen.
     passing: bool = false
     /// The start of the file that is chosen, and which one that is.

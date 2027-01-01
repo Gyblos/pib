@@ -37,6 +37,7 @@ copy||copy the last reply
 share||upload the session as a secret gist
 max-cost|[dollars or none]|what this run may spend
 plugins|[allow or remove]|the plugins that run, and those that don't
+references||folders and files from outside that you want at hand here
 trust|[yes or no]|whether this folder is trusted
 reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
@@ -134,9 +135,10 @@ fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
         let now: u64 = mono_ms()
         if ui.files_at == 0 || now > ui.files_at + 10000 {
             ui.files = project_files(ui.cwd, std.path.join(h.config.dir, "bin"))
+            ui.references = read_references(h.config.dir, ui.cwd)
             ui.files_at = mono_ms()
         }
-        ui.menu = file_menu(text, cursor, ui.files, ui.cwd, h.config.home)
+        ui.menu = file_menu(text, cursor, ui.files, ui.cwd, h.config.home, ui.references.all)
         ui_peek(mut ui)
     }
 }
@@ -524,6 +526,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_max_cost(mut ui, mut h, rest)
     } else if command == "/plugins" {
         ui_plugins(mut ui, mut h, rest)
+    } else if command == "/references" {
+        open_references(mut ui, h, rest)
     } else if command == "/trust" {
         ui_trust(mut ui, mut h, rest)
     } else if command == "/session" {
@@ -557,6 +561,7 @@ priv fn ui_drop(mut ui: Ui, h: Hub, paths: Vec<str>) -> bool needs { Sys } {
     ui.editor.enclose(drops)
     ui.menu = .None
     thumb_of_drop(mut ui)
+    if paths.len() == 1 { ask_reference(mut ui, h, paths[0]) }
     true
 }
 

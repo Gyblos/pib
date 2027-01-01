@@ -216,6 +216,13 @@ pub fn keep_direct(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+/// The user has saved a reference: the sessions that start from now on are told by themselves, and the main
+/// one with its next message, so that what it has already read stays as it is for the provider.
+pub fn Hub.tell_reference(mut h: Hub, r: Reference) needs { std.sys.Fs, std.sys.Stdio } {
+    if h.options.no_context_files { return }
+    note_aside(mut h, "The user has saved a reference of this project, to read when its use fits the task. ${r.said()}")
+}
+
 /// Keeps something for the main session to know with its next message, also if pib quits before.
 priv fn note_aside(mut h: Hub, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     h.asides.push(text.clone())

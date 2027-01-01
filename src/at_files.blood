@@ -130,10 +130,48 @@ priv fn crumbs(folder: str) -> Vec<str> {
     out
 }
 
-/// The files to offer after `@`.
-fn file_menu(text: str, cursor: u64, files: Vec<str>, cwd: str, home: str) -> Option<Menu> needs { std.sys.Fs } {
+/// The saved references that fit what is typed, as part of the list.
+priv fn reference_items(t: TypedPath, saved: Vec<Reference>, home: str) -> Vec<MenuItem> {
+    let typed: str = std.text.lower(t.path)
+    let out: Vec<MenuItem> = []
+    if typed.contains("/") || typed.starts_with("~") || typed.starts_with(".") { return out }
+    let widest: u64 = 0
+    for r in saved { if !r.missing && text_width(short_path(r.path, home)) > widest { widest = text_width(short_path(r.path, home)) } }
+    for r in saved {
+        let low: str = std.text.lower(r.name)
+        if r.missing || !low.contains(typed) { continue }
+        let path: str = short_path(r.path, home)
+        let at: u64 = if typed.len() > 0 && low.len() == r.name.len() { find_at(low, typed, 0) ?? 0 } else { 0 }
+        out.push(MenuItem {
+            insert: written_path(t, "$path${if r.folder { "/" } else { "" }}", r.folder), whole: written_path(t, path, false), text: r.name.clone(), open: r.folder, file: if r.folder { "" } else { r.path.clone() },
+            note: if r.about.len() > 0 { "${padded(path, widest)}   ${one_line(r.about)}" } else { path.clone() }, mark: if typed.len() > 0 && low.len() == r.name.len() { Mark { from: at, to: at + typed.len() } } else { Mark {} }, group: "References",
+        })
+    }
+    out
+}
+
+/// What to offer after `@`: the saved references first, and then the files.
+fn file_menu(text: str, cursor: u64, files: Vec<str>, cwd: str, home: str, saved: Vec<Reference> = []) -> Option<Menu> needs { std.sys.Fs } {
     let t: TypedPath = typed_path(text, cursor)
     if !t.at_sign { return .None }
+    let found: Option<Menu> = project_menu(t, files, cwd, home)
+    let first: Vec<MenuItem> = reference_items(t, saved, home)
+    if first.len() == 0 {
+        let m: Menu = found ?? return .None
+        let open: str = if m.folder is .Some(folder) { folder.clone() } else { "" }
+        // A reference that is open is left to the list that has it, and not to the folder above.
+        for r in saved { m.saved = m.saved || r.folder && open == "${short_path(r.path, home)}/" }
+        return .Some(m)
+    }
+    let m: Menu = Menu { kind: "file", from: t.from, items: first, folder: if t.path.len() == 0 { .Some("") } else { .None } }
+    if found is .Some(rest) {
+        for i in rest.items { m.items.push(MenuItem { group: "Here", ..i.clone() }) }
+    }
+    .Some(m)
+}
+
+/// The files and folders to offer for the path that is typed.
+priv fn project_menu(t: TypedPath, files: Vec<str>, cwd: str, home: str) -> Option<Menu> needs { std.sys.Fs } {
     let cut: u64 = if last_slash(t.path) is .Some(k) { k + 1 } else { 0 }
     let (shown, rest): (str, str) = (t.path[0..cut].clone(), std.text.lower(t.path[cut..].clone()))
     let m: Menu = Menu { kind: "file", from: t.from, items: [], folder: .Some(shown.clone()) }
@@ -199,6 +237,7 @@ fn Menu.above(m: Menu, text: str, cursor: u64) -> Option<(str, str)> {
     if !m.goes_back() { return .None }
     let t: TypedPath = typed_path(text, cursor)
     if !t.at_sign || !t.path.ends_with("/") { return .None }
+    if m.saved { return .Some((written_path(t, "", true), written_path(t, t.path, true))) }
     let bare: str = t.path[0..t.path.len() - 1].clone()
     let name: str = last_part(bare)
     let up: str = if name == ".." || name == "~" { "${t.path}../" } else if name == "." { "../" } else { bare[0..bare.len() - name.len()].clone() }
@@ -270,7 +309,11 @@ priv fn at_row(i: view MenuItem, chosen: bool, room: u64) -> Vec<Span> {
 /// The menu of `@` on screen: where one is, `rows` of what there is, and the keys.
 /// `picture` is the image that is chosen, if it can be seen.
 fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str> {
-    let (first, last) = m.window(rows)
+    // The titles of its parts are some of the rows, if it is not too low for them.
+    let titles: u64 = 0
+    for k in 0..m.items.len() { if m.items[k].group.len() > 0 && (k == 0 || m.items[k - 1].group != m.items[k].group) { titles += 1 } }
+    if rows < titles * 2 + 1 { titles = 0 }
+    let (first, last) = m.window(rows - titles)
     let out: Vec<str> = []
     if m.place.len() > 0 {
         let path: str = ""
@@ -293,11 +336,18 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str
     // The mark of the one that is chosen and the icon take two columns each.
     let room: u64 = if whole > notes + 8 { whole - notes - 6 } else { whole - 4 }
     if widest > room { widest = room }
+    let row: u64 = 0
     for k in first..last {
         let i: view MenuItem = m.items[k]
+        if titles > 0 && (k == first || m.items[k - 1].group != i.group) {
+            let title: str = "$DIM  ${i.group}$PLAIN"
+            if peeks { title.push("${std.text.repeat(" ", if whole > text_width(i.group) + 2 { whole - text_width(i.group) - 2 } else { 1 })}$FAINT│$PLAIN ${if row < beside.len() { beside[row].clone() } else { "" }}") }
+            out.push(title)
+            row += 1
+        }
         let spans: Vec<Span> = at_row(i, k == m.at, widest)
         // What says that a folder is empty is neither a file nor a folder.
-        let lead: str = if i.open || i.file.len() > 0 { "${if k == m.at { BOLD } else { DIM }}${file_icon(i.text)}$PLAIN " } else { "" }
+        let lead: str = if i.open || i.file.len() > 0 { "${if k == m.at { BOLD } else { DIM }}${file_icon(if i.open { "/" } else { i.file })}$PLAIN " } else { "" }
         let line: str = "${if k == m.at { "$ACCENT❯$PLAIN " } else { "  " }}$lead${spans_line(spans)}"
         let used: u64 = text_width(spans_text(spans)) + 4
         if i.note.len() > 0 && widest + notes + 6 <= whole {
@@ -307,15 +357,16 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str
         if peeks {
             line.push(std.text.repeat(" ", if whole > used { whole - used } else { 1 }))
             line.push("$FAINT│$PLAIN ")
-            if k - first < beside.len() { line.push(beside[k - first]) }
+            if row < beside.len() { line.push(beside[row]) }
         } else if k == m.at {
             line = "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL"
         }
         out.push(line)
+        row += 1
     }
     // A short folder leaves room for the rest of the file.
     if peeks {
-        for k in last - first..beside.len() { out.push("${std.text.repeat(" ", whole)}$FAINT│$PLAIN ${beside[k]}") }
+        for k in row..beside.len() { out.push("${std.text.repeat(" ", whole)}$FAINT│$PLAIN ${beside[k]}") }
     }
     let keys: Vec<str> = []
     let goes: bool = m.moved || !m.passing
@@ -374,4 +425,17 @@ test "what was typed is marked, and a path is cut at its start" {
     assert text == "…s/pay/PayButton.tsx" && cut == 13
     let row: Vec<Span> = at_row(MenuItem { insert: "", text: "src/components/pay/PayButton.tsx", mark: Mark { from: 22, to: 28 } }, false, 20)
     assert row.len() == 3 && row[1].text == "Button" && spans_text(row) == "…s/pay/PayButton.tsx"
+}
+
+test "the titles of the parts of the list count as rows of it" {
+    let m: Menu = Menu { kind: "file", from: 0, items: [], peek: [[Span { text: "one" }], [Span { text: "two" }], [Span { text: "three" }]] }
+    for k in 0..8 { m.items.push(MenuItem { insert: "$k", text: "f$k.md", file: "/f$k.md", group: if k < 2 { "References" } else { "Here" } }) }
+    for at in 0..8 {
+        m.at = at
+        for rows in [3u64, 5, 6] {
+            let lines: Vec<str> = m.file_lines(150, rows, [])
+            assert lines.len() <= rows + 1 && lines.any({ l => l.contains("f$at.md") })
+            for k in 0u64..3 { assert lines[k].contains(["one", "two", "three"][k]) }
+        }
+    }
 }

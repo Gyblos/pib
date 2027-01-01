@@ -113,6 +113,8 @@
     "providers": "models",
     "pulse": "hub",
     "pulse_view": "front",
+    "references": "session",
+    "references_view": "front",
     "repaint": "front",
     "request": "models",
     "responses": "models",

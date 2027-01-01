@@ -94,6 +94,8 @@ struct Ui {
     menu: Option<Menu> = .None
     files: Vec<str> = []
     files_at: u64 = 0
+    /// What the user keeps at hand from outside of the project, read with the files.
+    references: References = References { home: "" }
     /// Whether to show what tools give in full, and the last one.
     expanded: bool = false
     last_tool: Option<(ToolCall, ToolOutcome)> = .None

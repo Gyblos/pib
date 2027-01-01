@@ -1,0 +1,282 @@
+/// What the user wants at hand in a project and is outside of it: a folder or a file with a name, and
+/// when to use it. They are kept in `references.json`, in pib's configuration directory and not in the
+/// repository: their paths only mean something on this computer.
+namespace pib;
+
+pub struct Reference {
+    pub name: str
+    /// Whole, from the root.
+    pub path: str
+    /// When to use it, in the words of the user.
+    pub about: str = ""
+    /// How it is now: a folder, or not there any more.
+    pub folder: bool = false
+    pub missing: bool = false
+}
+
+/// The references of one project.
+pub struct References {
+    /// The folder of the project: that of the repository, for its worktrees too.
+    pub home: str
+    pub all: Vec<Reference> = []
+    /// What the user did not want to keep, so as not to ask again.
+    pub refused: Vec<str> = []
+    /// Why the file can't be used, or "".
+    pub problem: str = ""
+}
+
+priv struct ReferenceBook {
+    projects: Vec<References> = []
+    /// What is there and can't be read, as JSON: it is left as it is.
+    strange: Vec<str> = []
+    problem: str = ""
+}
+
+fn references_path(dir: str) -> str { std.path.join(dir, "references.json") }
+
+/// The folder that the references of `cwd` belong to: its repository, or the main one of a worktree, so
+/// that threads with a worktree to themselves have them. Outside of a repository, `cwd` itself.
+fn project_home(cwd: str) -> str needs { std.sys.Fs } {
+    let tree: str = repo_root(cwd) ?? return real_path(cwd)
+    main_tree(tree) ?? real_path(tree)
+}
+
+priv fn read_reference(v: std.json.Value) -> Option<Reference> {
+    let r: Reference = Reference { name: one_line(j_str_or(v, "name", "")).trim().clone(), path: j_str_or(v, "path", ""), about: one_line(j_str_or(v, "use", "")).trim().clone() }
+    if !r.path.starts_with("/") || r.path.contains("\n") { return .None }
+    if r.name.len() == 0 { r.name = last_part(r.path) }
+    .Some(r)
+}
+
+priv fn parse_references(text: str, path: str) -> ReferenceBook {
+    let out: ReferenceBook = ReferenceBook {}
+    if text.trim().len() == 0 { return out }
+    let doc: std.json.Value = j_parse(text) ?? .Null
+    let list: std.json.Value = match doc.get_view("projects") {
+        .Some(v) => v.to_owned(),
+        .None => .Null,
+    }
+    if !doc.is_object() || !(list is .Null || list.is_array()) {
+        out.problem = "$path is damaged. Fix or remove it: until then pib writes nothing to it"
+        return out
+    }
+    for i in 0..j_len(list) {
+        let v: view std.json.Value = list.at_view(i) ?? continue
+        let one: References = References { home: j_str_or(v, "folder", ""), refused: text_list(v, "refused") ?? [] }
+        if !one.home.starts_with("/") || out.projects.any({ p => p.home == one.home }) {
+            out.strange.push(v.encode())
+            continue
+        }
+        if v.get_view("references") is .Some(all) {
+            for k in 0..j_len(all) {
+                if all.at_view(k) is .Some(r) && read_reference(r) is .Some(found) { one.all.push(found) }
+            }
+        }
+        out.projects.push(one)
+    }
+    out
+}
+
+priv fn references_text(b: ReferenceBook) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.key("projects")
+    w.begin_array()
+    for p in b.projects {
+        if p.all.len() == 0 && p.refused.len() == 0 { continue }
+        w.begin_object()
+        w.field_str("folder", p.home)
+        w.key("references")
+        w.begin_array()
+        for r in p.all {
+            w.begin_object()
+            w.field_str("name", r.name)
+            w.field_str("path", r.path)
+            if r.about.len() > 0 { w.field_str("use", r.about) }
+            w.end_object()
+        }
+        w.end_array()
+        if p.refused.len() > 0 {
+            w.key("refused")
+            w.begin_array()
+            for path in p.refused { w.str(path) }
+            w.end_array()
+        }
+        w.end_object()
+    }
+    for value in b.strange { write_raw_value(mut w, value) }
+    w.end_array()
+    w.end_object()
+    let nothing: std.bytes.Bytes = std.bytes.Bytes.new()
+    pretty_value(mut nothing, j_parse(w.finish()) ?? .Null, 0)
+    "${nothing.to_str() ?? "{}"}\n"
+}
+
+priv fn read_book(dir: str) -> ReferenceBook needs { std.sys.Fs } {
+    let path: str = references_path(dir)
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound && !is_link(path) { return ReferenceBook {} }
+            return ReferenceBook { problem: "$path cannot be read: ${kind.message()}" }
+        },
+        std.Malformed { .. } => return ReferenceBook { problem: "$path is damaged: it is not text. Fix or remove it: until then pib writes nothing to it" },
+    }
+    parse_references(text, path)
+}
+
+/// The references of the project that `cwd` is in, as they are now.
+pub fn read_references(dir: str, cwd: str) -> References needs { std.sys.Fs } {
+    let home: str = project_home(cwd)
+    let book: ReferenceBook = read_book(dir)
+    let out: References = References { home: home.clone(), problem: book.problem.clone() }
+    for p in book.projects { if p.home == home { out = p.clone() } }
+    for k in 0..out.all.len() {
+        out.all[k].missing = !path_exists(out.all[k].path)
+        out.all[k].folder = !out.all[k].missing && is_directory(out.all[k].path)
+    }
+    out
+}
+
+/// Changes the references of the project `home` as they are now, which another pib may have changed:
+/// `change` says why it can't be done, or "". Returns why it could not, or "".
+priv fn change_references(dir: str, home: str, change: (mut References) -> str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        std.sys.IoError { kind, .. } => return "Cannot write to $dir: ${kind.message()}",
+    }
+    let held: Option<std.os.Fd> = hold_file(dir)
+    let why: str = change_book(dir, home, change)
+    let_go(move held)
+    why
+}
+
+priv fn change_book(dir: str, home: str, change: (mut References) -> str) -> str needs { std.sys.Fs } {
+    let book: ReferenceBook = read_book(dir)
+    if book.problem.len() > 0 { return book.problem }
+    let at: u64 = book.projects.len()
+    for k in 0..book.projects.len() { if book.projects[k].home == home { at = k } }
+    if at == book.projects.len() { book.projects.push(References { home: home.clone() }) }
+    let one: References = book.projects[at].clone()
+    let why: str = change(mut one)
+    if why.len() > 0 { return why }
+    book.projects[at] = one
+    let path: str = real_path(references_path(dir))
+    try {
+        replace_private(path, references_text(book))?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => "Cannot write $path: ${kind.message()}",
+    }
+}
+
+/// Keeps `r`, in the place of the one that was called `old` if there is one. Returns why it could not, or "".
+pub fn save_reference(dir: str, home: str, r: Reference, old: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if r.name.trim().len() == 0 { return "It needs a name" }
+    if !path_exists(r.path) { return "There is nothing at ${r.path}" }
+    change_references(dir, home, { mut l =>
+        let at: u64 = l.all.len()
+        for k in 0..l.all.len() {
+            if old.len() > 0 && l.all[k].name == old {
+                at = k
+            } else if std.text.lower(l.all[k].name) == std.text.lower(r.name) {
+                return "There is already one called ${l.all[k].name}"
+            } else if l.all[k].path == r.path {
+                return "${l.all[k].name} is already this one"
+            }
+        }
+        if at == l.all.len() { l.all.push(r.clone()) } else { l.all[at] = r.clone() }
+        l.refused.retain({ path => path != r.path })
+        ""
+    })
+}
+
+/// Takes a reference off the list. What it names stays as it is.
+pub fn forget_reference(dir: str, home: str, name: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    change_references(dir, home, { mut l =>
+        l.all.retain({ r => r.name != name })
+        ""
+    })
+}
+
+/// Notes that the user does not want `path` as a reference of this project.
+pub fn refuse_reference(dir: str, home: str, path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    change_references(dir, home, { mut l =>
+        if !l.refused.contains(path) { l.refused.push(path.clone()) }
+        ""
+    })
+}
+
+/// Whether to ask about `path`, a folder that the user has just brought to a session in `cwd`: it is
+/// outside of the project, and nothing was decided about it.
+pub fn References.asks_about(l: References, path: str, cwd: str, home: str) -> bool needs { std.sys.Fs } {
+    let real: str = real_path(path)
+    if l.problem.len() > 0 || !is_directory(path) || l.refused.contains(path) { return false }
+    for inside in [l.home.clone(), real_path(cwd)] {
+        // Neither what is in the project nor a folder that the project is in.
+        if within(real, inside) || within(inside, real) { return false }
+    }
+    if within(real_path(home), real) { return false }
+    !l.all.any({ r => within(path, r.path) })
+}
+
+/// One reference, as the model is told of it.
+pub fn Reference.said(r: Reference) -> str { "${r.name}: ${r.path}${if r.about.len() > 0 { " (${r.about})" } else { "" }}" }
+
+/// What the model is told of the references: where they are and not what they have, which it reads when
+/// one fits what it does. Those that are not there any more are left out.
+pub fn references_section(all: Vec<Reference>) -> str {
+    let out: str = ""
+    for r in all {
+        if !r.missing { out.push("\n- ${r.said()}") }
+    }
+    if out.len() == 0 { "" } else { "References of this project. Read one when its use fits the task.$out" }
+}
+
+test "references are kept for each project, and its worktrees have them" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root: str = real_path("/tmp")
+        root.push("/pib-references-${random_hex(6)}")
+        let dir: str = "$root/pib"
+        try {
+            std.sys.Fs.make_dir_all("$root/shop/.git/worktrees/t1")?
+            std.sys.Fs.make_dir_all("$root/shop/src")?
+            std.sys.Fs.make_dir_all("$root/trees/t1")?
+            std.sys.Fs.make_dir_all("$root/design/icons")?
+            std.sys.Fs.write("$root/pay.md", std.bytes.of_str("x"))?
+            std.sys.Fs.write("$root/trees/t1/.git", std.bytes.of_str("gitdir: $root/shop/.git/worktrees/t1\n"))?
+            std.sys.Fs.write("$root/shop/.git/worktrees/t1/commondir", std.bytes.of_str("../..\n"))?
+        } catch {
+            std.sys.IoError { .. } => { assert false },
+        }
+        let home: str = project_home("$root/shop/src")
+        assert home == "$root/shop" && project_home("$root/trees/t1") == home && project_home("$root/design") == "$root/design"
+        assert read_references(dir, home).all.len() == 0
+        assert read_references(dir, home).asks_about("$root/design", home, "/none")
+        assert save_reference(dir, home, Reference { name: "Design", path: "$root/design", about: "colors" }, "") == ""
+        assert save_reference(dir, home, Reference { name: "design", path: "$root/pay.md" }, "") == "There is already one called Design"
+        assert save_reference(dir, home, Reference { name: "Two", path: "$root/design" }, "") == "Design is already this one"
+        assert save_reference(dir, home, Reference { name: "Two", path: "$root/none" }, "").starts_with("There is nothing at")
+        assert save_reference(dir, home, Reference { name: " ", path: "$root/pay.md" }, "") == "It needs a name"
+        assert save_reference(dir, home, Reference { name: "Pay", path: "$root/pay.md" }, "") == ""
+        let l: References = read_references(dir, "$root/trees/t1")
+        assert l.all.len() == 2 && l.all[0].folder && !l.all[1].folder
+        assert references_section(l.all) == "References of this project. Read one when its use fits the task.\n- Design: $root/design (colors)\n- Pay: $root/pay.md"
+        assert read_references(dir, "$root/design").all.len() == 0
+        // Only a folder from outside that nothing was decided about.
+        for path in ["$root/design", "$root/design/icons", "$root/pay.md", "$root/shop/src", root.clone()] { assert !l.asks_about(path, home, "/none") }
+        assert l.asks_about("$root/trees", home, "/none") && !l.asks_about("$root/trees", home, "$root/trees")
+        assert refuse_reference(dir, home, "$root/trees") == "" && !read_references(dir, home).asks_about("$root/trees", home, "/none")
+        // Changing one keeps its place, and what is gone is not told.
+        assert save_reference(dir, home, Reference { name: "Look", path: "$root/design" }, "Design") == "" && forget_reference(dir, home, "Pay") == ""
+        try { std.sys.Fs.remove_tree("$root/design")? } catch { std.sys.IoError { .. } => {} }
+        let after: References = read_references(dir, home)
+        assert after.all.len() == 1 && after.all[0].name == "Look" && after.all[0].missing && references_section(after.all) == ""
+        // A damaged file is left as it is.
+        try { std.sys.Fs.write(references_path(dir), std.bytes.of_str("[1"))? } catch { std.sys.IoError { .. } => {} }
+        assert read_references(dir, home).problem.contains("damaged") && forget_reference(dir, home, "Look").contains("damaged")
+        try { std.sys.Fs.remove_tree(root)? } catch { std.sys.IoError { .. } => {} }
+    }
+}

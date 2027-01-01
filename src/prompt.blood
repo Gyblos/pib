@@ -24,18 +24,24 @@ priv fn path_from(dir: str, path: str) -> str needs { std.sys.Fs } {
     real_path(if path.starts_with("/") { path.clone() } else { std.path.join(dir, path) })
 }
 
+/// The folder of the main repository, when `tree` is one of its worktrees.
+fn main_tree(tree: str) -> Option<str> needs { std.sys.Fs } {
+    let link: str = read_text_file(std.path.join(tree, ".git")) ?? return .None
+    if !link.starts_with("gitdir:") { return .None }
+    let own: str = path_from(tree, link[7..].trim())
+    let shared: str = read_text_file(std.path.join(own, "commondir")) ?? return .None
+    let common: str = path_from(own, shared.trim())
+    let main: str = parent_dir(common)
+    if real_path(std.path.join(main, ".git")) == common { .Some(main) } else { .None }
+}
+
 /// The main repository's instruction file, when `cwd` is in a worktree that lies inside it and has
 /// its own copy: reading both would say everything twice.
 priv fn shadowed_file(cwd: str) -> str needs { std.sys.Fs } {
     let tree: str = repo_root(cwd) ?? return ""
-    let link: str = read_text_file(std.path.join(tree, ".git")) ?? return ""
-    if !link.starts_with("gitdir:") { return "" }
-    let own: str = path_from(tree, link[7..].trim())
-    let shared: str = read_text_file(std.path.join(own, "commondir")) ?? return ""
-    let common: str = path_from(own, shared.trim())
-    let main: str = parent_dir(common)
+    let main: str = main_tree(tree) ?? return ""
     let here: str = real_path(tree)
-    if here == main || !within(here, main) || real_path(std.path.join(main, ".git")) != common { return "" }
+    if here == main || !within(here, main) { return "" }
     match file_in(tree) {
         .Some(f) => std.path.join(main, last_part(f.path)),
         .None => "",
@@ -87,6 +93,8 @@ pub struct PromptParts {
     pub append: str = ""
     pub context_files: Vec<ContextFile> = []
     pub skills: Vec<Skill> = []
+    /// What the user wants at hand from outside of the project.
+    pub references: str = ""
 }
 
 priv fn has_tool(tools: Vec<ToolSpec>, name: str) -> bool {
@@ -138,7 +146,10 @@ pub fn system_prompt(parts: PromptParts, tools: Vec<ToolSpec>) -> str {
         push_section(mut out, "project_context", text)
     }
     let reader: str = if has_tool(tools, "read") { "read" } else if has_tool(tools, "bash") { "bash" } else { "" }
-    if reader.len() > 0 { push_section(mut out, "skills", skills_section(parts.skills, reader)) }
+    if reader.len() > 0 {
+        push_section(mut out, "skills", skills_section(parts.skills, reader))
+        push_section(mut out, "references", parts.references)
+    }
     out.push(NO_MODEL)
     push_section(mut out, "cwd", parts.cwd)
     out
