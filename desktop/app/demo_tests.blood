@@ -90,3 +90,31 @@ test "project reply announces exactly the one thread opened" {
     for i in 0..12 { let _ = reduce(mut s, .Tick) }
     assert s.chat()[2].text == "Anotado. Abrí un hilo para tu pedido."
 }
+
+test "rejecting cleanup closes the preview and prevents a late approval" {
+    let s: State = demo_state()
+    let before: u64 = s.chat().len()
+    let _ = reduce(mut s, .Diff)
+    let _ = reduce(mut s, .Reject)
+    let _ = reduce(mut s, .Approve)
+    assert !s.show_diff
+    assert pending_cleanup(s) is .None
+    assert s.projects[0].threads[3].phase == .Stopped
+    assert s.chat().len() == before + 1
+    assert s.chat()[before].text == "Cancelé la limpieza. Dejé dist/ intacto."
+}
+
+test "tool details toggle and stay scoped to the conversation" {
+    let s: State = demo_state()
+    let _ = reduce(mut s, .Tools { i: 4 })
+    assert s.expanded_tools is .Some
+    let _ = reduce(mut s, .Tools { i: 4 })
+    assert s.expanded_tools is .None
+    let _ = reduce(mut s, .Tools { i: 4 })
+    let _ = reduce(mut s, .Into { i: 0 })
+    assert s.expanded_tools is .None
+    let _ = reduce(mut s, .Back)
+    let _ = reduce(mut s, .Tools { i: 4 })
+    let _ = reduce(mut s, .Pick { i: 1 })
+    assert s.expanded_tools is .None
+}

@@ -50,3 +50,16 @@ pub fn tool_summary<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, calls:
     let msgs: str = if messages == 1u64 { "mensaje" } else { "mensajes" }
     pibui.text(mut v, key, "${calls} ${tools} · ${messages} ${msgs}", p.faint, pibui.sizes().small)
 }
+
+/// Keep consecutive tool calls together and expose their details on demand.
+@inline
+pub fn tool_group<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, summary: str, expanded: bool, move toggle: Msg, details: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("summary", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            pibui.icon(mut v, "shell", pibui.Icon.Terminal, 14.0, p.muted)
+            pibui.button(mut v, "toggle", summary, p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move toggle)
+            pibui.icon(mut v, "caret", if expanded { pibui.Icon.ChevronDown } else { pibui.Icon.ChevronRight }, 12.0, p.muted)
+        }
+        if expanded { details(mut v) }
+    }
+}

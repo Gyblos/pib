@@ -68,6 +68,8 @@ enum Msg {
     Field { change: ui.FieldChange }
     Submit
     Approve
+    Reject
+    Tools { i: u64 }
     Diff
     Quit
 }
@@ -137,17 +139,18 @@ struct State {
     tab: u64 = 0
     field: ui.TextField = ui.TextField {}
     focused: bool = false
+    expanded_tools: Option<u64> = .None
     show_diff: bool = false
     projects: Vec<Project> = []
 }
 
-fn Phase.ink(ph: Phase, p: pibui.Palette) -> ui.Color {
+fn Phase.agent_state(ph: Phase) -> pibui.ai.AiState {
     match ph {
-        .Working => p.ok
-        .Waiting => p.muted
-        .Ready => p.ok
-        .Asking => p.warn
-        .Stopped => p.faint
+        .Working => .Running
+        .Waiting => .Queued
+        .Ready => .Done
+        .Asking => .Asking
+        .Stopped => .Expired
     }
 }
 
@@ -255,7 +258,7 @@ fn seed(now: u64) -> Vec<Project> {
             ),
             thread(
                 "cleanup"
-                "Waiting for you"
+                "Requiere permiso"
                 .Asking
                 now - 20000
                 [
@@ -265,7 +268,7 @@ fn seed(now: u64) -> Vec<Project> {
             ),
             thread(
                 "deps"
-                "waits for another thread"
+                "Espera a cart-tests"
                 .Waiting
                 now - 30000
                 [Entry { who: .Pib, text: "Espero a que termine cart-tests para no tocar el mismo lock." }]
@@ -329,7 +332,6 @@ fn project_row(mut v: ui.View<Msg>, ix: u64, pr: Project, p: pibui.Palette, here
 
 fn thread_row(mut v: ui.View<Msg>, ix: u64, th: Thread, p: pibui.Palette, here: bool, now: u64) {
     let bg: ui.Color = if here { p.raised } else { ui.Color.clear() }
-    let working: bool = th.phase == .Working
     let st: ui.StyleId = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(p.overlay)
@@ -342,32 +344,24 @@ fn thread_row(mut v: ui.View<Msg>, ix: u64, th: Thread, p: pibui.Palette, here: 
         enter_dy: 5.0
         transition: .Curve(motion.SWIFT.enter)
         pressed_opacity: .Some(0.9)
-        // The band of light belongs to the row, so it stops at the row.
         clip_children: true
     })
     let meta: str = match th.phase {
         .Working | .Asking => clock(if now > th.since { now - th.since } else { 0 })
-        .Ready => clock(th.took)
+        .Ready => if th.took == 0 { "Listo" } else { clock(th.took) }
         .Waiting => "—"
-        .Stopped => "—"
+        .Stopped => "Detenido"
     }
-    v.stack("row${ix}", ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+    v.row("row${ix}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st }, |mut v| {
         v.on_click(Msg.Into { i: ix })
-        // What is working carries a band of light across its own row.
-        // Each row runs the light at its own time, so three rows never pulse together.
-        if working { pibui.shine(mut v, "shine", p, 252.0, now + ix * 700u64, 1.0) }
+        pibui.ai.agent_avatar(mut v, "avatar", p, th.name, 28.0, th.phase.agent_state(), now)
         v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
             v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
-                if working {
-                    pibui.loader(mut v, "d", p, 2.4, now)
-                } else {
-                    dot(mut v, "d", th.phase.ink(p), 6.0)
-                }
                 txt(mut v, "n", th.name, p.text, ui_font(12.5, ui.FACE_MEDIUM))
                 v.spacer("push", .Fill, .Fixed { pt: 1.0 })
                 txt(mut v, "m", meta, p.faint, num(10.5))
             }
-            v.row("step", ui.Box { w: .Fill, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("step", ui.Box { w: .Fill }) { mut v =>
                 txt(mut v, "s", th.step, p.muted, ui_font(11.0, ui.FACE_REGULAR))
             }
         })
@@ -394,7 +388,7 @@ fn entry(mut v: ui.View<Msg>, ix: u64, e: Entry, p: pibui.Palette) {
                 transition: ent
             })
             v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
-                txt(mut v, "t", shown, p.text, prose(13.5))
+                txt(mut v, "t", shown, p.text, prose(14.5))
             })
         }
         .Pib => {
@@ -406,7 +400,7 @@ fn entry(mut v: ui.View<Msg>, ix: u64, e: Entry, p: pibui.Palette) {
                 transition: ent
             })
             v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
-                txt(mut v, "t", shown, p.text, prose(13.5))
+                txt(mut v, "t", shown, p.text, prose(14.5))
             })
         }
         .Tool => {
@@ -449,7 +443,7 @@ fn sidebar(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
         v.row("brand", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
             txt(mut v, "logo", "pib", p.accent, ui_font(16.0, ui.FACE_BOLD))
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-            txt(mut v, "v", "0.0.28", p.faint, mono(10.0))
+            txt(mut v, "v", "DEMO", p.faint, mono(10.0))
         }
         v.col("gap1", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 } }, |_| {})
         label(mut v, "proj_l", "PROYECTOS", p)
@@ -503,12 +497,12 @@ fn header(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
             )
             v.row("branch", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
                 pibui.icon(mut v, "ib", pibui.Icon.Branch, 11.0, p.muted)
-                txt(mut v, "b", "main", p.muted, mono(10.5))
+                txt(mut v, "b", if pr.name == "API" { "rates" } else { "main" }, p.muted, mono(10.5))
             }
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-            pibui.icon(mut v, "find", pibui.Icon.Search, 13.0, p.faint)
-            pibui.badge(mut v, "free", "libre", p, pibui.BadgeTone.Ok, Msg.Tick)
-            txt(mut v, "hint", "podés seguir pidiendo", p.faint, ui_font(11.0, ui.FACE_REGULAR))
+            if s.thread is .None && pending_cleanup(s) is .Some {
+                pibui.text(mut v, "status", "1 permiso pendiente", p.warn, 12.0)
+            }
         }
         pibui.rule(mut v, "hr", p)
     }
@@ -527,39 +521,38 @@ fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
     v.col("convo", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         v.scroll("scroller", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
             let chat: [Entry] = s.chat()
-            for i in 0..chat.len() {
-                entry(mut v, i, chat[i], p)
+            let i: u64 = 0
+            while i < chat.len() {
+                let start: u64 = i
+                i = i + 1
+                if chat[start].who == .Tool {
+                    while i < chat.len() && chat[i].who == .Tool { i = i + 1 }
+                }
+                if i - start > 1 {
+                    let open: bool = match s.expanded_tools { .Some(ix) => ix == start, .None => false }
+                    pibui.ai.tool_group(mut v, "tools${start}", p, "${i - start} acciones de agentes", open, Msg.Tools { i: start }) { mut v =>
+                        for j in start..i { entry(mut v, j, chat[j], p) }
+                    }
+                } else {
+                    entry(mut v, start, chat[start], p)
+                }
             }
             if s.thread is .None && pending_cleanup(s) is .Some {
-                let ask: ui.StyleId = v.style(ui.Style {
-                    bg: .Some(pibui.over(p.surface, p.accent, 0.09))
-                    border: .Some(pibui.over(p.surface, p.accent, 0.45))
-                    border_w: 1.0
-                    radius: 10.0
-                    pad: ui.Insets.all(14.0)
-                })
-                v.col("ask", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: ask }) { mut v =>
-                    v.row("whorow", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                        pibui.icon(mut v, "ia", pibui.Icon.Alert, 13.0, p.warn)
-                        txt(mut v, "who", "cleanup necesita de vos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
-                    }
-                    txt(mut v, "what", "¿Puedo borrar dist/ y volver a construirlo? Son 240 MB y tarda 40s.", p.muted, prose(12.5))
-                    if s.show_diff {
-                        pibui.ai.diff_table(mut v, "preview", p, "dist/ · vista previa", ["Acción", "Contenido"], [
-                            pibui.ai.DiffRow { cells: [
-                                pibui.ai.DiffCell { text: "− Eliminar", change: .Removed },
-                                pibui.ai.DiffCell { text: "Build actual · 240 MB", change: .Removed },
-                            ] },
-                            pibui.ai.DiffRow { cells: [
-                                pibui.ai.DiffCell { text: "+ Generar", change: .Added },
-                                pibui.ai.DiffCell { text: "Nuevo build", change: .Added },
-                            ] },
-                        ], [88.0, 148.0])
-                    }
-                    v.row("ans", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                        pibui.button(mut v, "yes", "Sí, dale", p, pibui.ButtonKind.Primary, pibui.Size.Sm, Msg.Approve)
-                        pibui.button(mut v, "diff", if s.show_diff { "Ocultar diff" } else { "Ver el diff" }, p, pibui.ButtonKind.Ghost, pibui.Size.Sm, Msg.Diff)
-                    }
+                pibui.ai.action_review(
+                    mut v, "ask", p, "cleanup · requiere permiso",
+                    "¿Borrar y reconstruir dist/?", "Se reemplazarán 240 MB de archivos generados. Tarda unos 40 s.",
+                    "Permitir una vez", s.show_diff, Msg.Diff, Msg.Reject, Msg.Approve,
+                ) { mut v =>
+                    pibui.ai.diff_table(mut v, "preview", p, "dist/ · vista previa", ["Acción", "Contenido"], [
+                        pibui.ai.DiffRow { cells: [
+                            pibui.ai.DiffCell { text: "− Eliminar", change: .Removed },
+                            pibui.ai.DiffCell { text: "Build actual · 240 MB", change: .Removed },
+                        ] },
+                        pibui.ai.DiffRow { cells: [
+                            pibui.ai.DiffCell { text: "+ Generar", change: .Added },
+                            pibui.ai.DiffCell { text: "Nuevo build", change: .Added },
+                        ] },
+                    ], [88.0, 148.0])
                 }
             }
         }
@@ -567,55 +560,14 @@ fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
 }
 
 fn composer(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
-    let plain: ui.StyleId = v.style(ui.Style {
-        color: .Some(p.text)
-        font: ui_font(13.5, ui.FACE_REGULAR)
-        bg: .Some(ui.Color.clear())
-        border_w: 0.0
-    })
-    v.col("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 14.0 } }) { mut v =>
-        let box: ui.StyleId = v.style(ui.Style {
-            bg: .Some(p.raised)
-            border: .Some(pibui.over(p.raised, p.accent, if s.focused { 0.34 } else { 0.0 }))
-            border_w: 1.0
-            radius: 10.0
-            pad: ui.Insets.xy(14.0, 12.0)
-            transition: .Curve(motion.SETTLE.enter)
-        })
-        v.col("box", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: box }) { mut v =>
-            v.text_field("field", "Pedile algo a Shop…", s.field, ui.FieldSpec { h: .Fixed(22.0), style: plain }) { move change =>
-                Msg.Field { change: move change }
-            }
-            v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
-                pibui.icon(mut v, "clip", pibui.Icon.Clip, 13.0, p.faint)
-                pibui.icon(mut v, "cmd", pibui.Icon.Command, 12.0, p.faint)
-                txt(mut v, "kc", "comandos", p.faint, ui_font(10.5, ui.FACE_REGULAR))
-                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
-                txt(mut v, "ctx_l", "ctx", p.faint, ui_font(10.5, ui.FACE_REGULAR))
-                pibui.kit.meter(mut v, "ctx", 0.34, 0.70, 0.90, 44.0, p.skin())
-                pibui.kit.kbd(mut v, "send_k", "↵", p.skin())
-                let send_st: ui.StyleId = v.style(ui.Style {
-                    bg: .Some(p.accent)
-                    hover_bg: .Some(pibui.over(p.accent, p.on_accent, 0.18))
-                    pressed_bg: .Some(pibui.over(p.accent, p.on_accent, 0.30))
-                    radius: 6.0
-                    pad: ui.Insets.all(6.0)
-                    transition: .Curve(motion.SWIFT.enter)
-                    pressed_opacity: .Some(0.85)
-                })
-                v.col("send", ui.Box { w: .Hug, h: .Hug, style: send_st }, |mut v| {
-                    v.on_click(Msg.Submit)
-                    pibui.icon(mut v, "i", pibui.Icon.ArrowUp, 14.0, p.on_accent)
-                })
-            }
-        }
-        txt(
-            mut v,
-            "note",
-            "Enter manda · ⌘T cambia el tema · click en un proyecto o en un hilo",
-            p.faint,
-            ui_font(10.5, ui.FACE_REGULAR),
-        )
+    let project: Project = s.projects[s.project]
+    let target: str = match s.thread {
+        .Some(i) => project.threads[i].name
+        .None => project.name
+    }
+    v.col("foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(24.0, 16.0) }) { mut v =>
+        pibui.ai.prompt_input(mut v, "box", p, "Pedile algo a ${target}…", project.path, s.field,
+            |move change| Msg.Field { change: move change }, Msg.Submit)
     }
 }
 
@@ -625,34 +577,35 @@ fn rail(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
     v.col("rail", ui.Box { w: .Fixed { pt: 276.0 }, h: .Fill, gap: 6.0, style: st }) { mut v =>
         v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
             pibui.icon(mut v, "ic", pibui.Icon.Chat, 13.0, p.muted)
-            txt(mut v, "h", "Hilos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
+            txt(mut v, "h", "Agentes", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
             v.spacer("push", .Fill, .Fixed { pt: 1.0 })
             txt(mut v, "n", "${pr.threads.len()}", p.faint, num(11.0))
         }
         if pr.threads.len() == 0 {
             txt(mut v, "empty", "Ninguno abierto.", p.faint, ui_font(11.5, ui.FACE_REGULAR))
         }
-        pibui.segmented(mut v, "tabs", p, ["Todos", "Activos", "Listos"], s.tab, 252.0, |i| Msg.Tab { i })
+        pibui.segmented(mut v, "tabs", p, ["Todos", "Activos", "Cerrados"], s.tab, 252.0, |i| Msg.Tab { i })
         v.col("gap", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 } }, |_| {})
-        for i in 0..pr.threads.len() {
-            let th: Thread = pr.threads[i]
-            let show: bool = match s.tab {
-                0 => true
-                1 => th.phase == .Working || th.phase == .Asking,
-                _ => th.phase == .Ready || th.phase == .Stopped || th.phase == .Waiting
-            }
-            if show {
-                let here: bool = match s.thread {
-                    .Some(ix) => ix == i
-                    .None => false
+        v.scroll("agents", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+            for i in 0..pr.threads.len() {
+                let th: Thread = pr.threads[i]
+                let show: bool = match s.tab {
+                    0 => true
+                    1 => th.phase == .Working || th.phase == .Asking || th.phase == .Waiting,
+                    _ => th.phase == .Ready || th.phase == .Stopped
                 }
-                thread_row(mut v, i, th, p, here, s.now)
+                if show {
+                    let here: bool = match s.thread {
+                        .Some(ix) => ix == i
+                        .None => false
+                    }
+                    thread_row(mut v, i, th, p, here, s.now)
+                }
             }
         }
-        v.spacer("grow", .Fill, .Fill)
         pibui.rule(mut v, "r", p)
         v.row("all", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 8.0) }) { mut v =>
-            txt(mut v, "a", "Un hilo por agente, todos a la vista", p.muted, ui_font(11.0, ui.FACE_REGULAR))
+            txt(mut v, "a", if s.thread is .Some { "Esc · Volver al proyecto" } else { "Elegí un agente para ver su hilo" }, p.muted, ui_font(11.0, ui.FACE_REGULAR))
         }
     }
 }
@@ -664,7 +617,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("all", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             sidebar(mut v, s, p)
             v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
-                v.col("measure", ui.Box { w: .Fill, max_w: 560.0, h: .Fill }) { mut v =>
+                v.col("measure", ui.Box { w: .Fill, max_w: 648.0, h: .Fill }) { mut v =>
                     header(mut v, s, p)
                     conversation(mut v, s, p)
                     composer(mut v, s, p)
@@ -752,18 +705,37 @@ fn reduce(mut s: State, move msg: Msg) -> Effect {
                 s.project = i
                 s.thread = .None
                 s.show_diff = false
+                s.expanded_tools = .None
             }
         }
         .Into { i } => {
             if i < s.projects[s.project].threads.len() {
                 s.thread = .Some(i)
                 s.show_diff = false
+                s.expanded_tools = .None
             }
         }
-        .Back => s.thread = .None
+        .Back => {
+            s.thread = .None
+            s.expanded_tools = .None
+        }
+        .Tools { i } => {
+            let open: bool = match s.expanded_tools { .Some(ix) => ix == i, .None => false }
+            s.expanded_tools = if open { .None } else { .Some(i) }
+        }
         .Tab { i } => s.tab = i
         .Field { change } => { let _ = s.field.apply_change(change) }
         .Submit => { if submit(mut s) { return .Focus } }
+        .Reject => {
+            if s.thread is .None && pending_cleanup(s) is .Some(i) {
+                let p: u64 = s.project
+                s.show_diff = false
+                s.projects[p].threads[i].phase = .Stopped
+                s.projects[p].threads[i].step = "Permiso rechazado"
+                s.projects[p].threads[i].chat.push(Entry { who: .Pib, text: "Dejé dist/ intacto." })
+                s.projects[p].chat.push(Entry { who: .Pib, text: "Cancelé la limpieza. Dejé dist/ intacto." })
+            }
+        }
         .Approve => {
             if s.thread is .None {
                 let p: u64 = s.project

@@ -293,3 +293,46 @@ the proof that the state machine works. It draws every token and every component
 from the same code. It draws them through the port: `p.skin()` appears in every `pibui.kit.*` call.
 The AI pages exercise the primitives in `pkg/pibui/ai`; overlays that need a real pointer and state,
 such as `dialog`, `menu`, `toast`, `select` and `drawer`, remain the app's job.
+
+## Agent workspace · demo.main
+
+The live window is the integration example for three controlled components in
+`pibui.ai`. The gallery also contains static studies, including the original
+`prompt_bar`. Use `prompt_input` for an editable conversation.
+
+| Component | Caller supplies | Interaction |
+| --- | --- | --- |
+| `tool_group` | Summary, expanded state, toggle message, details slot | Disclose a run of adjacent calls in place. Keep single results visible. |
+| `action_review` | Agent, impact, action label, preview slot, toggle, decline and confirm messages | Review without changing the agent filter. Show one decision while the operation is pending. |
+| `prompt_input` | Text field, destination, context, field change callback and submit message | Keep the field mounted as the send button appears. The field ID is the component ID followed by `field`. |
+
+### Reading the window
+
+The center column is at most 648 pt wide with 24 pt side insets. Prose uses
+14.5 pt with 1.55 line spacing. User turns sit on a surface. Agent prose sits
+directly on the window. The approval has a neutral outline, amber permission
+label and one explicit primary action. Keep the consequence and the decline
+action visible even when the preview is collapsed.
+
+The agent list scrolls independently. Each agent has a 28 pt avatar, a current
+step and elapsed time or terminal status. Only the running avatar animates.
+Waiting agents stay active until resolved. Closing a permission updates both
+the thread and the project transcript. The demo uses scripted data throughout.
+
+### Interaction checks
+
+1. Open Shop. Expand the three actions, then open an agent and return with Esc.
+   The details should be collapsed.
+2. Choose Activos. Open the diff. Verify the filter stays selected and the
+   preview lists removal and creation. Reject, change project and return.
+   Cleanup should be under Cerrados and the request should remain closed.
+3. Restart and approve instead. Verify that only one completion appears.
+4. Select Docs and type. Check the destination, send with Enter and type again.
+   Expect one new agent. Repeat at 900 × 520 and in both palettes.
+
+### Design references
+
+- [Beautiful UI](https://www.beautifului.dev/) for the task rows, prompt and approval patterns.
+- [shadcn/ui](https://ui.shadcn.com/docs/components) for composable surfaces, buttons and disclosure.
+- [AI Elements Tool](https://elements.ai-sdk.dev/components/tool) and
+  [Confirmation](https://elements.ai-sdk.dev/components/confirmation) for tool details and decision states.
