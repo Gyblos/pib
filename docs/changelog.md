@@ -27,6 +27,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Fixed
 
+- A message written as soon as `pib -c` opened went without what the main session still had to know about its threads. Now it waits that instant. ([#94](https://github.com/gilbertsahumada/pib/pull/94))
 - What you said to a thread was lost for the main session if you closed pib while the thread was at work. ([#81](https://github.com/gilbertsahumada/pib/pull/81))
 - A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
 - A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))

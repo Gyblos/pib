@@ -85,6 +85,39 @@ test "a question is answered when the main session has written an answer" {
     }
 }
 
+test "what is written before the session says which it is goes with the notes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        let t: u64 = add_thread(mut h, "t1", "main", .Done)
+        h.threads[t].direct = ["smaller image"]
+        keep_direct(mut h)
+        let none: Vec<Block> = []
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        resumed.nameless = true
+        attach(mut resumed, 0)
+        assert resumed.prompt("main", "and now?", none, "steer") && resumed.prompt("main", "and then?", none, "steer")
+        assert !resumed.idle() && resumed.early.len() == 2 && resumed.requests == 0
+        ready(mut resumed, "s1")
+        // The first takes the notes, and each counts once.
+        assert resumed.early.len() == 0 && resumed.asides.len() == 0 && resumed.requests == 2 && resumed.threads[0].unacked == 2
+        // Nothing waits any more, nor after it was stopped or its process was lost.
+        assert resumed.prompt("main", "more", none, "steer") && resumed.requests == 3
+        resumed.nameless = true
+        assert resumed.prompt("main", "stop it", none, "steer") && resumed.early.len() == 1
+        resumed.abort("main")
+        assert resumed.early.len() == 0 && !resumed.nameless && resumed.requests == 4
+        resumed.nameless = true
+        assert resumed.prompt("main", "lost", none, "steer")
+        session_lost(mut resumed, 0, "gone")
+        assert resumed.early.len() == 0 && resumed.idle() && resumed.failure == "gone"
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}
+
 test "a note for the main session stays when pib quits" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
