@@ -52,7 +52,7 @@ priv fn reference_choices(all: Vec<Reference>, home: str) -> Vec<Choice> {
     let out: Vec<Choice> = []
     for r in all {
         let path: str = padded(short_path(r.path, home), widest)
-        out.push(Choice { id: r.name.clone(), text: r.name.clone(), alert: if r.missing { "not there any more" } else { "" }, note: if r.missing { path } else if r.about.len() > 0 { "$path   ${r.about}" } else { path }, extra: r.about.clone() })
+        out.push(Choice { id: r.name.clone(), text: r.name.clone(), alert: if r.missing { "not there any more" } else { "" }, note: if r.missing { "$path " } else if r.about.len() > 0 { "$path   ${r.about}" } else { path }, extra: r.about.clone() })
     }
     out
 }
