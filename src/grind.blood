@@ -279,11 +279,6 @@ fn read_plan(args: std.json.Value, cwd: str) -> Result<GrindPlan, str> {
 // ---------------------------------------------------------------------------------------------
 // What is said to the models
 
-/// What follows a message with the word: how to set it up.
-fn grind_advice() -> str {
-    "The user wrote \"grind it\", which asks pib to improve one number in a loop: try a change, measure it, keep it only if the number got better, and again. pib runs the measurement and the tries itself. Your part is to say what to measure. Look at the project only as much as you need for that, run the commands to see that they work, and call thread_grind once. Do not improve anything yourself and do not change the project's files: the measurement can be a whole shell script inside the command. Everything runs in checkouts of the last commit, without what git ignores, so the commands have to install or build what they need. If thread_grind says that something does not work, correct it and call it again. When it returns, tell the user how it went with the numbers that it gives, and no others. Do not merge anything."
-}
-
 /// What a try is asked to do.
 fn GrindPlan.task(p: GrindPlan, start: f64, best: Measured, tries: Vec<GrindTry>, number: u64) -> str {
     let better: str = if p.higher { "higher" } else { "lower" }

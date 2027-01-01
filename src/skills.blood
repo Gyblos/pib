@@ -381,6 +381,11 @@ pub fn expand_skill_command(text: str, skills: Vec<Skill>) -> str needs { std.sy
     text.clone()
 }
 
+/// The skill that a path belongs to, when it is the file of one.
+fn skill_of(path: str) -> Option<str> {
+    if path.ends_with("/SKILL.md") { .Some(last_part(path[0..path.len() - 9].clone())) } else { .None }
+}
+
 test "front matter values are read: plain, quoted and in blocks" {
     let pairs = frontmatter("\u{FEFF}---\r\nname: \"de\\\"mo\"\ndescription: >\n  first\n  second\nplain: a b # note\nraw: |-\n  one\n  two\nlong: x\n  y\nquoted: 'it''s'\n---\nbody: no\n")
     assert pairs.len() == 6

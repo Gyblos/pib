@@ -3,7 +3,6 @@
 /// main one included, runs under the hub.
 namespace pib;
 
-
 /// What the interface knows of the sessions on the disk while `/resume` is open.
 struct SessionList {
     cards: Vec<SessionCard> = []
@@ -541,15 +540,6 @@ fn ui_focus(mut ui: Ui, mut h: Hub, i: u64) needs { Sys } {
     let rest: u64 = if ui_room(ui) > text_width(title) + 4 { ui_room(ui) - text_width(title) - 4 } else { 0 }
     ui_line(mut ui, "$hue── $BOLD$title$SOFT$hue ${std.text.repeat("─", rest)}$PLAIN")
     ui_replay(mut ui, mut h)
-}
-
-fn ui_send(mut h: Hub, id: str, kind: str, name: str, value: str) needs { Sys } {
-    let w: std.json.Writer = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("type", kind)
-    if name.len() > 0 { w.field_str(name, value) }
-    w.end_object()
-    let _ = h.command(id, w.finish())
 }
 
 fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {

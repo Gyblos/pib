@@ -175,23 +175,6 @@ fn delusional_at(small: str, i: u64) -> Option<(u64, u64)> {
 // ---------------------------------------------------------------------------------------------
 // The money
 
-/// How wide each stage is and what it may take. The amounts are nothing when there is no limit.
-struct Funnel {
-    ideas: u64 = 0
-    /// Agents that bring them, and how many each.
-    scouts: u64 = 0
-    share: u64 = 0
-    tries: u64 = 0
-    /// What it probably costs without `grind it`.
-    about: f64 = 0.0
-    /// Dollars for all the agents, and for each stage.
-    money: Option<f64> = .None
-    for_ideas: f64 = 0.0
-    for_tries: f64 = 0.0
-    for_doubts: f64 = 0.0
-    for_grind: f64 = 0.0
-}
-
 /// The widest funnel, up to what is wanted, for the `money` there is; 0 stands for the usual. An agent
 /// that changes some code costs about `each`. When not even the smallest one fits, what it needs.
 fn plan_funnel(ideas: u64, tries: u64, each: f64, money: Option<f64>) -> Result<Funnel, f64> {
@@ -493,11 +476,6 @@ fn read_picks(args: std.json.Value, ideas: Vec<Idea>, tries: u64, base: GrindPla
 
 // ---------------------------------------------------------------------------------------------
 // What is said to the models
-
-/// What follows a message with the word: how to set it up.
-fn Funnel.advice(f: Funnel) -> str {
-    "The user wrote \"delusional:\", which asks pib for a funnel towards a goal that sounds impossible: about ${f.ideas} ideas from several agents, the ${f.tries} best of them built as prototypes, another agent against each one that works, and what is left. pib starts the agents, runs the check and measures by itself. Your part comes in two steps. First look at the project, only as much as you need to say what must keep working, run that check to see that it passes, and call thread_delusional once. It returns the ideas. Then choose with thread_pick, which returns when everything has ended. Do not build or change anything yourself: a check or a measurement can be a whole shell script inside its command. Everything runs in checkouts of the last commit, without what git ignores, so the commands have to install or build what they need. If a tool says that something does not work, correct it and call it again. At the end tell the user how it went, with the numbers that pib measured and no others: how many times better something should get is a goal, never a result. Do not merge anything."
-}
 
 /// What an agent that brings ideas is asked to do.
 fn scout_task(goal: str, angle: Angle, share: u64) -> str {

@@ -164,26 +164,6 @@ fn Picker.press(mut p: Picker, b: Bindings, key: Press) -> Pick {
     .Searched
 }
 
-/// `text` cut to `width` columns.
-fn cut_text(text: str, width: u64) -> str {
-    if text_width(text) <= width { return text.clone() }
-    let out: str = ""
-    let used: u64 = 0
-    for ch in text.chars() {
-        let w: u64 = char_width(ch)
-        if used + w + 1 > width { break }
-        std.text.push_char(mut out, ch)
-        used += w
-    }
-    out.push("\u{2026}")
-    out
-}
-
-/// One line without anything that moves the cursor.
-fn one_line(text: str) -> str {
-    std.text.replace(plain_text(text), "\n", " ")
-}
-
 /// What goes on screen in the place of the input box, and where the cursor is in it.
 fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
     let out: Vec<str> = []
