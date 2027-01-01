@@ -62,6 +62,24 @@ def test_columns_view(box):
     assert " pib 0." in text and "Threads" not in text and "Session saved" in text, text
 
 
+def test_columns_at_files(box):
+    """While the files of `@` are open the arrows are theirs, not the columns'."""
+    box.write("src/shop/pay.ts", "one\n")
+    t, see = view(box)
+    t.send("see @")
+    see(r"❯ src/ \+1 file")
+    t.send(RIGHT)
+    see(r"▌ see @src/ [\s\S]*❯ shop/ \+1 file")
+    t.send(RIGHT)
+    see(r"▌ see @src/shop/ [\s\S]*❯ pay\.ts \+4B")
+    t.send(LEFT)
+    see(r"▌ see @src/ [\s\S]*❯ shop/ ")
+    t.send(ENTER + "now")
+    see(r"▌ see @src/shop/ now")
+    t.send("\x15")
+    end(t)
+
+
 def test_columns_direct(box):
     """The user talks to a thread in its own chat. The main session is not woken, and gets a note with its next message."""
     t, see = view(box)

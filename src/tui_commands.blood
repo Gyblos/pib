@@ -121,7 +121,21 @@ fn ui_offer(mut ui: Ui, h: Hub) needs { Sys } {
             ui.files_at = mono_ms()
         }
         ui.menu = file_menu(text, cursor, ui.files, ui.cwd, h.config.home)
+        ui_peek(mut ui)
     }
+}
+
+/// How many items of the menu are seen. Folders get more of them, if the terminal has the room.
+fn menu_rows(ui: Ui, m: Menu) -> u64 {
+    let own: u64 = ui.settings.menu_rows
+    let tall: u64 = if ui.height > 30 { 10 } else { ui.height / 3 }
+    if m.kind == "file" && tall > own { tall } else { own }
+}
+
+priv fn ui_peek(mut ui: Ui) needs { std.sys.Fs } {
+    let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return
+    m.look(ui.width, menu_rows(ui, m))
+    ui.menu = .Some(m)
 }
 
 /// Puts the selected item in the text. What comes after a folder or a command is offered next.
@@ -136,14 +150,25 @@ priv fn ui_apply(mut ui: Ui, h: Hub, m: Menu) needs { Sys } {
     }
 }
 
+/// Chooses the item that puts `insert` in the text, if it is offered.
+priv fn ui_choose(mut ui: Ui, insert: str) needs { std.sys.Fs } {
+    let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return
+    for k in 0..m.items.len() {
+        if m.items[k].insert == insert { m.at = k }
+    }
+    ui.menu = .Some(m)
+    ui_peek(mut ui)
+}
+
 /// A key while something is offered. False when it is for the box.
 priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
     let m: Menu = std.mem.replace(mut ui.menu, .None) ?? return false
     let b: view Bindings = ui.bindings
-    let step: u64 = if b.has("tui.select.up", key) || b.has("tui.select.down", key) { 1 } else if b.has("tui.select.pageUp", key) || b.has("tui.select.pageDown", key) { ui.settings.menu_rows } else { 0 }
+    let step: u64 = if b.has("tui.select.up", key) || b.has("tui.select.down", key) { 1 } else if b.has("tui.select.pageUp", key) || b.has("tui.select.pageDown", key) { menu_rows(ui, m) } else { 0 }
     if step > 0 {
         m.step(b.has("tui.select.up", key) || b.has("tui.select.pageUp", key), step)
         ui.menu = .Some(m)
+        ui_peek(mut ui)
         return true
     }
     if b.has("tui.select.cancel", key) && !b.has("app.clear", key) { return true }
@@ -151,7 +176,24 @@ priv fn ui_menu_key(mut ui: Ui, mut h: Hub, key: str) -> bool needs { Sys } {
         ui_apply(mut ui, h, m)
         return true
     }
+    // At the end of a path the arrows go into a folder and out of it.
+    if m.kind == "file" && (m.moved || !m.passing) && at_path_end(ui.editor.text, ui.editor.cursor) {
+        if b.has("tui.editor.cursorRight", key) && m.items[m.at].open {
+            ui_apply(mut ui, h, m)
+            return true
+        }
+        if b.has("tui.editor.cursorLeft", key) && m.above(ui.editor.text, ui.editor.cursor) is .Some(up) {
+            ui.editor.complete(m.from, up.0)
+            ui_offer(mut ui, h)
+            ui_choose(mut ui, up.1)
+            return true
+        }
+    }
     if b.has("tui.select.confirm", key) {
+        if m.kind == "file" && m.items[m.at].open {
+            ui.editor.complete(m.from, one_line(m.items[m.at].whole))
+            return true
+        }
         if m.kind == "command" {
             ui.editor.complete(m.from, m.items[m.at].insert)
             return false
@@ -755,6 +797,11 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
     ui.menu = .None
     // Going through the history offers nothing: the arrows are for that.
     if ui.editor.browsing is .None && !key.pasted { ui_offer(mut ui, h) }
+    if ui.editor.text == before && ui.menu is .Some(m) {
+        let there: Menu = m.clone()
+        there.passing = true
+        ui.menu = .Some(there)
+    }
 }
 
 /// Tab completes what is before the cursor: at once when there is only one way.
