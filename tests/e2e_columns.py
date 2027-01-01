@@ -189,9 +189,9 @@ def test_columns_narrow(box):
     """A narrow window has the chat, and the threads come with a key. A new size draws it all again."""
     t, see = view(box, cols=90, rows=30)
     t.send(scn(spawn("hero", say("The hero is ready.")), say("On its way.")) + ENTER)
-    text = see(r"The hero is ready\.")
-    assert "Threads" not in text and "│" not in text, text
-    # How many there are is said at the top.
+    # How many there are is said at the top. The words of the report are in the message too: they are no sign of its end.
+    text = see(r"✓ 1( · \$[\d.]+)?\s*\n")
+    assert "The hero is ready." in text and "Threads" not in text and "│" not in text, text
     assert re.search(r"✓ 1( · \$[\d.]+)?\s*$", text.split("\n")[0]), text
     t.send(RIGHT)
     text = see(r"Threads [\s\S]*✓ hero [\s\S]*Esc\s+back")

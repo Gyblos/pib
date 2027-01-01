@@ -59,6 +59,8 @@ def test_leaders_ask_and_fail(box):
     do(t, "/leaders\r", r"Leaders[\s\S]*1 asking you[\s\S]*Dollars or euros\?")
     # The list has the question too: Ctrl+D would only close it.
     do(t, "2", r"^(?![\s\S]*1 asking you)[\s\S]*Dollars or euros\?[\s\S]*▌")
+    # While one is at work, pib asks before it ends.
+    assert t.wait_for(r"3 fails ✓", 10), t.screen.text(4)
     end(t)
 
 

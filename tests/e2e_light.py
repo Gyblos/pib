@@ -156,7 +156,8 @@ def test_light_sleep_after_an_effect(box):
     for seconds in (0.6, 3):
         jobs = [{"name": n, "task": scn(call("bash", command=f"sleep {seconds}"), say("over"))} for n in ("north", "south")]
         t.send("zerg it 2 " + scn(call("thread_swarm", agents=jobs), say(f"all over {seconds}")) + "\r", 0)
-        soon(t, r"\nzerg it ")
+        # On a slow machine the first look may find the light already over the row, or the short ones over: a mark.
+        soon(t, r"\n(✓ )?zerg it")
         assert t.wait_for(rf"all over {seconds} *\n", 15), t.screen.text()
         asleep(t)
         assert rouses([t.pid, *descendants(t.pid)], t.pump, 3) <= 2

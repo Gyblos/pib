@@ -621,7 +621,7 @@ def test_tui_logo(box):
         t = box.term(cols=cols, rows=rows)
         assert t.wait_for(r"/help lists", 10), t.screen.text()
         text = t.screen.text()
-        assert ("███▀██▄  pib " in text and "██▄▄▄█▀  The coding agent for delusional engineers" in text) == logo, text
+        assert ("▀██▀▀██▀  pib " in text and " ██ ▄██▄  The coding agent for delusional engineers" in text) == logo, text
         assert ("◆ pib " in text) != logo, text
         t.send("\x04")
         assert t.close() == 0, t.status
