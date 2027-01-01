@@ -3,7 +3,7 @@
 model, on throwaway repositories: one case for each way of losing work that we know of.
 
     python3 tests/cleanup.py [names]"""
-import concurrent.futures, os, re, shutil, signal, subprocess, sys, tempfile, time
+import concurrent.futures, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -56,7 +56,7 @@ class Box:
     def run(self, how, *names, agreed="", **options):
         args = [a for n in names or ["t1-aa11"] for a in (os.path.join(self.trees, n), f"pib/{n}", self.repo)]
         args = [a.replace("aa11", self.id) for a in args]
-        p = subprocess.run([options.get("shell", "/bin/sh"), "-c", SCRIPT, "sh", how, agreed, self.trees, *args], cwd="/", env=ENV, capture_output=True, text=True, timeout=50)
+        p = subprocess.run([options.get("shell", "/bin/sh"), "-c", SCRIPT, "sh", how, agreed, self.trees, *args], cwd="/", env=options.get("env", ENV), capture_output=True, text=True, timeout=50)
         keys = ("state", "tree", "kept", "kb", "why", "repo")
         rows = [dict(zip(keys, line.split("\t"))) for line in p.stdout.replace(self.id, "aa11").splitlines()]
         assert len(rows) == max(1, len(names)) and all(len(r) == 6 for r in rows), (p.stdout, p.stderr)
@@ -350,6 +350,75 @@ def test_half_deleted(b):
         tip = f"pib/{name}" + ("~1" if new else "")
         assert all(b.show(tip, f) for f in want) and (not new or b.show(f"pib/{name}", new) == "late"), r
     assert [f for f in os.listdir(b.trees) if f.startswith(".cleared")] == [f".cleared-t2-{b.id}"]
+
+
+def test_two_at_once(b):
+    """Two that clean the same folder: a pib that was killed and its successor, or two that are open. The work is there whoever wins."""
+    def twice(k):
+        name = f"t{k}-aa11"
+        with making:
+            t = b.tree(name)
+        b.put(t, "new.txt", f"{k}\n")
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            first = both.submit(b.run, "clear", name)
+            time.sleep(k % 20 * 0.02)
+            second = b.run("clear", name)
+            states = [first.result()["state"], second["state"]]
+        if b.there(name):
+            # Both saw the other, and left it.
+            assert states == ["busy", "busy"], (k, states)
+            states.append(b.run("clear", name)["state"])
+        assert set(states) <= {"saved", "busy"} and "saved" in states, (k, states, second)
+        assert b.show(f"pib/{name}", "new.txt") == str(k), (k, states)
+    making = threading.Lock()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        list(pool.map(twice, range(60)))
+    assert not os.path.exists(b.trees) or os.listdir(b.trees) == [], os.listdir(b.trees)
+
+
+def test_git_fails(b):
+    """Each call of git fails in turn, as on a full disk or in a folder that somebody deletes: nothing goes that is not elsewhere."""
+    real = shutil.which("git")
+    def script(where, body):
+        b.put(b.top, where, body)
+        os.chmod(os.path.join(b.top, where), 0o755)
+    script("bin/git", f"""#!/bin/sh
+n=$(($(cat "$CALLS" 2>/dev/null || echo 0) + 1)); echo $n >"$CALLS"
+[ $n != "$FAILS" ] || exit 128
+exec {real} "$@"
+""")
+    def one(job):
+        kind, k = job
+        name = f"{kind}{k}-aa11"
+        with making:
+            t = b.tree(name)
+            b.put(t, "done.txt"), b.commit(t)
+        b.put(t, "new.txt")
+        if kind == "env":
+            b.put(t, ".env", "KEY\n")
+        calls = os.path.join(b.top, f"calls-{kind}{k}")
+        env = {**ENV, "PATH": f"{b.top}/bin:{ENV['PATH']}", "CALLS": calls, "FAILS": str(k)}
+        r = b.run("clear", name, env=env)
+        with open(calls) as f:
+            count = f.read()
+        kept = b.git("log", "--format=", "--name-only", f"--branches=pib/{name}*").splitlines()
+        if b.there(name):
+            assert all(os.path.exists(os.path.join(t, f)) for f in ["done.txt", "new.txt"] + [".env"] * (kind == "env")), (job, r)
+        else:
+            assert kind != "env" and {"done.txt", "new.txt"} <= set(kept), (job, r, kept)
+        assert "done.txt" in kept, (job, r, kept)
+        # And once git works again, it all ends as it should.
+        after = b.run("clear", name)
+        assert after["state"] in (["asks"] if kind == "env" else ["saved", "gone"]), (job, r, after)
+        assert kind == "env" or {"done.txt", "new.txt"} <= set(b.git("log", "--format=", "--name-only", f"--branches=pib/{name}*").splitlines()), (job, r, after)
+        return int(count)
+    making = threading.Lock()
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        for kind in ("work", "env"):
+            # The first time all goes well, and says how many calls there are.
+            count = one((kind, 0))
+            assert count > 9, (kind, count)
+            list(pool.map(one, [(kind, k) for k in range(1, count + 1)]))
 
 
 def test_stale_lock(b):

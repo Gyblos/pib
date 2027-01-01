@@ -48,59 +48,107 @@ remade() {
   [ -L "$q" ] && return 0
   [ -f "$q" ] && [ -f "$repo/$q" ] && cmp -s "$q" "$repo/$q"
 }
+# A list of git, one name in each line, and `//ok` at its end: without that git has failed, and an empty list says nothing.
+listed() { { git ls-files -z "$@" && printf '//ok\0'; } | tr '\0' '\n'; }
+cannot="what git could not list"
 # What would be lost: what git ignores and nothing makes again, and what looks like a key, which no commit should have.
 ignored() {
-  last=
-  git ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory | tr '\0' '\n' | while IFS= read -r p; do
-    [ -n "$last" ] && case "$p" in "$last"*) continue ;; esac
-    case "$p" in */) last=$p ;; esac
-    remade "$p" || printf '%s\n' "$p"
-  done
+  listed --others --ignored --exclude-standard --directory --no-empty-directory | {
+    last=; whole=
+    while IFS= read -r p; do
+      [ "$p" != //ok ] || { whole=1; continue; }
+      [ -n "$last" ] && case "$p" in "$last"*) continue ;; esac
+      case "$p" in */) last=$p ;; esac
+      remade "$p" || printf '%s\n' "$p"
+    done
+    [ -n "$whole" ] || echo "$cannot"
+  }
 }
 secrets() {
-  git ls-files -z --others --exclude-standard | tr '\0' '\n' | while IFS= read -r p; do
-    case "${p##*/}" in
-      *.example|*.sample|*.template) ;;
-      .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa*|id_ed25519*|credentials.json|.npmrc|.netrc) printf '%s\n' "$p" ;;
-    esac
-  done
+  listed --others --exclude-standard | {
+    whole=
+    while IFS= read -r p; do
+      case "${p##*/}" in
+        ok) [ "$p" != //ok ] || whole=1 ;;
+        *.example|*.sample|*.template) ;;
+        .env|.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|id_rsa*|id_ed25519*|credentials.json|.npmrc|.netrc) printf '%s\n' "$p" ;;
+      esac
+    done
+    [ -n "$whole" ] || echo "$cannot"
+  }
 }
+# The first repository inside this one, and the first file that git was told not to look at.
+inner_one() {
+  { listed --others --exclude-standard; echo //then; listed -s; } | {
+    whole=0; found=
+    while IFS= read -r p; do
+      case "$p" in
+        //ok) whole=$((whole + 1)) ;;
+        //then) ;;
+        */) [ -n "$found" ] || found=$p ;;
+        160000\ *) q=${p#*	}; [ -n "$found" ] || [ ! -e "$q/.git" ] || found=$q ;;
+      esac
+    done
+    if [ "$whole" = 2 ]; then printf '%s' "$found"; else printf '%s' "$cannot"; fi
+  }
+}
+unseen_one() {
+  listed -v | {
+    whole=; found=
+    while IFS= read -r p; do
+      case "$p" in
+        //ok) whole=1 ;;
+        [abcdefghijklmnopqrstuvwxyzS]\ *) q=${p#??}; [ -n "$found" ] || [ ! -e "$q" ] || found=$q ;;
+      esac
+    done
+    if [ -n "$whole" ]; then printf '%s' "$found"; else printf '%s' "$cannot"; fi
+  }
+}
+# Git in the repository. It goes there first: git does not work from a folder that somebody has just deleted.
+at_home() { git -C "$common" --git-dir="$common" "$@"; }
 # The names in $1, one in each line, as a sentence.
 names() { printf '%s\n' "$1" | awk 'NR <= 4 { s = s (NR > 1 ? ", " : "") $0 } END { if (NR > 4) s = s " and " NR - 4 " more"; printf "%s", s }'; }
 # The user's own work, where a branch may already be: the folder of the repository and the main branches.
-mains() { git --git-dir="$common" rev-parse -q --verify HEAD; git for-each-ref --format='%(objectname)' refs/heads/main refs/heads/master 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master'; }
+mains() { at_home rev-parse -q --verify HEAD; at_home for-each-ref --format='%(objectname)' refs/heads/main refs/heads/master 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master'; }
 # Whether everything in the branch $1 is somewhere else, not counting those that go too.
 elsewhere() {
-  tip=$(git rev-parse -q --verify "refs/heads/$1^{commit}") || return 0
-  other=$(git for-each-ref --contains "$tip" --format='%(refname)' refs/heads 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master' | while IFS= read -r ref; do
+  other=$(at_home for-each-ref --contains "$tip" --format='%(refname)' refs/heads 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master' | while IFS= read -r ref; do
     case "$drops refs/heads/$1 " in (*" $ref "*) ;; (*) echo "$ref"; break ;; esac
   done)
   [ -n "$other" ] && return 0
   # Merged as one commit: merging it again would change nothing.
   for m in $(mains | sort -u); do
-    base=$(git merge-base "$m" "$tip") || continue
-    [ "$(git rev-parse "$base^{tree}")" != "$(git rev-parse "$tip^{tree}")" ] || continue
-    again=$(git merge-tree --write-tree "$m" "$tip") && [ "$again" = "$(git rev-parse "$m^{tree}")" ] && return 0
+    base=$(at_home merge-base "$m" "$tip") || continue
+    [ "$(at_home rev-parse "$base^{tree}")" != "$(at_home rev-parse "$tip^{tree}")" ] || continue
+    again=$(at_home merge-tree --write-tree "$m" "$tip") && [ -n "$again" ] && [ "$again" = "$(at_home rev-parse "$m^{tree}")" ] && return 0
   done
   return 1
 }
 count() { n=$(grep -c .); if [ "$n" = 1 ]; then echo "1 file"; else echo "$n files"; fi; }
-# Decides about the branch $1, once.
+# Decides about the branch $1, once. That git could not say is not that there is nothing: `unsure`.
 judge() {
   case "$judged" in *" $1 "*) return ;; esac
   judged="$judged $1 "
-  if elsewhere "$1"; then drops="$drops refs/heads/$1 "; return; fi
-  base=$(git merge-base "$(git --git-dir="$common" rev-parse HEAD)" "$tip") || base=$tip
-  kept="$kept${kept:+,} $1 ($(git diff --name-only --no-renames "$base" "$tip" | count))"
+  line=$(at_home for-each-ref --format='%(refname) %(objectname)' "refs/heads/$1") || { unsure=1; return; }
+  case "$line" in "refs/heads/$1 "*) tip=${line##* } ;; *) return ;; esac
+  if elsewhere "$1"; then drops="$drops refs/heads/$1 "; tips="$tips $tip"; return; fi
+  base=$(at_home merge-base "$(at_home rev-parse HEAD)" "$tip") || base=$tip
+  kept="$kept${kept:+,} $1 ($(at_home diff --name-only --no-renames "$base" "$tip" | count))"
 }
+# Each goes only if it still is where it was judged, and is open nowhere.
 drop_branches() {
+  open=$(at_home worktree list --porcelain) || return
   for ref in $drops; do
-    case "$ref" in refs/heads/pib/*) git --git-dir="$common" branch -q -D "${ref#refs/heads/}" ;; esac
+    tips=${tips# }; old=${tips%% *}; tips=${tips#"$old"}
+    case "$ref" in refs/heads/pib/*) ;; *) continue ;; esac
+    printf '%s\n' "$open" | grep -qxF "branch $ref" && continue
+    at_home update-ref -d "$ref" "$old" && at_home config --remove-section "branch.${ref#refs/heads/}"
   done
 }
-done_with() { if [ -n "$kept" ]; then say saved; else say gone; fi; }
+done_with() { if [ -n "$unsure" ]; then say stuck "git could not look at its branches"; elif [ -n "$kept" ]; then say saved; else say gone; fi; }
 # Takes the folder away, once nothing of it is missing elsewhere.
 take_away() {
+  if [ -n "$unsure" ]; then done_with; return; fi
   cd "${tree%/*}" || return
   git --git-dir="$common" worktree remove --force "$tree" || { chmod -R u+w "$tree"; rm -rf "$tree"; git --git-dir="$common" worktree remove --force "$tree"; }
   if [ -e "$tree" ]; then say stuck "not all of it could be deleted"; return; fi
@@ -113,15 +161,47 @@ take_away() {
 half_gone() {
   own=$(sed -n 1p "$mark"); common=$(sed -n 2p "$mark")
   [ -d "$own" ] && cd "$tree" || return 1
-  [ -z "$(git --git-dir="$own" --work-tree="$tree" status --porcelain --untracked-files=all | grep -v '^ D')" ] || return 1
+  left=$(git --git-dir="$own" --work-tree="$tree" status --porcelain --untracked-files=all) || return 1
+  [ -z "$(printf '%s\n' "$left" | grep -v '^ D')" ] || return 1
   repo=${common%/.git}
   loses=$(export GIT_DIR="$own" GIT_WORK_TREE="$tree"; flat "$(names "$(ignored)")")
+  case "$loses" in *"$cannot"*) return 1 ;; esac
   cd "$common" || return 1
   for b in $(sed -n 3p "$mark"); do judge "$b"; done
   return 0
 }
+# Whether the process $1 is still taking the folder $name away. Another one may have its number by now.
+at_it() {
+  kill -0 "$1" || return 1
+  order=$(ps -ww -o command= -p "$1") || return 0
+  case "$order" in ''|*"$name"*) return 0 ;; esac
+  return 1
+}
+# One at a time. Each says first that it is here, and then looks who else is: two that come at once may both
+# leave it, but never both go on. What one that was killed has left does not count.
+alone() {
+  for f in "$here/.at-$name@"*; do
+    who=${f##*@}
+    [ -e "$f" ] && [ "$who" != "$me" ] || continue
+    if at_it "$who"; then return 1; fi
+    [ "$how" = look ] || rm -f "$f"
+  done
+}
 one() {
-  tree=$1; branch=$2; from=$3; size=0; repo=; kept=; drops=; judged=; loses=
+  tree=$1; name=${tree##*/}; me=
+  [ -n "$here" ] || { work "$@"; return; }
+  if [ "$how" = clear ]; then
+    me=$(exec sh -c 'echo "$PPID"')
+    : >"$here/.at-$name@$me" || me=
+  fi
+  # The last folder may have gone with the one they are all in.
+  if [ "$how" = clear ] && [ -z "$me" ] && [ -e "$tree" ]; then repo=; kept=; size=0; say stuck "nothing can be written next to it"
+  elif alone; then work "$@"
+  else repo=; kept=; size=0; say busy pib; fi
+  [ -z "$me" ] || rm -f "$here/.at-$name@$me"
+}
+work() {
+  tree=$1; branch=$2; from=$3; size=0; repo=; kept=; drops=; tips=; judged=; loses=; unsure=
   name=${tree##*/}; mark=$here/.cleared-$name
   case "$name" in ''|.*|*[!A-Za-z0-9._-]*) say stuck "it is not a folder that pib made"; return ;; esac
   [ "${tree%/*}" = "$root" ] || [ -n "$here" ] && [ "$(cd "${tree%/*}" && pwd -P)" = "$here" ] || [ "${tree%/*}" = "$root" ] || { say stuck "it is not a folder that pib made"; return; }
@@ -130,7 +210,7 @@ one() {
     cd "$from" && common=$(git rev-parse --path-format=absolute --git-common-dir) || { say gone; return; }
     repo=${common%/.git}
     [ -z "$branch" ] || judge "$branch"
-    if [ "$how" = clear ]; then git worktree remove --force "$tree"; drop_branches; rm -f "$mark"; fi
+    if [ "$how" = clear ] && [ -z "$unsure" ]; then at_home worktree remove --force "$tree"; drop_branches; rm -f "$mark"; fi
     done_with; return
   fi
   [ ! -L "$tree" ] && [ -d "$tree" ] || { say stuck "it is not a folder that pib made"; return; }
@@ -144,7 +224,7 @@ one() {
       if [ "$how" = clear ]; then take_away; else done_with; fi
       return
     fi
-    kept=; drops=; judged=; repo=
+    kept=; drops=; tips=; judged=; repo=; unsure=
   fi
   why=
   case "$name" in grind-*|delusional-*)
@@ -166,17 +246,17 @@ one() {
   for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
     [ ! -e "$own/$f" ] || { say stuck "git is in the middle of something there"; return; }
   done
-  inner=$(git ls-files --others --exclude-standard | grep '/$' | head -n 1)
-  [ -n "$inner" ] || inner=$(git ls-files -s | sed -n 's/^160000 [^	]*	//p' | while IFS= read -r p; do [ ! -e "$p/.git" ] || { echo "$p"; break; }; done)
-  [ -z "$inner" ] || { say stuck "there is another repository in it, $inner"; return; }
-  unseen=$(git ls-files -v | sed -n 's/^[a-zS] //p' | while IFS= read -r p; do [ ! -e "$p" ] || { echo "$p"; break; }; done)
-  [ -z "$unseen" ] || { say stuck "git was told not to look at $unseen"; return; }
+  inner=$(inner_one); unseen=$(unseen_one)
   keys=$(secrets)
   loses=$(flat "$(names "$(ignored; [ -z "$keys" ] || printf '%s\n' "$keys")")")
+  case "$inner/$unseen/$loses" in *"$cannot"*) say stuck "git could not look at what is in it"; return ;; esac
+  [ -z "$inner" ] || { say stuck "there is another repository in it, $inner"; return; }
+  [ -z "$unseen" ] || { say stuck "git was told not to look at $unseen"; return; }
   head=$(git symbolic-ref -q --short HEAD)
   if [ -n "$loses" ] && { [ "$how" != clear ] || [ "$agreed" != "$loses" ]; }; then say asks "$loses"; return; fi
   if [ "$how" = look ]; then
-    if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+    left=$(git status --porcelain --untracked-files=all) || { say stuck "git could not look at what is in it"; return; }
+    if [ -n "$left" ]; then
       base=$(git merge-base "$(git --git-dir="$common" rev-parse HEAD)" HEAD) || base=HEAD
       kept=" ${branch:-pib/$name} ($({ git diff --name-only --no-renames "$base"; git ls-files --others --exclude-standard; } | sort -u | count))"
     fi
@@ -206,12 +286,15 @@ one() {
       fi ;;
   esac
   [ -z "$branch" ] || judge "$branch"
-  [ -z "$(git status --porcelain --untracked-files=all)" ] || { say stuck "it changed meanwhile"; return; }
+  left=$(git status --porcelain --untracked-files=all) && [ -z "$left" ] || { say stuck "it changed meanwhile"; return; }
   printf '%s\n%s\n%s\n' "$own" "$common" "$judged" >"$mark" || { say stuck "git could not commit what is in it"; return; }
   take_away
 }
 while [ $# -gt 2 ]; do ( one "$1" "$2" "$3" ); shift 3; done
-[ "$how" = look ] || rmdir "$root"
+if [ "$how" != look ]; then
+  for f in "$here"/.at-*@*; do [ ! -e "$f" ] || kill -0 "${f##*@}" || rm -f "$f"; done
+  rmdir "$root"
+fi
 exit 0
 "#
 
