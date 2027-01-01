@@ -518,6 +518,31 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     true
 }
 
+/// The images among what was dropped.
+fn pictures_of(ui: Ui, drops: Vec<Drop>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if ui.settings.tuning.no_images { return out }
+    for d in drops {
+        for (path, block) in ui.pictures {
+            if path == d.path { out.push(block.clone()) }
+        }
+    }
+    out
+}
+
+/// Puts what was dropped in the box by its name. False if that is no place for it: a command takes the
+/// path as it is.
+priv fn ui_drop(mut ui: Ui, h: Hub, paths: Vec<str>) -> bool needs { Sys } {
+    let text: str = ui.editor.text.clone()
+    let command: bool = text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text
+    if paths.len() == 0 || paths.len() > 50 || command || text.starts_with("!") { return false }
+    let (drops, pictures) = take_drops(paths, ui.cwd, h.config.home, ui.editor.enclosed())
+    for p in pictures { ui.pictures.push(p.clone()) }
+    ui.editor.enclose(drops)
+    ui.menu = .None
+    true
+}
+
 priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
     ui.menu = .None
     if ui.editor.text.trim().len() == 0 {
@@ -525,10 +550,15 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     // Only where it was typed: what is pasted may say anything.
-    let word: Option<SwarmWord> = if ui.focus == "main" && recipient(ui, h) == "main" { find_swarm(ui.editor.text) } else { .None }
+    let word: Option<SwarmWord> = if ui.focus == "main" && recipient(ui, h) == "main" { find_swarm(ui.editor.typed()) } else { .None }
+    // A path that was dropped is no command, though it starts like one.
+    let drops: Vec<Drop> = ui.editor.enclosed()
+    let named: bool = drops.len() > 0 && ui.editor.text.trim().starts_with(drops[0].label)
+    let images: Vec<Block> = pictures_of(ui, drops)
+    let box: Shot = ui.editor.kept()
     let text: str = ui.editor.take()
     // A template is sent as typed; the session expands it.
-    if text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
+    if !named && text.starts_with("/") && !text.starts_with("/skill:") && expand_template(text, ui.templates) == text {
         if ui_command(mut ui, mut h, text.trim()) { return }
         if !calls_plugin(ui, h, text) {
             ui_say(mut ui, BAD, "", "Unknown command ${brief(text, 40)} (see /help)")
@@ -546,24 +576,24 @@ priv fn ui_submit(mut ui: Ui, mut h: Hub, follow_up: bool) needs { Sys } {
         return
     }
     if lacks_account(h) {
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         ask_account(mut ui, h)
         return
     }
     if h.capped.len() > 0 {
         ui_say(mut ui, WARN, "", "${h.capped}. ${if h.offer() is .Some(more) { "Enter in an empty box adds $$${money_limit(more)} and continues, " } else { "" }}${h.capped_advice()}")
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         return
     }
     let problem: str = h.swarm_problem(word)
     if problem.len() > 0 {
         ui_say(mut ui, WARN, "", problem)
-        ui.editor.set(text)
+        ui.editor.put_back(box)
         return
     }
-    if ui.view && columns_send(mut ui, mut h, text, word, follow_up) { return }
-    let none: Vec<Block> = []
-    if !h.prompt_for(focus, text, word, none, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
+    ui.pictures = []
+    if ui.view && columns_send(mut ui, mut h, text, images, word, follow_up) { return }
+    if !h.prompt_for(focus, text, word, images, if follow_up { "followUp" } else { "steer" }) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
     if ui.busy_since == 0 { ui.busy_since = mono_ms() }
 }
 
@@ -602,8 +632,9 @@ fn ui_dequeued(mut ui: Ui, mut h: Hub, id: str, data: std.json.Value) needs { Sy
     ui_say(mut ui, DIM, "  ", "Restored $n queued message${if n > 1 { "s" } else { "" }} to editor")
 }
 
-priv fn ui_paste_clipboard(mut ui: Ui) needs { Sys } {
+priv fn ui_paste_clipboard(mut ui: Ui, h: Hub) needs { Sys } {
     let (kind, text) = read_clipboard()
+    if (kind == "files" || kind == "image") && ui_drop(mut ui, h, dropped_paths(text, h.config.home)) { return }
     if kind == "files" {
         let paths: Vec<str> = std.text.split(text, "\n")
         let shell: bool = ui.editor.text.starts_with("!")
@@ -709,7 +740,7 @@ priv fn ui_action(mut ui: Ui, mut h: Hub, name: str) -> bool needs { Sys } {
     } else if name == "message.dequeue" {
         ui_ask(mut h, focus, "u-queue", "clear_queue", [])
     } else if name == "clipboard.pasteImage" {
-        ui_paste_clipboard(mut ui)
+        ui_paste_clipboard(mut ui, h)
     } else if name.starts_with("session.") {
         let _ = ui_command(mut ui, mut h, "/${name[8..]}")
     }
@@ -783,6 +814,7 @@ fn ui_key(mut ui: Ui, mut h: Hub, key: Press) needs { Sys } {
             return
         }
     }
+    if key.pasted && ui_drop(mut ui, h, dropped_paths(key.text, h.config.home)) { return }
     let before: str = ui.editor.text.clone()
     let at: u64 = ui.editor.cursor
     if key.key.len() == 0 && !key.pasted && key.text.len() < 200 {

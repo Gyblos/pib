@@ -27,6 +27,8 @@ struct Ui {
     dirty: bool = true
     drawn_at: u64 = 0
     editor: Editor
+    /// The images dropped on the box, by path. They go with the next message, if it still names them.
+    pictures: Vec<(str, Block)> = []
     keys: KeyReader
     focus: str = "main"
     /// `/name` commands from the `prompts` folders.

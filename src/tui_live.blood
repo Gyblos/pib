@@ -302,6 +302,10 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         for r in ui.editor.rows(ui.editor.width) { spans.push((r.from, r.to)) }
         rows = light_word(w, ui.editor.text, spans, if ui.settings.shine { ui.light } else { 0 })
     }
+    let drops: Vec<Drop> = ui.editor.enclosed()
+    for k in 0..rows.len() {
+        for d in drops { rows[k] = std.text.replace(rows[k], d.label, "$ROSE${d.label}$PLAIN") }
+    }
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
@@ -320,8 +324,20 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     if ui.view { lines.push(view_keys(ui, h, status == .Running || grinding, width)) }
     if ui.menu is .Some(m) {
         for line in m.lines(width, menu_rows(ui, m)) { lines.push(line.clone()) }
+    } else {
+        for line in drop_lines(drops, ui.pictures, unseen_images(ui, h), width) { lines.push(line.clone()) }
     }
     fit_screen(ui, lines, at_row, cursor_column + 2 + ui.settings.editor_padding)
+}
+
+/// Why whoever gets the message sees no images, or "".
+priv fn unseen_images(ui: Ui, h: Hub) -> str {
+    if ui.settings.tuning.no_images { return "images are off in /settings" }
+    let to: u64 = h.find(recipient(ui, h)) ?? 0
+    for m in h.config.models {
+        if "${m.provider}/${m.id}" == h.threads[to].model && !m.images { return "this model sees no images, and gets its path" }
+    }
+    ""
 }
 
 priv fn fit_screen(ui: Ui, lines: Vec<str>, at_row: u64, column: u64) -> (Vec<str>, u64, u64) {
@@ -348,7 +364,7 @@ priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
 }
 
 fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
-    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
+    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.typed()) } else { .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if ui.columns is .Some(_) && ui.lobby is .None && ui.shelf is .None && ui.board is .None {
         ui_title(mut ui, h, mut out)

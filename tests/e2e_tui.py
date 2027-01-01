@@ -1,5 +1,5 @@
 """The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
-import glob, json, os, re, stat, subprocess, time
+import glob, json, os, re, shutil, stat, struct, subprocess, time
 
 from e2e import call, say, scn, settings, thinking_models
 
@@ -551,6 +551,74 @@ def test_tui_at_files(box):
     ui.do("see @src/shop/" + DOWN, r"❯ Button\.tsx +\d+B\n")
     assert "│" not in ui.t.screen.text(12)
     ui.do(CTRL_C)
+    ui.leave()
+
+
+def drop(*paths):
+    """What a terminal sends when files are dropped on it."""
+    return "\x1b[200~" + " ".join(re.sub(r"([ ()'&])", r"\\\1", p) for p in paths) + " \x1b[201~"
+
+
+def test_tui_drop_files(box):
+    """What is dropped has a short name in the box. The model gets its path, and sees the images."""
+    from e2e import PNG
+    other = os.path.join(box.root, "home", "design")
+    shot = box.write("Screenshot 1 (2).png", PNG, other)
+    box.write("colors and more.md", "red\n", other), box.write("src/a.ts", "one\n")
+    for k in range(6):
+        box.write(f"n{k}.txt", "x\n")
+    ui = Ui(box)
+    ui.do("make it like" + drop(shot) + "with" + drop(other, os.path.join(box.work, "src/a.ts")),
+          r"▌ make it like ▣ Screenshot 1 \(2\)\.png with ▸ design/ ≡ a\.ts\n[\s\S]*"
+          r"▣ Screenshot 1 \(2\)\.png  image, \d+B · the model sees it\n +▸ design/  folder · in ~\n +≡ a\.ts  4B")
+    # The preview of a screenshot is gone once it was dropped.
+    os.remove(shot)
+    ui.do("now" + ENTER, r"noted: make it like")
+    q = box.mock.requests()[-1]
+    assert q["images"] == 1 and q["lastUser"].endswith(f'make it like "{shot}" with {other} src/a.ts now'), q
+    assert "▣" not in ui.t.screen.text(8), ui.t.screen.text()
+    # It goes as one, and undo brings it back. What is out of the text is out of the message.
+    box.write("dot.png", PNG)
+    dot = os.path.join(box.work, "dot.png")
+    ui.do(drop(dot) + drop(os.path.join(box.work, "src/a.ts")), r"▌ ▣ dot\.png ≡ a\.ts\n")
+    ui.do("\x7f\x7f", r"▌ ▣ dot\.png\n")
+    ui.do("\x1f", r"▌ ▣ dot\.png ≡ a\.ts")
+    ui.do("\x01\x1b[3~what" + ENTER, r"noted: what src/a\.ts")
+    assert box.mock.requests()[-1]["images"] == 1, "only that of the first message"
+    # A message may start with a path, which is no command, and its name starts no swarm.
+    home = os.path.join(box.root, "home")
+    swarm = box.write("swarm it.png", PNG, home)
+    ui.do(drop(swarm) + "is it ok?" + ENTER, r"is it ok\? \[1 image[\s\S]*noted: \"/")
+    q = box.mock.requests()[-1]
+    assert q["images"] == 2 and q["lastUser"].endswith(f'"{swarm}" is it ok?'), q
+    # Two of one name, and many at once.
+    ui.do(drop(dot, box.write("dot.png", PNG, other)), r"▌ ▣ dot\.png ▣ design/dot\.png")
+    ui.do(CTRL_C + drop(*[os.path.join(box.work, f"n{k}.txt") for k in range(6)]), r"≡ n3\.txt  2B\n +and 2 more")
+    # Where a path is wanted it is left as it came, and so is what is no path, or is not there.
+    ui.do(CTRL_C + "!ls" + " " + drop(dot), r"▌ !ls\s+(▌ )?/\S*dot\.png\n")
+    ui.do(CTRL_C + "/import" + " " + drop(dot), r"▌ /import\s+(▌ )?/\S*dot\.png\n")
+    ui.do(CTRL_C + "see " + drop("/tmp/not-there.png"), r"▌ see /tmp/not-there\.png")
+    ui.do(CTRL_C + "see " + "\x1b[200~not /tmp a path\x1b[201~", r"▌ see not /tmp a path")
+    ui.do(CTRL_C)
+    ui.leave()
+
+
+def test_tui_drop_big_image(box):
+    """An image that providers refuse, for its size or its kind, goes smaller where something can make it so."""
+    wide, high = 2400, 1600
+    big = os.path.join(box.root, "big.bmp")
+    with open(big, "wb") as f:
+        f.write(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + wide * high * 3, 0, 0, 54, 40, wide, high, 1, 24, 0, wide * high * 3, 2835, 2835, 0, 0) + os.urandom(wide * 3) * high)
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env["TMPDIR"] = tmp
+    able = any(shutil.which(tool) for tool in ("sips", "magick", "convert"))
+    ui = Ui(box)
+    ui.do(drop(big), r"▣ big\.bmp  image, 11\.0MB, " + ("sent smaller · the model sees it" if able else "too big to show: the model gets its path"))
+    ui.do("look" + ENTER, r"noted: ")
+    q = box.mock.requests()[-1]
+    assert q["images"] == able and q["lastUser"].endswith("big.bmp look"), q
+    assert not [f for f in os.listdir(tmp) if f.startswith("pib-smaller")], "it left a copy"
     ui.leave()
 
 

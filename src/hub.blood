@@ -171,6 +171,8 @@ pub struct Thread {
     /// What the user told it without going through the main session since it last finished, and whether
     /// it was at work on something else then.
     priv direct: Vec<str> = []
+    /// The images of its first message, when the user started it.
+    priv pictures: Vec<Block> = []
     priv owes: bool = false
 }
 
