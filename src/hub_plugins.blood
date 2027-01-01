@@ -157,7 +157,6 @@ fn plugin_settled(mut h: Hub, i: u64, busy: bool, added: str) needs { Sys } {
         session_settled(mut h, i, false)
     } else if h.threads[i].status == .Running {
         // It has given its report before, and this is not another.
-        h.threads[i].status = .Done
-        h.threads[i].ended_ms = mono_ms()
+        h.threads[i].end(.Done, mono_ms())
     }
 }

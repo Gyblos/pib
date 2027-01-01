@@ -115,7 +115,7 @@ fn Hub.capped_advice(h: Hub) -> str {
 priv fn Hub.unpriced(h: Hub) -> Option<Model> {
     if runs_pi(h.options) { return .None }
     for t in h.threads {
-        if t.id != "main" && !t.status.unfinished() && !t.on_hold() { continue }
+        if t.id != "main" && !t.has_work() { continue }
         for m in h.config.models {
             if "${m.provider}/${m.id}" == t.model && !m.priced { return .Some(m.clone()) }
         }

@@ -96,7 +96,7 @@ fn Hub.grinding(h: Hub) -> bool {
 fn Hub.grind_paused(h: Hub) -> bool { h.capped.len() > 0 && h.grinds[h.grinds.len() - 1].ending.len() == 0 && h.judge is .None }
 
 /// Whether thread `i` was a try that is over: its folder is gone.
-fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && (h.threads[i].status.unfinished() || h.threads[i].on_hold())) }
+fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && h.threads[i].has_work()) }
 
 /// Whether thread `i` asked for a worktree and has none. It has no folder to work in then: the one it
 /// was asked from belongs to others.
@@ -498,8 +498,7 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     h.grinds.push(Grind { plan, name, branch, cwd, bench, order, call_id: call_id.clone(), began_ms: mono_ms(), ledger })
     let n: u64 = h.grinds.len() - 1
     // A month: the grind has reasons of its own to end.
-    h.threads[0].wait = .Some(Wait { call_id: call_id.clone(), ids: [GRIND_ID], deadline_ms: mono_ms() + 30 * 86400000 })
-    h.threads[0].status = .Waiting
+    h.threads[0].wait_for(move Wait { call_id: call_id.clone(), ids: [GRIND_ID], deadline_ms: mono_ms() + 30 * 86400000 })
     announce(mut h, 0, "waiting")
     run_git(mut h, n, OPEN_SCRIPT, files)
 }
@@ -730,8 +729,7 @@ fn retire_thread(mut h: Hub, i: u64, cwd: str) needs { std.sys.Fs, std.sys.Stdio
     h.threads[i].worktree = ""
     h.threads[i].branch = ""
     h.threads[i].cwd = cwd.clone()
-    h.threads[i].halt = .Not
-    h.threads[i].held = []
+    h.threads[i].forget_rest()
     hub_record(mut h, i)
 }
 
@@ -826,7 +824,7 @@ priv fn end_tries(mut h: Hub, n: u64) needs { Sys } {
     for t in h.grinds[n].tries.clone() {
         if t.judged { continue }
         let i: u64 = h.find(t.thread) ?? continue
-        if h.threads[i].status.unfinished() || h.threads[i].on_hold() { let _ = h.stop(t.thread) }
+        if h.threads[i].has_work() { let _ = h.stop(t.thread) }
         if h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
         if h.workers[i] is .Some(_) || h.threads[i].preparing { waiting = true }
     }
@@ -858,10 +856,7 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
     h.grinds[n].summary = text.clone()
     let asked: bool = if h.threads[0].wait is .Some(w) { listed(w.ids, GRIND_ID) } else { false }
     if asked && refused {
-        let call_id: str = if h.threads[0].wait is .Some(w) { w.call_id.clone() } else { "" }
-        h.threads[0].wait = .None
-        h.threads[0].status = .Running
-        answer(mut h, 0, call_id, text, true)
+        if h.threads[0].wait_over() is .Some(w) { answer(mut h, 0, w.call_id, text, true) }
     } else if asked {
         check_wait(mut h, 0, false)
     } else {

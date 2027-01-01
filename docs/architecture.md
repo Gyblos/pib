@@ -36,7 +36,7 @@ flowchart LR
 | Part | Does | Files in `src/` |
 |---|---|---|
 | Front end | The interface, printing, the command line, connecting accounts | `main` `cli` `setup` `welcome` `login` `print` `hub_print` `hub_rpc` `outbox` `tui*` `editor` `keys` `picker` `complete` `desk` `tree_view` `leaders` `terminal` `project*` `board` `crew` `columns*` `terminal_guard` `testing` `paint` `icons` `spans` `markdown` `highlight` `cards` `effects` `repaint` `pause_view` `thread_model_view` |
-| Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `orders` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `hub_state` `crew_state` `crew_ledger` `pulse` |
+| Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `thread_life` `orders` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `hub_state` `crew_state` `crew_ledger` `pulse` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `trust` `config` `message` `events` `aside` |
 | Plugins | [What the user adds](plugins.md): what is allowed, compiling it, one program for each question, and those that stay | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
@@ -49,7 +49,7 @@ One turn: `agent` builds a request → the API's file writes it → `http` strea
 Sessions are actors: a process each, which talk by messages. The hub is a core without a screen. Four rules keep that easy to change:
 
 1. **A file uses its own layer and those below, never one above.** So the screen can change without touching the hub.
-2. **A rule has one owner.** Whether a thread needs you, may go on or is paused is decided in one function, and everybody else asks it. Before you write a condition on the state of a thread, look for the function that has it.
+2. **A rule has one owner.** Whether a thread needs you, may go on or is paused is decided in one function, and everybody else asks it. Before you write a condition on the state of a thread, look for the function that has it. Its state itself changes only in `thread_life`.
 3. **Deciding and drawing are apart.** What decides returns data and is tested without a terminal. What draws gets that data and changes nothing.
 4. **Sessions are never called, only written to.**
 
@@ -62,7 +62,32 @@ Sessions are actors: a process each, which talk by messages. The hub is a core w
 | `front` | What a person or another program sees: the interface, `-p`, JSON, and colors |
 | `program` | What starts it all |
 
-`tests/layers.py` keeps the first rule. The layer of each file is in `tests/layers.json`, with the uses that still point up. They are debts, and the list only gets shorter: when what two layers need is in the upper one, move it down. It does not see the other rules, which are for whoever reviews.
+`tests/layers.py` keeps the first rule. The layer of each file is in `tests/layers.json`, with the uses that still point up. They are debts, and the list only gets shorter: when what two layers need is in the upper one, move it down. It also fails when a file other than `thread_life` changes the state of a thread. It does not see the other rules, which are for whoever reviews.
+
+### The life of a thread
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued: started
+    Queued --> Running: its turn comes
+    Running --> Waiting: for its threads
+    Waiting --> Running: they report
+    Running --> Over: done, failed or stopped
+    Waiting --> Over
+    Queued --> Over: stopped
+    Over --> Running: a message
+    Over --> Queued: a message, and no room
+    Queued --> Paused: the spending limit
+    Running --> Paused
+    Waiting --> Paused
+    Over --> Paused: a message during the pause
+    Paused --> Queued: you let it go on
+    Paused --> Running
+    Paused --> Waiting
+    Paused --> Over: you leave it, or stop it
+```
+
+Each arrow is a function of `thread_life`, and who calls it tells the others, writes the record and talks to the process. What a paused thread was at is in `halt`, so that it goes on from there.
 
 ### What goes wrong, and what happens then
 
