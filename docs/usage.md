@@ -58,7 +58,7 @@ Commands, their arguments and files after `@` are offered while you type: the ar
 
 ### Files with `@`
 
-`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, except those that may have keys, like `.env`.
+`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, [images too](#seeing-images), except those that may have keys, like `.env`.
 
 Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
 
@@ -69,6 +69,18 @@ Drop files or folders on the terminal, as many as you want, or paste them with C
 Images go with the message, so the model sees them at once, also the preview of a screenshot that macOS deletes right after. One that is too big for providers, or in a format they don't take such as HEIC, goes smaller: macOS does that by itself, and Linux with ImageMagick. Under the box you see what happens to each one.
 
 After `!`, or where a command takes a path, such as `/import`, you get the path as it is.
+
+### Seeing images
+
+The image you drop is shown small under the box until you send the message. With more than one, it is the one before the cursor. `@` shows the one you are on beside the list.
+
+| Terminal | How it looks |
+|---|---|
+| Ghostty, Kitty | The image itself, sharp |
+| Others, and inside tmux, screen or Zellij | The same image in blocks of color, enough to tell one from another |
+| With fewer than 256 colors, or `NO_COLOR` | Only its name |
+
+The small copy is made by macOS itself, and on Linux by ImageMagick. Without that, Ghostty and Kitty still show PNG files. "Show images in the terminal" in `/settings` turns them off.
 
 ### Keys
 
@@ -451,6 +463,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `bashHiddenEnv` | More variables that commands don't get, besides the provider keys: `["EXA_API_KEY"]` ([who sees what](#who-sees-your-keys)) |
 | `skills`, `prompts` | More files and folders to load. `!pattern` leaves some out |
 | `images.blockImages` | Never send images |
+| `terminal.showImages`, `terminal.images` | Show [small images](#seeing-images) in the terminal (`true`), and how: `"auto"`, or `"kitty"` for a terminal that shows them as Kitty does and pib does not know. `"iterm2"` gives blocks of color |
 | `sessionDir` | Where to save sessions |
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |

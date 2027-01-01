@@ -39,6 +39,8 @@ struct Menu {
     /// The start of the file that is chosen, and which one that is.
     peek: Vec<Vec<Span>> = []
     peeked: str = ""
+    /// That file, if it is an image: `thumbs.blood` shows it.
+    image: str = ""
 }
 
 /// A path being typed, which may start with `@` and be in quotes.
@@ -229,8 +231,8 @@ fn Menu.window(m: Menu, rows: u64) -> (u64, u64) {
 }
 
 /// The menu on screen, at most `rows` lines of it.
-fn Menu.lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
-    if m.kind == "file" { return m.file_lines(width, rows) }
+fn Menu.lines(m: Menu, width: u64, rows: u64, picture: Vec<str> = []) -> Vec<str> {
+    if m.kind == "file" { return m.file_lines(width, rows, picture) }
     let n: u64 = m.items.len()
     let (first, last) = m.window(rows)
     let widest: u64 = 0

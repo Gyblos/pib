@@ -615,6 +615,7 @@ megacook|Effect of megacook|fire charge off
 idle|How long a provider may be silent|30s 1m 2m 5m disabled
 cleanup|Folders of threads, without their session|automatic ask never
 images|Never send images|false true
+pictures|Show images in the terminal|true false
 skills|Offer skills as commands|true false
 quiet|Quiet start|false header true
 trust|Folders nobody decided about|ask always never
@@ -641,6 +642,7 @@ priv fn setting_value(s: Settings, id: str) -> str {
     if id == "megacook" { return s.cook_effect.clone() }
     if id == "cleanup" { return s.cleanup.clone() }
     if id == "images" { return "${s.tuning.no_images}" }
+    if id == "pictures" { return "${s.show_images}" }
     if id == "skills" { return "${s.skill_commands}" }
     if id == "quiet" { return if s.quiet.len() > 0 { s.quiet.clone() } else { "false" } }
     if id == "trust" { return s.default_trust.clone() }
@@ -730,6 +732,8 @@ priv fn next_setting(mut ui: Ui, mut h: Hub, id: str) needs { Sys } {
             ui.settings.tuning.no_images = on
             ui.changed = true
         }
+    } else if id == "pictures" {
+        if ui_saved(mut ui, h, "terminal", "showImages", next) { ui.settings.show_images = on }
     } else if id == "skills" {
         if ui_saved(mut ui, h, "", "enableSkillCommands", next) {
             ui.settings.skill_commands = on

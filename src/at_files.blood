@@ -242,7 +242,7 @@ priv fn peek_lines(path: str, rows: u64) -> Vec<Vec<Span>> needs { std.sys.Fs } 
     let view: [u8] = bytes.view_of()
     if view.len() == 0 { return [[span(DIM, "empty")]] }
     for c in view {
-        if c == 0 { return [[span(DIM, "not text")]] }
+        if c == 0 { return [[span(DIM, if is_picture(path) { "an image" } else { "not text" })]] }
     }
     let t: Tongue = tongue_of(path)
     let open: u8 = 0
@@ -259,8 +259,14 @@ fn Menu.look(mut m: Menu, width: u64, rows: u64) needs { std.sys.Fs } {
     let file: str = m.items[m.at].file.clone()
     if m.kind != "file" || m.folder is .None || width < PEEK_WIDTH || m.peeked == file { return }
     m.peek = if file.len() > 0 { peek_lines(file, rows) } else { [] }
+    m.image = if file.len() > 0 && !holds_keys(file) && is_picture(file) { file.clone() } else { "" }
     m.peeked = file
 }
+
+/// Where what is beside the list starts, and the columns it has.
+priv fn peek_from(width: u64) -> u64 { width * 2 / 5 }
+
+fn peek_room(width: u64) -> u64 { width - peek_from(width) - 4 }
 
 /// The end of `text` in `width` columns: of a path it is what matters most. Also how much is cut.
 priv fn cut_start(text: str, width: u64) -> (str, u64) {
@@ -285,7 +291,8 @@ priv fn at_row(i: view MenuItem, chosen: bool, room: u64) -> Vec<Span> {
 }
 
 /// The menu of `@` on screen: where one is, `rows` of what there is, and the keys.
-fn Menu.file_lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
+/// `picture` is the image that is chosen, if it can be seen.
+fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str> {
     let (first, last) = m.window(rows)
     let out: Vec<str> = []
     if m.place.len() > 0 {
@@ -296,7 +303,11 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
         out.push("  $DIM$start$PLAIN$BOLD$end$PLAIN")
     }
     let peeks: bool = m.peek.len() > 0 && width >= PEEK_WIDTH
-    let whole: u64 = if peeks { width * 2 / 5 } else { width - 2 }
+    let beside: Vec<str> = []
+    if picture.len() > 0 { beside = picture.clone() } else if peeks {
+        for p in m.peek { beside.push(short_spans(p, peek_room(width))) }
+    }
+    let whole: u64 = if peeks { peek_from(width) } else { width - 2 }
     let (widest, notes): (u64, u64) = (0, 0)
     for k in first..last {
         widest = if text_width(m.items[k].text) > widest { text_width(m.items[k].text) } else { widest }
@@ -316,7 +327,7 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
         if peeks {
             line.push(std.text.repeat(" ", if whole > used { whole - used } else { 1 }))
             line.push("$FAINT│$PLAIN ")
-            if k - first < m.peek.len() { line.push(short_spans(m.peek[k - first], width - whole - 4)) }
+            if k - first < beside.len() { line.push(beside[k - first]) }
         } else if k == m.at {
             line = "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL"
         }
@@ -324,7 +335,7 @@ fn Menu.file_lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
     }
     // A short folder leaves room for the rest of the file.
     if peeks {
-        for k in last - first..m.peek.len() { out.push("${std.text.repeat(" ", whole)}$FAINT│$PLAIN ${short_spans(m.peek[k], width - whole - 4)}") }
+        for k in last - first..beside.len() { out.push("${std.text.repeat(" ", whole)}$FAINT│$PLAIN ${beside[k]}") }
     }
     let keys: Vec<str> = []
     let goes: bool = m.moved || !m.passing
