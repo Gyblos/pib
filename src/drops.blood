@@ -7,7 +7,7 @@ priv const IMAGE_LIMIT: u64 = 3500000
 /// No more is read of one to make it smaller.
 priv const IMAGE_MOST: u64 = 60000000
 /// The columns of a name in the box.
-priv const LABEL_WIDTH: u64 = 32
+priv const LABEL_WIDTH: u64 = 40
 
 /// The words of `text` as a shell would take them, or nothing if it is not written as one.
 priv fn shell_words(text: str) -> Vec<str> {
@@ -239,6 +239,6 @@ test "what is dropped gets a short name that nothing else has" {
     assert label_for("▣", "/x/one/a.png", "", had) == "▣ a.png" && label_for("≡", "/x/a.png", "", had) == "≡ a.png"
     assert label_for("▣", "/y/two/a.png", "", had) == "▣ a.png (2)" && label_for("▸", "/x/api", "/", had) == "▸ api/"
     let long: str = cut_name("${std.text.repeat("long name ", 9)}.png")
-    assert text_width(long) <= 32 && long.ends_with(".png")
+    assert text_width(long) <= 40 && long.ends_with(".png")
     assert sent_path("/w/src/a.ts", "/w") == "src/a.ts" && sent_path("/wide/a b.ts", "/w") == "\"/wide/a b.ts\""
 }
