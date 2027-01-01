@@ -253,6 +253,8 @@ pub struct Hub {
     priv asked_at: u64 = 0
     /// Until when not to try to start another process, after one that could not be.
     priv full_until: u64 = 0
+    /// The lock of the main session under `--engine pi`: pi takes none.
+    priv held: Option<std.os.Fd> = .None
     /// What tells about signals, for the hubs that come later.
     alarms: Vec<i32> = []
     priv wakes_up: bool = false
@@ -474,7 +476,10 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
                 h.threads[i].thinking = ""
             }
         }
-        if i == 0 { load_record(mut h) }
+        if i == 0 {
+            hold_for_pi(mut h)
+            load_record(mut h)
+        }
         announce(mut h, i, "ready")
         return
     }
@@ -737,7 +742,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },
@@ -778,6 +783,20 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     }
     // Whoever ended in time has ended its commands too.
     if late { kill_groups(groups) }
+    let_session_go(move held)
+}
+
+/// Whether this hub has the session at `path` open.
+fn Hub.has_session(h: Hub, path: str) -> bool { h.threads[0].session_file == path }
+
+/// pi does not know of the lock of its session, so the hub has it.
+fn hold_for_pi(mut h: Hub) needs { Sys } {
+    let file: str = h.threads[0].session_file.clone()
+    if !runs_pi(h.options) || holds_file(h.held, file) { return }
+    match move lock_session(file, 0) {
+        .Ok(got) => let_session_go(move std.mem.replace(mut h.held, move got)),
+        .Err(why) => warn(mut h, 0, why),
+    }
 }
 
 pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fails { SetupError } {
@@ -793,7 +812,11 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let folder: str = if o.no_session { "" } else { session_folder(o, config, cwd) }
     let extension: str = if runs_pi(o) { write_pi_extension(config.dir)? } else { "" }
     allow_more_files()
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd) }
+    let held: Option<std.os.Fd> = match move lock_session(if runs_pi(o) { named_session(o, config, cwd)? } else { "" }, SESSION_PATIENCE_MS) {
+        .Ok(got) => move got,
+        .Err(why) => fail SetupError { message: why },
+    }
+    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd) }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

@@ -367,23 +367,29 @@ priv fn keep_setting(r: Rpc, group: str, name: str, value: str) needs { std.sys.
     if why.len() > 0 { std.sys.Stdio.eprintln("Warning: $why") }
 }
 
-/// Goes on with another session, with the model and the level that belong to it. Returns why it
-/// can't, or "".
-priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session, why: str) -> str needs { Sys } {
+/// Goes on with another session, with the model and the level that belong to it. `held` is its lock;
+/// one that is the same session keeps the lock there is. Returns why it can't, or "".
+priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session, move held: Option<std.os.Fd>, why: str) -> str needs { Sys } {
     agent.abort()
     drop_incoming(mut r, mut agent)
     publish(mut r, agent.drain())
+    let same: bool = agent.holds(session.file)
     let next: Agent = try {
         agent_for(r.options, r.config, r.cwd, move session)?
     } catch {
-        SetupError { message } => return message,
+        SetupError { message } => {
+            let_session_go(move held)
+            return message
+        },
     }
+    next.hold(move held)
     next.spent = agent.spent
     next.on_plan = agent.on_plan
     next.max_cost = agent.max_cost
     next.max_turns = agent.max_turns
     agent.part_from_plugins()
     publish(mut r, agent.drain())
+    if same { next.hold(move agent.hand_over()) }
     let old: Agent = std.mem.replace(mut agent, move next)
     let _ = old.close()
     // What the plugins showed was of the other session.
@@ -391,6 +397,26 @@ priv fn switch_to(mut r: Rpc, mut agent: Agent, move session: Session, why: str)
     for plugin in showing { say_status(mut r, plugin, "") }
     agent.starts(why)
     ""
+}
+
+/// Goes on with the session at `path`. Returns why it can't, or "".
+priv fn go_to_session(mut r: Rpc, mut agent: Agent, path: str) -> str needs { Sys } {
+    let mine: bool = agent.holds(path)
+    // What it was saying is part of it.
+    if mine { agent.abort() }
+    let held: Option<std.os.Fd> = match move lock_session(if mine { "" } else { path }, SESSION_PATIENCE_MS) {
+        .Ok(got) => move got,
+        .Err(why) => return why,
+    }
+    let session: Session = try {
+        open_session(path)?
+    } catch {
+        SessionError { message } => {
+            let_session_go(move held)
+            return message
+        },
+    }
+    switch_to(mut r, mut agent, move session, move held, "resume")
 }
 
 /// Reads the settings, the models and the files for the agent again, and goes on with the same
@@ -409,7 +435,7 @@ priv fn reload(mut r: Rpc, mut agent: Agent) -> str needs { Sys } {
     // Now, because they may keep a note.
     agent.part_from_plugins()
     let session: Session = agent.session.clone()
-    let why: str = switch_to(mut r, mut agent, move session, "reload")
+    let why: str = switch_to(mut r, mut agent, move session, .None, "reload")
     if why.len() > 0 {
         r.config = before
         agent.starts("reload")
@@ -935,17 +961,11 @@ priv fn session_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, k
         let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
         let session: Session = new_session(dir, r.cwd)
         session.parent_file = j_str_or(command, "parentSession", "")
-        let why: str = switch_to(mut r, mut agent, move session, "new")
+        let why: str = switch_to(mut r, mut agent, move session, .None, "new")
         switched(mut r, id, kind, why, .None)
     } else if kind == "switch_session" {
         let path: str = j_str_or(command, "sessionPath", "")
-        try {
-            let session: Session = open_session(path)?
-            let why: str = switch_to(mut r, mut agent, move session, "resume")
-            switched(mut r, id, kind, why, .None)
-        } catch {
-            SessionError { message } => refuse(mut r, id, kind, message),
-        }
+        switched(mut r, id, kind, go_to_session(mut r, mut agent, path), .None)
     } else if kind == "fork" || kind == "clone" {
         let text: str = ""
         let at: str = agent.session.leaf.clone()
@@ -969,7 +989,10 @@ priv fn session_command(mut r: Rpc, mut agent: Agent, command: std.json.Value, k
         }
         let dir: str = if agent.session.file.len() > 0 { parent_dir(agent.session.file) } else { "" }
         let child: Session = agent.session.fork_at(at, dir)
-        let why: str = switch_to(mut r, mut agent, move child, "fork")
+        let why: str = match move lock_session(child.file, 0) {
+            .Ok(held) => switch_to(mut r, mut agent, move child, move held, "fork"),
+            .Err(busy) => busy,
+        }
         switched(mut r, id, kind, why, if kind == "fork" { .Some(text) } else { .None })
     } else if kind == "get_fork_messages" {
         let points: Vec<(str, str)> = fork_points(agent.session)

@@ -1,0 +1,105 @@
+/// Two processes with the same session would each add to it without knowing what the other says, and
+/// one of the two conversations would be lost. So whoever has a session holds the lock of its file,
+/// from before it reads it until it ends.
+///
+/// The file is its own lock: none is left beside it, and the system lets go of it when pib is killed.
+/// Readers, such as `/export` and `--fork`, don't need it.
+namespace pib;
+
+/// How long to wait for a session that is busy: whoever had it may be about to end.
+const SESSION_PATIENCE_MS: u64 = 1500
+
+priv enum Hold { Held { fd: std.os.Fd }, Busy, Gone, Without }
+
+priv fn grab_session(path: str) -> Hold from {} needs { std.sys.Fs } {
+    try {
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        let state: u8 = try {
+            std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+            // It may have been deleted in the meantime, by whoever held it.
+            if same_file(fd, path)? { 0 } else { 1 }
+        } catch {
+            std.sys.IoError { kind, .. } => match kind {
+                .WouldBlock => 2,
+                .NotFound => 1,
+                _ => 3,
+            },
+        }
+        if state == 0 { return .Held { fd: move fd } }
+        std.sys.Fs.close_quiet(move fd)
+        // Some file systems, such as those of a network, have no locks.
+        if state == 1 { .Gone } else if state == 2 { .Busy } else { .Without }
+    } catch {
+        // A new session has no file yet. Whoever reads another says what is wrong with it.
+        std.sys.IoError { .. } => .Without,
+    }
+}
+
+/// The lock of the session at `path`, which lasts until `let_session_go`, or why it can't be had:
+/// someone else has it. Without one where there is nothing to lock.
+fn lock_session(path: str, patience_ms: u64) -> Result<Option<std.os.Fd>, str> from {} needs { std.sys.Fs, std.sys.Clock } {
+    if path.len() == 0 { return .Ok(.None) }
+    let until: u64 = mono_ms() + patience_ms
+    loop {
+        match move grab_session(path) {
+            .Held { fd } => return .Ok(.Some(move fd)),
+            .Without => return .Ok(.None),
+            .Gone => {},
+            .Busy => if mono_ms() >= until { return .Err("The session $path is open in another pib. Close it there, or work on a copy of it with --fork") },
+        }
+        sleep_ns(10_000_000)
+    }
+}
+
+fn let_session_go(move held: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move held {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd),
+        .None => {},
+    }
+}
+
+/// Whether another process has the session at `path`. Not for one that this process has.
+fn open_elsewhere(path: str, patience_ms: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    match move lock_session(path, patience_ms) {
+        .Ok(held) => {
+            let_session_go(move held)
+            false
+        },
+        .Err(_) => true,
+    }
+}
+
+/// Whether `held` is the lock of the file that is at `path` now.
+fn holds_file(held: Option<std.os.Fd>, path: str) -> bool needs { std.sys.Fs } {
+    match held {
+        .Some(fd) => try {
+            same_file(fd, path)?
+        } catch {
+            std.sys.IoError { .. } => false,
+        },
+        .None => false,
+    }
+}
+
+test "a session is for one at a time, and holding it makes no file" {
+    provide { std.sys.Host } {
+        let root = "/tmp/pib-test-${random_hex(6)}"
+        let file = "$root/a.jsonl"
+        assert !open_elsewhere(file, 0) && !path_exists(root)
+        append_private(file, "one\n")?
+        match move lock_session(file, 0) {
+            .Ok(first) => {
+                defer let_session_go(move first)
+                assert holds_file(first, file) && !holds_file(first, "$root/b.jsonl")
+                assert open_elsewhere(file, 0)
+                // Another one with its name is another file.
+                std.sys.Fs.rename(file, "$root/b.jsonl")?
+                append_private(file, "two\n")?
+                assert !holds_file(first, file) && !open_elsewhere(file, 0)
+            },
+            .Err(_) => { assert false },
+        }
+        assert !open_elsewhere("$root/b.jsonl", 0)
+        std.sys.Fs.remove_tree(root)?
+    }
+}
