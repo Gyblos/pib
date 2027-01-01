@@ -177,7 +177,7 @@ The model gets these tools:
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
 - `edit` and `write` lock the file, so two threads can change it at the same time without losing either change. Commands run with `bash` don't use the lock: for work on the same files, prefer worktrees.
 - Threads are saved next to the session and are still available when it is resumed.
-- Threads are available in the UI (on by default; `--no-threads` turns them off) and in `-p` / `--mode json` with `--threads`. `--mode rpc` on its own does not offer them.
+- Threads are available in the UI (on by default; `--no-threads` turns them off) and in `-p` / `--mode json` with `--threads`. `--mode rpc --threads` offers them to [the program that drives pib](rpc.md); `--mode rpc` on its own does not.
 
 ## Who takes a question
 

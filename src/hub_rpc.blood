@@ -87,15 +87,17 @@ priv fn tell_state(mut d: Desk, h: Hub, now: u64) needs { std.sys.Clock } {
     }
     let kept: Vec<Told> = []
     for t in d.told {
-        if h.threads.len() > 0 && h.find(t.id) is .Some(i) && h.threads[i].id == t.id { kept.push(t.clone()) } else { d.out.event("{\"type\":\"thread_gone\",\"thread\":${j_quote(t.id)}}") }
+        if h.find(t.id) is .Some(i) && h.threads[i].id == t.id { kept.push(t.clone()) } else { d.out.event("{\"type\":\"thread_gone\",\"thread\":${j_quote(t.id)}}") }
     }
     d.told = kept
-    for i in 0..h.threads.len() {
+    // Both lists are in the order in which the threads came.
+    while d.told.len() < h.threads.len() { d.told.push(Told { id: h.threads[d.told.len()].id.clone(), fields: [] }) }
+    for k in 1..h.threads.len() + 1 {
+        // The main session comes last: when it has ended, what it waited for is known.
+        let i: u64 = k % h.threads.len()
         let id: str = h.threads[i].id.clone()
         if !d.all_stale && !d.stale.contains(id) { continue }
         let fields: Vec<(str, str)> = h.thread_fields(i, d.epoch, now)
-        // Both lists are in the order in which the threads came.
-        if i >= d.told.len() { d.told.push(Told { id: id.clone(), fields: [] }) }
         let changes: Vec<(str, str)> = changed_fields(d.told[i].fields, fields)
         if changes.len() == 0 { continue }
         d.out.event("{\"type\":\"thread_state\",\"thread\":${j_quote(id)},\"state\":${fields_object(changes)}}")

@@ -1,7 +1,7 @@
 """Another program drives a hub over JSON: `--mode rpc --threads`. Run by tests/e2e.py."""
-import json, os, subprocess, threading, time
+import json, os, signal, subprocess, sys, threading, time
 
-from e2e import PIB, alive, call, descendants, pids, say, scn, thinking_models
+from e2e import PIB, ROOT, alive, call, descendants, pids, say, scn, thinking_models
 from e2e_grind import grind, project
 from e2e_plugins import GATE, HOOK, allow, script
 from e2e_swarm import until
@@ -342,6 +342,45 @@ def test_hub_rpc_grind(box):
     c.until("its end", lambda: c.run["grind"]["over"] and "you stopped it" in c.run["grind"]["ending"], 20)
     assert c.run["grind"]["branch"].startswith("pib/")
     c.same()
+
+
+def test_hub_rpc_long_session(box):
+    """The tree of a long session, too deep to be read by the hub, arrives; and a session that dies says so."""
+    c = Client(box)
+    c.ask("prompt", message=scn(*[call("bash", command="true") for _ in range(100)], say("END")))
+    c.until("the end", lambda: "END" in c.said(), 60)
+    for thread in ("main", "t1"):
+        if thread == "t1":
+            c.ask("thread_open", message=scn(say("with all that")))
+            c.is_now("t1", status="done")
+        branch, depth = c.ask("get_tree", thread=thread)["tree"], 0
+        while branch:
+            branch, depth = branch[0]["children"], depth + 1
+        assert depth > 200, depth
+    c.is_now("main", status="done")
+    c.ask("fork", entryId=c.ask("get_fork_messages")["messages"][0]["entryId"])
+    c.is_now("main", status="done")
+    c.same()
+    asked = c.send("bash", command="sleep 30")
+    until("the command", lambda: len(descendants(c.pid)) >= 2)
+    for pid in descendants(c.pid):
+        if "--mode rpc" in subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout:
+            os.kill(pid, signal.SIGKILL)
+    assert c.until("an answer", lambda: c.answers.get(asked))["error"] == "The session ended before it answered"
+    c.status = c.p.wait(10)
+    assert c.status == 1, c.status
+
+
+def test_hub_rpc_docs(box):
+    """The client of docs/rpc.md works as it is written."""
+    with open(os.path.join(ROOT, "docs", "rpc.md")) as f:
+        code = f.read().split("```python\n")[1].split("```")[0]
+    os.symlink(PIB, box.root + "/pib")
+    jobs = [call("thread_spawn", name=name, task=scn(call("bash", command="sleep 0.3"), say("fine"))) for name in ("one", "two")]
+    p = subprocess.run([sys.executable, "-c", code, scn({"parallel": jobs}, call("thread_wait"), say("ALL OVER"))], cwd=box.work,
+                       env={**box.env, "PATH": box.root + ":" + box.env["PATH"]}, capture_output=True, text=True, timeout=30)
+    lines = p.stdout.splitlines()
+    assert p.returncode == 0 and lines[-1] == "ALL OVER" and {"one running bash sleep 0.3", "two done "} <= set(lines), p
 
 
 def test_hub_rpc_ends(box):

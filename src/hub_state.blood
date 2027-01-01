@@ -74,7 +74,7 @@ fn Hub.thread_fields(h: Hub, i: u64, epoch: u64, now: u64) -> Vec<(str, str)> {
     put_text(mut f, "status", t.state())
     put_text(mut f, "attention", h.attention(i).text())
     put_text(mut f, "question", if h.left.contains(t.id) { "" } else { thread_asks(t) })
-    put_text(mut f, "activity", t.activity)
+    put_text(mut f, "activity", t.activity.trim().clone())
     put_text(mut f, "model", t.model)
     put_text(mut f, "thinking", t.thinking)
     put_count(mut f, "contextTokens", t.context_tokens)

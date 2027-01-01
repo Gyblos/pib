@@ -241,7 +241,7 @@ Modes
   (default)                 interactive terminal UI with threads
   -p, --print               answer the messages and exit
   --mode json               like -p, printing every event as JSON
-  --mode rpc                drive the agent over JSON lines on stdin/stdout
+  --mode rpc                drive the agent over JSON lines on stdin/stdout (with --threads, its threads too)
 
 Model
   --provider <name>         anthropic, openai, google... or one from models.json
