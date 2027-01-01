@@ -108,7 +108,8 @@ def test_cleanup_command(box):
 def test_cleanup_in_use(box):
     """A folder where something runs, and one where the user has opened pib, stay."""
     busy, own = made(box, "true", "true")
-    work, box.work = box.work, own
+    work, box.work = box.work, os.path.join(own, "app")
+    os.makedirs(box.work)
     box.pib("-p", "hello")
     box.work = work
     p = subprocess.Popen(["sleep", "60"], cwd=busy)

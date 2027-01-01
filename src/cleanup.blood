@@ -318,9 +318,20 @@ fn session_trace(path: str) -> (Vec<Sweep>, Vec<str>) needs { std.sys.Fs } {
     (sweeps, t.files.clone())
 }
 
-/// Whether the user has opened pib in that folder: it is theirs too then.
+/// Whether the user has opened pib in that folder, or below it: it is theirs too then.
 priv fn lives_in(config: Config, tree: str) -> bool needs { std.sys.Fs } {
-    list_session_files(session_dir_for(std.path.join(config.dir, "sessions"), tree)).len() > 0
+    let root: str = std.path.join(config.dir, "sessions")
+    let own: str = last_part(session_dir_for(root, tree))
+    // `--path-of-it--`, and those below go on where that one ends.
+    let below: str = own[0..own.len() - 1].clone()
+    try {
+        for e in std.sys.Fs.list(root)? {
+            if (e.name == own || e.name.starts_with(below) && e.name.len() > own.len()) && list_session_files(std.path.join(root, e.name)).len() > 0 { return true }
+        }
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+    false
 }
 
 /// Moves files to the bin if the system has a program for it, and deletes them otherwise.
