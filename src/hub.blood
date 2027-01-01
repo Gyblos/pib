@@ -36,48 +36,6 @@ struct Note {
     overdue: bool = false
 }
 
-/// A `thread_wait` call that has not been answered.
-struct Wait {
-    call_id: str
-    ids: Vec<str>
-    deadline_ms: u64
-    /// It ends with the first of them that finishes, not with the last.
-    first: bool = false
-}
-
-/// Where a session is.
-@derive(Copy, Eq)
-pub enum ThreadStatus {
-    /// Not started yet.
-    Queued,
-    Running,
-    /// Stopped working until its threads finish.
-    Waiting,
-    Done,
-    Failed,
-    Stopped,
-}
-
-pub fn ThreadStatus.text(s: ThreadStatus) -> str {
-    match s {
-        .Queued => "queued",
-        .Running => "running",
-        .Waiting => "waiting",
-        .Done => "done",
-        .Failed => "failed",
-        .Stopped => "stopped",
-    }
-}
-
-fn ThreadStatus.unfinished(s: ThreadStatus) -> bool {
-    s == .Queued || s == .Running || s == .Waiting
-}
-
-/// The status a record gives; whatever was not finished then has stopped.
-fn recorded_status(text: str) -> ThreadStatus {
-    if text == "done" { .Done } else if text == "failed" { .Failed } else { .Stopped }
-}
-
 /// One session under the hub. The first one is the main session.
 pub struct Thread {
     pub id: str
@@ -538,7 +496,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         return
     }
     if kind == "agent_start" {
-        if h.threads[i].wait is .None && !(i > 0 && h.threads[i].on_hold()) { h.threads[i].status = .Running }
+        h.threads[i].turn_began()
     } else if kind == "message_end" {
         if doc.get_view("message") is .Some(m) { session_message(mut h, i, parse_message(m)) }
     } else if kind == "tool_execution_start" {
