@@ -332,6 +332,18 @@ def test_locks_left(b):
     assert b.run("clear", "t9-aa11")["state"] == "saved" and not os.path.exists(lock)
 
 
+def gone(group):
+    """Waits for the last of a group that was killed: until then it still counts as something that runs in the folder."""
+    end = time.time() + 10
+    while time.time() < end:
+        try:
+            os.killpg(group, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"the group {group} did not end")
+
+
 def test_killed(b):
     """Whenever it is killed, doing it again ends well and nothing is missing."""
     want = {f"n{k}.txt" for k in range(20)}
@@ -350,6 +362,7 @@ def test_killed(b):
         except (ProcessLookupError, PermissionError):
             pass
         p.wait()
+        gone(p.pid)
         cut = b.there(name)
         r = b.run("look", name)
         assert r["state"] == "saved", (k, cut, r)
