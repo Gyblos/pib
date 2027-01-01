@@ -194,6 +194,17 @@ def test_carries_itself(github, new):
                 assert got.read() == want.read(), name
 
 
+def test_notes(github, new):
+    """The notes of a release are its part of the changelog, with links that work outside of docs/."""
+    notes = lambda v: subprocess.run([os.path.join(ROOT, "tools/release.sh"), "notes", v], capture_output=True, text=True)
+    first = notes("0.1.0-alpha")
+    assert first.returncode == 0 and "The first release" in first.stdout and "##" not in first.stdout, first
+    assert "](https://gilbertsahumada.github.io/pib/threads.html)" in first.stdout and "/usage.html#spending-limit)" in first.stdout, first
+    assert "### Fixed" in notes("0.1.1-alpha").stdout and "The first release" not in notes("0.1.1-alpha").stdout
+    assert notes("9.9.9").returncode != 0
+    assert notes(new).returncode == 0 or notes("Unreleased").returncode == 0, "the version to come has nothing in the changelog"
+
+
 def test_folder(github, new):
     with Person(github) as p:
         folder = os.path.join(p.home, "my programs")

@@ -11,6 +11,7 @@ markdown: kramdown
 kramdown: { input: GFM, hard_wrap: false, syntax_highlighter: rouge }
 nav:
   - { title: Start, url: / }
+  - { title: What's new, url: /changelog.html }
   - { title: Using pib, url: /usage.html }
   - { title: Threads and swarms, url: /threads.html }
   - { title: Models and accounts, url: /providers.html }

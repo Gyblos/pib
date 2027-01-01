@@ -125,6 +125,7 @@ Each session is a separate process, so a thread that crashes does not take the o
 
 ## Documentation
 
+- [What's new](docs/changelog.md): what changed in each version
 - [Using pib](docs/usage.md): commands, keys, configuration, project trust and spending limits
 - [Threads](docs/threads.md): how they work and what the model can do with them
 - [Compatibility with pi](docs/pi-compatibility.md): what is ported and what is not
