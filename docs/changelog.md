@@ -13,7 +13,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Better
 
-- A long session opens in two thirds of the time and memory. (#PR)
+- A long session opens in two thirds of the time and memory. ([#84](https://github.com/gilbertsahumada/pib/pull/84))
 
 ### Fixed
 
