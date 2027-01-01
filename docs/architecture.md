@@ -54,6 +54,8 @@ One turn: `agent` builds a request → the API's file writes it → `http` strea
 | The provider tells 20 threads at once to slow down | All retry and finish |
 | The provider goes silent for one thread | That one fails, the others finish |
 | Messages of 700 KB to a busy thread | They arrive |
+| Two threads wait for each other | The second one is told so, and goes on |
+| Many threads end with long reports | The longest are cut to what fits, and can be read whole |
 | Threads edit the same file at once | One edit waits for the other, so none is lost |
 | A thread finishes | Its process closes a second later. Write to it and it comes back from its file |
 | `git` takes long to make a worktree | Only the thread that asked for it waits |
@@ -113,7 +115,7 @@ The table above had one "half" and three "bad" before this step, and the tests f
 - **Roles**: a role has a model, tools, a spending limit and a time limit. "Workers use model X, at most $0.10 and 10 minutes each" is one setting. [The model of the threads](threads.md#their-model) is there, and would be that of the usual role.
 - **Escalation**: a worker that fails or gives up is tried again, on a stronger model if there is one.
 - **One brake for each provider**: when it says "slow down" to one thread, the others wait too, instead of each finding out.
-- **Short reports**: the parent gets a summary, and the full text stays in a file it can read. Otherwise 50 reports fill its context.
+- **Short reports**: the parent gets a summary written for it. Long ones are only [cut](threads.md#the-tools) for now.
 - **Worktrees from start to end**: see what a thread changed, merge it or drop it.
 - **The board**: every thread with its state, cost and last action. Enter one, write to it, stop it. [Its first form is there](usage.md#the-board-of-threads).
 
