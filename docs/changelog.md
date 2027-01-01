@@ -6,7 +6,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### New
 
-- **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#98](https://github.com/gilbertsahumada/pib/pull/98))
+- **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#99](https://github.com/gilbertsahumada/pib/pull/99))
 
 ## 0.1.3-alpha (2027-01-01)
 
