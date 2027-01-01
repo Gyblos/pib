@@ -183,6 +183,8 @@ def test_leaders_share_the_limit(box):
     do(t, scn(call("bash", command="echo one"), call("bash", command="echo two"), say("first is over")) + "\r", r"first is over\s*\n")
     do(t, "/leader second\r", r"2 second")
     do(t, scn(*[call("bash", command=f"echo step{n}") for n in range(9)], say("unreached")) + "\r", r"Spending limit reached[\s\S]*not\s+your\s+balance[\s\S]*/max-cost")
+    # The limit is told first, and the command under way ends a moment later. Until then the leader can't be closed.
+    assert t.wait_for(r"\d tools · \$", 10), t.screen.text()
     replies = len(box.mock.requests())
     assert replies <= 11, replies
     # What a closed leader spent still counts.
