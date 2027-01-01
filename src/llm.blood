@@ -20,6 +20,7 @@ pub struct LlmStream {
     priv tried: u64 = 0
     /// When to send it again; 0 while it is on its way.
     priv resume_at: u64 = 0
+    priv rush: Rush = Rush {}
 }
 
 priv fn started(model: Model, effort: str) -> Assembler {
@@ -150,22 +151,18 @@ pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libc
         }
         return []
     }
-    if s.http.poll(wait_ns) { s.quiet_since = mono_ms() }
-    let status: u64 = s.http.status
-    if s.http.body.len() > 0 {
-        if status >= 200 && status < 300 {
-            s.asm.feed(s.http.body.view_of())
-            // Whoever follows the reply sees what it costs so far.
-            let tokens: u64 = s.asm.message.usage.total_tokens()
-            if tokens != s.priced_at && !s.asm.priced {
-                s.priced_at = tokens
-                price_reply(s.model, mut s.asm.message)
-            }
-        } else {
-            s.error_body.push_bytes(s.http.body.view_of())
-        }
-        s.http.body.clear()
+    if s.rush.on() { sleep_ns(RUSH_WAIT_NS) }
+    let more: bool = s.http.poll(wait_ns)
+    if more { s.quiet_since = mono_ms() }
+    let came: u64 = take_body(mut s)
+    // All that has gathered, but not so much that nobody hears of it.
+    for _ in 0..256u64 {
+        if !more || !s.rush.on() || s.http.done { break }
+        more = s.http.poll(0)
+        came += take_body(mut s)
     }
+    if came > 0 { s.rush.note(came, mono_ms()) }
+    let status: u64 = s.http.status
     let limit: u64 = if status == 0 && s.network.answer_ms > 0 { s.network.answer_ms } else { s.network.idle_ms }
     if s.asm.finished || s.http.done {
         if !s.asm.finished && try_later(mut s) { return [] }
@@ -175,6 +172,60 @@ pub fn LlmStream.poll(mut s: LlmStream, wait_ns: u64) -> Vec<Delta> needs { Libc
         settle(mut s)
     }
     std.mem.replace(mut s.asm.deltas, [])
+}
+
+/// Gives what has been read to whoever understands it. Returns how many bytes.
+priv fn take_body(mut s: LlmStream) -> u64 {
+    let size: u64 = s.http.body.len()
+    if size == 0 { return 0 }
+    if s.http.status >= 200 && s.http.status < 300 {
+        s.asm.feed(s.http.body.view_of())
+        // Whoever follows the reply sees what it costs so far.
+        let tokens: u64 = s.asm.message.usage.total_tokens()
+        if tokens != s.priced_at && !s.asm.priced {
+            s.priced_at = tokens
+            price_reply(s.model, mut s.asm.message)
+        }
+    } else {
+        s.error_body.push_bytes(s.http.body.view_of())
+    }
+    s.http.body.clear()
+    size
+}
+
+/// How long to let pieces gather while they rush in. The screen is drawn every 16 ms at most.
+priv const RUSH_WAIT_NS: u64 = 1_000_000
+
+/// Notices when a reply comes faster than anybody can see. Each piece then costs more to read and to
+/// pass on alone than what it says, so they are left to gather for a moment.
+struct Rush {
+    /// How many reads in a row brought something at once after the one before.
+    quick: u64 = 0
+    at: u64 = 0
+}
+
+fn Rush.on(r: Rush) -> bool { r.quick >= 16 }
+
+fn Rush.note(mut r: Rush, bytes: u64, now: u64) {
+    // While they gather there have to be several each time, or it is over.
+    let quick: bool = if r.on() { bytes >= 1000 } else { now <= r.at + 1 }
+    r.quick = if quick { r.quick + 1 } else { 0 }
+    r.at = now
+}
+
+test "a reply is only slowed down when its pieces rush in" {
+    let r: Rush = Rush {}
+    for k in 0..100u64 { r.note(200, 1000 + k * 5) }
+    assert !r.on()
+    // A short answer that comes at once is not a rush.
+    for k in 0..10u64 { r.note(200, 2000) }
+    assert !r.on()
+    for k in 0..7u64 { r.note(200, 2000) }
+    assert r.on()
+    r.note(8000, 2001)
+    assert r.on()
+    r.note(200, 2002)
+    assert !r.on()
 }
 
 /// Whether the failure is worth sending again: rate limits, overload and lost connections.
@@ -202,7 +253,7 @@ pub fn is_overflow(error: str) -> bool {
 
 /// The reply and, when it ended well, its connection for the next request.
 pub fn LlmStream.finish(move s: LlmStream) -> (Message, Option<HttpStream>) needs { Libcurl, std.sys.Net, std.sys.Clock } {
-    let LlmStream { http, asm, done: _, model: _, error_body: _, error_code: _, quiet_since: _, priced_at: _, network: _, again: _, tried: _, resume_at: _ } = move s
+    let LlmStream { http, asm, done: _, model: _, error_body: _, error_code: _, quiet_since: _, priced_at: _, network: _, again: _, tried: _, resume_at: _, rush: _ } = move s
     let ended: bool = asm.finished
     let spare: Option<HttpStream> = http.keep(ended)
     (asm.message.clone_message(), move spare)
