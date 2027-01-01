@@ -69,8 +69,8 @@ pub fn thread_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "thread_wait",
-            description: "Wait until threads finish and return their final reports. Waits for all your threads unless ids are given. Returns early on timeout or when the user sends you a message.",
-            schema: r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Thread ids or names (default: all your threads)"},"timeout_seconds":{"type":"number","description":"Give up after this long (default 600)"}}}"#,
+            description: "Wait until threads finish and return their final reports. Waits for all your threads unless ids are given; with until \"first\", only until one of them finishes: call it again for the rest. Returns early on timeout or when a message arrives.",
+            schema: r#"{"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"Thread ids or names (default: all your threads)"},"timeout_seconds":{"type":"number","description":"Give up after this long (default 600)"},"until":{"type":"string","enum":["all","first"],"description":"first if you can use each report without the others"}},"required":["until"]}"#,
             snippet: "Wait for threads and get their reports",
         },
         ToolSpec {

@@ -1,6 +1,12 @@
 /// Messages and reports between sessions, and which thread runs next.
 namespace pib;
 
+/// Bytes of the reports that go to a session at once, about 10,000 tokens. Past that the longest lose
+/// their middle, and the session can read them whole.
+const REPORTS_LIMIT: u64 = 40000
+/// What is left of each one at least.
+priv const REPORT_LEAST: u64 = 600
+
 fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
@@ -28,6 +34,14 @@ fn prompt_line(number: u64, text: str, behavior: str, images: Vec<Block>) -> str
 fn hub_prompt(mut h: Hub, i: u64, text: str, behavior: str, images: Vec<Block>) needs { Sys } {
     h.requests += 1
     hand_over(mut h, i, prompt_line(h.requests, text, behavior, images))
+}
+
+/// The same with one that another session wrote. Those that wait together are read together: with one
+/// for each step of the model, five would take five steps.
+fn session_prompt(mut h: Hub, i: u64, text: str, behavior: str) needs { Sys } {
+    h.requests += 1
+    let none: Vec<Block> = []
+    hand_over(mut h, i, "{\"together\":true,${prompt_line(h.requests, text, behavior, none)[1..]}")
 }
 
 /// The same with one that the user wrote, which its plugins may see before the model.
@@ -187,7 +201,10 @@ pub fn Hub.stop(mut h: Hub, id: str) -> u64 needs { Sys } {
     }
     let _ = tell(mut h, i, r#"{"type":"abort"}"#)
     shut_down(mut h, i)
-    if working && h.find(h.threads[i].parent) is .Some(p) { check_wait(mut h, p, false) }
+    if working {
+        let own: str = h.threads[i].id.clone()
+        tell_waits(mut h, own)
+    }
     count
 }
 
@@ -198,6 +215,43 @@ fn report_text(h: Hub, i: u64) -> str {
     let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
     if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
     "$head:\n\n$body"
+}
+
+/// `text` without its middle, in about `limit` bytes. The end stays: it is where an error is.
+priv fn without_middle(text: str, limit: u64, id: str) -> str {
+    let head: u64 = limit / 4 * 3
+    while head > 0 && !text.is_char_boundary(head) { head -= 1 }
+    let tail: u64 = text.len() - limit / 4
+    while tail < text.len() && !text.is_char_boundary(tail) { tail += 1 }
+    "${text[0..head]}\n\n[${tail - head} bytes are left out here: thread_read with id \"$id\" gives the whole report]\n\n${text[tail..]}"
+}
+
+/// The texts of `parts`, each with the thread that reports it or "". When there is too much, the
+/// short ones stay whole and the long ones share the rest.
+fn fit_reports(parts: Vec<(str, str)>) -> Vec<str> {
+    let (total, open): (u64, u64) = (0, 0)
+    for (id, text) in parts {
+        total += text.len()
+        if id.len() > 0 { open += 1 }
+    }
+    let share: u64 = total
+    if total > REPORTS_LIMIT {
+        let sizes: Vec<u64> = []
+        for (id, text) in parts { if id.len() > 0 { sizes.push(text.len()) } }
+        let room: u64 = REPORTS_LIMIT
+        loop {
+            share = if open > 0 { room / open } else { 0 }
+            let rest: Vec<u64> = []
+            for size in sizes { if size > share { rest.push(size) } else { room -= size } }
+            if rest.len() == sizes.len() || rest.len() == 0 { break }
+            sizes = rest
+            open = sizes.len()
+        }
+        if share < REPORT_LEAST { share = REPORT_LEAST }
+    }
+    let out: Vec<str> = []
+    for (id, text) in parts { out.push(if id.len() > 0 && text.len() > share { without_middle(text, share, id) } else { text.clone() }) }
+    out
 }
 
 /// Marks session `i` finished and passes its report on.
@@ -222,15 +276,20 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     }
     taker_over(mut h, i)
     let id: str = h.threads[i].id.clone()
-    if direct_over(mut h, i) {
-        if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
-        return
+    if !direct_over(mut h, i) {
+        // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
+        let note: Note = Note { from: id.clone(), text: report_text(h, i) }
+        h.threads[p].inbox.push(note)
+        if h.capped.len() > 0 { record_kept(mut h, p) }
     }
-    // Also when it is waited for: the wait takes it from there when it ends, and may never do so.
-    let note: Note = Note { from: id.clone(), text: report_text(h, i) }
-    h.threads[p].inbox.push(note)
-    if h.capped.len() > 0 { record_kept(mut h, p) }
-    if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
+    tell_waits(mut h, id)
+}
+
+/// Thread `id` has finished: whoever waits for it may go on, also one that did not start it.
+fn tell_waits(mut h: Hub, id: str) needs { Sys } {
+    for p in 0..h.threads.len() {
+        if h.threads[p].wait is .Some(w) && listed(w.ids, id) { check_wait(mut h, p, false) }
+    }
 }
 
 /// Answers a tool call of session `i`; one without an id was made by the hub itself.
@@ -256,15 +315,16 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
         .Some(w) => w,
         .None => return,
     }
-    let parts: Vec<str> = []
-    if reason.len() > 0 { parts.push(reason.clone()) }
+    let parts: Vec<(str, str)> = []
+    let working: Vec<str> = []
+    if reason.len() > 0 { parts.push(("", reason.clone())) }
     for id in wait.ids {
         if id == GRIND_ID && h.grinds.len() > 0 {
-            parts.push(h.grind_state())
+            parts.push(("", h.grind_state()))
             continue
         }
         if id == DELUSION_ID && h.delusions.len() > 0 {
-            parts.push(h.delusion_state())
+            parts.push(("", h.delusion_state()))
             continue
         }
         let j: u64 = match h.find(id) {
@@ -272,9 +332,13 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             .None => continue,
         }
         if h.threads[j].status.unfinished() {
-            parts.push("Thread \"${h.threads[j].name}\" (${h.threads[j].id}) is still ${h.threads[j].status.text()}. ${h.threads[j].activity}")
+            if wait.first && reason.len() == 0 {
+                working.push("\"${h.threads[j].name}\" ($id)")
+            } else {
+                parts.push(("", "Thread \"${h.threads[j].name}\" (${h.threads[j].id}) is still ${h.threads[j].status.text()}. ${h.threads[j].activity}"))
+            }
         } else {
-            parts.push(report_text(h, j))
+            parts.push((id.clone(), report_text(h, j)))
             let rest: Vec<Note> = []
             for n in h.threads[p].inbox {
                 if n.from != id { rest.push(Note { from: n.from.clone(), text: n.text.clone(), overdue: n.overdue }) }
@@ -282,21 +346,24 @@ fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
             h.threads[p].inbox = rest
         }
     }
+    if working.len() > 0 { parts.push(("", "Not finished yet: ${std.text.join(working, ", ")}")) }
     h.threads[p].status = .Running
-    answer(mut h, p, wait.call_id, std.text.join(parts, "\n\n"), false)
+    answer(mut h, p, wait.call_id, std.text.join(fit_reports(parts), "\n\n"), false)
 }
 
-/// Answers a wait whose threads have all finished (or whose time ran out).
+/// Answers a wait whose threads have all finished, or one of them if that is enough (or whose time
+/// ran out).
 fn check_wait(mut h: Hub, p: u64, timed_out: bool) needs { Sys } {
-    let ids: Vec<str> = match h.threads[p].wait {
-        .Some(w) => w.ids.clone(),
+    let (ids, first): (Vec<str>, bool) = match h.threads[p].wait {
+        .Some(w) => (w.ids.clone(), w.first),
         .None => return,
     }
-    let all: bool = !(ids.contains(GRIND_ID) && h.grinding()) && !(ids.contains(DELUSION_ID) && h.dreaming_alone())
+    let left: u64 = 0
     for id in ids {
-        if h.find(id) is .Some(j) && h.threads[j].status.unfinished() { all = false }
+        let at_it: bool = if id == GRIND_ID { h.grinding() } else if id == DELUSION_ID { h.dreaming_alone() } else if h.find(id) is .Some(j) { h.threads[j].status.unfinished() } else { false }
+        if at_it { left += 1 }
     }
-    if all {
+    if left == 0 || first && left < ids.len() {
         end_wait(mut h, p, "")
     } else if timed_out {
         end_wait(mut h, p, "Timed out before every thread finished.")
@@ -420,8 +487,10 @@ fn flush_inboxes(mut h: Hub) needs { Sys } {
             continue
         }
         let notes: Vec<Note> = std.mem.replace(mut h.threads[p].inbox, [])
-        let texts: Vec<str> = []
-        for n in notes { texts.push(n.text.clone()) }
+        let parts: Vec<(str, str)> = []
+        // Some are of pib itself, and nobody could read those whole.
+        for n in notes { parts.push((if h.find(n.from) is .Some(_) { n.from.clone() } else { "" }, n.text.clone())) }
+        let texts: Vec<str> = fit_reports(parts)
         h.threads[p].wakes += 1
         let none: Vec<Block> = []
         let news: str = if p == 0 { take_asides(mut h) } else { "" }

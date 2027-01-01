@@ -16,8 +16,8 @@ priv fn tools_json() -> str {
         w.field_str("label", t.name)
         w.field_str("description", t.description)
         w.key("parameters")
-        // pi refuses a call without it, and the hub can do without.
-        write_raw_object(mut w, std.text.replace(t.schema, ",\"question\"]", "]"))
+        // pi refuses a call without them, and the hub can do without.
+        write_raw_object(mut w, std.text.replace(std.text.replace(t.schema, ",\"question\"]", "]"), ",\"required\":[\"until\"]", ""))
         // What the prompt says of a tool makes it another prompt once the tool comes.
         if !starts_work(t.name) { w.field_str("promptSnippet", t.snippet) }
         w.key("promptGuidelines")
@@ -117,4 +117,5 @@ test "the pi extension declares every thread tool as data" {
     assert tools.len() == thread_specs().len()
     assert j_str_or(tools.at_view(0) ?? return, "name", "") == "thread_spawn"
     assert !source.contains("\"question\"]") && source.contains("\"question\":")
+    assert !source.contains("[\"until\"]") && source.contains("\"until\":")
 }
