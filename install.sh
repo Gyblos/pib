@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs pib, or updates it:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Gyblos/pib/main/install.sh | sh -s -- --version 0.1.0-alpha
+#   curl -fsSL https://raw.githubusercontent.com/gilbertsahumada/pib/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/gilbertsahumada/pib/main/install.sh | sh -s -- --version 0.1.0-alpha
 #
 # It downloads one program from the releases on GitHub, checks its SHA-256 and puts it in
 # ~/.local/bin, or in PIB_INSTALL_DIR. It uses no sudo and changes nothing else.
@@ -79,7 +79,7 @@ path_advice() {
 }
 
 main() {
-  releases=${PIB_RELEASES:-https://github.com/Gyblos/pib/releases}
+  releases=${PIB_RELEASES:-https://github.com/gilbertsahumada/pib/releases}
   dir=${PIB_INSTALL_DIR:-$HOME/.local/bin}
   version=""
   while [ $# -gt 0 ]; do
@@ -107,7 +107,7 @@ main() {
   fetch "$from/$archive" "$tmp/$archive"
   wanted=$(sed -n "s/^\([0-9a-f]\{64\}\)  $archive\$/\1/p" "$tmp/SHA256SUMS")
   [ -n "$wanted" ] || die "SHA256SUMS does not have $archive"
-  [ "$(sha256 "$tmp/$archive")" = "$wanted" ] || die "the SHA-256 of $archive is not the one in SHA256SUMS. Try again, and if it goes on, tell us: https://github.com/Gyblos/pib/issues"
+  [ "$(sha256 "$tmp/$archive")" = "$wanted" ] || die "the SHA-256 of $archive is not the one in SHA256SUMS. Try again, and if it goes on, tell us: https://github.com/gilbertsahumada/pib/issues"
   tar -xzf "$tmp/$archive" -C "$tmp" "pib-$system/pib"
 
   mkdir -p "$dir"

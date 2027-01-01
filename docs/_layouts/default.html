@@ -17,7 +17,7 @@
 <a class="skip" href="#content">Skip to the text</a>
 <header>
 <a class="home" href="{{ '/' | relative_url }}"><img src="{{ '/assets/logo.svg' | relative_url }}" alt="" width="26" height="26">pib</a>
-<a href="https://github.com/Gyblos/pib">GitHub</a>
+<a href="https://github.com/gilbertsahumada/pib">GitHub</a>
 </header>
 <div class="page">
 <nav aria-label="Pages">
@@ -25,13 +25,13 @@
 <summary>Pages</summary>
 <ul>
 {% for item in site.nav %}<li><a href="{{ item.url | relative_url }}"{% if item.url == page.url %} aria-current="page"{% endif %}>{{ item.title }}</a></li>
-{% endfor %}<li><a href="https://github.com/Gyblos/pib/blob/main/CONTRIBUTING.md">Contributing</a></li>
+{% endfor %}<li><a href="https://github.com/gilbertsahumada/pib/blob/main/CONTRIBUTING.md">Contributing</a></li>
 </ul>
 </details>
 </nav>
 <main id="content"{% if page.url == "/" %} class="start"{% endif %}>
-{{ content | replace: 'href="../', 'href="https://github.com/Gyblos/pib/blob/main/' | replace: '\|', '|' }}
-<footer>{% if page.url != "/" %}<a href="https://github.com/Gyblos/pib/edit/main/docs/{{ page.path }}">Improve this page</a>{% endif %}<a href="{{ '/llms.txt' | relative_url }}">For language models</a></footer>
+{{ content | replace: 'href="../', 'href="https://github.com/gilbertsahumada/pib/blob/main/' | replace: '\|', '|' }}
+<footer>{% if page.url != "/" %}<a href="https://github.com/gilbertsahumada/pib/edit/main/docs/{{ page.path }}">Improve this page</a>{% endif %}<a href="{{ '/llms.txt' | relative_url }}">For language models</a></footer>
 </main>
 <aside aria-label="On this page"></aside>
 </div>

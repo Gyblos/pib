@@ -70,9 +70,9 @@ def test_self_plain(box):
     assert run(box, "docs", "blood", "traps").stdout.startswith("Blood ")
     for args in (["docs"], ["docs", "usage"], ["docs", "find", "pib"]):
         p = run(box, *args, **NO_BLOOD)
-        assert p.returncode == 1 and p.stdout == "" and "https://gyblos.github.io/pib/" in p.stderr, p
+        assert p.returncode == 1 and p.stdout == "" and "https://gilbertsahumada.github.io/pib/" in p.stderr, p
     p = run(box, "self", "unpack", "new")
-    assert p.returncode == 1 and "https://github.com/Gyblos/pib" in p.stderr and not os.listdir(box.work), p
+    assert p.returncode == 1 and "https://github.com/gilbertsahumada/pib" in p.stderr and not os.listdir(box.work), p
 
 
 def test_self_generations(box):
