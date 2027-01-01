@@ -62,6 +62,7 @@ def test_tui_work_commands(box):
     t.send("/apply t1\r")
     assert t.wait_for(r"Applied 3 files to your folder", 10), t.screen.text()
     assert t.wait_for(r"Nothing is committed", 5), t.screen.text()
+    assert t.wait_for(r"git status", 5), t.screen.text()
     assert box.read("value.txt") == "200\n" and box.read("made.txt") == "made\n" and box.read("after.txt") == "after\n"
     assert box.read("mine.txt") == "one\ntwo\n" and box.read("notes.txt") == "not committed\n"
     assert git(box, "rev-parse", "HEAD") == before[1], "a commit was made in the folder"
@@ -100,7 +101,7 @@ def test_work_report_and_record(box):
     main = scn(call("thread_spawn", task=wt, name="wt", worktree=True), call("thread_wait"), say("END"))
     assert box.pib("-p", "--threads", main).stdout == "END\n"
     seen = results(box.mock.requests())
-    assert "Some of its work is committed on pib/" in seen and "1 file is not committed" in seen, seen
+    assert "Some of its work is committed on pib/" in seen and "1 file not committed" in seen, seen
     assert snapshot(box) == before, "the folder changed"
     # The record of the threads is named by the session; the sessions of the threads have a time and a name.
     [record] = [p for p in glob.glob(os.path.join(box.agent, "sessions", "*", "threads", "*.jsonl")) if re.fullmatch(r"[0-9a-f-]+\.jsonl", os.path.basename(p))]
@@ -124,6 +125,8 @@ def test_tui_megacook_candidates(box):
     assert t.wait_for(r"megacook · 3 candidates", 90), t.screen.text()
     assert t.wait_for(r"t1\s+north\s+done\s+1 file \+1 -0", 5), t.screen.text()
     assert t.wait_for(r"/apply t1", 5), t.screen.text()
+    # The card names the command that asks first: /discard t2 shows what goes, and only /discard t2 yes removes it.
+    assert t.wait_for(r"/discard t2\.", 5) and "/discard t2 yes" not in t.screen.text(), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
 
@@ -173,3 +176,117 @@ def test_tui_work_in_the_folder(box):
     t.send("\x04")
     assert t.close() == 0, t.status
     assert snapshot(box) == after and worktrees(box) == []
+
+
+def thread_in(box, command, name="w", **more):
+    """Starts a thread that runs `command` in its worktree, and waits until it has answered."""
+    t = box.term(rows=60, cols=150)
+    assert t.wait_for(r"/help", 15), t.screen.text()
+    task = scn(call("bash", command=command), say("did it"))
+    t.send("work it: " + scn(call("thread_spawn", task=task, name=name, worktree=True, **more), call("thread_wait"), say("ALL OVER")) + "\r")
+    assert t.wait_for(r"ALL OVER\s*\n", 60), t.screen.text()
+    return t
+
+
+def test_tui_work_linked_folder(box):
+    """The user works in a linked worktree, not in the checkout: `/apply` goes to that folder, and the checkout stays."""
+    main = os.path.join(box.root, "main")
+    os.makedirs(main)
+    box.write("src/a.txt", "one\ntwo\nthree\n", main)
+    subprocess.run(["git", "init", "-q", "-b", "main", main], check=True, env=box.env)
+    subprocess.run(["git", "-C", main, "add", "."], check=True, env=box.env)
+    subprocess.run(["git", "-C", main, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-qm", "start"], check=True, env=box.env)
+    os.rmdir(box.work)
+    subprocess.run(["git", "-C", main, "worktree", "add", "-q", "-b", "mine", box.work], check=True, env=box.env)
+    before = subprocess.run(["git", "-C", main, "status", "--porcelain"], check=True, env=box.env, capture_output=True, text=True).stdout
+    t = thread_in(box, "echo new >src/new.txt")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"Applied 1 file to your folder \(src/new\.txt\)", 15), t.screen.text()
+    assert os.path.exists(os.path.join(box.work, "src", "new.txt")), "the changes did not reach the linked folder"
+    assert not os.path.exists(os.path.join(main, "src", "new.txt")), "the changes went to the checkout"
+    assert subprocess.run(["git", "-C", main, "status", "--porcelain"], check=True, env=box.env, capture_output=True, text=True).stdout == before
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_work_noprefix(box):
+    """With the user's `diff.noprefix` the file keeps its name, and the change goes in with the user's other settings."""
+    repo(box)
+    git(box, "config", "diff.noprefix", "true")
+    git(box, "config", "diff.mnemonicPrefix", "true")
+    git(box, "config", "apply.whitespace", "fix")
+    git(box, "config", "diff.submodule", "log")
+    t = thread_in(box, "mkdir -p src && echo new >src/new.txt")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"Applied 1 file to your folder \(src/new\.txt\)", 15), t.screen.text()
+    assert box.read("src/new.txt") == "new\n" and not os.path.exists(os.path.join(box.work, "new.txt"))
+    assert git(box, "status", "--porcelain", "-uall", "--", "src") == "?? src/new.txt", git(box, "status", "--porcelain", "-uall")
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_work_other_branch(box):
+    """The agent changed to a branch of the user's: a work that does not fit is not committed there."""
+    repo(box)
+    git(box, "branch", "release")
+    release = git(box, "rev-parse", "release")
+    t = thread_in(box, "git checkout -q release && echo agent >> value.txt")
+    # The user changes the same file in their own branch, so the work does not fit their folder.
+    box.write("value.txt", "mine\n")
+    git(box, "commit", "-qam", "mine")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"HEAD of its worktree is on\s+release", 15), t.screen.text()
+    assert git(box, "rev-parse", "release") == release, "the branch of the user changed"
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_work_forced_file(box):
+    """A file the thread added with `git add -f` is in what `/discard` names, and `/apply` puts it in the folder."""
+    repo(box)
+    t = thread_in(box, "mkdir dist && echo built >dist/out && git add -f dist/out && git commit -qm built")
+    t.send("/discard t1\r")
+    assert t.wait_for(r"dist/out", 15), t.screen.text()
+    t.send("/apply t1\r")
+    assert t.wait_for(r"Applied 1 file to your folder \(dist/out\)", 15), t.screen.text()
+    assert box.read("dist/out") == "built\n"
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_tui_work_after_discard(box):
+    """Writing to a thread whose worktree was discarded says so, rather than blaming the program that starts it."""
+    repo(box)
+    t = thread_in(box, "echo x >src/b")
+    t.send("/discard t1 yes\r")
+    assert t.wait_for(r"Removed the worktree", 15), t.screen.text()
+    t.send("/go t1\r")
+    assert t.wait_for(r"Write to it", 10), t.screen.text()
+    t.send("still here?\r")
+    assert t.wait_for(r"its worktree was discarded", 20), t.screen.text()
+    assert "Could not start" not in t.screen.text(), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+
+
+def test_work_record_keeps_the_work(box):
+    """What a thread left is in its record, so that it is still there when the session is opened again."""
+    repo(box)
+    box.pib("-p", "--threads", scn(call("thread_spawn", task=scn(call("bash", command="echo b > loose.txt"), say("done")), name="wt", worktree=True), call("thread_wait"), say("END")))
+    [record] = [p for p in glob.glob(os.path.join(box.agent, "sessions", "*", "threads", "*.jsonl")) if re.fullmatch(r"[0-9a-f-]+\.jsonl", os.path.basename(p))]
+    with open(record) as f:
+        lines = [json.loads(line) for line in f if line.strip()]
+    made = [doc for doc in lines if doc.get("id") == "t1"][-1]
+    assert "Its work is not committed" in made.get("work", ""), made
+
+
+def test_tui_work_diff_escapes(box):
+    """A file can hold terminal escapes: `/diff` shows them as text, and none of them reaches the terminal."""
+    repo(box)
+    t = thread_in(box, r"printf 'a\033]0;HACKED\007\033[31mred\n' >src/e.txt 2>/dev/null || { mkdir -p src; printf 'a\033]0;HACKED\007\033[31mred\n' >src/e.txt; }")
+    start = len(t.raw)
+    t.send("/diff t1\r")
+    assert t.wait_for(r"changed 1 file", 15), t.screen.text()
+    assert b"\x1b]0;HACKED" not in t.raw[start:], "an escape of the file reached the terminal"
+    t.send("\x04")
+    assert t.close() == 0, t.status

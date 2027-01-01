@@ -119,7 +119,7 @@ interface or -p --threads
 | `src/session.blood`, `src/compaction.blood`, `src/aside.blood` | Sessions, compaction and side questions |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood`, `src/hub_route.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, their tools, and who takes each question |
 | `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |
-| `src/work.blood`, `src/work_view.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree; the commands and keys for it |
+| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, and the commands and keys |
 | `src/thread_model.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
