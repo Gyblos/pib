@@ -213,6 +213,7 @@ fn report_text(h: Hub, i: u64) -> str {
     let head: str = "Report from thread \"${t.name}\" (${t.id}), ${t.state()}"
     if t.worktree.len() > 0 { head.push(", worktree ${t.worktree} on branch ${t.branch}") }
     let body: str = if t.report.len() > 0 { t.report.clone() } else { "(no final message)" }
+    if t.work.len() > 0 { body.push("\n\n${t.work}") }
     if t.error.len() > 0 { body.push("\n\nError: ${t.error}") }
     "$head:\n\n$body"
 }
@@ -270,6 +271,16 @@ fn finish(mut h: Hub, i: u64, status: ThreadStatus) needs { Sys } {
     if i == 0 { return }
     hub_record(mut h, i)
     if h.threads[i].of_grind { return }
+    // What it left in its worktree is looked at first, and the report waits for that, for a few seconds at most.
+    if h.threads[i].worktree.len() > 0 {
+        queue_report(mut h, i)
+        return
+    }
+    deliver_report(mut h, i)
+}
+
+/// Passes the report of thread `i` on to the session that started it, and tells whoever waits for it.
+pub fn deliver_report(mut h: Hub, i: u64) needs { Sys } {
     let p: u64 = match h.find(h.threads[i].parent) {
         .Some(p) => p,
         .None => return,

@@ -492,6 +492,9 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] retrying (${j_u64_or(e.data, "attempt", 0)}/${j_u64_or(e.data, "maxAttempts", 0)}) in ${j_u64_or(e.data, "delayMs", 0) / 1000}s: ${brief(j_str_or(e.data, "errorMessage", ""), 300)}")
     } else if kind == "status" {
         ui_status(mut ui, h, i, e.text)
+    } else if kind == "work" {
+        // What a run on the work of a thread ended with: a refusal is in red, a change that went in in green.
+        ui_say(mut ui, work_event_style(j_str_or(e.data, "state", "")), "  ", e.text)
     } else if kind == "grind" {
         ui_flush(mut ui)
         ui_card(mut ui, h.grind_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))

@@ -1,0 +1,805 @@
+/// What a thread changed in its worktree, and what to do with it: put it in the folder it was made from,
+/// or throw its worktree away. This file is the logic, with no screen and no hub in it. Each operation is a
+/// run: a few git steps, each a shell script that writes what it finds into the git folder of the worktree,
+/// and a decision in here that says which step comes next. `work_run_now` goes through them one after the
+/// other for tests and for #49; the hub runs the same steps as jobs (`work_jobs.blood`).
+///
+/// Your folder, its index and your branches change only when an apply succeeds, and then only by adding the
+/// changes to the folder: never a commit made in it, never conflict marks. git is asked with plumbing commands
+/// and with explicit options, so the settings of the user (diff.noprefix, apply.whitespace, ...) do not change
+/// what is looked at or what is applied. A repository whose configuration names programs that git would run
+/// (filters) is not looked at.
+namespace pib;
+
+/// Bigger outputs of git are not read: a diff that size is not something to put in a folder.
+priv const WORK_BYTES: u64 = 64000000
+/// How long one script may take when it runs here, in the loop of the tests.
+priv const WORK_LIMIT_MS: u64 = 60000
+/// How many of the files that git ignores in a worktree are named.
+pub const NAMED_IGNORED: u64 = 20
+/// How many lines of a patch are shown in a message. The rest is in the worktree.
+pub const SHOWN_PATCH_LINES: u64 = 300
+
+/// The worktree of a thread, as pib made it.
+pub struct WorkSpot {
+    pub worktree: str
+    pub branch: str
+    /// The commit it started from, or "" when that was not kept: then the merge base with the folder is taken.
+    pub base: str = ""
+    /// The folder that the thread was made from, which is where the changes go back to.
+    pub origin: str = ""
+}
+
+/// One file that the changes of a thread touch.
+pub struct WorkFile {
+    pub path: str
+    /// `A` added, `D` deleted, `M` changed, `R` renamed, `T` changed into another kind.
+    pub kind: str
+    /// Where a renamed file was before.
+    pub from: str = ""
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    /// Whether its lines can be counted: not for a binary file.
+    pub text: bool = true
+    /// A submodule: git only knows which commit it is at, so it is not copied.
+    pub submodule: bool = false
+}
+
+/// Everything that a thread changed since its worktree was made, committed or not, new files included.
+pub struct WorkDiff {
+    /// The commit that the changes are counted from, and the tree that the worktree is now.
+    pub base: str
+    pub tree: str
+    pub files: Vec<WorkFile> = []
+    /// In git's format, as `git apply` reads it; empty when nothing changed.
+    pub patch: Vec<u8> = []
+    /// Files that git ignores in the worktree and did not add. They are not in the diff, and go with it.
+    pub ignored: Vec<str> = []
+    pub ignored_count: u64 = 0
+    /// Whether the files that git ignores could be listed at all.
+    pub ignored_known: bool = true
+}
+
+/// What `work_apply` did, and what to tell the user.
+pub struct WorkApplied {
+    /// `applied`, `nothing`, `already`, `blocked`, `moved_on` (the work no longer fits your folder and is
+    /// committed on its branch, or it is not and says where), `submodule`, `failed` or `gone`.
+    pub state: str
+    pub text: str
+    /// The files that went into your folder, when it did.
+    pub files: Vec<WorkFile> = []
+    /// The branch where the work is committed, when it is.
+    pub branch: str = ""
+}
+
+/// What `work_discard` did, and what to tell the user.
+pub struct WorkDropped {
+    pub done: bool
+    pub text: str
+}
+
+/// What the scripts found at a worktree, read back from the git folder of the worktree.
+pub struct WorkLook {
+    /// The top of the worktree and of the folder it was made from, as git has them.
+    pub worktree: str = ""
+    pub origin: str = ""
+    pub branch: str = ""
+    pub base: str = ""
+    /// The commit that the worktree is at, and the branch that HEAD is on ("" when on none).
+    pub head: str = ""
+    pub head_branch: str = ""
+    /// The tree of the worktree now, as the changes are counted.
+    pub tree: str = ""
+    /// Commits of the worktree that the base does not have.
+    pub commits: u64 = 0
+    /// Files of the worktree that are not committed.
+    pub dirty: u64 = 0
+    pub raw: Vec<u8> = []
+    pub numstat: Vec<u8> = []
+    pub patch: Vec<u8> = []
+    pub ignored: Vec<u8> = []
+    pub ignored_known: bool = true
+}
+
+/// One operation on a thread's work, and the step it is at. `kind` is `report` (what a thread left, when it
+/// ends), `diff`, `apply`, `discard`, or `folder` (the diff of your folder for some files).
+pub struct WorkRun {
+    pub kind: str
+    pub thread: str = ""
+    pub spot: WorkSpot
+    /// For `discard`: whether to remove it, rather than to say what would go.
+    pub yes: bool = false
+    /// Whether the thread was still at work when it was asked.
+    pub busy: bool = false
+    /// The step that runs next: `look`, `check`, `apply`, `commit`, `remove`, `folder`, or "" when it is over.
+    pub step: str = "look"
+    /// The folder where the look wrote its answers, removed when the run is over.
+    pub dir: str = ""
+    /// The paths of a `folder` run, as the folder names them.
+    pub paths: Vec<str> = []
+    pub look: WorkLook = WorkLook {}
+    /// What the check found (`there`, `fits` or `nofit`), and the folder's status then.
+    pub verdict: str = ""
+    pub now: Vec<u8> = []
+    /// What the run ended with: its state, the text for the user, the files and the branch.
+    pub state: str = ""
+    pub text: str = ""
+    pub files: Vec<WorkFile> = []
+    pub branch: str = ""
+    /// The message of a commit, and why the changes did not fit when it is made.
+    pub message: str = ""
+    pub why: str = ""
+    /// For a `report`: whether the report of the thread has gone out, and when it must go without the look.
+    pub report: bool = false
+    /// For a `report` of a candidate of a megacook: whether its changes are summed up on the thread.
+    pub summary: bool = false
+    pub due_ms: u64 = 0
+    pub delivered: bool = false
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scripts
+
+/// What every script starts with: the variables that point git at another repository are dropped, and git
+/// runs without a pager, a watcher, hooks, and the options of the user that change what is read or applied.
+priv const WORK_PRELUDE: str = r#"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
+export LC_ALL=C GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+g() { git --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false -c apply.whitespace=nowarn "$@"; }
+fail() { printf '%s\n' "$1"; exit 3; }
+real() { (cd -P "$1" 2>/dev/null && pwd -P); }
+progs() {
+  names=$(g -C "$1" config --show-scope --name-only --get-regexp '^filter\..*\.(clean|smudge|process)$' 2>/dev/null | awk -F '\t' '$1 == "local" || $1 == "worktree" { print $2 }' | tr '\n' ' ')
+  [ -z "$names" ] || fail "pib does not look at this repository, because its configuration names ${names% }, and git would run that"
+  # A submodule names its own folder as its worktree: that is not another folder, so it is not a reason.
+  wt=$(g -C "$1" config --get core.worktree 2>/dev/null) || wt=""
+  if [ -n "$wt" ]; then
+    case "$wt" in /*) target=$wt ;; *) target="$(g -C "$1" rev-parse --absolute-git-dir)/$wt" ;; esac
+    [ "$(real "$target")" = "$(real "$1")" ] || fail "pib does not look at this repository, because its configuration names the worktree $wt, and git would run that"
+  fi
+}
+"#
+
+/// Looks at a worktree and the folder it was made from, and writes what it finds into `$gd/pib-look`. Its
+/// first line is `look <folder>`, or the reason why nothing was looked at. `$5` is how far it looks: `state`
+/// (what is committed and what is not), `files` (also which files changed) or `patch`.
+///
+/// To compare a folder that is not committed, git makes an object of each file. Those go to a folder of the
+/// look, which is removed at its end: in the repository they would stay long after the worktree has gone.
+priv const WORK_LOOK: str = r#"
+w=$1; origin=$2; branch=$3; base=$4; how=$5
+gd=$(g -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || fail "its worktree is gone, or is no longer a git worktree: $w"
+top_w=$(g -C "$w" rev-parse --show-toplevel 2>/dev/null) || fail "its worktree is gone, or is no longer a git worktree: $w"
+[ "$(real "$top_w")" = "$(real "$w")" ] || fail "$w is not a folder of its own: git finds a repository above it"
+common_w=$(g -C "$w" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "git could not say what repository $w belongs to"
+[ "$(real "$gd")" != "$(real "$common_w")" ] || fail "$w is the main checkout of its repository, not a worktree that pib made"
+top_o=$(g -C "$origin" rev-parse --show-toplevel 2>/dev/null) || fail "the folder that the thread was made from is gone, or is not a git repository: $origin"
+common_o=$(g -C "$origin" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || fail "git could not say what repository $top_o belongs to"
+[ "$(real "$common_o")" = "$(real "$common_w")" ] || fail "the worktree is not a worktree of the repository of $top_o"
+progs "$top_o"
+[ -n "$base" ] || base=$(g -C "$top_o" merge-base HEAD "$branch" 2>/dev/null)
+[ -n "$base" ] || fail "the commit that the thread started from is not known"
+head=$(g -C "$w" rev-parse HEAD 2>/dev/null) || fail "its worktree has no commit"
+headb=$(g -C "$w" symbolic-ref -q --short HEAD 2>/dev/null) || headb=""
+out="$gd/pib-look"
+seen=
+trap 'rm -rf "$out/objects" "$out/index"; [ -n "$seen" ] || rm -rf "$out"' EXIT
+rm -rf "$out" && mkdir "$out" || fail "pib could not make a folder in the repository of $top_o"
+g -C "$w" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/dirty" 2>/dev/null || fail "git could not read the state of its worktree"
+commits=$(g -C "$w" rev-list --count "$base..HEAD" 2>/dev/null) || commits=0
+tree=
+if [ "$how" != state ]; then
+objects=$(g -C "$w" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || fail "git could not say where the repository of $top_o keeps its files"
+mkdir -p "$out/objects/info" && printf '%s\n' "$objects" > "$out/objects/info/alternates" || fail "pib could not make a folder in the repository of $top_o"
+export GIT_OBJECT_DIRECTORY="$out/objects"
+idx="$out/index"
+# The copy keeps the time of the index: git trusts a file whose size and time are those of its entry, unless the index is older.
+if [ -f "$gd/index" ]; then cp -p "$gd/index" "$idx" || fail "pib could not copy the index of its worktree"
+else GIT_INDEX_FILE="$idx" g -C "$w" read-tree HEAD || fail "git could not read the commit of its worktree"; fi
+GIT_INDEX_FILE="$idx" g -C "$w" add -A >/dev/null 2>&1 || fail "git could not read what its worktree has"
+tree=$(GIT_INDEX_FILE="$idx" g -C "$w" write-tree 2>/dev/null) || fail "git could not write what its worktree has"
+g -C "$w" diff-tree -r -z --raw -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/raw" 2>/dev/null || fail "git could not tell what changed"
+g -C "$w" diff-tree -r -z --numstat -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/numstat" 2>/dev/null || fail "git could not count what changed"
+[ "$how" != patch ] || g -C "$w" diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$out/patch" 2>/dev/null || fail "git could not make the patch of the changes"
+if g -C "$w" ls-files -o -i --exclude-standard --directory -z > "$out/ignored" 2>/dev/null; then :; else : > "$out/ignored"; echo unknown > "$out/ignored.unknown"; fi
+fi
+printf 'worktree=%s\norigin=%s\nbranch=%s\nbase=%s\nhead=%s\nheadbranch=%s\ntree=%s\ncommits=%s\n' "$top_w" "$top_o" "$branch" "$base" "$head" "$headb" "$tree" "$commits" > "$out/facts"
+seen=1
+echo "look $out"
+"#
+
+/// Asks whether the changes fit the folder the thread was made from: first whether they are there already,
+/// then whether they apply. The folder's status is written to `$dir/now`, so that the decision sees it as it is.
+priv const WORK_CHECK: str = r#"
+top=$1; out=$2
+g -C "$top" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/now" 2>/dev/null || fail "git could not read the state of your folder"
+if g -C "$top" apply --reverse --check "$out/patch" >/dev/null 2>&1; then echo there; exit 0; fi
+if g -C "$top" apply --check "$out/patch" > "$out/why" 2>&1; then echo fits; exit 0; fi
+echo nofit
+head -n 1 "$out/why"
+"#
+
+/// Puts the changes in the folder: all of them or none, since git applies a patch that way.
+priv const WORK_APPLY: str = r#"
+top=$1; out=$2
+if g -C "$top" apply "$out/patch" > "$out/why" 2>&1; then echo applied; exit 0; fi
+echo failed
+head -n 1 "$out/why"
+"#
+
+/// Commits the changes on the thread's own branch, but only when HEAD of the worktree is on that branch: when
+/// the agent changed to another branch, nothing is committed and the branch that HEAD is on is named.
+priv const WORK_COMMIT: str = r#"
+w=$1; branch=$2; tree=$3; message=$4
+cur=$(g -C "$w" symbolic-ref -q --short HEAD 2>/dev/null) || cur=""
+if [ "$cur" != "$branch" ]; then echo elsewhere; echo "$cur"; exit 0; fi
+if [ "$(g -C "$w" rev-parse 'HEAD^{tree}' 2>/dev/null)" = "$tree" ]; then echo committed; exit 0; fi
+g -C "$w" add -A >/dev/null 2>&1 || { echo failed; echo "git could not add the files"; exit 0; }
+if msg=$(g -C "$w" -c commit.gpgSign=false commit -q --no-verify -m "$message" 2>&1); then echo committed; else echo failed; printf '%s\n' "$msg" | head -n 1; fi
+"#
+
+/// Removes a worktree, and then its branch, which pib made. Nothing else is removed.
+priv const WORK_REMOVE: str = r#"
+top=$1; w=$2; branch=$3
+if msg=$(g -C "$top" worktree remove --force "$w" 2>&1); then :; else echo failed; printf '%s\n' "$msg" | head -n 1; exit 0; fi
+if msg=$(g -C "$top" branch -D "$branch" 2>&1); then echo removed; else echo kept; printf '%s\n' "$msg" | head -n 1; fi
+"#
+
+/// The diff of the folder against its last commit, for the files that were given.
+priv const WORK_FOLDER: str = r#"
+f=$1; shift
+top=$(g -C "$f" rev-parse --show-toplevel 2>/dev/null) || fail "your folder is not in a git repository"
+progs "$top"
+g -C "$top" diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ HEAD -- "$@"
+"#
+
+/// The script of the step that a run is at, and its arguments after `sh`.
+pub fn work_script(run: WorkRun) -> (str, Vec<str>) {
+    let all: Vec<str> = []
+    if run.step == "look" {
+        // Every thread that ends is looked at, so that look does no more than its report needs.
+        let how: str = if run.kind == "report" && !run.summary { "state" } else if run.kind == "diff" || run.kind == "apply" { "patch" } else { "files" }
+        for a in [run.spot.worktree.clone(), run.spot.origin.clone(), run.spot.branch.clone(), run.spot.base.clone(), how] { all.push(a.clone()) }
+        return ("$WORK_PRELUDE$WORK_LOOK", all)
+    }
+    if run.step == "check" || run.step == "apply" {
+        for a in [run.look.origin.clone(), run.dir.clone()] { all.push(a.clone()) }
+        return (if run.step == "check" { "$WORK_PRELUDE$WORK_CHECK" } else { "$WORK_PRELUDE$WORK_APPLY" }, all)
+    }
+    if run.step == "commit" {
+        for a in [run.spot.worktree.clone(), run.spot.branch.clone(), run.look.tree.clone(), run.message.clone()] { all.push(a.clone()) }
+        return ("$WORK_PRELUDE$WORK_COMMIT", all)
+    }
+    if run.step == "remove" {
+        for a in [run.look.origin.clone(), run.spot.worktree.clone(), run.spot.branch.clone()] { all.push(a.clone()) }
+        return ("$WORK_PRELUDE$WORK_REMOVE", all)
+    }
+    if run.step == "folder" {
+        all.push(run.spot.worktree.clone())
+        for a in run.paths.clone() { all.push(a.clone()) }
+        return ("$WORK_PRELUDE$WORK_FOLDER", all)
+    }
+    ("", all)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading the answers
+
+/// The words of a `-z` listing, in order: git ends each one with a zero.
+priv fn work_parts(b: Vec<u8>) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for k in 0..b.len() {
+        if b[k] != 0 { continue }
+        out.push(std.text.from_utf8_lossy(b.view_of()[from..k]))
+        from = k + 1
+    }
+    out
+}
+
+/// The files of a change, from git's `--raw` and `--numstat` listings, which name the same files in the same
+/// order. `.None` when they don't agree.
+priv fn work_files(raw: Vec<u8>, counts: Vec<u8>) -> Option<Vec<WorkFile>> {
+    let meta: Vec<str> = work_parts(raw)
+    let lines: Vec<str> = work_parts(counts)
+    let files: Vec<WorkFile> = []
+    let k: u64 = 0
+    let m: u64 = 0
+    while k < meta.len() {
+        if !meta[k].starts_with(":") || m >= lines.len() { return .None }
+        let words: Vec<str> = std.text.split(meta[k], " ")
+        if words.len() < 5 { return .None }
+        let kind: str = words[4][0..1].clone()
+        let renamed: bool = kind == "R" || kind == "C"
+        let width: u64 = if renamed { 3 } else { 2 }
+        if k + width > meta.len() { return .None }
+        let from: str = if renamed { meta[k + 1].clone() } else { "" }
+        let path: str = meta[k + width - 1].clone()
+        k += width
+        let row: Vec<str> = std.text.split(lines[m], "\t")
+        m += 1
+        if row.len() < 3 { return .None }
+        // With -z a rename has its two names after the counts, and nothing in the line.
+        if row[2].len() == 0 { m += 2 }
+        let binary: bool = row[0] == "-"
+        let added: u64 = if binary { 0 } else { std.text.parse_u64(row[0]) ?? return .None }
+        let removed: u64 = if binary { 0 } else { std.text.parse_u64(row[1]) ?? return .None }
+        files.push(WorkFile {
+            path, kind, from, added, removed, text: !binary,
+            submodule: words[0].ends_with("160000") || words[1] == "160000",
+        })
+    }
+    if m != lines.len() { return .None }
+    .Some(files)
+}
+
+/// What the answers of a look say of the changes.
+fn work_diff_of(look: WorkLook, base: str) -> WorkDiff {
+    let d: WorkDiff = WorkDiff { base: base.clone(), tree: look.tree.clone(), patch: look.patch.clone(), ignored_known: look.ignored_known }
+    d.files = match work_files(look.raw.clone(), look.numstat.clone()) {
+        .Some(files) => files,
+        .None => [],
+    }
+    if d.files.len() == 0 { d.patch = [] }
+    if look.ignored_known {
+        for name in work_parts(look.ignored.clone()) {
+            if name.len() == 0 { continue }
+            d.ignored_count += 1
+            if d.ignored.len() < NAMED_IGNORED { d.ignored.push(name.clone()) }
+        }
+    }
+    d
+}
+
+/// The files of `files` in a line, at most `count` of them, and how many more there are.
+priv fn work_names(files: Vec<str>, count: u64) -> str {
+    let shown: Vec<str> = []
+    for f in files {
+        if shown.len() >= count { break }
+        shown.push(f.clone())
+    }
+    let more: u64 = files.len() - shown.len()
+    let names: str = std.text.join(shown, ", ")
+    if more > 0 { "$names and $more more" } else { names }
+}
+
+/// The paths of a list of files, as they are.
+priv fn work_file_names(files: Vec<WorkFile>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files { out.push(f.path.clone()) }
+    out
+}
+
+/// The paths of a list of files, the old name of a renamed one too.
+priv fn work_paths(files: Vec<WorkFile>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        out.push(f.path.clone())
+        if f.from.len() > 0 { out.push(f.from.clone()) }
+    }
+    out
+}
+
+/// The lines that the files add and remove, as "+12 -4".
+priv fn work_sums(files: Vec<WorkFile>) -> str {
+    let (added, removed): (u64, u64) = (0, 0)
+    for f in files {
+        added += f.added
+        removed += f.removed
+    }
+    "+$added -$removed"
+}
+
+/// The first seven characters of a commit, as people write it.
+pub fn work_short(commit: str) -> str {
+    if commit.len() > 7 { commit[0..7].clone() } else { commit.clone() }
+}
+
+/// Text with the control characters that a terminal would obey taken out: a file can hold an escape.
+pub fn printable(text: str) -> str {
+    let b: Vec<u8> = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    for k in 0..b.len() {
+        out.push(if b[k] < 32u8 && b[k] != 10u8 && b[k] != 9u8 { 63u8 } else { b[k] })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How many files, in words, with a count.
+priv fn work_files_word(count: u64) -> str { "$count ${if count == 1 { "file" } else { "files" }}" }
+
+// ---------------------------------------------------------------------------------------------
+// The runs
+
+/// A run on the work of a thread. One that names no folder is over before it starts: the folder is what the
+/// changes go back to, and a thread made by an older pib does not say which it is.
+pub fn work_start(kind: str, thread: str, spot: WorkSpot) -> WorkRun {
+    let run: WorkRun = WorkRun { kind: kind.clone(), thread: thread.clone(), spot: spot.clone() }
+    if spot.origin.len() == 0 {
+        run.step = ""
+        run.state = "gone"
+        run.text = "Nothing was done: pib does not know the folder that $thread was made from, so it can't say where its work goes. Its worktree is at ${spot.worktree}."
+        if kind == "report" { run.text = "Its work can't be looked at: pib does not know the folder that it was made from." }
+    }
+    run
+}
+
+/// The text of the report of a thread about its work: whether it is committed, and on which branch.
+priv fn work_note_of(run: WorkRun) -> str {
+    let look: WorkLook = run.look.clone()
+    let on: str = if look.head_branch == run.spot.branch { "on ${run.spot.branch}" } else if look.head_branch.len() == 0 { "on no branch" } else { "on ${look.head_branch}, not on ${run.spot.branch}" }
+    let committed: bool = look.commits > 0 || look.head != look.base
+    let stays: str = "at ${run.spot.worktree}"
+    let note: str = if look.dirty == 0 {
+        if committed { "Its work is committed $on." } else { "It changed nothing in its worktree." }
+    } else if committed {
+        "Some of its work is committed $on. ${work_files_word(look.dirty)} not committed: ${if look.dirty == 1 { "it stays" } else { "they stay" }} in its worktree $stays."
+    } else {
+        "Its work is not committed: ${work_files_word(look.dirty)} only in its worktree, $stays."
+    }
+    note
+}
+
+/// What `/diff` shows: the files that changed, then the patch, cut short.
+pub fn work_diff_text(id: str, d: WorkDiff, busy: bool) -> str {
+    let out: Vec<str> = []
+    if d.files.len() == 0 {
+        out.push("$id changed nothing since it started.")
+    } else {
+        out.push("$id changed ${work_files_word(d.files.len())} since it started:")
+        for k in 0..d.files.len() {
+            if k >= NAMED_IGNORED * 2 {
+                out.push("  … ${d.files.len() - k} more")
+                break
+            }
+            let f: WorkFile = d.files[k].clone()
+            let name: str = if f.from.len() > 0 { "${f.from} -> ${f.path}" } else { f.path.clone() }
+            let size: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "+${f.added} -${f.removed}" }
+            out.push("  ${f.kind}  $name  $size")
+        }
+    }
+    if !d.ignored_known { out.push("The files that git ignores in it could not be listed: they may be there too.") }
+    if d.ignored_count > 0 { out.push("  ${d.ignored_count} ${if d.ignored_count == 1 { "file" } else { "files" }} that git ignores are not in it: /discard names them.") }
+    if busy { out.push("$id is still at work: this is what it has so far.") }
+    if d.patch.len() > 0 {
+        let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(d.patch.view_of()).trim(), "\n")
+        out.push("")
+        for k in 0..lines.len() {
+            if k >= SHOWN_PATCH_LINES {
+                out.push("… ${lines.len() - k} more lines are left out: git diff ${work_short(d.base.clone())} shows them in the worktree.")
+                break
+            }
+            out.push(printable(lines[k].clone()))
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// What `/discard` says of what it would remove, before it is told to.
+pub fn work_plan_of(run: WorkRun, d: WorkDiff) -> str {
+    let look: WorkLook = run.look.clone()
+    let lines: Vec<str> = ["Discarding removes the worktree at ${run.spot.worktree} and its branch ${run.spot.branch}. Gone with them:"]
+    if d.files.len() > 0 {
+        lines.push("  ${work_files_word(d.files.len())} changed since it started (${work_sums(d.files.clone())}): ${work_names(work_file_names(d.files.clone()), 8)}")
+    } else {
+        lines.push("  no file changed since it started")
+    }
+    if look.head_branch == run.spot.branch {
+        if look.commits > 0 { lines.push("  ${look.commits} ${if look.commits == 1 { "commit" } else { "commits" }} on ${run.spot.branch}: lost, unless you have merged them") }
+    } else {
+        let on: str = if look.head_branch.len() == 0 { "no branch" } else { look.head_branch.clone() }
+        lines.push("  its HEAD is on $on, not on ${run.spot.branch}: $on is not touched, and its commits stay there")
+    }
+    if !d.ignored_known {
+        lines.push("  the files that git ignores in it are not known: they may go too")
+    } else if d.ignored_count > 0 {
+        let more: str = if d.ignored_count > d.ignored.len() { " and more" } else { "" }
+        lines.push("  ${work_files_word(d.ignored_count)} that git ignores, not in the diff: ${std.text.join(d.ignored.clone(), ", ")}$more")
+    }
+    lines.push("Your folder (${look.origin}), its index and your branches do not change.")
+    std.text.join(lines, "\n")
+}
+
+/// The bytes of a file in the folder of a look: empty when there is none.
+priv fn file_bytes(path: str) -> Vec<u8> needs { Sys } {
+    try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => [],
+    }
+}
+
+/// Takes the answers of the last step, and says what the run does next. When it is over, its state and its
+/// text are set, and the folder where the look wrote is taken away when the run ends.
+pub fn work_advance(mut run: WorkRun, output: str, ok: bool) needs { Sys } {
+    let lines: Vec<str> = std.text.split(output.trim(), "\n")
+    let first: str = lines[0].clone()
+    let reason: str = if lines.len() > 1 { lines[1].clone() } else { first.clone() }
+    if run.step == "look" {
+        let mark: str = ""
+        for line in lines {
+            if line.starts_with("look ") { mark = line[5..].clone() }
+        }
+        if !ok || mark.len() == 0 {
+            run.step = ""
+            run.state = "gone"
+            run.text = "Nothing was done: ${if first.len() > 0 { first.clone() } else { "git could not look at the worktree" }}."
+            if run.kind == "report" { run.text = "Its worktree is gone, or is not a worktree that pib made, so what it did can't be looked at." }
+            return
+        }
+        run.dir = mark.clone()
+        work_read_look(mut run)
+        work_after_look(mut run)
+        return
+    }
+    if run.step == "check" {
+        run.step = ""
+        run.verdict = if ok { first.clone() } else { "failed" }
+        run.now = file_bytes("${run.dir}/now")
+        let clash: Vec<str> = work_clashes(run.clone())
+        if run.verdict == "there" {
+            run.state = "already"
+            run.text = "Nothing was applied: these changes are in your folder already."
+        } else if clash.len() > 0 {
+            // Your own changes to the same files come first: nothing is applied, and nothing is committed either.
+            run.state = "blocked"
+            run.text = "Nothing was applied: your folder also changes ${work_names(clash, 10)}. Commit, stash or undo those first, then /apply again."
+        } else if run.verdict == "fits" {
+            run.step = "apply"
+        } else if run.verdict == "nofit" {
+            // It does not fit: it is kept on its own branch, when HEAD is on that branch.
+            run.why = reason.clone()
+            run.message = work_commit_message(run.clone())
+            run.step = "commit"
+        } else {
+            run.state = "failed"
+            run.text = "Nothing was applied: git could not check the changes against your folder${if reason.len() > 0 && !ok { " ($reason)" } else { "" }}."
+        }
+        return
+    }
+    if run.step == "apply" {
+        run.step = ""
+        if ok && first == "applied" {
+            run.state = "applied"
+            let names: str = work_names(work_file_names(run.files.clone()), 8)
+            run.text = "Applied ${work_files_word(run.files.len())} to your folder ($names), ${work_sums(run.files.clone())}. Nothing is committed: look at them with git status and git diff, and commit them yourself. ${run.spot.branch} stays until you /discard it."
+        } else {
+            run.state = "failed"
+            run.text = "Nothing was applied: git did not apply it (${reason})."
+        }
+        return
+    }
+    if run.step == "commit" {
+        run.step = ""
+        run.state = "moved_on"
+        let where_it: str = "Its work is still in ${run.spot.worktree}."
+        if ok && first == "committed" {
+            run.branch = run.spot.branch.clone()
+            run.text = "Nothing was applied: it does not fit your folder as it is now (${run.why}). Its work is committed on ${run.spot.branch}, which started at ${work_short(run.look.base.clone())}: merge or cherry-pick it there. Your folder, index and branches did not change."
+        } else if ok && first == "elsewhere" {
+            let on: str = if reason.len() > 0 { "on $reason" } else { "on no branch" }
+            run.text = "Nothing was applied: it does not fit your folder as it is now (${run.why}). Nothing was committed: HEAD of its worktree is $on, not on ${run.spot.branch}, so no branch changed. $where_it"
+        } else {
+            run.text = "Nothing was applied: it does not fit your folder as it is now (${run.why}). Nothing was committed (${reason}). $where_it"
+        }
+        return
+    }
+    if run.step == "remove" {
+        run.step = ""
+        if ok && first == "removed" {
+            run.state = "removed"
+            run.text = "Removed the worktree ${run.spot.worktree} and its branch ${run.spot.branch}. Your folder, its index and your other branches did not change."
+        } else if ok && first == "kept" {
+            run.state = "removed"
+            run.text = "Removed the worktree ${run.spot.worktree}, but not its branch ${run.spot.branch} ($reason). Your folder and your branches did not change."
+        } else {
+            run.state = "failed"
+            run.text = "Nothing was removed: git could not remove the worktree ($reason)."
+        }
+        return
+    }
+    if run.step == "folder" {
+        run.step = ""
+        run.state = if ok { "folder" } else { "failed" }
+        run.text = if ok { printable(output.clone()) } else { "Your folder's diff could not be shown: $first" }
+        return
+    }
+    run.step = ""
+}
+
+/// Reads what the look wrote into its folder. The files of the look stay until the run is over.
+priv fn work_read_look(mut run: WorkRun) needs { Sys } {
+    let facts: str = std.text.from_utf8_lossy(file_bytes("${run.dir}/facts").view_of())
+    let look: WorkLook = WorkLook {}
+    for line in std.text.split(facts, "\n") {
+        let at: u64 = find_at(line, "=", 0) ?? continue
+        let key: str = line[0..at].clone()
+        let value: str = line[at + 1..].clone()
+        if key == "worktree" { look.worktree = value.clone() }
+        if key == "origin" { look.origin = value.clone() }
+        if key == "branch" { look.branch = value.clone() }
+        if key == "base" { look.base = value.clone() }
+        if key == "head" { look.head = value.clone() }
+        if key == "headbranch" { look.head_branch = value.clone() }
+        if key == "tree" { look.tree = value.clone() }
+        if key == "commits" { look.commits = std.text.parse_u64(value) ?? 0 }
+    }
+    look.raw = file_bytes("${run.dir}/raw")
+    look.numstat = file_bytes("${run.dir}/numstat")
+    look.patch = file_bytes("${run.dir}/patch")
+    look.ignored = file_bytes("${run.dir}/ignored")
+    look.ignored_known = file_bytes("${run.dir}/ignored.unknown").len() == 0
+    look.dirty = work_parts(file_bytes("${run.dir}/dirty")).len()
+    run.look = look
+}
+
+/// What comes after the look: the run over, or the next step of its kind.
+priv fn work_after_look(mut run: WorkRun) needs { Sys } {
+    let look: WorkLook = run.look.clone()
+    if run.kind == "report" {
+        run.step = ""
+        run.state = "report"
+        run.text = work_note_of(run.clone())
+        return
+    }
+    let d: WorkDiff = work_diff_of(look.clone(), look.base.clone())
+    if run.kind == "diff" {
+        run.step = ""
+        run.state = if d.files.len() == 0 { "nothing" } else { "diff" }
+        run.files = d.files.clone()
+        run.text = work_diff_text(run.thread.clone(), d, run.busy)
+        return
+    }
+    if run.kind == "discard" && !run.spot.branch.starts_with("pib/") {
+        run.step = ""
+        run.state = "refused"
+        run.text = "Nothing was removed: ${run.spot.branch} is not a branch that pib made."
+        return
+    }
+    if run.kind == "discard" {
+        run.files = d.files.clone()
+        if !run.yes {
+            run.step = ""
+            run.state = "plan"
+            run.text = "${work_plan_of(run.clone(), d)}\nNothing is removed yet: /discard ${run.thread} yes removes it."
+        } else {
+            run.step = "remove"
+        }
+        return
+    }
+    if run.kind == "apply" {
+        if d.files.len() == 0 {
+            run.step = ""
+            run.state = "nothing"
+            run.text = "It changed nothing since it started, so there is nothing to apply."
+            return
+        }
+        for f in d.files.clone() {
+            if f.submodule {
+                run.step = ""
+                run.state = "submodule"
+                run.text = "Nothing was applied: it changed the submodule ${f.path}, and pib does not copy those. Take it from ${run.spot.worktree} by hand."
+                return
+            }
+        }
+        run.files = d.files.clone()
+        run.step = "check"
+        return
+    }
+    run.step = ""
+}
+
+/// The paths of the changes that your folder also changes, as its status has them now.
+priv fn work_clashes(run: WorkRun) -> Vec<str> {
+    let own: Vec<str> = []
+    for entry in work_parts(run.now.clone()) {
+        if entry.len() > 3 { own.push(entry[3..].clone()) }
+    }
+    let clash: Vec<str> = []
+    for p in work_paths(run.files.clone()) {
+        if own.contains(p) && !clash.contains(p) { clash.push(p.clone()) }
+    }
+    clash
+}
+
+/// The message of a commit that `apply` makes when the work does not fit: it goes on the thread's branch.
+pub fn work_commit_message(run: WorkRun) -> str {
+    "Work of ${run.spot.branch} from ${work_short(run.look.base.clone())}"
+}
+
+/// Runs a run to its end, one step after the other, here and now. The hub does the same, one step per turn.
+pub fn work_run_now(move run: WorkRun) -> WorkRun needs { Sys } {
+    while run.step.len() > 0 {
+        let (script, args): (str, Vec<str>) = work_script(run.clone())
+        let said: (str, bool) = work_output(script, args)
+        work_advance(mut run, said.0, said.1)
+    }
+    work_clear(run)
+    run
+}
+
+/// Takes away what the look of a run wrote. A worktree that was removed took it along.
+pub fn work_clear(run: WorkRun) needs { Sys } {
+    if run.dir.len() == 0 { return }
+    try {
+        std.sys.Fs.remove_tree(run.dir.clone())?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
+}
+
+/// Runs a script with `sh` here: the text it printed and whether it ended well.
+priv fn work_output(script: str, args: Vec<str>) -> (str, bool) needs { Sys } {
+    let all: Vec<str> = ["-c", script.clone(), "sh"]
+    for a in args { all.push(a.clone()) }
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    for a in all { std.sys.arg(mut cmd, a.clone()) }
+    cmd.cwd = "/"
+    cmd.env = .Some(work_env())
+    cmd.timeout_ns = WORK_LIMIT_MS * 1000000
+    try {
+        let out: std.sys.BytesOutput = std.sys.run_bytes(cmd, WORK_BYTES)?
+        let code: i64 = match out.status {
+            .Code { code } => code.to_i64(),
+            _ => -1,
+        }
+        (std.text.from_utf8_lossy(out.stdout.view_of()), code == 0 && !out.truncated)
+    } catch {
+        std.sys.IoError { .. } => ("git could not run", false),
+    }
+}
+
+/// The environment of the scripts: the user's, without the variables that point git at a repository.
+priv fn work_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !name.starts_with("GIT_") || name.starts_with("GIT_AUTHOR_") || name.starts_with("GIT_COMMITTER_") {
+            if !hub_variable(name) { env.push("$name=$value") }
+        }
+    }
+    env
+}
+
+// ---------------------------------------------------------------------------------------------
+// The operations, for tests and for #49
+
+/// The changes of a worktree, committed or not.
+pub fn work_diff(w: WorkSpot) -> Result<WorkDiff, str> needs { Sys } {
+    let run: WorkRun = work_run_now(work_start("diff", "", w))
+    if run.state == "gone" { return .Err(run.text) }
+    .Ok(work_diff_of(run.look.clone(), run.look.base.clone()))
+}
+
+/// Puts the changes in the folder the thread was made from, without a commit: all of them or none.
+pub fn work_apply(w: WorkSpot) -> WorkApplied needs { Sys } {
+    let run: WorkRun = work_run_now(work_start("apply", "", w))
+    WorkApplied { state: run.state.clone(), text: run.text.clone(), files: run.files.clone(), branch: run.branch.clone() }
+}
+
+/// What `/discard` would remove, as text. It removes nothing.
+pub fn work_discard_plan(w: WorkSpot) -> Result<str, str> needs { Sys } {
+    let run: WorkRun = work_run_now(work_start("discard", "", w))
+    if run.state == "gone" { return .Err(run.text) }
+    .Ok(run.text)
+}
+
+/// Removes the worktree of a thread and its branch, after saying what goes.
+pub fn work_discard(w: WorkSpot) -> WorkDropped needs { Sys } {
+    let run: WorkRun = work_start("discard", "", w)
+    run.yes = true
+    let done: WorkRun = work_run_now(run)
+    WorkDropped { done: done.state == "removed", text: done.text.clone() }
+}
+
+/// What the report of a thread says of its work.
+pub fn work_status(w: WorkSpot) -> str needs { Sys } {
+    let run: WorkRun = work_run_now(work_start("report", "", w))
+    run.text.clone()
+}
+
+/// The diff of your folder for some of its files, which a thread that works in it is known to have changed.
+pub fn work_folder(cwd: str, paths: Vec<str>) -> Result<str, str> needs { Sys } {
+    let run: WorkRun = WorkRun { kind: "folder", spot: WorkSpot { worktree: cwd.clone(), branch: "" }, step: "folder", paths: paths.clone() }
+    let done: WorkRun = work_run_now(run)
+    if done.state == "folder" { .Ok(done.text) } else { .Err(done.text) }
+}

@@ -32,6 +32,7 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/diff <id\|name>`, `/apply <id\|name>`, `/discard <id\|name>` | See what a thread changed in its worktree, put it in your folder without a commit, or remove its worktree. [Details](threads.md#its-work) |
 | `/columns` | The chat and its threads [side by side](#the-view-with-columns), or back |
 | `/btw <question>` | A [side question](#side-questions): answered now, without tools, and it doesn't stay in the conversation |
 | `/login`, `/logout` | [Connect a provider](providers.md#connecting-an-account): ChatGPT, OpenRouter, a plan or a key; or disconnect it |
@@ -329,6 +330,7 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 | Enter | Go into it |
 | `m` | Send it a message |
 | `s` | Stop it and the threads under it. It asks first |
+| `d`, `a`, `D` | Show what it changed, apply it to your folder, or say what discarding would remove: nothing goes until `/discard <id> yes` |
 | Tab, Esc, `q` | Back to the chat |
 
 ### Colors and fonts

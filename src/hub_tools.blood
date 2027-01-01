@@ -202,11 +202,12 @@ fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sy
 }
 
 /// Makes the worktree $2 on the new branch $3 from the repository of $1, at the commit $4 if there is
-/// one, and says how deep in it $1 is.
+/// one. Says how deep in it $1 is, then the commit that the worktree starts from.
 priv const WORKTREE_SCRIPT: str = r#"
 inner=$(git -C "$1" rev-parse --show-prefix 2>&1) || { printf '%s' "$inner"; exit 1; }
 said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || { printf '%s' "$said"; exit 1; }
-printf 'made:%s' "$inner"
+printf 'made:%s\n' "$inner"
+git -C "$2" rev-parse HEAD
 "#
 
 const NO_WORKTREE: str = "Cannot create a worktree: "
@@ -250,9 +251,12 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].preparing = false
         let said: str = if output.content.len() > 0 { output.content[0].text.clone() } else { "" }
         if !output.is_error && said.starts_with("made:") {
+            let lines: Vec<str> = std.text.split(said, "\n")
             // `--show-prefix` ends in a slash.
-            let inner: str = said[5..].trim()
+            let inner: str = lines[0][5..].trim()
             if inner.ends_with("/") { inner = inner[0..inner.len() - 1].clone() }
+            // The commit it starts from: what `/diff` counts its changes from.
+            h.threads[k].base = if lines.len() > 1 { lines[1].trim().clone() } else { "" }
             h.threads[k].cwd = if inner.len() > 0 { std.path.join(h.threads[k].worktree, inner) } else { h.threads[k].worktree.clone() }
             if h.threads[k].on_hold() {
                 // Nobody waits for the answer: the limit cut that call too.
@@ -390,6 +394,7 @@ fn enlist_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } 
         worktree,
         branch: if apart { "pib/$id-${random_hex(3)}" } else { "" },
         trust,
+        origin: if apart { cwd.clone() } else { "" },
         preparing: apart,
     }
     h.threads.push(thread)

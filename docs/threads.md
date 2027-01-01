@@ -213,6 +213,37 @@ On the usual screen messages have no such line, and Enter and Alt+Enter say when
 
 To watch, talk to or stop a thread yourself, see the [commands in the interface](usage.md#commands-in-the-interface).
 
+## Its work
+
+A thread with `worktree: true` works on a branch of its own, `pib/...`, in a worktree of its own. Its work is not in your folder until you say so. `/diff`, `/apply` and `/discard` take it from there, by name (`/diff t1`) or with the keys `d`, `a` and `D` on the [board](usage.md#the-board-of-threads) and in the [columns](usage.md#the-view-with-columns):
+
+| Command | What it does |
+|---|---|
+| `/diff t1` | Shows what the thread changed since it started: committed or not, new files, deleted ones and renames, with its patch. It is fine while the thread still works; it then says so |
+| `/apply t1` | Puts those changes in your folder, **without a commit**. The thread stays, with its worktree, and `/discard` removes it when you no longer need it |
+| `/discard t1` | Says what would go. `/discard t1 yes` removes the worktree and the branch |
+
+- The changes are counted from the commit the worktree started from, so a thread that committed by itself is seen whole. Files that the thread added with `git add -f`, such as `dist/`, count too. The patch is cut after 300 lines; the rest is in the worktree.
+- The changes go back to the folder the thread was made from, which is your main session's folder, also when that is a linked worktree. The check for that folder and the worktree is the same repository: it refuses otherwise.
+- `/apply` applies the patch with git, which applies a patch all or nothing, and it never leaves conflict marks. It stops, and changes nothing, when your folder also changes one of the same files (it says which), when the thread still works (`/stop t1` first), or when it changed a submodule. The patch is made with plumbing and with the options that keep it the same whatever your git settings are (prefixes, whitespace).
+- When the work no longer fits your folder, for instance because you committed changes to the same lines after the thread started, `/apply` changes nothing in your folder either. It commits the work on the thread's branch instead, but only when HEAD of the worktree is on that branch. If the agent changed to another branch, nothing is committed and the message says which branch HEAD is on.
+- `/discard` asks first and names what goes: the files that changed, the commits on its branch, and the files that git ignores in the worktree, such as `node_modules`. Committed work goes with the branch unless you have merged it. It removes only a worktree and a branch that pib made; your folder, index and branches stay as they are.
+- A thread's report says whether its work is committed, and where. It waits for the look at the worktree, for three seconds at most.
+- Threads that work in your folder have no worktree: there is nothing to apply or discard. `/diff` names the files that pib saw them change, and shows your folder's diff for those files.
+- If the changes are in your folder already, `/apply` says so and changes nothing.
+- The message after `/apply` says to look at the changes with `git status` and `git diff`: `git diff` alone does not show new files.
+
+Good to know:
+
+- A repository whose own configuration names programs that git would run (`filter.*` such as Git LFS set up in the repository) is not looked at, and the command says why.
+- A worktree that was removed by hand, or that the thread turned into something else, is reported as gone.
+- Git runs in the background: the interface keeps going while a look, a check or an apply takes its time, one step at a time. `/apply` and `/discard` check again that the thread is not at work before they change anything.
+- After `/apply`, the next `/apply` of the same thread counts from the commit the worktree started from, not from what was applied: changes from the first time are then seen as a clash with your folder. Nothing is lost. Apply the new work by hand, or `/discard` the thread when you are done.
+
+### The candidates of a megacook
+
+When all three agents of a `megacook` are done, they are listed side by side: what each said it did, its files and lines, its cost and its time. The main session's reply says which one it prefers. From there, `/diff`, `/apply` and `/discard` on each one.
+
 ## Running pi in the threads
 
 `--engine pi` runs every session, the main one included, on your installed `pi`, with its login, models and extensions. pib remains the interface and the hub. `--engine /path/to/pi` picks a specific one.
