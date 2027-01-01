@@ -266,14 +266,14 @@ def test_not_ours(b):
     """Folders of the user's, also if a record says that they are a thread's."""
     mine = os.path.join(b.top, "mine")
     b.git("worktree", "add", "-q", mine, "-b", "mine"), b.put(mine, "b.txt")
-    os.symlink(mine, os.path.join(b.trees, "t1-aa11")), b.put(b.trees, "t2-bb22/b.txt"), b.put(b.trees, "t3-cc33", "a file\n")
+    os.symlink(mine, os.path.join(b.trees, "t1-aa11")), b.put(b.trees, f"t2-{b.id}/b.txt"), b.put(b.trees, f"t3-{b.id}", "a file\n")
     for how in ("look", "clear"):
         states = []
-        for path in (mine, os.path.join(b.trees, "..", "mine"), b.repo, os.path.join(b.trees, "t1-aa11"), os.path.join(b.trees, "t2-bb22"), os.path.join(b.trees, "t3-cc33"), b.trees, "/", ""):
+        for path in (mine, os.path.join(b.trees, "..", "mine"), b.repo, os.path.join(b.trees, "t1-aa11"), os.path.join(b.trees, f"t2-{b.id}"), os.path.join(b.trees, f"t3-{b.id}"), b.trees, "/", ""):
             p = subprocess.run(["/bin/sh", "-c", SCRIPT, "sh", how, "", b.trees, path, "main", b.repo], cwd="/", env=ENV, capture_output=True, text=True)
             states.append(p.stdout.split("\t")[0])
         assert states == ["stuck"] * 4 + ["lost"] + ["stuck"] * 4, states
-    assert all(os.path.exists(os.path.join(p, "b.txt")) for p in (mine, os.path.join(b.trees, "t2-bb22"))) and b.names() == ["main", "mine"]
+    assert all(os.path.exists(os.path.join(p, "b.txt")) for p in (mine, os.path.join(b.trees, f"t2-{b.id}"))) and b.names() == ["main", "mine"]
 
 
 def test_repository_gone(b):
