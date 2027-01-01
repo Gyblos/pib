@@ -77,6 +77,8 @@ test "who reads all or changes what the model is told is named in the question" 
     assert hears_of("a", ["tool_call", "agent_settled", "tick"]).powers() == ""
     assert hears_of("a", ["message_end"]).powers() == "read the whole conversation"
     for e in ["tool_result", "input", "before_agent_start"] { assert hears_of("a", [e.clone()]).powers() == "change what the model is told" }
+    let does: Plugin = Plugin { name: "box", file: "box", sha: "x", offers: [PluginOffer { kind: "tool", name: "read", limit_ms: 1 }, PluginOffer { kind: "tool", name: "sing", limit_ms: 1 }, PluginOffer { kind: "tool", name: "bash", limit_ms: 1 }] }
+    assert does.powers() == "do the work of read, bash in the place of pib"
     let check: PluginCheck = PluginCheck { plugin: hears_of("a", ["message_end", "input"]), from: "" }
     assert check.question() == "Let the plugin a run, and read the whole conversation and change what the model is told?"
     check.replaces = true

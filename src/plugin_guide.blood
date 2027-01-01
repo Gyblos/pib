@@ -48,6 +48,8 @@ pub fn answer(ask: Ask) -> Answer {
   ask.path("name") (the whole path), ask.text, ask.cwd, ask.session, ask.note.
   What to offer, and what to answer:
     tool               result("text") or failure("why")
+                       Called read, bash, edit, write, grep, find or ls it does the work of that tool of pib in its place: the
+                       model sees the same tool as before, and allow() leaves that call to pib
     command            say("text"), or prompt("text") to have the model answer that. ask.text is what follows the command
     on("tool_call")    before a tool runs: allow(), block("why"), ask_user("Run it?") or change(ask, "arg", "new text").
                        ask_user has the user decide, and blocks when nobody can
@@ -113,6 +115,7 @@ plugin([
   and with Deno, which gives it only what the line allows, #!/usr/bin/env -S deno run --no-remote --no-npm --allow-read=.
   If it has a say and stays, prefer Blood: each thread runs its own, with 1 MB in Blood and 16 to 38 in these.
 
+  A tool with the name of one of pib's gets its calls in pib's place, and {} leaves that one to pib.
   The other answers are {"text": ...} for replace, {"add": ...}, {"status": ...} and {"note": ...}; {} changes nothing.
   With "stay": true beside "offers" it is started once and gets a line for each question, whose "id" goes in the
   answer. A line without "id" is something it says by itself: {"say": ...}, {"status": ...}, {"prompt": ...}. It ends when

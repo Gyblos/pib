@@ -17,6 +17,16 @@ const EVENT_MS: u64 = 5000
 priv const OTHERS_MS: u64 = 60000
 priv const LONGEST_MS: u64 = 600000
 
+/// The tools of pib that a plugin can do in its place, by offering one with the same name.
+priv const OWN_TOOLS: [str; 7] = ["read", "bash", "edit", "write", "grep", "find", "ls"]
+
+pub fn is_own_tool(name: str) -> bool {
+    for own in OWN_TOOLS {
+        if own == name { return true }
+    }
+    false
+}
+
 /// Something that a plugin offers.
 pub struct PluginOffer {
     /// `tool`, `command` or an event.
@@ -286,12 +296,13 @@ pub fn PluginSet.owner(s: PluginSet, kind: str, name: str) -> Option<(u64, u64)>
     .None
 }
 
-/// The tools that the plugins give the model.
+/// The tools that the plugins give the model. One of pib's that a plugin does is not among them: the
+/// model already has it, and nothing of what it is told changes.
 pub fn PluginSet.tools(s: PluginSet) -> Vec<ToolSpec> {
     let out: Vec<ToolSpec> = []
     for p in s.list {
         for o in p.offers {
-            if o.kind != "tool" || s.wants.none || names_tool(s.wants.excluded, o.name) || s.wants.only.len() > 0 && !names_tool(s.wants.only, o.name) { continue }
+            if o.kind != "tool" || is_own_tool(o.name) || s.wants.none || names_tool(s.wants.excluded, o.name) || s.wants.only.len() > 0 && !names_tool(s.wants.only, o.name) { continue }
             let known: bool = false
             for t in out {
                 if t.name == o.name { known = true }

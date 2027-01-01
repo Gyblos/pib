@@ -45,7 +45,8 @@ export type Answers = {
   before_agent_start: Says & { add?: string }
 }
 export type Answer<E> = E extends keyof Answers ? Answers[E] : Tells
-/** Answering nothing changes nothing, but for a tool, which has to give a text. */
+/** Answering nothing changes nothing, but for a tool, which has to give a text. One with the name of a tool of pib,
+ * such as "read", does its work in pib's place, and leaves to pib the calls that it answers nothing to. */
 export type Run<E extends keyof Asks, A = Asks[E]> = (ask: Place & A) => Answer<E> | void | Promise<Answer<E> | void>
 
 /** An argument of a tool, in JSON Schema. The model may still send something else. */

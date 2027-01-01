@@ -717,12 +717,18 @@ priv fn refuse_call(a: Agent, call: Block) -> Option<ToolOutput> {
 
 priv fn execute(mut a: Agent, i: u64) needs { Sys } {
     let call: Block = a.slots[i].call.clone()
-    let args: std.json.Value = j_parse(call.text) ?? .Null
     a.slots[i].ran = true
     if has_name(a.external, call.name) {
         a.events.push(.ExternalCall { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
         return
     }
+    if !ask_tool(mut a, i) { run_own(mut a, i) }
+}
+
+/// Runs call `i` with pib's own tools, when no plugin does it.
+fn run_own(mut a: Agent, i: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    let args: std.json.Value = j_parse(call.text) ?? .Null
     if call.name == "bash" {
         run_command(mut a, i, args)
     } else if call.name == "read" {
@@ -733,7 +739,7 @@ priv fn execute(mut a: Agent, i: u64) needs { Sys } {
         finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
     } else if call.name == "grep" || call.name == "find" {
         run_search(mut a, i, args)
-    } else if !ask_tool(mut a, i) {
+    } else {
         finish_call(mut a, i, error_output("Tool ${call.name} not found"))
     }
 }

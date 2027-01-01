@@ -49,6 +49,8 @@ pub struct PluginJob {
     pub ticket: u64 = 0
     /// Whether the tool whose result it looks at had failed.
     priv failed: bool = false
+    /// Whether it is asked to do the work of a tool of pib, which it may leave to pib.
+    priv own: bool = false
     priv child: Option<std.sys.IoChild> = .None
     priv input: std.bytes.Bytes
     priv out: std.bytes.Bytes
@@ -115,7 +117,7 @@ fn plugin_env(secrets: Vec<str>) -> Vec<str> needs { std.sys.Env } {
 
 fn plugin_job(name: str, index: u64, about: str, q: PluginQuestion, limit_ms: u64) -> PluginJob needs { std.sys.Clock } {
     PluginJob {
-        plugin: name.clone(), index, about: about.clone(), event: q.event.clone(), limit_ms, deadline_ms: mono_ms() + limit_ms, failed: q.failed,
+        plugin: name.clone(), index, about: about.clone(), event: q.event.clone(), limit_ms, deadline_ms: mono_ms() + limit_ms, failed: q.failed, own: q.event == "tool" && is_own_tool(q.name),
         input: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new(),
     }
 }
@@ -193,7 +195,7 @@ pub fn PluginJob.add_group(job: PluginJob, mut groups: Vec<u64>) {
 
 /// Ends it, and whatever it started.
 pub fn PluginJob.stop(move job: PluginJob) needs { std.sys.Process } {
-    let PluginJob { plugin: _, index: _, about: _, event: _, reply: _, says: _, ticket: _, failed: _, child, input: _, out: _, errors: _, limit_ms: _, deadline_ms: _, ended_ms: _ } = move job
+    let PluginJob { plugin: _, index: _, about: _, event: _, reply: _, says: _, ticket: _, failed: _, own: _, child, input: _, out: _, errors: _, limit_ms: _, deadline_ms: _, ended_ms: _ } = move job
     match move child {
         .Some(c) => c.abort(),
         .None => {},
@@ -298,10 +300,11 @@ fn all_says(doc: std.json.Value) -> Option<PluginSays> {
     .Some(PluginSays { prompt: j_str_or(doc, "prompt", ""), ..says_of(doc) })
 }
 
-/// The start of what a tool gives, within the limits of the other tools.
+/// The start of what a tool gives, within the limits of the other tools. What one of those gave, cut
+/// there and with a last line that says so, still fits.
 priv fn cut_answer(text: str) -> str {
+    if truncate_head(text, MAX_LINES + 10, MAX_BYTES + 1000).by.len() == 0 { return text.clone() }
     let t: Truncation = truncate_head(text, MAX_LINES, MAX_BYTES)
-    if t.by.len() == 0 { return text.clone() }
     let kept: str = if t.first_line_exceeds { text[0..text.floor_char_boundary(MAX_BYTES)].clone() } else { t.content.clone() }
     "$kept\n\n[Only the first ${format_size(kept.len())} of ${format_size(text.len())}]"
 }
@@ -364,7 +367,7 @@ fn PluginJob.meant(mut job: PluginJob, text: str) -> PluginReply {
         job.says.say = ""
         return .Say { text: says.say.clone() }
     }
-    if kind != "tool" && decides_nothing(doc, "") { return .Allow }
+    if (kind != "tool" || job.own) && decides_nothing(doc, "") { return .Allow }
     .Failed { why: "pib does not understand its answer: ${brief(plain_text(text), 100)}" }
 }
 
