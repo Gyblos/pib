@@ -66,7 +66,7 @@ fn doc_pages(files: Vec<SelfFile>) -> Vec<DocPage> {
     out
 }
 
-priv fn own_files() -> Vec<SelfFile> { unpack_self(GENOME) ?? [] }
+priv fn own_files() -> Vec<SelfFile> { unpack_self(own_genome()) ?? [] }
 
 /// The pages among what this pib carries. Without any it says where they are.
 priv fn own_pages(files: Vec<SelfFile>) -> Vec<DocPage> needs { std.sys.Stdio } {
@@ -186,7 +186,7 @@ fn unpack_into(files: Vec<SelfFile>, folder: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn write_self(folder: str) -> (str, u8) needs { std.sys.Fs } {
-    let files: Vec<SelfFile> = unpack_self(GENOME) ?? return ("The source that this pib carries can't be read", 1)
+    let files: Vec<SelfFile> = unpack_self(own_genome()) ?? return ("The source that this pib carries can't be read", 1)
     files.retain({ f => !is_blood_doc(f.path) })
     if files.len() == 0 { return ("This pib was built without its source. It is at https://github.com/Gyblos/pib", 1) }
     let why: str = unpack_into(files, folder)

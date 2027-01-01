@@ -2,4 +2,7 @@
 /// file. In the repository it is empty, and so it is in what `blood build` makes by itself.
 namespace pib;
 
-pub const GENOME: [u8; 0] = b""
+pub const GENOME_1: [u8; 0] = b""
+pub const GENOME_2: [u8; 0] = b""
+pub const GENOME_3: [u8; 0] = b""
+pub const GENOME_4: [u8; 0] = b""
