@@ -81,7 +81,7 @@ def test_tui_work_commands(box):
     t.send("D")
     assert t.wait_for(r"Throw away the work of wt\?[\s\S]*Yes, throw it away", 10), t.screen.text()
     assert worktrees(box) == [name], worktrees(box)
-    t.send("2")
+    t.send("2\r")
     assert t.wait_for(r"✓ wt  its work is thrown away", 15), t.screen.text()
     assert worktrees(box) == [], worktrees(box)
     assert git(box, "for-each-ref", "--format=%(refname)", "refs/heads/pib/") == "", "the branch is still there"

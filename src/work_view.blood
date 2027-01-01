@@ -99,7 +99,7 @@ fn work_say(mut ui: Ui, h: Hub, run: WorkRun, front: bool) {
         p.about = run.thread.clone()
         p.question = true
         p.body = body
-        p.help = "↑↓ or 1-2 choose · Enter · Esc keeps it"
+        p.help = "↑↓ or 1-2 choose · Enter answers · Esc keeps it"
         ui.picker = .Some(p)
         ui.dirty = true
     } else if run.state == "applied" {

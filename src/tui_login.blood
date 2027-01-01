@@ -20,7 +20,10 @@ struct LoginDraft {
 
 priv const KEY_HELP: str = "What you paste is not shown."
 
-/// The providers, those that a plan or a sign-in is for first.
+/// The providers that most people come for, and what their models are called.
+priv const KNOWN_BEST: [(str, str); 4] = [("anthropic", "Claude"), ("openai", "GPT"), ("google", "Gemini"), ("openrouter", "models of many providers")]
+
+/// The providers: the best known ones first, then those that a plan or a sign-in is for.
 priv fn provider_choices(config: Config) -> Vec<Choice> needs { std.sys.Fs, std.sys.Env } {
     let accounts: std.json.Value = match read_accounts(accounts_file(config.dir)) {
         .Ok(v) => v,
@@ -36,13 +39,15 @@ priv fn provider_choices(config: Config) -> Vec<Choice> needs { std.sys.Fs, std.
             }
             // Not among the plans that count no money, since its keys look like the others.
             if p.id == "zai" || p.id == "zai-coding-cn" { plan = "GLM Coding Plan" }
-            let own: u64 = if signs_in(p.id) { 0 } else if plan.len() > 0 { 1 } else { 2 }
+            let models: str = ""
+            for (id, called) in KNOWN_BEST { if id == p.id { models = called.clone() } }
+            let own: u64 = if models.len() > 0 { 0 } else if plan.len() > 0 { 1 } else { 2 }
             if own != place { continue }
             let what: str = if p.id == "openai" { "ChatGPT plan, or a key" } else if p.id == "openrouter" { "sign-in, or a key" } else if p.id == "fireworks" || p.id == "minimax" || p.id == "minimax-cn" || plan == "GLM Coding Plan" { "key, or $plan" } else if plan.len() > 0 { "plan: $plan" } else { "key" }
             let how: str = connection(accounts, p)
             out.push(Choice {
-                id: p.id.clone(), text: p.name.clone(), note: if how.len() > 0 { "connected: $how" } else { what.clone() },
-                mark: if how.len() > 0 { "\u{2713} " } else { "" }, extra: "${p.id} $what${if own < 2 { " plan subscription" } else { "" }}",
+                id: p.id.clone(), text: p.name.clone(), note: "${if models.len() > 0 { "$models · " } else { "" }}${if how.len() > 0 { "connected: $how" } else { what }}",
+                mark: if how.len() > 0 { "\u{2713} " } else { "" }, extra: "${p.id} $what${if signs_in(p.id) || own == 1 { " plan subscription" } else { "" }}",
             })
         }
     }
@@ -56,6 +61,7 @@ fn open_login(mut ui: Ui, h: Hub, wanted: str) needs { Sys } {
     }
     if wanted.len() == 0 {
         let p: Picker = new_picker("login", "Connect a provider", provider_choices(h.config), "")
+        p.table = true
         p.help = "Enter to connect it · Esc to finish"
         ui.picker = .Some(p)
         return
@@ -324,7 +330,8 @@ test "providers with a plan are found by looking for one" {
     provide { std.sys.Host } {
         let config: Config = Config { dir: "/nowhere", home: "/", settings: Settings {}, models: [] }
         let p: Picker = new_picker("login", "", provider_choices(config), "")
-        assert p.choices.len() == known_providers().len() && p.selected_id() == "openai"
+        assert p.choices.len() == known_providers().len() && p.selected_id() == "anthropic"
+        assert p.choices[1].id == "openai" && p.choices[2].note == "Gemini · key" && p.choices[3].id == "openrouter" && p.choices[4].id == "kimi-coding"
         p.look_for("subscription")
         let found: Vec<str> = []
         for k in p.shown { found.push(p.choices[k].id.clone()) }
