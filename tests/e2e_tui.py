@@ -791,9 +791,9 @@ def test_tui_menu(box):
     ui.do("/se", r"▌ /se\n[\s\S]*❯ /session|❯ /settings")
     ui.do(ESC)
     assert "tokens and cost" not in ui.t.screen.text(12)
-    ui.do("\x15/", r"\(1/3\d\)")
+    ui.do("\x15/", r"\(1/4\d\)")
     ui.do(DOWN + DOWN + UP, r"❯ /go")
-    ui.do(KEY["tui.select.pageDown"], r"\(7/3\d\)")
+    ui.do(KEY["tui.select.pageDown"], r"\(7/4\d\)")
     ui.do(KEY["tui.select.pageUp"], r"❯ /go")
     # Enter runs what is selected.
     ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")

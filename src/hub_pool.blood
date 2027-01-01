@@ -69,7 +69,7 @@ fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } {
 fn Hub.may_close(h: Hub, i: u64) -> bool {
     let t: view Thread = h.threads[i]
     if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { return false }
-    (t.inbox.len() == 0 || t.on_hold()) && t.id != h.shown && t.session_file.len() > 0
+    (t.inbox.len() == 0 || t.on_hold()) && t.id != h.shown && !h.kept_open.contains(t.id) && t.session_file.len() > 0
 }
 
 /// Ends the processes of threads that finished a while ago. A message brings one back from its
@@ -236,12 +236,27 @@ fn same_provider(a: str, b: str) -> bool {
     provider.len() > 0 && b.starts_with("$provider/")
 }
 
+/// Whether a folder is there.
+fn folder_is_there(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.lstat(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
 /// Starts the process of session `i` and sends it what was held for it, unless it is in the queue:
 /// then someone only wants to look at it.
 fn launch(mut h: Hub, i: u64) -> bool needs { Sys } {
     h.threads[i].process_cost = 0.0
     h.threads[i].unanswered = 0
     h.threads[i].closing = false
+    // A worktree that was discarded (or moved) has no folder to start in: say so, rather than blame the program.
+    if h.threads[i].worktree.len() > 0 && !folder_is_there(h.threads[i].cwd.clone()) {
+        h.threads[i].error = "its worktree was discarded, or moved: start another thread."
+        return false
+    }
     let before: Vec<i32> = reading_ends()
     let cmd: std.sys.Command = std.sys.command(h.program)
     for a in worker_args(h, i) { std.sys.arg(mut cmd, a.clone()) }
