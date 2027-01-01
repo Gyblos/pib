@@ -137,8 +137,7 @@ struct State {
     tab: u64 = 0
     field: ui.TextField = ui.TextField {}
     focused: bool = false
-    /// The question the assistant is waiting on, and whether it is still open.
-    asking: bool = true
+    show_diff: bool = false
     projects: Vec<Project> = []
 }
 
@@ -515,6 +514,14 @@ fn header(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
     }
 }
 
+fn pending_cleanup(s: State) -> Option<u64> {
+    let threads: [Thread] = s.projects[s.project].threads
+    for i in 0..threads.len() {
+        if threads[i].name == "cleanup" && threads[i].phase == .Asking { return .Some(i) }
+    }
+    .None
+}
+
 fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
     let clip: ui.StyleId = v.style(ui.Style { clip_children: true })
     v.col("convo", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
@@ -523,7 +530,7 @@ fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
             for i in 0..chat.len() {
                 entry(mut v, i, chat[i], p)
             }
-            if s.asking && s.thread is .None {
+            if s.thread is .None && pending_cleanup(s) is .Some {
                 let ask: ui.StyleId = v.style(ui.Style {
                     bg: .Some(pibui.over(p.surface, p.accent, 0.09))
                     border: .Some(pibui.over(p.surface, p.accent, 0.45))
@@ -537,9 +544,21 @@ fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
                         txt(mut v, "who", "cleanup necesita de vos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
                     }
                     txt(mut v, "what", "¿Puedo borrar dist/ y volver a construirlo? Son 240 MB y tarda 40s.", p.muted, prose(12.5))
+                    if s.show_diff {
+                        pibui.ai.diff_table(mut v, "preview", p, "dist/ · vista previa", ["Acción", "Contenido"], [
+                            pibui.ai.DiffRow { cells: [
+                                pibui.ai.DiffCell { text: "− Eliminar", change: .Removed },
+                                pibui.ai.DiffCell { text: "Build actual · 240 MB", change: .Removed },
+                            ] },
+                            pibui.ai.DiffRow { cells: [
+                                pibui.ai.DiffCell { text: "+ Generar", change: .Added },
+                                pibui.ai.DiffCell { text: "Nuevo build", change: .Added },
+                            ] },
+                        ], [88.0, 148.0])
+                    }
                     v.row("ans", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
                         pibui.button(mut v, "yes", "Sí, dale", p, pibui.ButtonKind.Primary, pibui.Size.Sm, Msg.Approve)
-                        pibui.button(mut v, "no", "Ver el diff", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, Msg.Diff)
+                        pibui.button(mut v, "diff", if s.show_diff { "Ocultar diff" } else { "Ver el diff" }, p, pibui.ButtonKind.Ghost, pibui.Size.Sm, Msg.Diff)
                     }
                 }
             }
@@ -662,16 +681,14 @@ fn draw(s: State, mut v: ui.View<Msg>) {
 
 // ---- what each message does ------------------------------------------------------------------
 
-fn to_field(mut cmds: ui.Cmds<Msg>) {
-    cmds.focus(ui.key("root").child("center").child("measure").child("foot").child("box").child("field"))
+fn field_key() -> ui.Id {
+    ui.key("root").child("all").child("center").child("measure").child("foot").child("box").child("field")
 }
 
-fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) {
+fn submit(mut s: State) -> bool {
     let text: str = std.text.trim(s.field.value)
-    if text.len() == 0 { return }
+    if text.len() == 0 { return false }
     s.field.set("")
-    // The same words open a thread when this was the project's own conversation.
-    let again: str = text.clone()
     let p: u64 = s.project
     match s.thread {
         .Some(ix) => {
@@ -684,20 +701,23 @@ fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .None => {
+            let again: str = text.clone()
             s.projects[p].chat.push(Entry { who: .You, text })
             s.projects[p].chat.push(replying([
-                "Anotado.", "Abrí", "dos", "hilos", "para", "eso:", "uno", "mira", "la", "búsqueda",
-                "y", "otro", "el", "checkout.", "Te", "aviso", "cuando", "uno", "termine.",
+                "Anotado.", "Abrí", "un", "hilo", "para", "tu", "pedido.",
             ]))
             s.projects[p].threads.push(thread("nuevo-hilo", "Leyendo el pedido…", .Working, s.now, [
                 Entry { who: .You, text: again },
             ]))
         }
     }
-    to_field(mut cmds)
+    true
 }
 
-fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+@derive(Copy, Eq)
+enum Effect { None, Focus, Quit }
+
+fn reduce(mut s: State, move msg: Msg) -> Effect {
     match move msg {
         .Tick => {
             let now: u64 = s.now
@@ -723,7 +743,7 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.h = info.h
             if !s.focused {
                 s.focused = true
-                to_field(mut cmds)
+                return .Focus
             }
         }
         .Theme => s.tone = pibui.tone_other(s.tone)
@@ -731,27 +751,50 @@ fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if i < s.projects.len() {
                 s.project = i
                 s.thread = .None
-                s.asking = i == 0
+                s.show_diff = false
             }
         }
         .Into { i } => {
-            if i < s.projects[s.project].threads.len() { s.thread = .Some(i) }
+            if i < s.projects[s.project].threads.len() {
+                s.thread = .Some(i)
+                s.show_diff = false
+            }
         }
         .Back => s.thread = .None
         .Tab { i } => s.tab = i
         .Field { change } => { let _ = s.field.apply_change(change) }
-        .Submit => submit(mut s, mut cmds)
+        .Submit => { if submit(mut s) { return .Focus } }
         .Approve => {
-            s.asking = false
-            let p: u64 = s.project
-            s.projects[p].chat.push(replying([
-                "Listo:", "dist/", "borrado", "y", "reconstruido", "en", "38s.", "Nada", "se", "rompió.",
-            ]))
+            if s.thread is .None {
+                let p: u64 = s.project
+                match pending_cleanup(s) {
+                    .Some(i) => {
+                        s.show_diff = false
+                        s.projects[p].threads[i].phase = .Ready
+                        s.projects[p].threads[i].step = "dist/ reconstruido"
+                        s.projects[p].threads[i].took = 38000
+                        s.projects[p].threads[i].chat.push(Entry { who: .Pib, text: "Reconstruí dist/ en 38s." })
+                        s.projects[p].chat.push(replying([
+                            "Listo:", "dist/", "borrado", "y", "reconstruido", "en", "38s.", "Nada", "se", "rompió.",
+                        ]))
+                    }
+                    .None => {}
+                }
+            }
         }
         .Diff => {
-            s.tab = 2
+            if s.thread is .None && pending_cleanup(s) is .Some { s.show_diff = !s.show_diff }
         }
+        .Quit => return .Quit
+    }
+    .None
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match reduce(mut s, move msg) {
+        .Focus => cmds.focus(field_key())
         .Quit => cmds.quit()
+        .None => {}
     }
 }
 
