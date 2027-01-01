@@ -1,0 +1,499 @@
+/// `--mode rpc --threads`: another program does over JSON lines what the interface does with a hub.
+/// The commands of `--mode rpc` go to the session they name, the ones about threads stay here, and
+/// every change of state is told. The protocol is in docs/rpc.md.
+namespace pib;
+
+/// The least time between two tellings of what changed.
+priv const TELL_MS: u64 = 100
+/// How long the answers on their way are waited for once there are no more commands.
+priv const LAST_ANSWERS_MS: u64 = 5000
+
+/// A command that a session has not answered.
+priv struct Asked {
+    /// The id that the session knows it by, and the one that the client gave it, if it did.
+    own: str
+    id: str
+    thread: str
+    kind: str
+}
+
+/// What the client knows of a thread.
+priv struct Told {
+    id: str
+    fields: Vec<(str, str)>
+}
+
+priv struct Desk {
+    out: Outbox
+    asked: Vec<Asked> = []
+    numbered: u64 = 0
+    told: Vec<Told> = []
+    told_run: Vec<(str, str)> = []
+    told_at: u64 = 0
+    /// The threads that may have changed since, or all of them.
+    stale: Vec<str> = []
+    all_stale: bool = true
+    /// Whose text the client wants as it is written, besides that of the main session.
+    follows: Vec<str> = []
+    follows_all: bool = false
+    /// The time of day when the clock of the hub was 0.
+    epoch: u64
+}
+
+priv fn epoch_now() -> u64 needs { std.sys.Clock } {
+    let (day, own) = (now_ms(), mono_ms())
+    if day > own { day - own } else { 0 }
+}
+
+priv fn answer_client(mut d: Desk, id: str, kind: str, thread: str, data: str, error: str) {
+    let out: str = "{"
+    if id.len() > 0 { out.push("\"id\":${j_quote(id)},") }
+    out.push("\"type\":\"response\",\"command\":${j_quote(kind)},\"success\":${error.len() == 0}")
+    if thread.len() > 0 && thread != "main" { out.push(",\"thread\":${j_quote(thread)}") }
+    if data.len() > 0 { out.push(",\"data\":$data") }
+    if error.len() > 0 { out.push(",\"error\":${j_quote(error)}") }
+    out.push("}")
+    d.out.put(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The state
+
+/// Everything, as `get_hub_state` gives it.
+priv fn whole_state(h: Hub, epoch: u64, now: u64) -> str {
+    let threads: Vec<str> = []
+    for i in 0..h.threads.len() { threads.push(fields_object(h.thread_fields(i, epoch, now))) }
+    "{\"threads\":[${std.text.join(threads, ",")}],\"run\":${fields_object(h.run_fields(epoch))}}"
+}
+
+/// Notes that the client knows everything as it is now.
+priv fn all_told(mut d: Desk, h: Hub, now: u64) {
+    d.told = []
+    for i in 0..h.threads.len() { d.told.push(Told { id: h.threads[i].id.clone(), fields: h.thread_fields(i, d.epoch, now) }) }
+    d.told_run = h.run_fields(d.epoch)
+    d.told_at = now
+    d.stale = []
+    d.all_stale = false
+}
+
+/// Tells what has changed of each thread and of the run since the last time. What changed several
+/// times in between is told once.
+priv fn tell_state(mut d: Desk, h: Hub, now: u64) needs { std.sys.Clock } {
+    // The two clocks part when the machine sleeps, or when someone sets the time.
+    let epoch: u64 = epoch_now()
+    if epoch > d.epoch + 1000 || d.epoch > epoch + 1000 {
+        d.epoch = epoch
+        d.all_stale = true
+    }
+    let kept: Vec<Told> = []
+    for t in d.told {
+        if h.threads.len() > 0 && h.find(t.id) is .Some(i) && h.threads[i].id == t.id { kept.push(t.clone()) } else { d.out.event("{\"type\":\"thread_gone\",\"thread\":${j_quote(t.id)}}") }
+    }
+    d.told = kept
+    for i in 0..h.threads.len() {
+        let id: str = h.threads[i].id.clone()
+        if !d.all_stale && !d.stale.contains(id) { continue }
+        let fields: Vec<(str, str)> = h.thread_fields(i, d.epoch, now)
+        // Both lists are in the order in which the threads came.
+        if i >= d.told.len() { d.told.push(Told { id: id.clone(), fields: [] }) }
+        let changes: Vec<(str, str)> = changed_fields(d.told[i].fields, fields)
+        if changes.len() == 0 { continue }
+        d.out.event("{\"type\":\"thread_state\",\"thread\":${j_quote(id)},\"state\":${fields_object(changes)}}")
+        d.told[i].fields = fields
+    }
+    let run: Vec<(str, str)> = h.run_fields(d.epoch)
+    let changes: Vec<(str, str)> = changed_fields(d.told_run, run)
+    if changes.len() > 0 {
+        d.out.event("{\"type\":\"run_state\",\"state\":${fields_object(changes)}}")
+        d.told_run = run
+    }
+    d.told_at = now
+    d.stale = []
+    d.all_stale = false
+}
+
+/// After the client missed events there is no telling what it knows: it gets everything.
+priv fn catch_up(mut d: Desk, h: Hub, now: u64) {
+    if !d.out.caught_up() { return }
+    d.out.lost = false
+    d.out.put("{\"type\":\"events_lost\",\"state\":${whole_state(h, d.epoch, now)}}")
+    all_told(mut d, h, now)
+}
+
+// ---------------------------------------------------------------------------------------------
+// From the hub to the client
+
+/// The id of an answer that is not read as JSON, or "". It is at the start.
+priv fn raw_answer_id(line: str) -> str {
+    let end: u64 = find_at(line, "\"", 7) ?? return ""
+    line[7..end].clone()
+}
+
+/// Whether session commands of this kind change what the hub knows of a session.
+priv fn changes_session(kind: str) -> bool {
+    for one in ["set_model", "cycle_model", "set_thinking_level", "cycle_thinking_level", "new_session", "switch_session", "fork", "clone", "navigate_tree", "set_session_name", "reload"] {
+        if one == kind { return true }
+    }
+    false
+}
+
+/// The answer of a session goes to the client with the id that it gave.
+priv fn pass_answer(mut d: Desk, mut h: Hub, e: HubEvent) needs { Sys } {
+    let own: str = if e.kind == "response" { j_str_or(e.data, "id", "") } else { raw_answer_id(e.text) }
+    let at: u64 = 0
+    while at < d.asked.len() && d.asked[at].own != own { at += 1 }
+    if at == d.asked.len() { return }
+    let asked: Asked = d.asked.remove(at) ?? return
+    let good: bool = if e.kind == "response" { j_bool_or(e.data, "success", false) } else { true }
+    if e.kind != "response" {
+        // It is too deep to be read here, and its id is at its start.
+        d.out.put("{\"id\":${j_quote(asked.id)}${if e.thread == "main" { "" } else { ",\"thread\":${j_quote(e.thread)}" }}${e.text[own.len() + 8..]}")
+    } else {
+        answer_client(mut d, asked.id, asked.kind, e.thread, if e.data.get_view("data") is .Some(data) { data.encode() } else { "" }, if good { "" } else { j_str_or(e.data, "error", "It did not work") })
+    }
+    if !changes_session(asked.kind) { return }
+    if good && e.thread == "main" && (asked.kind == "new_session" || asked.kind == "switch_session" || asked.kind == "fork" || asked.kind == "clone" || asked.kind == "navigate_tree") {
+        h.unread = []
+        h.left = []
+    }
+    let _ = h.command(e.thread, r#"{"id":"h-state","type":"get_state"}"#)
+}
+
+/// Whether an event only brings text, or output, that comes whole later.
+priv fn on_its_way(kind: str) -> bool { kind == "message_update" || kind == "tool_execution_update" }
+
+priv fn pass_event(mut d: Desk, mut h: Hub, e: HubEvent) needs { Sys } {
+    if on_its_way(e.kind) {
+        // It changes nothing of the state but who is heard.
+        if d.out.behind() || e.thread != "main" && !d.follows_all && !d.follows.contains(e.thread) { return }
+        d.out.event(hub_json(e))
+        return
+    }
+    // What one session does may change who needs the user elsewhere.
+    if e.kind == "status" || e.kind == "agent_start" || e.kind == "agent_settled" || e.kind == "batch" || e.kind == CHANGES_EVENT { d.all_stale = true } else if !d.stale.contains(e.thread) { d.stale.push(e.thread.clone()) }
+    if e.kind == "response" || e.kind == RAW_ANSWER { pass_answer(mut d, mut h, e) } else { d.out.event(hub_json(e)) }
+}
+
+/// Answers for the sessions that ended without doing so.
+priv fn answer_for_lost(mut d: Desk, h: Hub) {
+    let left: Vec<Asked> = []
+    for a in std.mem.replace(mut d.asked, []) {
+        let alive: bool = if h.find(a.thread) is .Some(i) { h.workers[i] is .Some(_) || h.threads[i].held.len() > 0 } else { false }
+        if alive { left.push(a.clone()) } else { answer_client(mut d, a.id, a.kind, a.thread, "", "The session ended before it answered") }
+    }
+    d.asked = left
+}
+
+// ---------------------------------------------------------------------------------------------
+// From the client to the hub
+
+/// Passes a command on to the session it is for, which answers it by itself.
+priv fn pass_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, kind: str, id: str, line: str) needs { Sys } {
+    let thread: str = h.threads[i].id.clone()
+    if h.tried(i) {
+        answer_client(mut d, id, kind, thread, "", "That try is over")
+        return
+    }
+    if kind.len() == 0 {
+        answer_client(mut d, id, kind, thread, "", "Missing type")
+        return
+    }
+    d.numbered += 1
+    let own: str = "$CLIENT_IDS${d.numbered}"
+    // The last id is the one that counts, and the client may have given any: the hub has its own.
+    let whole: str = line.trim().clone()
+    let sent: str = "${whole[0..whole.len() - 1]},\"id\":\"$own\"}"
+    d.asked.push(Asked { own, id: id.clone(), thread: thread.clone(), kind: kind.clone() })
+    if !h.command(thread, sent) {
+        let _ = d.asked.pop() ?? return
+        answer_client(mut d, id, kind, thread, "", if h.threads[i].error.len() > 0 { h.threads[i].error } else { "That session could not be reached" })
+    }
+}
+
+/// The images that come with a message.
+priv fn images_of(command: std.json.Value) -> Vec<Block> {
+    let out: Vec<Block> = []
+    if command.get_view("images") is .Some(images) && images.is_array() {
+        for k in 0..images.len() {
+            if images.at_view(k) is .Some(image) { out.push(image_block(j_str_or(image, "data", ""), j_str_or(image, "mimeType", "image/png"))) }
+        }
+    }
+    out
+}
+
+/// A message from the user. Returns why it was not taken, or "".
+priv fn take_message(mut h: Hub, i: u64, command: std.json.Value, kind: str) -> str needs { Sys } {
+    let text: str = j_str(command, "message") ?? return "Missing message"
+    if h.threads[i].session_id.len() > 0 && h.threads[i].model.len() == 0 && !text.starts_with("/") { return NO_ACCOUNT.clone() }
+    let behavior: str = if kind == "steer" { "steer" } else if kind == "follow_up" { "followUp" } else { j_str_or(command, "streamingBehavior", "followUp") }
+    let id: str = h.threads[i].id.clone()
+    if i > 0 { return if h.tell_with(id, text, images_of(command), behavior) { "" } else { "That try is over" } }
+    // A text that the user did not write may say anything, and some words start agents.
+    let word: Option<SwarmWord> = if j_bool_or(command, "words", true) { said_word(text) } else { .None }
+    let problem: str = h.swarm_problem(word)
+    if problem.len() > 0 { return problem }
+    let _ = h.prompt_for(id, text, word, images_of(command), behavior)
+    ""
+}
+
+/// What a message would start, for whoever is about to send it.
+priv fn swarm_plan(h: Hub, text: str) -> Result<str, str> needs { std.sys.Fs } {
+    let word: SwarmWord = said_word(text) ?? return .Ok("{\"word\":null}")
+    let problem: str = h.swarm_problem(.Some(word))
+    if problem.len() > 0 { return .Err(problem) }
+    match h.plan_swarm(word) {
+        .Err(why) => .Err(why),
+        .Ok(order) => {
+            let w: std.json.Writer = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("word", order.way.name())
+            w.field_u64("least", order.least)
+            w.field_u64("most", order.most)
+            w.field_f64("costOfEach", order.each)
+            w.field_bool("plan", order.plan)
+            w.field_str("summary", order.summary())
+            w.end_object()
+            .Ok(w.finish())
+        },
+    }
+}
+
+/// Goes to another session, or a new one: the threads of this one end. Returns why it can't, or "".
+priv fn leave_session(mut h: Hub, i: u64, command: std.json.Value, kind: str) -> str needs { Sys } {
+    if i > 0 { return "Only the main session can go to another one" }
+    if kind == "switch_session" {
+        let path: str = j_str_or(command, "sessionPath", "")
+        // Before its threads end for nothing.
+        if path.len() == 0 || !path_exists(path) { return "There is no session at ${if path.len() > 0 { path } else { "sessionPath, which is missing" }}" }
+        if !h.has_session(path) && open_elsewhere(path, 300) { return "That session is open in another pib" }
+    }
+    h.forget_threads()
+    // Nor is what the main session did in the one it leaves of the next one.
+    h.threads[0].report = ""
+    h.threads[0].error = ""
+    h.threads[0].activity = ""
+    h.threads[0].context_tokens = 0
+    h.threads[0].turns = 0
+    h.threads[0].tool_calls = 0
+    h.threads[0].started_ms = 0
+    h.threads[0].ended_ms = 0
+    ""
+}
+
+/// Does `command` if it is about the hub: `.Ok` has what to answer with, and nothing when it is for a session.
+priv fn hub_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, kind: str) -> Option<Result<str, str>> needs { Sys } {
+    let id: str = h.threads[i].id.clone()
+    let done: str = ""
+    if kind == "prompt" || kind == "steer" || kind == "follow_up" {
+        let held: bool = h.capped.len() > 0
+        let why: str = take_message(mut h, i, command, kind)
+        return .Some(if why.len() > 0 { .Err(why) } else { .Ok("{\"disposition\":\"${if held { "held" } else { "taken" }}\"}") })
+    }
+    if kind == "abort" {
+        h.abort(id)
+    } else if kind == "get_hub_state" {
+        // What it is told next is what changes from here on.
+        let now: u64 = mono_ms()
+        tell_state(mut d, h, now)
+        done = whole_state(h, d.epoch, now)
+    } else if kind == "follow" {
+        let wanted: Option<Vec<str>> = text_list(command, "threads")
+        d.follows_all = j_bool_or(command, "all", false)
+        d.follows = wanted ?? []
+        h.kept_open = d.follows.clone()
+    } else if kind == "thread_open" {
+        match h.open_thread(j_str_or(command, "message", "")) {
+            .Ok(_) => { done = "{\"thread\":${j_quote(h.threads[h.threads.len() - 1].id)}}" },
+            .Err(why) => return .Some(.Err(why)),
+        }
+    } else if kind == "thread_stop" {
+        let what: str = j_str_or(command, "thread", "")
+        if what == GRIND_ID && h.grinding() && !h.dreaming() {
+            stop_grind(mut h, "you stopped it")
+            done = "{\"stopped\":1}"
+        } else if what == DELUSION_ID && h.dreaming() {
+            stop_delusion(mut h, "you stopped it")
+            done = "{\"stopped\":1}"
+        } else if i == 0 { return .Some(.Err("Say which thread: its id, or $GRIND_ID or $DELUSION_ID while there is one. To stop the main session there is abort")) } else { done = "{\"stopped\":${h.stop(id)}}" }
+    } else if kind == "thread_read" {
+        if j_bool_or(command, "leave", false) && thread_asks(h.threads[i]).len() > 0 && !h.left.contains(id) { h.left.push(id.clone()) }
+        forget_unread(mut h, id)
+    } else if kind == "answer" {
+        let question: str = j_str_or(command, "question", "")
+        let yes: bool = j_bool(command, "yes") ?? return .Some(.Err("Say yes: true or false"))
+        let there: bool = false
+        for q in h.plugin_questions {
+            if q.id == question { there = true }
+        }
+        if !there { return .Some(.Err("That question is gone")) }
+        h.answer_question(question, yes)
+    } else if kind == "go_on" {
+        // Unlike a key, a command was not on its way when the pause came.
+        h.capped_at = 0
+        if !h.go_on() { return .Some(.Err("Nothing waits for you to go on")) }
+    } else if kind == "let_go" {
+        if !h.left_over() { return .Some(.Err("Nothing is left from an earlier run")) }
+        h.let_go()
+    } else if kind == "set_limit" || kind == "set_max_cost" {
+        let why: str = h.set_limit(j_f64(command, if kind == "set_limit" { "limit" } else { "maxCost" }))
+        if why.len() > 0 { return .Some(.Err(why)) }
+    } else if kind == "plan_swarm" {
+        return .Some(swarm_plan(h, j_str_or(command, "message", "")))
+    } else if kind == "trust" {
+        return .Some(.Err("Nobody asked: it is asked before the session starts"))
+    } else if kind == "extension_ui_response" {
+        return .Some(.Err("Questions come in the state, and answer answers them"))
+    } else if (kind == "aside" || kind == "compact") && h.capped.len() > 0 {
+        return .Some(.Err(h.capped.clone()))
+    } else if kind == "new_session" || kind == "switch_session" {
+        let why: str = leave_session(mut h, i, command, kind)
+        return if why.len() > 0 { .Some(.Err(why)) } else { .None }
+    } else {
+        return .None
+    }
+    .Some(.Ok(done))
+}
+
+priv fn take_command(mut d: Desk, mut h: Hub, line: str) needs { Sys } {
+    if line.trim().len() == 0 { return }
+    let command: std.json.Value = j_parse(line) ?? .Null
+    if !command.is_object() {
+        answer_client(mut d, "", "parse", "", "", "Failed to parse command: invalid JSON")
+        return
+    }
+    h.greet()
+    d.all_stale = true
+    let kind: str = j_str_or(command, "type", "")
+    let id: str = j_str_or(command, "id", "")
+    let named: str = j_str_or(command, "thread", "main")
+    // These two are no threads, but they stop like one.
+    let job: bool = kind == "thread_stop" && (named == GRIND_ID || named == DELUSION_ID)
+    let i: u64 = if job { 0 } else {
+        h.find(named) ?? {
+            answer_client(mut d, id, kind, named, "", "There is no thread \"$named\"")
+            return
+        }
+    }
+    let thread: str = if job { "main" } else { h.threads[i].id.clone() }
+    match hub_command(mut d, mut h, i, command, kind) {
+        .Some(.Ok(data)) => answer_client(mut d, id, kind, thread, data, ""),
+        .Some(.Err(why)) => answer_client(mut d, id, kind, thread, "", why),
+        .None => pass_command(mut d, mut h, i, command, kind, id, line),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running it
+
+/// Asks the client whether the folder is trusted, and saves the answer. Returns `yes` or `no`, or
+/// nothing when it left without answering, and the lines that it sent besides.
+fn ask_trust_over_rpc(o: Options, config: Config, cwd: str, mut input: std.bytes.Bytes, mut others: Vec<str>) -> Option<str> needs { Sys } {
+    let answers: Vec<str> = trust_answers(config, cwd)
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "trust_request")
+    w.field_str("folder", cwd)
+    w.key("files")
+    w.begin_array()
+    for name in project_resources(cwd, config.home, config.dir, runs_pi(o)) { w.str(name) }
+    w.end_array()
+    w.field_bool("plugins", project_plugin_dirs(cwd, config.home, config.dir).len() > 0)
+    w.key("answers")
+    w.begin_array()
+    for a in answers { w.str(a) }
+    w.end_array()
+    w.end_object()
+    if !out_line(w.finish()) { return .None }
+    loop {
+        let line: str = match take_line(mut input) {
+            .Some(line) => line,
+            .None => {
+                if !read_stdin(mut input, 1000000000) { return .None }
+                continue
+            },
+        }
+        let doc: std.json.Value = j_parse(line) ?? .Null
+        if j_str_or(doc, "type", "") != "trust" {
+            others.push(line)
+            continue
+        }
+        let d: Desk = Desk { out: new_outbox(), epoch: 0 }
+        let choice: u64 = j_u64_or(doc, "answer", 0)
+        let good: bool = choice >= 1 && choice <= answers.len()
+        let (answer, problem): (str, str) = if good { settle_trust(config, cwd, choice) } else { ("", "") }
+        answer_client(mut d, j_str_or(doc, "id", ""), "trust", "", "", if good { "" } else { "The answer is a number from 1 to ${answers.len()}" })
+        d.out.flush(1000)
+        if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
+        if good { return .Some(answer) }
+    }
+}
+
+pub fn run_hub_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatcher, move input: std.bytes.Bytes, early: Vec<str>) -> u8 needs { Sys, std.sys.Signals } {
+    let hub: Hub = try {
+        start_hub(o, config, cwd)?
+    } catch {
+        SetupError { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 1
+        },
+    }
+    // The client is the user: at the limit it is asked, and its commands wake the hub like a key.
+    let wakes: bool = hub.watch_user([signal_outlet(watcher)])
+    let d: Desk = Desk { out: new_outbox(), epoch: epoch_now() }
+    let code: u8 = 0
+    let eof: bool = false
+    let gone_at: u64 = 0
+    // Something has just come, and there may be more.
+    let fresh: bool = false
+    for line in early { take_command(mut d, mut hub, line) }
+    loop {
+        let stale: bool = d.all_stale || d.stale.len() > 0
+        let now: u64 = mono_ms()
+        // While it takes no commands, those that wait would wake it for nothing.
+        let deaf: bool = eof || d.out.full()
+        let wait_ms: u64 = if d.out.waiting() > 0 || deaf { 5 } else if stale { if now < d.told_at + TELL_MS { d.told_at + TELL_MS - now } else { 0 } } else { 100 }
+        if deaf { d.out.flush(5) } else if wakes && !stale && d.out.waiting() == 0 && d.asked.len() == 0 && !fresh && hub.rests_until(now) is .Some(until) {
+            if until > now { hub.sleep((until - now) * 1000000) }
+            fresh = true
+        }
+        let limit_ns: u64 = if deaf || fresh { 0 } else { wait_ms * 1000000 }
+        for e in hub.step(if wakes || limit_ns < BLIND_WAIT_NS { limit_ns } else { BLIND_WAIT_NS }) { pass_event(mut d, mut hub, e) }
+        let before: u64 = input.len()
+        if !eof && !d.out.full() && !read_stdin(mut input, 0) {
+            eof = true
+            gone_at = mono_ms()
+        }
+        fresh = input.len() > before
+        while !d.out.full() {
+            let line: str = take_line(mut input) ?? break
+            take_command(mut d, mut hub, line)
+        }
+        if d.asked.len() > 0 { answer_for_lost(mut d, hub) }
+        now = mono_ms()
+        catch_up(mut d, hub, now)
+        // Someone who has gone quiet, or a question that gives up, makes no event.
+        if now >= d.told_at + 1000 && !hub.idle() { d.all_stale = true }
+        if (d.all_stale || d.stale.len() > 0) && now >= d.told_at + TELL_MS && !d.out.behind() { tell_state(mut d, hub, now) }
+        d.out.flush(0)
+        if interrupted(watcher) {
+            code = 130
+            break
+        }
+        if hub.failure.len() > 0 {
+            std.sys.Stdio.eprintln(hub.failure)
+            code = 1
+            break
+        }
+        if !d.out.open || eof && (d.asked.len() == 0 || now >= gone_at + LAST_ANSWERS_MS) { break }
+    }
+    if d.out.open {
+        tell_state(mut d, hub, mono_ms())
+        // Whoever has stopped reading is not waited for.
+        let until: u64 = mono_ms() + 1000
+        while d.out.open && d.out.waiting() > 0 && mono_ms() < until { d.out.flush(50) }
+    }
+    let farewell: str = hub.grind_farewell()
+    if farewell.len() > 0 { std.sys.Stdio.eprintln(farewell) }
+    hub.close()
+    code
+}

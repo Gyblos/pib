@@ -1,0 +1,273 @@
+/// The state of the hub as JSON, for a program that shows it: each thread, and what is of the run as
+/// a whole. Each is a list of fields, a name and its JSON, so that only those that change are sent again.
+namespace pib;
+
+priv fn put_text(mut f: Vec<(str, str)>, name: str, text: str) { f.push((name.clone(), j_quote(text))) }
+
+priv fn put_count(mut f: Vec<(str, str)>, name: str, n: u64) { f.push((name.clone(), "$n")) }
+
+priv fn put_flag(mut f: Vec<(str, str)>, name: str, yes: bool) { f.push((name.clone(), if yes { "true" } else { "false" })) }
+
+/// What `build` writes as one JSON value.
+priv fn json_of(build: (mut std.json.Writer) -> ()) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    build(mut w)
+    w.finish()
+}
+
+priv fn put_dollars(mut f: Vec<(str, str)>, name: str, v: Option<f64>) {
+    f.push((name.clone(), json_of({ mut w => if v is .Some(n) { w.f64(n) } else { w.null() } })))
+}
+
+/// `at`, of the clock that starts with the machine, as a time of day; `epoch` is when that clock was 0.
+priv fn put_time(mut f: Vec<(str, str)>, name: str, at: u64, epoch: u64) { f.push((name.clone(), if at == 0 { "null" } else { "${epoch + at}" })) }
+
+fn fields_object(f: Vec<(str, str)>) -> str {
+    let out: str = "{"
+    for k in 0..f.len() {
+        if k > 0 { out.push(",") }
+        out.push("${j_quote(f[k].0)}:${f[k].1}")
+    }
+    out.push("}")
+    out
+}
+
+/// The fields of `now` that are not the same in `before`.
+fn changed_fields(before: Vec<(str, str)>, now: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for k in 0..now.len() {
+        // They always come in the same order.
+        if k < before.len() && before[k].0 == now[k].0 && before[k].1 == now[k].1 { continue }
+        out.push(now[k].clone())
+    }
+    out
+}
+
+fn ThreadGroup.text(g: ThreadGroup) -> str {
+    match g {
+        .Needs => "needs_you",
+        .Working => "working",
+        .Paused => "paused",
+        .Ready => "ready",
+        .Idle => "idle",
+    }
+}
+
+priv fn tests_text(t: TestRun) -> str {
+    match t {
+        .Not => "null",
+        .Unclear => "\"unclear\"",
+        .Pass => "\"passed\"",
+        .Fail => "\"failed\"",
+    }
+}
+
+/// All that a list, or a page, shows of session `i`.
+fn Hub.thread_fields(h: Hub, i: u64, epoch: u64, now: u64) -> Vec<(str, str)> {
+    let t: view Thread = h.threads[i]
+    let f: Vec<(str, str)> = []
+    put_text(mut f, "id", t.id)
+    put_text(mut f, "name", t.name)
+    put_text(mut f, "parent", t.parent)
+    put_count(mut f, "depth", t.depth)
+    put_text(mut f, "task", t.task)
+    put_text(mut f, "status", t.state())
+    put_text(mut f, "attention", h.attention(i).text())
+    put_text(mut f, "question", if h.left.contains(t.id) { "" } else { thread_asks(t) })
+    put_text(mut f, "activity", t.activity)
+    put_text(mut f, "model", t.model)
+    put_text(mut f, "thinking", t.thinking)
+    put_count(mut f, "contextTokens", t.context_tokens)
+    put_count(mut f, "contextWindow", h.window_of(t.model))
+    put_count(mut f, "turns", t.turns)
+    put_count(mut f, "toolCalls", t.tool_calls)
+    put_dollars(mut f, "cost", .Some(t.cost))
+    put_dollars(mut f, "planCost", .Some(t.on_plan))
+    let did: Option<CrewMember> = h.crew.known(t.id)
+    if did is .None { did = h.tries.known(t.id) }
+    f.push(("files", json_of({ mut w => {
+        w.begin_array()
+        if did is .Some(m) {
+            for (path, added, removed) in m.files {
+                w.begin_object()
+                w.field_str("path", path)
+                w.field_u64("added", added)
+                w.field_u64("removed", removed)
+                w.end_object()
+            }
+        }
+        w.end_array()
+    } })))
+    f.push(("tests", if did is .Some(m) { tests_text(m.tests) } else { "null" }))
+    put_flag(mut f, "quiet", quiet_for(h.crew, t, now) > 0)
+    put_text(mut f, "cwd", t.cwd)
+    put_text(mut f, "worktree", t.worktree)
+    put_text(mut f, "branch", t.branch)
+    put_text(mut f, "report", t.report)
+    put_text(mut f, "error", t.error)
+    put_text(mut f, "sessionId", t.session_id)
+    put_text(mut f, "sessionFile", t.session_file)
+    put_text(mut f, "sessionName", t.title)
+    // What it is part of, when it does not work for whoever started it: the view of that shows it.
+    put_text(mut f, "role", if t.part.len() > 0 { t.part } else if t.of_grind { "try" } else { "" })
+    put_time(mut f, "startedAt", t.started_ms, epoch)
+    put_time(mut f, "endedAt", t.ended_ms, epoch)
+    f
+}
+
+/// What is not of a thread: money, questions, files that several changed, and the long jobs.
+fn Hub.run_fields(h: Hub, epoch: u64) -> Vec<(str, str)> {
+    let f: Vec<(str, str)> = []
+    put_dollars(mut f, "limit", h.limit)
+    put_dollars(mut f, "spent", .Some(h.spent))
+    put_dollars(mut f, "planCost", .Some(h.on_plan))
+    f.push(("paused", if h.capped.len() > 0 { j_quote(h.capped) } else { "null" }))
+    put_flag(mut f, "leftOver", h.left_over())
+    put_flag(mut f, "canGoOn", h.can_go_on())
+    put_dollars(mut f, "goOnAdds", h.offer())
+    put_text(mut f, "trust", h.threads[0].trust)
+    f.push(("questions", json_of({ mut w => {
+        w.begin_array()
+        for q in h.plugin_questions {
+            w.begin_object()
+            w.field_str("id", q.id)
+            w.field_str("thread", q.thread)
+            w.field_str("title", q.title)
+            w.field_str("text", q.text)
+            if q.until_ms > 0 { w.field_u64("until", epoch + q.until_ms) }
+            w.end_object()
+        }
+        w.end_array()
+    } })))
+    f.push(("notes", json_of({ mut w => {
+        w.begin_array()
+        for (plugin, text) in h.statuses {
+            w.begin_object()
+            w.field_str("plugin", plugin)
+            w.field_str("text", text)
+            w.end_object()
+        }
+        w.end_array()
+    } })))
+    f.push(("conflicts", json_of({ mut w => {
+        w.begin_array()
+        for (path, who) in crew_clashes(h.crew) {
+            w.begin_object()
+            w.field_str("path", path)
+            w.key("threads")
+            w.begin_array()
+            for id in who { w.str(id) }
+            w.end_array()
+            w.end_object()
+        }
+        w.end_array()
+    } })))
+    f.push(("grind", if h.grinds.len() > 0 { h.grind_json() } else { "null" }))
+    f.push(("delusional", if h.delusions.len() > 0 { h.delusion_json() } else { "null" }))
+    f
+}
+
+/// The last `grind it`: its numbers, and each try.
+priv fn Hub.grind_json(h: Hub) -> str {
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    let over: bool = g.step == .Over
+    json_of({ mut w => {
+        w.begin_object()
+        w.field_str("goal", g.plan.goal)
+        w.field_bool("over", over)
+        w.field_str("doing", if over { "" } else { h.grind_doing() })
+        w.field_str("better", if g.plan.higher { "higher" } else { "lower" })
+        w.field_str("unit", g.plan.unit)
+        if g.begun {
+            w.field_f64("start", g.start.number)
+            w.field_f64("best", g.best.number)
+        }
+        if g.aim is .Some(aim) { w.field_f64("aim", aim) }
+        w.field_str("branch", if g.kept() > 0 { g.branch } else { "" })
+        w.field_str("ending", if g.refused.len() > 0 { g.refused } else { g.ending })
+        w.key("tries")
+        w.begin_array()
+        for t in g.tries {
+            w.begin_object()
+            w.field_u64("number", t.number)
+            w.field_str("thread", t.thread)
+            w.field_bool("judged", t.judged)
+            w.field_str("idea", t.idea)
+            if t.got is .Some(got) { w.field_f64("got", got.number) }
+            w.field_bool("kept", t.kept)
+            w.field_str("reason", t.reason)
+            w.field_str("commit", t.commit)
+            w.field_f64("cost", t.cost)
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    } })
+}
+
+/// The last `delusional`: its ideas, and what came of the chosen ones.
+priv fn Hub.delusion_json(h: Hub) -> str {
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    let over: bool = d.stage == .Over
+    json_of({ mut w => {
+        w.begin_object()
+        w.field_str("goal", d.goal)
+        w.field_bool("over", over)
+        w.field_str("doing", if over { "" } else { h.delusion_doing() })
+        w.field_bool("choosing", d.stage == .Choosing)
+        w.field_str("ending", if d.refused.len() > 0 { d.refused } else { d.ending })
+        w.key("ideas")
+        w.begin_array()
+        for i in d.ideas {
+            w.begin_object()
+            w.field_u64("number", i.number)
+            w.field_str("angle", i.angle)
+            w.field_str("text", i.text)
+            w.field_bool("wild", i.wild)
+            w.field_str("cannot", i.cannot)
+            w.end_object()
+        }
+        w.end_array()
+        w.key("prototypes")
+        w.begin_array()
+        for p in d.picks {
+            w.begin_object()
+            w.field_u64("number", p.number)
+            w.field_str("name", p.name)
+            w.field_str("why", p.why)
+            w.key("ideas")
+            w.begin_array()
+            for n in p.ideas { w.u64(n) }
+            w.end_array()
+            w.field_str("thread", p.thread)
+            w.field_str("doubter", p.doubter)
+            w.field_bool("judged", p.judged)
+            w.field_bool("works", p.works)
+            w.field_str("reason", p.reason)
+            w.field_str("verdict", p.verdict.text())
+            w.field_str("unit", p.plan.unit)
+            if p.before is .Some(m) { w.field_f64("before", m.number) }
+            if p.after is .Some(m) { w.field_f64("after", m.number) }
+            w.field_str("branch", if p.survives() { p.branch } else { "" })
+            w.end_object()
+        }
+        w.end_array()
+        w.end_object()
+    } })
+}
+
+test "only what changed is sent, and a time is one of day" {
+    let before: Vec<(str, str)> = []
+    put_text(mut before, "a", "x \"y\"")
+    put_count(mut before, "b", 1)
+    let now: Vec<(str, str)> = []
+    put_text(mut now, "a", "x \"y\"")
+    put_count(mut now, "b", 2)
+    assert fields_object(changed_fields(before, now)) == "{\"b\":2}"
+    assert fields_object(changed_fields([], now)) == "{\"a\":\"x \\\"y\\\"\",\"b\":2}"
+    assert changed_fields(now, now).len() == 0
+    let times: Vec<(str, str)> = []
+    put_time(mut times, "startedAt", 0, 1000)
+    put_time(mut times, "endedAt", 5, 1000)
+    assert fields_object(times) == "{\"startedAt\":null,\"endedAt\":1005}"
+}

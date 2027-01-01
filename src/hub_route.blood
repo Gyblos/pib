@@ -152,13 +152,18 @@ fn taker_over(mut h: Hub, t: u64) needs { std.sys.Clock } {
 /// Gives thread `id` a message from the user. The main session gets a note of it instead of a report,
 /// so that it keeps up without having to work on it. Threads that work at once are as many as ever.
 fn Hub.tell_directly(mut h: Hub, id: str, said: str, behavior: str) -> bool needs { Sys } {
+    let none: Vec<Block> = []
+    h.tell_with(id, said, none, behavior)
+}
+
+/// The same with images.
+fn Hub.tell_with(mut h: Hub, id: str, said: str, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
     let i: u64 = h.find(id) ?? return false
     if i == 0 || h.tried(i) { return false }
     if h.threads[i].direct.len() == 0 { h.threads[i].owes = h.threads[i].status.unfinished() }
     h.threads[i].direct.push(brief(said, 300))
     let _ = requeue(mut h, i)
-    let none: Vec<Block> = []
-    h.prompt_for(id, said, .None, none, behavior)
+    h.prompt_for(id, said, .None, images, behavior)
 }
 
 /// The same from the main chat, where the question stays with a line under it.

@@ -69,7 +69,7 @@ fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } {
 fn Hub.may_close(h: Hub, i: u64) -> bool {
     let t: view Thread = h.threads[i]
     if h.workers[i] is .None || t.closing || t.status.unfinished() || t.unacked > 0 || t.unanswered > 0 { return false }
-    (t.inbox.len() == 0 || t.on_hold()) && t.id != h.shown && t.session_file.len() > 0
+    (t.inbox.len() == 0 || t.on_hold()) && t.id != h.shown && !h.kept_open.contains(t.id) && t.session_file.len() > 0
 }
 
 /// Ends the processes of threads that finished a while ago. A message brings one back from its

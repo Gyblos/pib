@@ -11,6 +11,10 @@ const THREAD_LIMIT: u64 = 2000
 const LOG_LIMIT: u64 = 80
 /// How long the process of a finished thread stays, in case someone has more to say to it.
 const LINGER_MS: u64 = 1000
+/// How the ids begin that the hub gives to the commands of another program, and the kind of the event
+/// with an answer to one that is too deep to be read here, such as the tree of a long session.
+const CLIENT_IDS: str = "c-"
+const RAW_ANSWER: str = "raw_response"
 
 /// Something for the front end to show.
 pub struct HubEvent {
@@ -270,6 +274,8 @@ pub struct Hub {
     pub elsewhere: f64 = 0.0
     /// The session on screen, which keeps its process.
     pub shown: str = "main"
+    /// Others that someone is looking at, when that is a program with more than one in view.
+    kept_open: Vec<str> = []
     /// What the user said in the view with columns, what of it the main session has not answered, and
     /// what it has read since it last wrote something.
     questions: Vec<Question> = []
@@ -526,7 +532,14 @@ fn compaction_cost(doc: std.json.Value) -> (f64, f64) {
 fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
     let doc: std.json.Value = match j_parse(line) {
         .Some(v) => v,
-        .None => return,
+        .None => {
+            if line.starts_with("{\"id\":\"$CLIENT_IDS") {
+                if h.threads[i].unanswered > 0 { h.threads[i].unanswered -= 1 }
+                let thread: str = h.threads[i].id.clone()
+                emit(mut h, HubEvent { thread, kind: RAW_ANSWER.clone(), text: line.clone() })
+            }
+            return
+        },
     }
     let kind: str = j_str_or(doc, "type", "")
     if kind == "response" {
