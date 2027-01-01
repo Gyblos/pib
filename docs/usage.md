@@ -463,7 +463,7 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `bashHiddenEnv` | More variables that commands don't get, besides the provider keys: `["EXA_API_KEY"]` ([who sees what](#who-sees-your-keys)) |
 | `skills`, `prompts` | More files and folders to load. `!pattern` leaves some out |
 | `images.blockImages` | Never send images |
-| `terminal.showImages`, `terminal.images` | Show [small images](#seeing-images) in the terminal (`true`), and how: `"auto"`, or `"kitty"` for a terminal that shows them as Kitty does and pib doesn't know |
+| `terminal.showImages`, `terminal.images` | Show [small images](#seeing-images) in the terminal (`true`), and how: `"auto"`, or `"kitty"` for a terminal that shows them as Kitty does and pib does not know. `"iterm2"` gives blocks of color |
 | `sessionDir` | Where to save sessions |
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
