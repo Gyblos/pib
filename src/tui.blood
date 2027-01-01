@@ -199,6 +199,7 @@ priv fn ui_crew_over(mut ui: Ui, h: Hub, now: u64) {
         ui_flush(mut ui)
         ui_card(mut ui, card)
     }
+    if cook_over(h, some.clone()) { ui_card(mut ui, cook_card(h, now)) }
     ui.told = []
     for k in some { ui.told.push((h.threads[k].id.clone(), ui.printed)) }
     if behind { turn_page(mut ui, 0) }

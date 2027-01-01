@@ -1,0 +1,188 @@
+/// `/diff`, `/apply` and `/discard`: what a thread changed in its worktree, putting it in your folder, and
+/// throwing its worktree away. The keys `d`, `a` and `D` on the board and in the columns do the same. The
+/// logic is in `work.blood`; this shows what it says, and never removes anything before it is told to.
+namespace pib;
+
+/// How many lines of a patch are shown in the transcript. The rest is in the worktree.
+priv const SHOWN_PATCH_LINES: u64 = 300
+/// How many files a diff names.
+priv const SHOWN_FILES: u64 = 40
+
+/// What the logic needs of a thread.
+fn work_spot_of(t: view Thread) -> WorkSpot {
+    WorkSpot { worktree: t.worktree.clone(), branch: t.branch.clone(), base: t.base.clone() }
+}
+
+/// Whether a thread is still at work, or paused at the spending limit: what it changes is not final yet.
+fn work_busy(h: Hub, i: u64) -> bool {
+    h.threads[i].status.unfinished() || h.threads[i].on_hold()
+}
+
+/// The thread, other than `i`, that is not done and works in the worktree of `i` too, or "".
+fn work_shared_with(h: Hub, i: u64) -> str {
+    let folder: str = h.threads[i].worktree.clone()
+    for k in 1..h.threads.len() {
+        if k == i { continue }
+        let t: view Thread = h.threads[k]
+        if (t.worktree == folder || t.cwd.starts_with("$folder/")) && work_busy(h, k) { return t.id.clone() }
+    }
+    ""
+}
+
+/// The threads that have a worktree, for `/diff`, `/apply` and `/discard` to offer.
+fn work_offers(h: Hub) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for k in 1..h.threads.len() {
+        if h.threads[k].worktree.len() > 0 { out.push((h.threads[k].id.clone(), "${h.threads[k].name} - ${h.threads[k].status.text()}")) }
+    }
+    out
+}
+
+/// One line about a file of a diff: its kind, its name, and what it adds and removes.
+priv fn diff_line(f: WorkFile) -> str {
+    let name: str = if f.from.len() > 0 { "${f.from} -> ${f.path}" } else { f.path.clone() }
+    let size: str = if f.submodule { "submodule" } else if !f.text { "binary" } else { "+${f.added} -${f.removed}" }
+    "  ${f.kind}  $name  $size"
+}
+
+/// What `/diff` shows: the files that changed, then the patch, cut short.
+priv fn diff_text(id: str, d: WorkDiff, busy: bool) -> str {
+    let out: Vec<str> = []
+    if d.files.len() == 0 {
+        out.push("$id changed nothing since it started.")
+    } else {
+        let count: u64 = d.files.len()
+        out.push("$id changed $count ${if count == 1 { "file" } else { "files" }} since it started:")
+        for k in 0..d.files.len() {
+            if k >= SHOWN_FILES {
+                out.push("  … ${d.files.len() - k} more")
+                break
+            }
+            out.push(diff_line(d.files[k].clone()))
+        }
+    }
+    if d.ignored_count > 0 { out.push("  ${d.ignored_count} ${if d.ignored_count == 1 { "file" } else { "files" }} that git ignores are not in it: /discard names them.") }
+    if busy { out.push("$id is still at work: this is what it has so far.") }
+    if d.patch.len() > 0 {
+        let lines: Vec<str> = std.text.split(std.text.from_utf8_lossy(d.patch.view_of()), "\n")
+        out.push("")
+        for k in 0..lines.len() {
+            if k >= SHOWN_PATCH_LINES {
+                out.push("… ${lines.len() - k} more lines are left out: git diff ${work_short(d.base.clone())} shows them in the worktree.")
+                break
+            }
+            out.push(lines[k].clone())
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+/// Runs `/diff`, `/apply` or `/discard` for the thread that `rest` names. Those that change something
+/// need the thread to be done, and `/discard` removes nothing unless it is told `yes`.
+fn work_command(mut ui: Ui, h: Hub, command: str, rest: str) needs { Sys } {
+    let words: Vec<str> = std.text.split(rest.trim(), " ")
+    let name: str = words[0].clone()
+    let verb: str = command[1..].clone()
+    if name.len() == 0 {
+        ui_say(mut ui, DIM, "  ", "Say which thread, as in $command t1 (see /threads)")
+        return
+    }
+    let i: u64 = match h.find(name) {
+        .Some(found) => found,
+        .None => {
+            ui_say(mut ui, BAD, "", "No thread \"$name\" (see /threads)")
+            return
+        },
+    }
+    if i == 0 {
+        ui_say(mut ui, BAD, "", "The main session has no worktree of its own: $command is for a thread")
+        return
+    }
+    let id: str = h.threads[i].id.clone()
+    if h.threads[i].worktree.len() == 0 {
+        ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree to $verb: its changes are in the files themselves.")
+        return
+    }
+    let spot: WorkSpot = work_spot_of(h.threads[i])
+    let busy: bool = work_busy(h, i)
+    if command == "/diff" {
+        match work_diff(spot) {
+            .Ok(d) => ui_say(mut ui, DIM, "  ", diff_text(id, d, busy)),
+            .Err(why) => ui_say(mut ui, BAD, "", why),
+        }
+        return
+    }
+    if busy {
+        ui_say(mut ui, BAD, "", "$id is still at work: /stop $id first, then $command $id.")
+        return
+    }
+    let other: str = work_shared_with(h, i)
+    if other.len() > 0 {
+        ui_say(mut ui, BAD, "", "$other works in the same worktree and is not done: /stop $other first.")
+        return
+    }
+    if command == "/apply" {
+        let done: WorkApplied = work_apply(spot)
+        ui_say(mut ui, if done.state == "applied" { GOOD } else if done.state == "nothing" { DIM } else { WARN }, "  ", done.text)
+        return
+    }
+    if words.len() < 2 || words[1] != "yes" {
+        match work_discard_plan(spot) {
+            .Ok(plan) => ui_say(mut ui, DIM, "  ", "$plan\nNothing is removed yet: $command $id yes removes it."),
+            .Err(why) => ui_say(mut ui, BAD, "", why),
+        }
+        return
+    }
+    let dropped: WorkDropped = work_discard(spot)
+    ui_say(mut ui, if dropped.done { DIM } else { BAD }, "  ", dropped.text)
+}
+
+/// The key `d`, `a` or `D` on the board or in the columns, for the thread `id`.
+fn work_key(mut ui: Ui, h: Hub, id: str, key: str) needs { Sys } {
+    let command: str = if key == "d" { "/diff" } else if key == "a" { "/apply" } else { "/discard" }
+    work_command(mut ui, h, command, id)
+}
+
+/// Whether the last swarm was a megacook, all its candidates are done, and one of them has just ended.
+fn cook_over(h: Hub, some: Vec<u64>) -> bool {
+    let s: StartedSwarm = match h.swarm {
+        .Some(found) => found,
+        .None => return false,
+    }
+    if s.way != .Cook { return false }
+    let ended: bool = false
+    for k in some {
+        if s.ids.contains(h.threads[k].id) { ended = true }
+    }
+    if !ended { return false }
+    for id in s.ids.clone() {
+        match h.find(id) {
+            .Some(k) => if h.threads[k].status.unfinished() { return false },
+            .None => return false,
+        }
+    }
+    true
+}
+
+/// The candidates of a megacook side by side: what each said it did, its files and lines, its cost and
+/// its time. The main session says in its reply which one it prefers.
+fn cook_card(h: Hub, now: u64) -> Vec<str> {
+    let s: StartedSwarm = match h.swarm {
+        .Some(found) => found,
+        .None => return [],
+    }
+    let out: Vec<str> = ["megacook · ${s.ids.len()} candidates"]
+    for id in s.ids.clone() {
+        let k: u64 = match h.find(id) {
+            .Some(found) => found,
+            .None => continue,
+        }
+        let t: view Thread = h.threads[k]
+        let files: str = if t.worktree.len() == 0 { "in your folder" } else if t.changed.len() > 0 { t.changed.clone() } else { "files unknown" }
+        let cost: str = if t.cost >= 0.0005 { "$${money(t.cost)}" } else { "" }
+        let said: str = brief(one_line(t.report.clone()), 60)
+        out.push("  ${padded(t.id.clone(), 4)} ${padded(brief(one_line(t.name.clone()), 16), 16)} ${padded(t.state(), 9)} ${padded(files, 22)} ${padded(cost, 8)} ${padded(elapsed_text(ran_for(t, now)), 8)} ${said}")
+    }
+    out.push("Look at one with /diff t1, put it in your folder with /apply t1, and remove the others with /discard t2 yes.")
+    out
+}

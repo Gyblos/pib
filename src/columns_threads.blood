@@ -266,6 +266,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     }
     let open: str = ""
     let mine: bool = true
+    let pending: str = ""
     let i: u64 = if at < order.len() { order[at].1 } else { 0 }
     if i > 0 { c.chosen = h.threads[i].id.clone() }
     let id: str = c.chosen.clone()
@@ -287,6 +288,9 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         c.hidden = !c.hidden
     } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
         c.asking = "stop"
+    } else if (key.text == "d" || key.text == "a" || key.text == "D") && i > 0 {
+        // The view is put away while its command runs, so the command runs once it is back.
+        pending = key.text.clone()
     } else if key.text == "x" && i > 0 && order[at].0 != .Working && order[at].0 != .Paused {
         if thread_asks(h.threads[i]).len() > 0 && !ui.left.contains(id) { ui.left.push(id.clone()) }
         forget_unread(mut ui, id)
@@ -297,6 +301,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         mine = b.action("app.", key.key).len() == 0
     }
     ui.columns = .Some(c)
+    if pending.len() > 0 { work_key(mut ui, h, id.clone(), pending) }
     // Putting the threads away or bringing them back gives the chat another width.
     fit_if_changed(mut ui, mut h)
     if open.len() > 0 { columns_go(mut ui, mut h, open) }
