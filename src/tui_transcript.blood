@@ -168,7 +168,7 @@ fn ui_echo_user(mut ui: Ui, m: Message) {
 // Tools
 
 fn ui_place(ui: Ui) -> CardPlace {
-    CardPlace { width: ui_room(ui), cwd: ui.cwd.clone(), home: ui.home.clone(), whole: ui.expanded }
+    CardPlace { width: ui_room(ui), cwd: ui.cwd.clone(), home: ui.home.clone(), whole: ui.expanded, key: ui.bindings.shown("app.tools.expand") }
 }
 
 /// Takes what an edit changed into the sum of the turn.

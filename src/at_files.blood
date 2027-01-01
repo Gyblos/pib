@@ -258,19 +258,6 @@ priv fn peek_from(width: u64) -> u64 { width * 2 / 5 }
 
 fn peek_room(width: u64) -> u64 { width - peek_from(width) - 4 }
 
-/// The end of `text` in `width` columns: of a path it is what matters most. Also how much is cut.
-priv fn cut_start(text: str, width: u64) -> (str, u64) {
-    if text_width(text) <= width { return (text.clone(), 0) }
-    let from: u64 = 0
-    for ch in text.chars() {
-        if text_width(text[from..]) < width { break }
-        let one: str = ""
-        std.text.push_char(mut one, ch)
-        from += one.len()
-    }
-    ("…${text[from..]}", from)
-}
-
 priv fn at_row(i: view MenuItem, chosen: bool, room: u64) -> Vec<Span> {
     let (text, cut) = cut_start(one_line(i.text), room)
     let base: str = if chosen { BOLD } else { "" }

@@ -14,7 +14,7 @@ leaders||every leader of this terminal, as cards
 columns||the chat and its threads side by side, or back
 close||close this leader
 projects|[search]|your projects: what each one does, its changes and its chats
-project|[new, edit, remove or a name]|make a project, change it, take it off the list or open it
+project|[new or a name]|make a project, change it, take it off the list or open it
 model|[search]|choose the model
 login|[provider]|connect a provider: a key, or your plan
 logout|[provider]|forget the account of a provider
@@ -36,7 +36,7 @@ import|<path.jsonl>|go on with a session file from elsewhere
 copy||copy the last reply
 share||upload the session as a secret gist
 max-cost|[dollars or none]|what this run may spend
-plugins|[allow or remove, and which]|the plugins that run, and those that don't
+plugins|[allow or remove]|the plugins that run, and those that don't
 trust|[yes or no]|whether this folder is trusted
 reload||read the settings, keys, skills and prompts again
 hotkeys||the keys
@@ -49,16 +49,27 @@ priv const HELP_END: str = "!command runs in the shell; !!command keeps it out o
 Enter sends (while it works: after the tools under way). Alt+Enter sends when it ends.
 Ctrl+J adds a line. Esc stops the reply. Ctrl+C twice quits. /hotkeys lists the rest."
 
+/// Where the explanations start in `/help`.
+priv const HELP_COLUMN: u64 = 28
+
+/// A command and what it does, in `width` columns. Without room for both, one is under the other.
+priv fn help_row(start: str, about: str, width: u64) -> str {
+    if width < HELP_COLUMN + 24 { return "$start\n  ${std.text.join(wrap_text(one_line(about), if width > 12 { width - 2 } else { 10 }), "\n  ")}" }
+    "${column(start, HELP_COLUMN)}${std.text.join(wrap_text(one_line(about), width - HELP_COLUMN), "\n${std.text.repeat(" ", HELP_COLUMN)}")}"
+}
+
 priv fn help_text(ui: Ui, theirs: Vec<(str, str)>) -> str {
     let out: Vec<str> = []
+    // As much as there is after the margin.
+    let width: u64 = if ui.width > 11 { ui.width - 3 } else { 8 }
     for line in std.text.split(COMMAND_LIST, "\n") {
         let f: Vec<str> = std.text.split(line, "|")
         let start: str = if f[1].len() > 0 { "/${f[0]} ${f[1]}" } else { "/${f[0]}" }
-        out.push("$start${std.text.repeat(" ", if start.len() < 28 { 28 - start.len() } else { 1 })}${f[2]}")
+        out.push(help_row(start, f[2], width))
     }
-    for c in theirs { out.push("/${c.0}  ${c.1}") }
-    for t in ui.templates { out.push("/${t.name}  ${t.description}") }
-    for s in ui.skills { out.push("/skill:${s.name}  ${s.description}") }
+    for c in theirs { out.push(help_row("/${c.0}", c.1, width)) }
+    for t in ui.templates { out.push(help_row("/${t.name}", t.description, width)) }
+    for s in ui.skills { out.push(help_row("/skill:${s.name}", s.description, width)) }
     out.push(HELP_END.clone())
     std.text.join(out, "\n")
 }
@@ -386,6 +397,11 @@ priv fn ui_columns(mut ui: Ui, mut h: Hub) needs { Sys } {
     if ui.columns is .Some(_) { let _ = close_columns(mut ui, mut h) } else { open_columns(mut ui, mut h, focus, PutAway {}) }
 }
 
+/// Says that a command has no thread, or one that is not there.
+fn no_thread(mut ui: Ui, command: str, name: str) {
+    if name.len() == 0 { ui_say(mut ui, DIM, "  ", "Say which thread, as in $command t1 (see /threads)") } else { ui_say(mut ui, BAD, "", "No thread \"$name\" (see /threads)") }
+}
+
 /// Runs a `/command`. False when it is not one.
 priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     let at: u64 = find_at(line, " ", 0) ?? line.len()
@@ -419,7 +435,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
     } else if command == "/go" {
         match h.find(rest) {
             .Some(i) => ui_focus(mut ui, mut h, i),
-            .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
+            .None => no_thread(mut ui, command, rest),
         }
     } else if command == "/main" {
         ui_focus(mut ui, mut h, 0)
@@ -436,7 +452,7 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
                 let count: u64 = h.stop(id)
                 ui_say(mut ui, DIM, "  ", "Stopped $count working thread(s)")
             },
-            .None => ui_say(mut ui, BAD, "", "No thread \"$rest\" (see /threads)"),
+            .None => no_thread(mut ui, command, rest),
         }
     } else if command == "/diff" || command == "/apply" || command == "/discard" {
         work_command(mut ui, mut h, command, rest)
@@ -856,4 +872,9 @@ fn own_command(name: str) -> bool {
         if line.starts_with("$name|") { return true }
     }
     false
+}
+
+test "what a command does goes on below itself" {
+    assert help_row("/go <id>", "watch and talk to a thread", 52) == "/go <id>                    watch and talk to a\n                            thread"
+    assert help_row("/go <id>", "watch and talk to a thread", 24) == "/go <id>\n  watch and talk to a\n  thread"
 }
