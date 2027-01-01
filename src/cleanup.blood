@@ -110,12 +110,13 @@ at_home() { git -C "$common" --git-dir="$common" "$@"; }
 names() { printf '%s\n' "$1" | awk 'NR <= 4 { s = s (NR > 1 ? ", " : "") $0 } END { if (NR > 4) s = s " and " NR - 4 " more"; printf "%s", s }'; }
 # The user's own work, where a branch may already be: the folder of the repository and the main branches.
 mains() { at_home rev-parse -q --verify HEAD; at_home for-each-ref --format='%(objectname)' refs/heads/main refs/heads/master 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master'; }
-# Whether everything in the branch $1 is somewhere else, not counting those that go too.
+# Whether everything in the branch $1, which is at $tip, is somewhere else, not counting those that go too.
+# $witness is then the branch that has it, and where that is; or empty, if the user's own work has it as one commit.
 elsewhere() {
-  other=$(at_home for-each-ref --contains "$tip" --format='%(refname)' refs/heads 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master' | while IFS= read -r ref; do
-    case "$drops refs/heads/$1 " in (*" $ref "*) ;; (*) echo "$ref"; break ;; esac
+  witness=$(at_home for-each-ref --contains "$tip" --format='%(refname) %(objectname)' refs/heads 'refs/remotes/*/HEAD' 'refs/remotes/*/main' 'refs/remotes/*/master' | while IFS= read -r ref; do
+    case "$drops refs/heads/$1 " in (*" ${ref% *} "*) ;; (*) echo "$ref"; break ;; esac
   done)
-  [ -n "$other" ] && return 0
+  [ -n "$witness" ] && return 0
   # Merged as one commit: merging it again would change nothing.
   for m in $(mains | sort -u); do
     base=$(at_home merge-base "$m" "$tip") || continue
@@ -125,24 +126,37 @@ elsewhere() {
   return 1
 }
 count() { n=$(grep -c .); if [ "$n" = 1 ]; then echo "1 file"; else echo "$n files"; fi; }
-# Decides about the branch $1, once. That git could not say is not that there is nothing: `unsure`.
-judge() {
-  case "$judged" in *" $1 "*) return ;; esac
-  judged="$judged $1 "
-  line=$(at_home for-each-ref --format='%(refname) %(objectname)' "refs/heads/$1") || { unsure=1; return; }
-  case "$line" in "refs/heads/$1 "*) tip=${line##* } ;; *) return ;; esac
-  if elsewhere "$1"; then drops="$drops refs/heads/$1 "; tips="$tips $tip"; return; fi
+# Where the branch $1 is. Git that fails is not the same as no such branch, which leaves $tip empty.
+find_tip() {
+  tip=; line=$(at_home for-each-ref --format='%(refname) %(objectname)' "refs/heads/$1") || return 1
+  case "$line" in "refs/heads/$1 "*) tip=${line##* } ;; esac
+}
+stays() {
   base=$(at_home merge-base "$(at_home rev-parse HEAD)" "$tip") || base=$tip
   kept="$kept${kept:+,} $1 ($(at_home diff --name-only --no-renames "$base" "$tip" | count))"
 }
-# Each goes only if it still is where it was judged, and is open nowhere.
+# Decides about the branch $1, once.
+judge() {
+  case "$judged" in *" $1 "*) return ;; esac
+  judged="$judged $1 "
+  find_tip "$1" || { unsure=1; return; }
+  [ -n "$tip" ] || return
+  if elsewhere "$1"; then drops="$drops refs/heads/$1 "; else stays "$1"; fi
+}
+# What was true when they were judged may not be any more: another cleaning can be about to delete the very
+# branch that has the work. So git deletes each only if, in the same step, the one that has its work is there.
 drop_branches() {
   open=$(at_home worktree list --porcelain) || return
-  for ref in $drops; do
-    tips=${tips# }; old=${tips%% *}; tips=${tips#"$old"}
-    case "$ref" in refs/heads/pib/*) ;; *) continue ;; esac
-    printf '%s\n' "$open" | grep -qxF "branch $ref" && continue
-    at_home update-ref -d "$ref" "$old" && at_home config --remove-section "branch.${ref#refs/heads/}"
+  for gone in $drops; do
+    case "$gone" in refs/heads/pib/*) ;; *) continue ;; esac
+    printf '%s\n' "$open" | grep -qxF "branch $gone" && continue
+    b=${gone#refs/heads/}; n=0
+    while find_tip "$b" && [ -n "$tip" ]; do
+      n=$((n + 1))
+      if [ $n -gt 9 ] || ! elsewhere "$b"; then stays "$b"; break; fi
+      { [ -z "$witness" ] || echo "verify $witness"; echo "delete $gone $tip"; } | at_home update-ref --stdin && { at_home config --remove-section "branch.$b"; break; }
+      sleep 0.1
+    done
   done
 }
 done_with() { if [ -n "$unsure" ]; then say stuck "git could not look at its branches"; elif [ -n "$kept" ]; then say saved; else say gone; fi; }
@@ -192,7 +206,8 @@ one() {
   [ -n "$here" ] || { work "$@"; return; }
   if [ "$how" = clear ]; then
     me=$(exec sh -c 'echo "$PPID"')
-    : >"$here/.at-$name@$me" || me=
+    # Not with `:`, which ends some shells when it can't write.
+    printf '' >"$here/.at-$name@$me" || me=
   fi
   # The last folder may have gone with the one they are all in.
   if [ "$how" = clear ] && [ -z "$me" ] && [ -e "$tree" ]; then repo=; kept=; size=0; say stuck "nothing can be written next to it"
@@ -201,7 +216,7 @@ one() {
   [ -z "$me" ] || rm -f "$here/.at-$name@$me"
 }
 work() {
-  tree=$1; branch=$2; from=$3; size=0; repo=; kept=; drops=; tips=; judged=; loses=; unsure=
+  tree=$1; branch=$2; from=$3; size=0; repo=; kept=; drops=; judged=; loses=; unsure=
   name=${tree##*/}; mark=$here/.cleared-$name
   case "$name" in ''|.*|*[!A-Za-z0-9._-]*) say stuck "it is not a folder that pib made"; return ;; esac
   [ "${tree%/*}" = "$root" ] || [ -n "$here" ] && [ "$(cd "${tree%/*}" && pwd -P)" = "$here" ] || [ "${tree%/*}" = "$root" ] || { say stuck "it is not a folder that pib made"; return; }
@@ -224,7 +239,7 @@ work() {
       if [ "$how" = clear ]; then take_away; else done_with; fi
       return
     fi
-    kept=; drops=; tips=; judged=; repo=; unsure=
+    kept=; drops=; judged=; repo=; unsure=
   fi
   why=
   case "$name" in grind-*|delusional-*)

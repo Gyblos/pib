@@ -2,8 +2,8 @@
 """Does cleaning up ever lose anything? Runs the script of src/cleanup.blood by itself, without pib or a
 model, on throwaway repositories: one case for each way of losing work that we know of.
 
-    python3 tests/cleanup.py [names]"""
-import concurrent.futures, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+    python3 tests/cleanup.py [names]      (SH=/bin/dash runs it with another shell)"""
+import concurrent.futures, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -16,6 +16,7 @@ def raw(file, name):
 SCRIPT = raw("grind_run.blood", "GIT_SHARED") + raw("cleanup.blood", "CLEAN_SCRIPT")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 ENV.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null")
+SH = os.environ.get("SH", "/bin/sh")
 ME = dict(GIT_AUTHOR_NAME="e", GIT_AUTHOR_EMAIL="e@e.invalid", GIT_COMMITTER_NAME="e", GIT_COMMITTER_EMAIL="e@e.invalid")
 
 
@@ -56,7 +57,7 @@ class Box:
     def run(self, how, *names, agreed="", **options):
         args = [a for n in names or ["t1-aa11"] for a in (os.path.join(self.trees, n), f"pib/{n}", self.repo)]
         args = [a.replace("aa11", self.id) for a in args]
-        p = subprocess.run([options.get("shell", "/bin/sh"), "-c", SCRIPT, "sh", how, agreed, self.trees, *args], cwd="/", env=options.get("env", ENV), capture_output=True, text=True, timeout=50)
+        p = subprocess.run([options.get("shell", SH), "-c", SCRIPT, "sh", how, agreed, self.trees, *args], cwd="/", env=options.get("env", ENV), capture_output=True, text=True, timeout=50)
         keys = ("state", "tree", "kept", "kb", "why", "repo")
         rows = [dict(zip(keys, line.split("\t"))) for line in p.stdout.replace(self.id, "aa11").splitlines()]
         assert len(rows) == max(1, len(names)) and all(len(r) == 6 for r in rows), (p.stdout, p.stderr)
@@ -270,7 +271,7 @@ def test_not_ours(b):
     for how in ("look", "clear"):
         states = []
         for path in (mine, os.path.join(b.trees, "..", "mine"), b.repo, os.path.join(b.trees, "t1-aa11"), os.path.join(b.trees, f"t2-{b.id}"), os.path.join(b.trees, f"t3-{b.id}"), b.trees, "/", ""):
-            p = subprocess.run(["/bin/sh", "-c", SCRIPT, "sh", how, "", b.trees, path, "main", b.repo], cwd="/", env=ENV, capture_output=True, text=True)
+            p = subprocess.run([SH, "-c", SCRIPT, "sh", how, "", b.trees, path, "main", b.repo], cwd="/", env=ENV, capture_output=True, text=True)
             states.append(p.stdout.split("\t")[0])
         assert states == ["stuck"] * 4 + ["lost"] + ["stuck"] * 4, states
     assert all(os.path.exists(os.path.join(p, "b.txt")) for p in (mine, os.path.join(b.trees, f"t2-{b.id}"))) and b.names() == ["main", "mine"]
@@ -313,7 +314,7 @@ def test_killed(b):
             b.put(t, file)
         for j in range(300):
             b.put(t, f"node_modules/m{j}/i.js")
-        args = ["/bin/sh", "-c", SCRIPT, "sh", "clear", "", b.trees, t, f"pib/{os.path.basename(t)}", b.repo]
+        args = [SH, "-c", SCRIPT, "sh", "clear", "", b.trees, t, f"pib/{os.path.basename(t)}", b.repo]
         p = subprocess.Popen(args, cwd="/", env=ENV, stdout=subprocess.DEVNULL, start_new_session=True)
         time.sleep(0.25 + 0.09 * k)
         try:
@@ -374,6 +375,72 @@ def test_two_at_once(b):
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         list(pool.map(twice, range(60)))
     assert not os.path.exists(b.trees) or os.listdir(b.trees) == [], os.listdir(b.trees)
+
+
+def test_twins_at_once(b):
+    """Two folders with the same commit, cleaned at once: each finds its work in the branch of the other, and one of them has to stay."""
+    making = threading.Lock()
+    def pair(k):
+        one, two = f"a{k}-aa11", f"b{k}-aa11"
+        with making:
+            b.put(b.tree(one), "new.txt", f"{k}\n"), b.commit(os.path.join(b.trees, one.replace("aa11", b.id)))
+            b.git("worktree", "add", "-q", os.path.join(b.trees, two), "-b", f"pib/{two}", f"pib/{one}")
+        with concurrent.futures.ThreadPoolExecutor(2) as both:
+            first = both.submit(b.run, "clear", one)
+            time.sleep(k % 5 * 0.02)
+            states = sorted([both.submit(b.run, "clear", two).result()["state"], first.result()["state"]])
+        left = [n for n in (one, two) if f"pib/{n}" in b.names()]
+        assert left and b.show(f"pib/{left[0]}", "new.txt") == str(k), (k, states, left)
+        assert not b.there(one) and not b.there(two) and "saved" in states, (k, states, left)
+        return len(left)
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        left = list(pool.map(pair, range(60)))
+    assert left.count(1) > 30, left
+
+
+def test_crowd(b):
+    """Folders that share their work in every way, four that clean all of them in any order, and some of those killed."""
+    seed = int(os.environ.get("SEED") or random.randrange(10**9))
+    dice, want, names = random.Random(seed), set(), []
+    for k in range(5):
+        # A chain: each has what those before it have, and maybe something more, committed or not.
+        before = "main"
+        for j in range(3):
+            name = f"c{k}x{j}-aa11"
+            t = os.path.join(b.trees, name.replace("aa11", b.id))
+            b.git("worktree", "add", "-q", t, "-b", f"pib/{name}", before)
+            how = dice.choice(["same", "commit", "loose", "both"])
+            for kind in {"same": [], "commit": ["in"], "loose": ["out"], "both": ["in", "out"]}[how]:
+                file = f"{kind}{k}{j}.txt"
+                b.put(t, file), want.add(file)
+                if kind == "in":
+                    b.commit(t)
+            before = f"pib/{name}"
+            names.append(name)
+    def clean(n):
+        order = names[:]
+        random.Random(seed + n).shuffle(order)
+        args = [a.replace("aa11", b.id) for n in order for a in (os.path.join(b.trees, n), f"pib/{n}", b.repo)]
+        p = subprocess.Popen([SH, "-c", SCRIPT, "sh", "clear", "", b.trees, *args], cwd="/", env=ENV, stdout=subprocess.DEVNULL, start_new_session=True)
+        if n % 2:
+            time.sleep(random.Random(seed - n).random() * 4)
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        p.wait()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        list(pool.map(clean, range(8)))
+    # Git that was killed leaves its locks, and two that met may both have left a folder: once more, alone.
+    for at, _, files in os.walk(os.path.join(b.repo, ".git")):
+        for f in files:
+            if f.endswith(".lock"):
+                os.remove(os.path.join(at, f))
+    clean(8)
+    got = {f for n in b.names() for f in b.git("ls-tree", "--name-only", n).splitlines()}
+    here = {f for n in names if b.there(n) for f in os.listdir(os.path.join(b.trees, n.replace("aa11", b.id)))}
+    assert want <= got | here, (seed, sorted(want - got - here), b.names())
+    assert not here, (seed, [n for n in names if b.there(n)], b.names())
 
 
 def test_git_fails(b):
