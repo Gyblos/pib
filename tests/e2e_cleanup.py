@@ -151,7 +151,7 @@ def test_cleanup_settings(box):
     open_list(t, r"second")
     do(t, "second", r"\(1/1\)")
     do(t, CTRL_D, r'Delete "second')
-    do(t, ENTER, r"1 folder of its threads stays in [\s\S]*/clean shows what is there")
+    do(t, ENTER, r"1 folder of its threads stays in [\s\S]*/clean\s+shows\s+what\s+is\s+there")
     assert len(trees(box)) == 2 and len(files(box)) == 3
     do(t, ESC, r"Ask for anything")
     do(t, "/settings\r", r"type to search")
