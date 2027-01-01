@@ -119,7 +119,7 @@ pib has no web search of its own. [`web`](../examples/plugins/web.blood) gives t
 Nothing uses it until you switch it on. It needs Blood's compiler, as any plugin in Blood, and `curl`:
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/Gyblos/pib/main/examples/plugins/web.blood
+curl -fsSLO https://raw.githubusercontent.com/gilbertsahumada/pib/main/examples/plugins/web.blood
 pib plugins allow web.blood
 ```
 

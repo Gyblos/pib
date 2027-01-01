@@ -2,7 +2,7 @@
 /// another one. They need no account, no network and, but for building, no Blood.
 namespace pib;
 
-priv const SITE: str = "https://gyblos.github.io/pib/"
+priv const SITE: str = "https://gilbertsahumada.github.io/pib/"
 priv const BUILD_SECONDS: f64 = 600.0
 priv const BUILDING: str = "pib-self-"
 priv const SELF_USAGE: str = "pib carries the source that it was built from, and can build the next pib, which carries its own.
@@ -188,7 +188,7 @@ fn unpack_into(files: Vec<SelfFile>, folder: str) -> str needs { std.sys.Fs } {
 priv fn write_self(folder: str) -> (str, u8) needs { std.sys.Fs } {
     let files: Vec<SelfFile> = unpack_self(GENOME) ?? return ("The source that this pib carries can't be read", 1)
     files.retain({ f => !is_blood_doc(f.path) })
-    if files.len() == 0 { return ("This pib was built without its source. It is at https://github.com/Gyblos/pib", 1) }
+    if files.len() == 0 { return ("This pib was built without its source. It is at https://github.com/gilbertsahumada/pib", 1) }
     let why: str = unpack_into(files, folder)
     if why.len() > 0 { return (why, 1) }
     ("${files.len()} files in ${plain_text(folder)}. pib self guide says how to change them, and pib self build ${plain_text(folder)} builds them", 0)
