@@ -20,7 +20,7 @@ pib follows pi 1.12.0. A test keeps this page honest: it goes through everything
 - **Warm caches**: Keeping the provider's cache warm while pib waits, and other cache times that `models.json` may give.
 - **Sessions**: Sharing a session through Radius, and searching sessions with regular expressions (`re:`).
 - **Describing models**: A few fields of `models.json`: `oauth`, `inputLimits`, `samplingParams`, prices of generated images, and models that make images or classify.
-- **Images**: Making large images smaller before sending them.
+- **Images**: Making large images smaller before sending them, other than those you drop or paste in the terminal.
 - **MCP**: `/mcp`, `pib mcp` and `--no-mcp`.
 - **Sign-in**: The plans of GitHub Copilot, Claude, xAI and Meta, the sign-in of Kimi Code, whose keys do work, and Radius's ([why](providers.md#sign-ins-that-pib-does-not-have)). pib signs in with ChatGPT in the way OpenAI documents for other apps, not as pi's `openai-codex`, and so without its WebSocket. `pib auth` has no `check`, `print-api-key` or `print-bearer-token`.
 - **Themes and the screen**: Theme files (pib has its own colors: dark, light, black and blood), the full-screen mode, and fine control of what the terminal can do.

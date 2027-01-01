@@ -1,0 +1,398 @@
+/// What `@` offers: the folder one is in, to go through it with the arrows, and a search of the whole
+/// project as soon as something is typed. Beside it, in a terminal with room, is the start of the file.
+namespace pib;
+
+/// What a folder has directly in it, and how many files there are below each folder.
+priv struct AtEntry {
+    folder: bool
+    name: str
+    files: u64 = 0
+}
+
+/// The entries of the folder `under` of a project ("" or `src/`), from the paths of all its files.
+/// Folders first, and names with a dot after the others.
+priv fn at_entries(files: Vec<str>, under: str) -> Vec<AtEntry> {
+    let out: Vec<AtEntry> = []
+    let places: Map<str, u64> = Map.new()
+    for f in files {
+        if f.len() <= under.len() || !f.starts_with(under) { continue }
+        let tail: str = f[under.len()..].clone()
+        let slash: Option<u64> = find_at(tail, "/", 0)
+        let name: str = if slash is .Some(k) { tail[0..k].clone() } else { tail }
+        if name.len() == 0 { continue }
+        let counts: u64 = if slash is .Some(_) && !f.ends_with("/") { 1 } else { 0 }
+        match places.get_view(name) {
+            .Some(k) => out[k].files += counts,
+            .None => {
+                places.insert(name.clone(), out.len())
+                out.push(AtEntry { folder: slash is .Some(_), name, files: counts })
+            },
+        }
+    }
+    let keyed: Vec<(str, AtEntry)> = []
+    for e in out { keyed.push(("${if e.folder { "0" } else { "1" }}${if e.name.starts_with(".") { "1" } else { "0" }}${std.text.lower(e.name)}", e.clone())) }
+    keyed.sort_by { x, y => x.0.cmp(y.0) }
+    let sorted: Vec<AtEntry> = []
+    for k in keyed { sorted.push(k.1.clone()) }
+    sorted
+}
+
+priv fn last_slash(path: str) -> Option<u64> {
+    try {
+        Option.Some(std.text.rfind(path, "/")?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+}
+
+priv fn files_text(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+/// Where `query`, in small letters, is in `path`: in its name if it can be, else anywhere.
+priv fn match_of(path: str, query: str) -> Mark {
+    let low: str = std.text.lower(path)
+    // Some letters change their size in small letters: then nothing is marked, rather than the wrong part.
+    if query.len() == 0 || low.len() != path.len() { return Mark {} }
+    let bare: str = if low.ends_with("/") { low[0..low.len() - 1].clone() } else { low.clone() }
+    let name: u64 = bare.len() - last_part(bare).len()
+    let at: u64 = find_at(low, query, name) ?? find_at(low, query, 0) ?? return Mark {}
+    Mark { from: at, to: at + query.len() }
+}
+
+priv fn size_note(path: str) -> str needs { std.sys.Fs } {
+    try {
+        format_size(std.sys.Fs.stat(path)?.len)
+    } catch {
+        std.sys.IoError { .. } => "",
+    }
+}
+
+/// The files and folders that fit `query`, the best first. When none does, those that have its letters in
+/// that order.
+priv fn at_found(t: TypedPath, files: Vec<str>, under: str, query: str, cwd: str, skip: Vec<str>) -> Vec<MenuItem> {
+    let counts: Map<str, u64> = Map.new()
+    let all: Vec<str> = []
+    for f in files {
+        if !f.starts_with(under) { continue }
+        if !f.ends_with("/") { all.push(f.clone()) }
+        // git only names files: the folders are in their paths.
+        let more: u64 = if f.ends_with("/") { 0 } else { 1 }
+        let end: u64 = f.len()
+        while last_slash(f[0..end].clone()) is .Some(k) {
+            if k < under.len() { break }
+            let folder: str = f[0..k + 1].clone()
+            match counts.get_view(folder) {
+                .Some(n) => { counts.insert(folder, n + more) },
+                .None => {
+                    counts.insert(folder.clone(), more)
+                    all.push(folder)
+                },
+            }
+            end = k
+        }
+    }
+    let found: Vec<(u64, str)> = []
+    let others: Vec<str> = []
+    for path in all {
+        if path.len() <= under.len() || skip.contains(path) { continue }
+        let points: u64 = file_score(path[under.len()..].clone(), query)
+        if points > 0 { found.push((points, path.clone())) } else { others.push(path.clone()) }
+    }
+    found.sort_by { x, y => if x.0 != y.0 { y.0.cmp(x.0) } else if x.1.len() != y.1.len() { x.1.len().cmp(y.1.len()) } else { x.1.cmp(y.1) } }
+    if found.len() == 0 && query.len() > 1 {
+        for i in fuzzy_order(query, others) {
+            if found.len() >= 20 { break }
+            found.push((0, others[i].clone()))
+        }
+    }
+    let out: Vec<MenuItem> = []
+    for f in found {
+        if out.len() >= 50 { break }
+        let folder: bool = f.1.ends_with("/")
+        let n: u64 = match counts.get_view(f.1) {
+            .Some(n) => n,
+            .None => 0,
+        }
+        out.push(MenuItem {
+            insert: written_path(t, f.1, folder), whole: written_path(t, f.1, false), text: f.1.clone(), open: folder,
+            note: if folder { "folder · ${files_text(n)}" } else { "" }, mark: match_of(f.1, query), file: if folder { "" } else { absolute(f.1, cwd) },
+        })
+    }
+    out
+}
+
+/// Where one is: `shop › src › components`.
+priv fn crumbs(folder: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in std.text.split(folder, "/") {
+        if p.len() > 0 { out.push(if out.len() == 0 && folder.starts_with("/") { "/$p" } else { p.clone() }) }
+    }
+    if out.len() == 0 { out.push("/") }
+    out
+}
+
+/// The files to offer after `@`.
+fn file_menu(text: str, cursor: u64, files: Vec<str>, cwd: str, home: str) -> Option<Menu> needs { std.sys.Fs } {
+    let t: TypedPath = typed_path(text, cursor)
+    if !t.at_sign { return .None }
+    let cut: u64 = if last_slash(t.path) is .Some(k) { k + 1 } else { 0 }
+    let (shown, rest): (str, str) = (t.path[0..cut].clone(), std.text.lower(t.path[cut..].clone()))
+    let m: Menu = Menu { kind: "file", from: t.from, items: [], folder: .Some(shown.clone()) }
+    if t.path.starts_with("/") || t.path.starts_with("~") || t.path.starts_with(".") {
+        let real: str = std.path.normalize(absolute(expand_home(if shown.len() > 0 { shown.clone() } else { "." }, home), cwd))
+        m.items = folder_items(t, cwd, home)
+        for i in mut m.items {
+            if !i.open {
+                i.file = std.path.join(real, i.text)
+                i.note = size_note(i.file)
+            }
+        }
+        m.place = crumbs(short_path(real, home))
+    } else {
+        let there: bool = shown.len() == 0
+        for f in files {
+            if there { break }
+            there = f.starts_with(shown)
+        }
+        m.place = crumbs("${last_part(cwd)}/$shown")
+        if there && (shown.len() > 0 || rest.len() == 0) {
+            let seen: Vec<str> = []
+            for e in at_entries(files, shown) {
+                if m.items.len() >= 500 { break }
+                let path: str = "$shown${e.name}${if e.folder { "/" } else { "" }}"
+                if rest.len() > 0 && !std.text.lower(e.name).contains(rest) { continue }
+                let file: str = if e.folder { "" } else { absolute(path, cwd) }
+                let name: str = "${e.name}${if e.folder { "/" } else { "" }}"
+                m.items.push(MenuItem { insert: written_path(t, path, e.folder), whole: written_path(t, path, false), text: name.clone(), note: if e.folder { files_text(e.files) } else { size_note(file) }, open: e.folder, mark: match_of(name, rest), file })
+                seen.push(path)
+            }
+            // And what is further down, once something is typed.
+            if rest.len() > 0 {
+                for i in at_found(t, files, shown, rest, cwd, seen) {
+                    m.items.push(MenuItem { text: i.text[shown.len()..].clone(), mark: if i.mark.from >= shown.len() && i.mark.to > 0 { Mark { from: i.mark.from - shown.len(), to: i.mark.to - shown.len() } } else { Mark {} }, ..i.clone() })
+                }
+            }
+        } else {
+            m.items = at_found(t, files, "", std.text.lower(t.path), cwd, [])
+            m.place = []
+            m.folder = .None
+        }
+    }
+    if m.items.len() > 0 { return .Some(m) }
+    // An empty folder can be left again.
+    if shown.len() == 0 || rest.len() > 0 || !is_folder(absolute(expand_home(shown, home), cwd)) { return .None }
+    m.items.push(MenuItem { insert: written_path(t, shown, false), text: "(empty)" })
+    .Some(m)
+}
+
+/// Whether there is a folder above the one that is open, other than the one where pib is: that one is left
+/// by typing `../`.
+priv fn Menu.goes_back(m: Menu) -> bool {
+    match m.folder {
+        .Some(folder) => folder.len() > 0 && m.place != ["/"],
+        .None => false,
+    }
+}
+
+/// The path of the folder above the one that is open, as it goes into the text, and the one that was
+/// open, to be chosen there. Nothing when there is nothing to go back to.
+fn Menu.above(m: Menu, text: str, cursor: u64) -> Option<(str, str)> {
+    if !m.goes_back() { return .None }
+    let t: TypedPath = typed_path(text, cursor)
+    if !t.at_sign || !t.path.ends_with("/") { return .None }
+    let bare: str = t.path[0..t.path.len() - 1].clone()
+    let name: str = last_part(bare)
+    let up: str = if name == ".." || name == "~" { "${t.path}../" } else if name == "." { "../" } else { bare[0..bare.len() - name.len()].clone() }
+    .Some((written_path(t, up, true), written_path(t, t.path, true)))
+}
+
+/// Whether the cursor is at the end of the path that is being typed: there the arrows go through folders.
+fn at_path_end(text: str, cursor: u64) -> bool {
+    cursor >= text.len() || text[cursor..].starts_with(" ") || text[cursor..].starts_with("\n") || text[cursor..].starts_with("\"")
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is in the file
+
+/// What this needs at least to be worth it.
+const PEEK_WIDTH: u64 = 84
+
+/// A name whose file may hold keys: it is not for the screen, which others may see.
+priv fn holds_keys(path: str) -> bool {
+    let n: str = std.text.lower(last_part(path))
+    if n.ends_with(".example") || n.ends_with(".sample") { return false }
+    for e in [".pem", ".key", ".p12", ".pfx", ".keystore"] {
+        if n.ends_with(e) { return true }
+    }
+    n.starts_with(".env") || n.starts_with("id_") || n == ".npmrc" || n == ".netrc" || n.starts_with("credentials") || n.starts_with("secrets") || n == "auth.json"
+}
+
+/// The first lines of the file at `path`, in their colors.
+priv fn peek_lines(path: str, rows: u64) -> Vec<Vec<Span>> needs { std.sys.Fs } {
+    if holds_keys(path) { return [[span(DIM, "not shown: it may have keys")]] }
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        // What is not a plain file could make pib wait for ever.
+        if std.sys.Fs.stat(path)?.mode & 61440u16 != 32768u16 { return [[span(DIM, "not a file")]] }
+        let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 4096, mut bytes)?
+    } catch {
+        std.sys.IoError { kind, .. } => return [[span(DIM, kind.message())]],
+    }
+    let view: [u8] = bytes.view_of()
+    if view.len() == 0 { return [[span(DIM, "empty")]] }
+    for c in view {
+        if c == 0 { return [[span(DIM, if is_picture(path) { "an image" } else { "not text" })]] }
+    }
+    let t: Tongue = tongue_of(path)
+    let open: u8 = 0
+    let out: Vec<Vec<Span>> = []
+    for line in std.text.split(std.text.from_utf8_lossy(view), "\n") {
+        if out.len() >= rows { break }
+        out.push(highlight(one_line(std.text.replace(line, "\t", "  ")), t, mut open))
+    }
+    out
+}
+
+/// Reads the start of the file that is chosen, if it is not there yet and has a place.
+fn Menu.look(mut m: Menu, width: u64, rows: u64) needs { std.sys.Fs } {
+    let file: str = m.items[m.at].file.clone()
+    if m.kind != "file" || m.folder is .None || width < PEEK_WIDTH || m.peeked == file { return }
+    m.peek = if file.len() > 0 { peek_lines(file, rows) } else { [] }
+    m.image = if file.len() > 0 && !holds_keys(file) && is_picture(file) { file.clone() } else { "" }
+    m.peeked = file
+}
+
+/// Where what is beside the list starts, and the columns it has.
+priv fn peek_from(width: u64) -> u64 { width * 2 / 5 }
+
+fn peek_room(width: u64) -> u64 { width - peek_from(width) - 4 }
+
+/// The end of `text` in `width` columns: of a path it is what matters most. Also how much is cut.
+priv fn cut_start(text: str, width: u64) -> (str, u64) {
+    if text_width(text) <= width { return (text.clone(), 0) }
+    let from: u64 = 0
+    for ch in text.chars() {
+        if text_width(text[from..]) < width { break }
+        let one: str = ""
+        std.text.push_char(mut one, ch)
+        from += one.len()
+    }
+    ("…${text[from..]}", from)
+}
+
+priv fn at_row(i: view MenuItem, chosen: bool, room: u64) -> Vec<Span> {
+    let (text, cut) = cut_start(one_line(i.text), room)
+    let base: str = if chosen { BOLD } else { "" }
+    // What is cut is in the place of `…`, which takes three bytes.
+    let (a, b): (u64, u64) = if i.mark.to == 0 || i.mark.from < cut || one_line(i.text) != i.text { (0, 0) } else if cut > 0 { (i.mark.from - cut + 3, i.mark.to - cut + 3) } else { (i.mark.from, i.mark.to) }
+    if b == 0 || b > text.len() { return [span(base, text)] }
+    [span(base, text[0..a].clone()), span("$base$ACCENT", text[a..b].clone()), span(base, text[b..].clone())]
+}
+
+/// The menu of `@` on screen: where one is, `rows` of what there is, and the keys.
+/// `picture` is the image that is chosen, if it can be seen.
+fn Menu.file_lines(m: Menu, width: u64, rows: u64, picture: Vec<str>) -> Vec<str> {
+    let (first, last) = m.window(rows)
+    let out: Vec<str> = []
+    if m.place.len() > 0 {
+        let path: str = ""
+        for k in 0..m.place.len() - 1 { path.push("${one_line(m.place[k])} › ") }
+        let end: str = cut_text(one_line(m.place[m.place.len() - 1]), width - 4)
+        let (start, _) = cut_start(path, if width > text_width(end) + 6 { width - text_width(end) - 4 } else { 1 })
+        out.push("  $DIM$start$PLAIN$BOLD$end$PLAIN")
+    }
+    let peeks: bool = m.peek.len() > 0 && width >= PEEK_WIDTH
+    let beside: Vec<str> = []
+    if picture.len() > 0 { beside = picture.clone() } else if peeks {
+        for p in m.peek { beside.push(short_spans(p, peek_room(width))) }
+    }
+    let whole: u64 = if peeks { peek_from(width) } else { width - 2 }
+    let (widest, notes): (u64, u64) = (0, 0)
+    for k in first..last {
+        widest = if text_width(m.items[k].text) > widest { text_width(m.items[k].text) } else { widest }
+        notes = if text_width(m.items[k].note) > notes { text_width(m.items[k].note) } else { notes }
+    }
+    let room: u64 = if whole > notes + 6 { whole - notes - 4 } else { whole - 2 }
+    if widest > room { widest = room }
+    for k in first..last {
+        let i: view MenuItem = m.items[k]
+        let spans: Vec<Span> = at_row(i, k == m.at, widest)
+        let line: str = "${if k == m.at { "$ACCENT❯$PLAIN " } else { "  " }}${spans_line(spans)}"
+        let used: u64 = text_width(spans_text(spans)) + 2
+        if i.note.len() > 0 && widest + notes + 4 <= whole {
+            line.push("${std.text.repeat(" ", widest + 4 - used)}$DIM${i.note}$PLAIN")
+            used = widest + 4 + text_width(i.note)
+        }
+        if peeks {
+            line.push(std.text.repeat(" ", if whole > used { whole - used } else { 1 }))
+            line.push("$FAINT│$PLAIN ")
+            if k - first < beside.len() { line.push(beside[k - first]) }
+        } else if k == m.at {
+            line = "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL"
+        }
+        out.push(line)
+    }
+    // A short folder leaves room for the rest of the file.
+    if peeks {
+        for k in last - first..beside.len() { out.push("${std.text.repeat(" ", whole)}$FAINT│$PLAIN ${beside[k]}") }
+    }
+    let keys: Vec<str> = []
+    let goes: bool = m.moved || !m.passing
+    if goes && m.items[m.at].open { keys.push("→ opens it") }
+    if goes && m.goes_back() { keys.push("← goes back") }
+    keys.push("Enter puts it in")
+    if m.items.len() > 1 { keys.push("${m.at + 1}/${m.items.len()}") }
+    out.push("$DIM  ${cut_text(std.text.join(keys, " · "), width - 4)}$PLAIN")
+    out
+}
+
+priv fn offered_files(text: str, files: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if file_menu(text, text.len(), files, "/none/shop", "/none") is .Some(m) {
+        for i in m.items { out.push(i.insert.clone()) }
+    }
+    std.text.join(out, ",")
+}
+
+test "files and folders are searched by their name first" {
+    provide { std.sys.Host } {
+        // With the folders, as fd lists them, and without, as git does.
+        let (listed, bare): (Vec<str>, Vec<str>) = (["docs/", "docs/main.md", "src/", "src/main.blood", "src/domain/", "src/domain/x.rs", "a b/", "a b/main c"], ["docs/main.md", "src/main.blood", "src/domain/x.rs", "a b/main c"])
+        for files in [listed, bare] {
+            assert offered_files("see @main", files) == "@\"a b/main c\" ,@docs/main.md ,@src/main.blood ,@src/domain/,@src/domain/x.rs "
+            assert offered_files("see main", files) == ""
+            assert offered_files("see @\"a b", files) == "@\"a b/,@\"a b/main c\" "
+            // Its letters are enough when nothing has the word.
+            assert offered_files("@dmx", files) == "@src/domain/x.rs "
+            assert offered_files("@zzz", files) == ""
+        }
+    }
+}
+
+test "a folder shows what it has, and the one above can be reached again" {
+    provide { std.sys.Host } {
+        let files: Vec<str> = ["README.md", "src/b.ts", "src/a/x.ts", "src/a/y.ts", "src/.hidden", "api/z.ts"]
+        assert offered_files("@", files) == "@api/,@src/,@README.md "
+        assert offered_files("@src/", files) == "@src/a/,@src/b.ts ,@src/.hidden "
+        // What is in the folder goes before what is further down.
+        assert offered_files("@src/b", files) == "@src/b.ts "
+        assert offered_files("@src/x", files) == "@src/a/x.ts "
+        let m: Menu = file_menu("@src/a/", 7, files, "/none/shop", "/none") ?? return
+        assert m.place == ["shop", "src", "a"] && m.items.len() == 2 && m.items[0].text == "x.ts"
+        assert m.above("@src/a/", 7) is .Some(up) && up.0 == "@src/" && up.1 == "@src/a/"
+        assert m.above("@src/a/x", 8) is .None
+        let top: Menu = file_menu("@", 1, files, "/none/shop", "/none") ?? return
+        assert top.above("@", 1) is .None && top.items[1].note == "4 files" && top.items[1].whole == "@src/ "
+    }
+}
+
+test "what was typed is marked, and a path is cut at its start" {
+    assert match_of("src/main/main.ts", "main").from == 9 && match_of("src/main/x.ts", "main").from == 4 && match_of("x", "main").to == 0
+    assert match_of("src/domain/", "main").from == 6
+    let (text, cut) = cut_start("src/components/pay/PayButton.tsx", 20)
+    assert text == "…s/pay/PayButton.tsx" && cut == 13
+    let row: Vec<Span> = at_row(MenuItem { insert: "", text: "src/components/pay/PayButton.tsx", mark: Mark { from: 22, to: 28 } }, false, 20)
+    assert row.len() == 3 && row[1].text == "Button" && spans_text(row) == "…s/pay/PayButton.tsx"
+    assert holds_keys("/a/.env.local") && holds_keys("x/server.pem") && !holds_keys(".env.example") && !holds_keys("environment.ts")
+}

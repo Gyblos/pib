@@ -65,7 +65,7 @@ fn existing_variant(path: str) -> str needs { std.sys.Fs } {
     path.clone()
 }
 
-priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir
     } catch {
@@ -73,7 +73,7 @@ priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn image_mime(b: [u8]) -> str {
+fn image_mime(b: [u8]) -> str {
     let n: u64 = b.len()
     if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
     if n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }

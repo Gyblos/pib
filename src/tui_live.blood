@@ -302,6 +302,10 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         for r in ui.editor.rows(ui.editor.width) { spans.push((r.from, r.to)) }
         rows = light_word(w, ui.editor.text, spans, if ui.settings.shine { ui.light } else { 0 })
     }
+    let drops: Vec<Drop> = ui.editor.enclosed()
+    for k in 0..rows.len() {
+        for d in drops { rows[k] = std.text.replace(rows[k], d.label, "$ROSE${d.label}$PLAIN") }
+    }
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
@@ -319,9 +323,22 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     if tabs.len() > 0 { lines.push(tabs) }
     if ui.view { lines.push(view_keys(ui, h, status == .Running || grinding, width)) }
     if ui.menu is .Some(m) {
-        for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
+        for line in m.lines(width, menu_rows(ui, m), if m.image.len() > 0 { thumb_lines(ui) } else { [] }) { lines.push(line.clone()) }
+    } else {
+        for line in drop_lines(drops, ui.pictures, unseen_images(ui, h), width) { lines.push(line.clone()) }
+        for line in thumb_lines(ui) { lines.push("  $line") }
     }
     fit_screen(ui, lines, at_row, cursor_column + 2 + ui.settings.editor_padding)
+}
+
+/// Why whoever gets the message sees no images, or "".
+priv fn unseen_images(ui: Ui, h: Hub) -> str {
+    if ui.settings.tuning.no_images { return "images are off in /settings" }
+    let to: u64 = h.find(recipient(ui, h)) ?? 0
+    for m in h.config.models {
+        if "${m.provider}/${m.id}" == h.threads[to].model && !m.images { return "this model sees no images, and gets its path" }
+    }
+    ""
 }
 
 priv fn fit_screen(ui: Ui, lines: Vec<str>, at_row: u64, column: u64) -> (Vec<str>, u64, u64) {
@@ -348,20 +365,24 @@ priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
 }
 
 fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
-    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
+    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.typed()) } else { .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if ui.columns is .Some(_) && ui.lobby is .None && ui.shelf is .None && ui.board is .None {
         ui_title(mut ui, h, mut out)
+        // The view has a screen of its own, and until the first frame it is not there.
+        let there: bool = if ui.columns is .Some(c) { c.entered } else { false }
+        if there { out.push_str(thumb_orders(mut ui, true)) }
         let title: str = out.to_str() ?? ""
         // The present screen is behind, and it is drawn whole when it comes back.
         ui.drawn = Drawn {}
         columns_draw(mut ui, h, title)
-        ui.dirty = false
+        ui.dirty = !there && ui.thumbs.len() > 0
         ui.drawn_at = mono_ms()
         return
     }
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
     ui_title(mut ui, h, mut out)
+    if ui.columns is .None && ui.lobby is .None && ui.shelf is .None && ui.board is .None { out.push_str(thumb_orders(mut ui, false)) }
     let whole: Option<(Vec<str>, u64, u64)> = match ui.lobby {
         .Some(b) => .Some(lobby_lines(ui, b)),
         .None => match ui.board {
@@ -444,6 +465,7 @@ fn ui_write(text: str) needs { std.sys.Stdio } {
 /// Removes the live region, leaving only the transcript.
 fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(forget_thumbs(mut ui, false))
     if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
     out.push_str("\r\u{1b}[J")
     for line in ui.above {

@@ -28,6 +28,9 @@ class Screen:
         return self.lines[i]
 
     def put(self, ch):
+        if 0x300 <= ord(ch) <= 0x36F and self.c > 0 and self.c <= len(self.line()):
+            self.line()[self.c - 1] += ch
+            return
         if self.c >= self.cols and self.wraps:
             self.newline(); self.c = 0
         self.c = min(self.c, self.cols - 1)
@@ -100,6 +103,12 @@ class Screen:
                     if not end:
                         break
                     i = end.end(); continue
+                if s[i:i + 2] == "\x1b_":
+                    # An order for images: what it says is in `raw`.
+                    end = s.find("\x1b\\", i + 2)
+                    if end < 0:
+                        break
+                    i = end + 2; continue
                 if len(s) - i < 2 or CSI_START.match(s, i):
                     break  # incomplete
                 i += 2; continue

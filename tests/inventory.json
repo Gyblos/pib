@@ -42,7 +42,7 @@
   {
     "title": "Images",
     "status": "later",
-    "text": "Making large images smaller before sending them.",
+    "text": "Making large images smaller before sending them, other than those you drop or paste in the terminal.",
     "items": [
       "settings:images.autoResize"
     ]
@@ -82,7 +82,11 @@
       "flags:--no-themes",
       "flags:--tui-mode",
       "settings:themes",
-      "settings:terminal.*",
+      "settings:terminal.imageWidthCells",
+      "settings:terminal.clearOnShrink",
+      "settings:terminal.showTerminalProgress",
+      "settings:terminal.hyperlinks",
+      "settings:terminal.trueColor",
       "settings:tuiMode",
       "settings:fullscreen*",
       "settings:outputPad",

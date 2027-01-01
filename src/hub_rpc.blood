@@ -324,7 +324,7 @@ priv fn hub_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, ki
         d.follows = wanted ?? []
         h.kept_open = d.follows.clone()
     } else if kind == "thread_open" {
-        match h.open_thread(j_str_or(command, "message", "")) {
+        match h.open_thread(j_str_or(command, "message", ""), images_of(command)) {
             .Ok(_) => { done = "{\"thread\":${j_quote(h.threads[h.threads.len() - 1].id)}}" },
             .Err(why) => return .Some(.Err(why)),
         }
