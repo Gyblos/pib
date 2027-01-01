@@ -362,3 +362,24 @@ test "when the files that git ignores can't be listed, the plan and the diff say
         must(work_diff_text("t1", d.clone(), false).contains("could not be listed"), "the diff")
     }
 }
+
+test "a look leaves nothing in the repository: neither copies of the files nor what it wrote for itself" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("traces")
+        sh_in("$dir/wt", "head -c 300000 /dev/urandom > big.bin; printf 'four\\n' >> a.txt")
+        let kept: str = "find '$dir/work/.git/objects' -type f | sort; ls '$dir/work/.git/worktrees/wt' | grep pib; true"
+        let before: str = shown(sh_in(dir, kept))
+        assert work_status(w.clone()).starts_with("Its work is not committed: 2 files")
+        let d: WorkDiff = match work_diff(w.clone()) {
+            .Ok(found) => found,
+            .Err(why) => { must(false, why); return },
+        }
+        assert d.files.len() == 2
+        assert work_discard_plan(w.clone()) is .Ok(_)
+        let applied: WorkApplied = work_apply(w.clone())
+        must(applied.state == "applied", applied.text)
+        assert shown(sh_in(dir, "cmp wt/big.bin work/big.bin && echo same")) == "same"
+        same_as(shown(sh_in(dir, kept)), before)
+        cleanup(dir)
+    }
+}

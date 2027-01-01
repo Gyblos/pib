@@ -161,9 +161,13 @@ progs() {
 "#
 
 /// Looks at a worktree and the folder it was made from, and writes what it finds into `$gd/pib-look`. Its
-/// first line is `look <folder>`, or the reason why nothing was looked at.
+/// first line is `look <folder>`, or the reason why nothing was looked at. `$5` is how far it looks: `state`
+/// (what is committed and what is not), `files` (also which files changed) or `patch`.
+///
+/// To compare a folder that is not committed, git makes an object of each file. Those go to a folder of the
+/// look, which is removed at its end: in the repository they would stay long after the worktree has gone.
 priv const WORK_LOOK: str = r#"
-w=$1; origin=$2; branch=$3; base=$4
+w=$1; origin=$2; branch=$3; base=$4; how=$5
 gd=$(g -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || fail "its worktree is gone, or is no longer a git worktree: $w"
 top_w=$(g -C "$w" rev-parse --show-toplevel 2>/dev/null) || fail "its worktree is gone, or is no longer a git worktree: $w"
 [ "$(real "$top_w")" = "$(real "$w")" ] || fail "$w is not a folder of its own: git finds a repository above it"
@@ -178,21 +182,29 @@ progs "$top_o"
 head=$(g -C "$w" rev-parse HEAD 2>/dev/null) || fail "its worktree has no commit"
 headb=$(g -C "$w" symbolic-ref -q --short HEAD 2>/dev/null) || headb=""
 out="$gd/pib-look"
+seen=
+trap 'rm -rf "$out/objects" "$out/index"; [ -n "$seen" ] || rm -rf "$out"' EXIT
 rm -rf "$out" && mkdir "$out" || fail "pib could not make a folder in the repository of $top_o"
+g -C "$w" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/dirty" 2>/dev/null || fail "git could not read the state of its worktree"
+commits=$(g -C "$w" rev-list --count "$base..HEAD" 2>/dev/null) || commits=0
+tree=
+if [ "$how" != state ]; then
+objects=$(g -C "$w" rev-parse --path-format=absolute --git-path objects 2>/dev/null) || fail "git could not say where the repository of $top_o keeps its files"
+mkdir -p "$out/objects/info" && printf '%s\n' "$objects" > "$out/objects/info/alternates" || fail "pib could not make a folder in the repository of $top_o"
+export GIT_OBJECT_DIRECTORY="$out/objects"
 idx="$out/index"
 # The copy keeps the time of the index: git trusts a file whose size and time are those of its entry, unless the index is older.
 if [ -f "$gd/index" ]; then cp -p "$gd/index" "$idx" || fail "pib could not copy the index of its worktree"
 else GIT_INDEX_FILE="$idx" g -C "$w" read-tree HEAD || fail "git could not read the commit of its worktree"; fi
 GIT_INDEX_FILE="$idx" g -C "$w" add -A >/dev/null 2>&1 || fail "git could not read what its worktree has"
 tree=$(GIT_INDEX_FILE="$idx" g -C "$w" write-tree 2>/dev/null) || fail "git could not write what its worktree has"
-rm -f "$idx"
 g -C "$w" diff-tree -r -z --raw -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/raw" 2>/dev/null || fail "git could not tell what changed"
 g -C "$w" diff-tree -r -z --numstat -M --no-ext-diff --no-textconv "$base" "$tree" > "$out/numstat" 2>/dev/null || fail "git could not count what changed"
-g -C "$w" diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$out/patch" 2>/dev/null || fail "git could not make the patch of the changes"
+[ "$how" != patch ] || g -C "$w" diff-tree -r -p --binary --full-index -M --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$base" "$tree" > "$out/patch" 2>/dev/null || fail "git could not make the patch of the changes"
 if g -C "$w" ls-files -o -i --exclude-standard --directory -z > "$out/ignored" 2>/dev/null; then :; else : > "$out/ignored"; echo unknown > "$out/ignored.unknown"; fi
-g -C "$w" status --porcelain=v1 -z --untracked-files=all --no-renames > "$out/dirty" 2>/dev/null || fail "git could not read the state of its worktree"
-commits=$(g -C "$w" rev-list --count "$base..HEAD" 2>/dev/null) || commits=0
+fi
 printf 'worktree=%s\norigin=%s\nbranch=%s\nbase=%s\nhead=%s\nheadbranch=%s\ntree=%s\ncommits=%s\n' "$top_w" "$top_o" "$branch" "$base" "$head" "$headb" "$tree" "$commits" > "$out/facts"
+seen=1
 echo "look $out"
 "#
 
@@ -245,7 +257,9 @@ g -C "$top" diff --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-pr
 pub fn work_script(run: WorkRun) -> (str, Vec<str>) {
     let all: Vec<str> = []
     if run.step == "look" {
-        for a in [run.spot.worktree.clone(), run.spot.origin.clone(), run.spot.branch.clone(), run.spot.base.clone()] { all.push(a.clone()) }
+        // Every thread that ends is looked at, so that look does no more than its report needs.
+        let how: str = if run.kind == "report" && !run.summary { "state" } else if run.kind == "diff" || run.kind == "apply" { "patch" } else { "files" }
+        for a in [run.spot.worktree.clone(), run.spot.origin.clone(), run.spot.branch.clone(), run.spot.base.clone(), how] { all.push(a.clone()) }
         return ("$WORK_PRELUDE$WORK_LOOK", all)
     }
     if run.step == "check" || run.step == "apply" {
@@ -700,14 +714,18 @@ pub fn work_run_now(move run: WorkRun) -> WorkRun needs { Sys } {
         let said: (str, bool) = work_output(script, args)
         work_advance(mut run, said.0, said.1)
     }
-    if run.dir.len() > 0 {
-        try {
-            std.sys.Fs.remove_tree(run.dir.clone())?
-        } catch {
-            std.sys.IoError { .. } => {},
-        }
-    }
+    work_clear(run)
     run
+}
+
+/// Takes away what the look of a run wrote. A worktree that was removed took it along.
+pub fn work_clear(run: WorkRun) needs { Sys } {
+    if run.dir.len() == 0 { return }
+    try {
+        std.sys.Fs.remove_tree(run.dir.clone())?
+    } catch {
+        std.sys.IoError { .. } => {},
+    }
 }
 
 /// Runs a script with `sh` here: the text it printed and whether it ended well.

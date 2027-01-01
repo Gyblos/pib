@@ -1,6 +1,6 @@
 """`/diff`, `/apply` and `/discard`, and the megacook candidates: what a thread changed in its worktree, and
 what the user does with it. `e2e.py` runs these too."""
-import glob, json, os, re, subprocess
+import glob, json, os, re, shutil, subprocess, time
 
 from e2e import call, results, say, scn
 from e2e_columns import COLUMNS, WIDE
@@ -298,3 +298,16 @@ def test_tui_work_diff_escapes(box):
     assert b"\x1b]0;HACKED" not in t.raw[start:], "an escape of the file reached the terminal"
     t.send("\x04")
     assert t.close() == 0, t.status
+
+
+def test_work_report_does_not_wait_for_git(box):
+    """A thread's report goes without the look at its work when git is slow, instead of holding up the main session."""
+    repo(box)
+    slow = os.path.join(box.root, "slow")
+    box.write("git", f'#!/bin/sh\ncase " $* " in *" status --porcelain=v1 "*) sleep 20;; esac\nexec "{shutil.which("git")}" "$@"\n', slow)
+    os.chmod(os.path.join(slow, "git"), 0o755)
+    box.env["PATH"] = slow + os.pathsep + box.env["PATH"]
+    began = time.time()
+    p = box.pib("-p", "--threads", scn(call("thread_spawn", task=scn(call("bash", command="echo b > loose.txt"), say("the report")), name="wt", worktree=True), call("thread_wait"), say("END")))
+    assert "END" in p.stdout and "the report" in results(box.mock.requests()), p.stdout
+    assert time.time() - began < 15, time.time() - began

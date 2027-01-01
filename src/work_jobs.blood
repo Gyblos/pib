@@ -70,8 +70,7 @@ fn work_report_done(mut h: Hub, run: WorkRun) needs { Sys } {
 /// The report of a thread, with what it left: the cards of a megacook go out when all its candidates are in.
 fn work_deliver_report(mut h: Hub, run: WorkRun) needs { Sys } {
     let i: u64 = h.find(run.thread) ?? return
-    if run.delivered { return }
-    deliver_report(mut h, i)
+    if !run.delivered { deliver_report(mut h, i) }
     if cook_complete(h) { push_work(mut h, run.thread.clone(), "cook", "", cook_text(h)) }
 }
 
@@ -147,6 +146,7 @@ fn start_work_step(mut h: Hub, move run: WorkRun) needs { Sys } {
     let i: u64 = h.find(run.thread.clone()) ?? 0
     if mutating && i > 0 && (work_busy_thread(h, i) || work_shared_with(h, i).len() > 0) {
         let text: str = "Nothing was ${if run.kind == "discard" { "removed" } else { "applied" }}: ${run.thread} is still at work, or another thread in its worktree is: /stop it first, then ask again."
+        work_clear(run)
         push_work(mut h, run.thread.clone(), run.kind.clone(), "busy", text)
         return
     }
@@ -173,6 +173,18 @@ pub fn step_works(mut h: Hub) needs { Sys } {
             work_deliver_report(mut h, late)
         }
     }
+    // The one that is being looked at is late too when git is slow.
+    match std.mem.replace(mut h.work_now, .None) {
+        .Some(looked) => {
+            let run: WorkRun = looked
+            if run.report && !run.delivered && now >= run.due_ms {
+                work_deliver_report(mut h, run.clone())
+                run.delivered = true
+            }
+            h.work_now = .Some(run)
+        },
+        .None => {},
+    }
     if h.work_job is .Some(_) {
         let running: BashJob = match std.mem.replace(mut h.work_job, .None) {
             .Some(job) => job,
@@ -193,6 +205,7 @@ pub fn step_works(mut h: Hub) needs { Sys } {
         if current.step.len() > 0 {
             start_work_step(mut h, move current)
         } else {
+            work_clear(current)
             work_done(mut h, current)
         }
         return
