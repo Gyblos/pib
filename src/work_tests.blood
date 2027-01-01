@@ -1,0 +1,223 @@
+/// The logic of `/diff`, `/apply` and `/discard`, in repositories and worktrees made in a folder of
+/// each test, which goes when the test has passed. Nothing here touches a repository that is not one of them.
+namespace pib;
+
+/// What a command of a test printed, and whether it ended well.
+struct WorkRun {
+    ok: bool
+    out: str = ""
+}
+
+/// Runs `script` with `sh` in `dir`, as a test's own commands.
+priv fn sh_in(dir: str, script: str) -> WorkRun needs { Sys } {
+    let cmd: std.sys.Command = std.sys.command("/bin/sh")
+    for a in ["-c", "set -e\n$script"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = dir.clone()
+    try {
+        let out: std.sys.BytesOutput = std.sys.run_bytes(cmd, 4000000)?
+        let good: bool = if out.status is .Code { code } && code == 0 { true } else { false }
+        WorkRun { ok: good && !out.truncated, out: std.text.from_utf8_lossy(out.stdout.view_of()) }
+    } catch {
+        std.sys.IoError { .. } => WorkRun { ok: false },
+    }
+}
+
+/// A repository with one commit, a file of twenty lines and a file that git ignores, and a worktree of it
+/// that pib made: its branch is `pib/t1-abc`, and the commit it started from is not given, so it is looked for.
+priv fn worktree_case(name: str) -> (str, WorkSpot) needs { Sys, std.test.Asserts } {
+    let dir: str = "${real_path(env_get("TMPDIR") ?? "/tmp")}/pib-work-$name-${random_hex(4)}"
+    let made: WorkRun = sh_in("/", "mkdir '$dir' && cd '$dir' && mkdir work && cd work && git init -q -b main && git config user.name tester && git config user.email tester@example.invalid && printf 'one\\ntwo\\nthree\\n' > a.txt && printf 'keep\\n' > b.txt && { seq 1 20; } > n.txt && printf 'cache/\\n' > .gitignore && git add . && git commit -qm first && git worktree add -q -b pib/t1-abc '$dir/wt' HEAD")
+    must(made.ok, "the case could not be made")
+    (dir, WorkSpot { worktree: "$dir/wt", branch: "pib/t1-abc" })
+}
+
+/// Takes a test folder away, when the test has passed.
+priv fn cleanup(dir: str) needs { Sys } {
+    let _ = sh_in("/", "rm -rf '$dir'")
+}
+
+/// Everything of a folder that may not change while pib looks at it or refuses: its status, HEAD, the
+/// branches that are not pib's, its index, and every file, byte by byte.
+priv fn fingerprint(repo: str) -> str needs { Sys, std.test.Asserts } {
+    let said: WorkRun = sh_in(repo, "GIT_OPTIONAL_LOCKS=0 git status --porcelain=v1 -z --untracked-files=all --ignored; git rev-parse HEAD; git for-each-ref --exclude='refs/heads/pib/*'; cksum .git/index; find . -path ./.git -prune -o -type f -exec cksum {} + | sort")
+    must(said.ok, "the fingerprint could not be made")
+    said.out
+}
+
+/// Fails the test with `why` when `ok` is false.
+priv fn must(ok: bool, why: str) needs { std.test.Asserts } {
+    if !ok { std.test.assert_eq(why, "ok", "text") }
+}
+
+/// Asserts that `got` is `want`, showing both when it is not.
+priv fn same_as(got: str, want: str) needs { std.test.Asserts } {
+    if got != want { std.test.assert_eq("\n$got\n", "\n$want\n", "text") }
+}
+
+priv fn file_text(path: str) -> str needs { Sys } {
+    try {
+        std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+    } catch {
+        std.sys.IoError { .. } => "(none)",
+    }
+}
+
+priv fn shown(sh: WorkRun) -> str { sh.out.trim().clone() }
+
+test "what a thread changed is seen whole, committed or not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("whole")
+        sh_in("$dir/wt", "printf 'four\\n' >> a.txt; printf 'new\\n' > c.txt; rm b.txt; printf '\\000\\001\\002' > bin.dat")
+        let d: WorkDiff = match work_diff(w.clone()) {
+            .Ok(found) => found,
+            .Err(why) => { must(false, why); return },
+        }
+        let kinds: Vec<str> = []
+        for f in d.files { kinds.push("${f.kind} ${f.path} +${f.added} -${f.removed}${if f.text { "" } else { " binary" }}") }
+        same_as(std.text.join(kinds, " | "), "M a.txt +1 -0 | D b.txt +0 -1 | A bin.dat +0 -0 binary | A c.txt +1 -0")
+        assert d.patch.len() > 0 && d.ignored_count == 0
+        // Committed by the thread itself, and then renamed: the diff still counts from where it started.
+        sh_in("$dir/wt", "git add -A && git commit -qm moved && git mv n.txt m.txt && echo 21 >> m.txt")
+        let again: WorkDiff = match work_diff(w.clone()) {
+            .Ok(found) => found,
+            .Err(why) => { must(false, why); return },
+        }
+        let moved: Vec<str> = []
+        for f in again.files { if f.kind == "R" { moved.push("${f.from} -> ${f.path} +${f.added} -${f.removed}") } }
+        same_as(std.text.join(moved, " | "), "n.txt -> m.txt +1 -0")
+        assert work_note(w.clone()).starts_with("Some of its work is committed on pib/t1-abc")
+        cleanup(dir)
+    }
+}
+
+test "apply puts the changes in a clean folder and commits nothing" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("clean")
+        sh_in("$dir/wt", "printf 'four\\n' >> a.txt; printf 'new\\n' > c.txt; rm b.txt; mkdir -p d && printf 'x\\n' > d/e.txt")
+        let head: str = shown(sh_in("$dir/work", "git rev-parse HEAD"))
+        let applied: WorkApplied = work_apply(w.clone())
+        must(applied.state == "applied", applied.text)
+        same_as(file_text("$dir/work/a.txt"), "one\ntwo\nthree\nfour\n")
+        same_as(file_text("$dir/work/c.txt"), "new\n")
+        same_as(file_text("$dir/work/d/e.txt"), "x\n")
+        assert file_text("$dir/work/b.txt") == "(none)"
+        assert shown(sh_in("$dir/work", "git rev-parse HEAD")) == head
+        assert shown(sh_in("$dir/work", "git diff --cached --quiet && echo none")) == "none"
+        assert applied.text.contains("Nothing is committed") && applied.text.contains("pib/t1-abc stays")
+        assert shown(sh_in(dir, "test -d '$dir/wt' && echo yes")) == "yes"
+        cleanup(dir)
+    }
+}
+
+test "apply leaves alone the files and the index of your folder that the thread does not touch" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("unrelated")
+        sh_in("$dir/wt", "printf 'new\\n' > c.txt")
+        sh_in("$dir/work", "printf 'staged\\n' > s.txt && git add s.txt && printf 'mine\\n' > mine.txt")
+        let before: str = shown(sh_in("$dir/work", "git diff --cached --name-only; cksum s.txt mine.txt"))
+        assert work_apply(w.clone()).state == "applied"
+        assert file_text("$dir/work/c.txt") == "new\n"
+        same_as(shown(sh_in("$dir/work", "git diff --cached --name-only; cksum s.txt mine.txt")), before)
+        cleanup(dir)
+    }
+}
+
+test "apply refuses a file that your folder also changes, and leaves everything byte for byte" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("clash")
+        sh_in("$dir/wt", "printf 'four\\n' >> a.txt")
+        sh_in("$dir/work", "printf 'mine\\n' >> a.txt")
+        let before: str = fingerprint("$dir/work")
+        let refused: WorkApplied = work_apply(w.clone())
+        must(refused.state == "blocked", refused.text)
+        assert refused.text.contains("a.txt") && refused.text.contains("Nothing was applied")
+        same_as(fingerprint("$dir/work"), before)
+        assert shown(sh_in(dir, "test -d '$dir/wt' && echo yes")) == "yes"
+        cleanup(dir)
+    }
+}
+
+test "after new commits it applies when the lines are apart, and is committed on its branch when not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("moved")
+        sh_in("$dir/wt", "{ echo first; seq 2 20; } > n.txt")
+        // Your folder moved on at the other end of the file: the change still fits.
+        sh_in("$dir/work", "{ seq 1 19; echo last; } > n.txt && git commit -qam last")
+        let far: WorkApplied = work_apply(w.clone())
+        must(far.state == "applied", far.text)
+        same_as(file_text("$dir/work/n.txt"), "first\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\nlast\n")
+        // Now your folder changes the lines that the thread changed: it does not fit.
+        sh_in("$dir/work", "{ echo other; seq 2 20; } > n.txt && git commit -qam other")
+        sh_in("$dir/wt", "{ echo second; seq 2 20; } > n.txt")
+        let before: str = fingerprint("$dir/work")
+        let moved: WorkApplied = work_apply(w.clone())
+        must(moved.state == "moved_on", moved.text)
+        assert moved.branch == "pib/t1-abc"
+        assert moved.text.contains("merge or cherry-pick") && moved.text.contains("did not change")
+        same_as(shown(sh_in("$dir/work", "git show pib/t1-abc:n.txt | head -1")), "second")
+        same_as(shown(sh_in("$dir/work", "git log -1 --format=%s pib/t1-abc")), "Work of pib/t1-abc from ${shown(sh_in("$dir/work", "git rev-parse --short=7 HEAD~2"))}")
+        // The folder, its index and its branches are as they were: only the thread's branch is new.
+        same_as(fingerprint("$dir/work"), before)
+        cleanup(dir)
+    }
+}
+
+test "a thread that committed by itself and one that did not both come in" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("committed")
+        sh_in("$dir/wt", "printf 'c\\n' > c.txt && git add c.txt && git commit -qm c; printf 'u\\n' > u.txt")
+        assert work_apply(w.clone()).state == "applied"
+        assert file_text("$dir/work/c.txt") == "c\n" && file_text("$dir/work/u.txt") == "u\n"
+        assert shown(sh_in("$dir/work", "git rev-list --count HEAD")) == "1"
+        cleanup(dir)
+    }
+}
+
+test "discard names what goes, then removes the worktree and its branch and nothing else" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("discard")
+        sh_in("$dir/wt", "printf 'four\\n' >> a.txt; git commit -qam four; printf 'x\\n' > u.txt; mkdir cache && printf 'x\\n' > cache/big.bin")
+        let plan: str = match work_discard_plan(w.clone()) {
+            .Ok(text) => text,
+            .Err(why) => { must(false, why); return },
+        }
+        must(plan.contains("1 commit on pib/t1-abc") && plan.contains("cache/") && plan.contains("u.txt") && plan.contains("do not change"), plan)
+        let before: str = fingerprint("$dir/work")
+        let gone: WorkDropped = work_discard(w.clone())
+        must(gone.done, gone.text)
+        assert shown(sh_in(dir, "test -e '$dir/wt' && echo yes || echo no")) == "no"
+        assert shown(sh_in("$dir/work", "git branch --list pib/t1-abc")) == ""
+        // Only the worktree and its branch went: the folder is as it was.
+        same_as(fingerprint("$dir/work"), before)
+        cleanup(dir)
+    }
+}
+
+test "what pib did not make is never removed, and a gone worktree is said to be gone" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("refuse")
+        let refused: WorkDropped = work_discard(WorkSpot { worktree: "$dir/work", branch: "main" })
+        must(!refused.done && refused.text.contains("is not a worktree that pib made"), refused.text)
+        let branch: WorkDropped = work_discard(WorkSpot { worktree: "$dir/wt", branch: "main" })
+        must(!branch.done && branch.text.contains("not a branch that pib made"), branch.text)
+        assert shown(sh_in("$dir/work", "git rev-parse --verify -q main")) != ""
+        assert shown(sh_in(dir, "test -e '$dir/wt' && echo yes")) == "yes"
+        cleanup("$dir/wt")
+        assert work_apply(w.clone()).state == "gone"
+        assert work_diff(w.clone()) is .Err(_)
+        assert work_note(w.clone()).starts_with("Its worktree is gone")
+        cleanup(dir)
+    }
+}
+
+test "a repository that names a program for git to run is not looked at" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = worktree_case("programs")
+        sh_in("$dir/work", "git config filter.shout.clean 'tr a-z A-Z'")
+        assert work_diff(w.clone()) is .Err(_)
+        assert work_apply(w.clone()).state == "gone"
+        sh_in("$dir/work", "git config --unset filter.shout.clean")
+        assert work_diff(w.clone()) is .Ok(_)
+        cleanup(dir)
+    }
+}
