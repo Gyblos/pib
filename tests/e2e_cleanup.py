@@ -16,7 +16,7 @@ def made(box, *tasks, title="the work"):
         desk(box)
         git(box, "init", "-q", "-b", "main")
         box.write(".gitignore", "node_modules/\n.env\n"), box.write("seed.txt", "seed\n"), box.write("package.json", "{}")
-        git(box, "add", "-A"), git(box, "commit", "-qm", "seed")
+        git(box, "add", "-A"), git(box, "-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "seed")
     before = set(trees(box))
     jobs = [call("thread_spawn", task=scn(call("bash", command=c), say("done")), name=f"n{k}", worktree=True) for k, c in enumerate(tasks)]
     box.pib("-p", "--threads", title + " " + scn({"parallel": jobs}, call("thread_wait"), say("END")))
