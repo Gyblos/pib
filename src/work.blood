@@ -425,16 +425,23 @@ pub fn work_apply(w: WorkSpot) -> WorkApplied needs { Sys } {
         .Ok(list) => list,
         .Err(why) => return WorkApplied { state: "failed", text: "Nothing was applied: $why." },
     }
+    let file: str = match work_patch_file(w.clone(), diff.patch.clone()) {
+        .Ok(f) => f,
+        .Err(why) => return WorkApplied { state: "failed", text: "Nothing was applied: $why." },
+    }
+    // Applied already, as it is here: then the patch runs backwards, and nothing needs doing.
+    let there: bool = work_git_changes(repo.clone(), ["apply", "--reverse", "--check", file.clone()]).is_ok()
     let clash: Vec<str> = []
     for p in work_paths(diff.files.clone()) {
         if own.contains(p) && !clash.contains(p) { clash.push(p.clone()) }
     }
-    if clash.len() > 0 {
-        return WorkApplied { state: "blocked", text: "Nothing was applied: your folder also changes ${work_names(clash, 10)}. Commit, stash or undo those first, then /apply again." }
+    if there {
+        work_drop_file(file.clone())
+        return WorkApplied { state: "already", text: "Nothing was applied: these changes are in your folder already." }
     }
-    let file: str = match work_patch_file(w.clone(), diff.patch.clone()) {
-        .Ok(f) => f,
-        .Err(why) => return WorkApplied { state: "failed", text: "Nothing was applied: $why." },
+    if clash.len() > 0 {
+        work_drop_file(file.clone())
+        return WorkApplied { state: "blocked", text: "Nothing was applied: your folder also changes ${work_names(clash, 10)}. Commit, stash or undo those first, then /apply again." }
     }
     let checked: Result<str, str> = work_git_changes(repo.clone(), ["apply", "--check", file.clone()])
     if checked is .Err(why) {
@@ -526,4 +533,18 @@ pub fn work_summary(w: WorkSpot) -> str needs { Sys } {
         },
         .Err(_) => "",
     }
+}
+
+/// Your folder's diff against its last commit, for the files `paths` only: what a thread that works in your
+/// folder is known to have changed. Nothing is written, and a repository that names programs is not looked at.
+pub fn folder_diff(cwd: str, paths: Vec<str>) -> Result<str, str> needs { Sys } {
+    let top: Said = work_git(cwd.clone(), ["rev-parse", "--show-toplevel"], QUICK_MS)
+    if !top.ok { return .Err("your folder is not in a git repository") }
+    let names: str = work_names_programs(cwd.clone())
+    if names.len() > 0 { return .Err("pib does not look at this repository, because $names, and git would run that") }
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--"]
+    for p in paths { args.push(p.clone()) }
+    let said: Said = work_git(cwd, args, WORK_LIMIT_MS)
+    if !said.ok { return .Err("git could not show the diff") }
+    .Ok(std.text.from_utf8_lossy(said.out.view_of()))
 }

@@ -3,6 +3,8 @@ what the user does with it. `e2e.py` runs these too."""
 import glob, json, os, re, subprocess
 
 from e2e import call, results, say, scn
+from e2e_columns import COLUMNS, WIDE
+from e2e_crew import ENTER, end, start
 
 
 def git(box, *args):
@@ -129,9 +131,6 @@ def test_tui_megacook_candidates(box):
 def test_tui_columns_work_keys(box):
     """In the view with columns, Right goes to the threads: `d` shows what a thread changed, `D` says what
     discarding would remove, and `a` puts it in the folder."""
-    from e2e_columns import COLUMNS, WIDE
-    from e2e_crew import ENTER, end, start
-
     repo(box)
     t, see = start(box, **WIDE)
     t.send(COLUMNS)
@@ -151,3 +150,26 @@ def test_tui_columns_work_keys(box):
     assert box.read("made.txt") == "made\n" and box.read("value.txt") == "200\n"
     end(t)
     assert len(worktrees(box)) == 1, worktrees(box)
+
+
+def test_tui_work_in_the_folder(box):
+    """A thread that works in your folder has no worktree: `/diff` names the files pib saw it change and shows your
+    folder's diff for them, and `/apply` and `/discard` say there is nothing to take out of one."""
+    before = repo(box)
+    inplace = scn(call("bash", command="echo 300 > value.txt"), say("wrote it in place"))
+    t = box.term(rows=50)
+    assert t.wait_for(r"/help", 10), t.screen.text()
+    t.send("in place: " + scn(call("thread_spawn", name="inplace", task=inplace), call("thread_wait"), say("END")) + "\r")
+    assert t.wait_for(r"END\s*\n", 30), t.screen.text()
+    # The thread did write into the folder: what `/diff` and `/apply` do from here must leave that as it is.
+    after = snapshot(box)
+    assert after != before and box.read("value.txt") == "300\n"
+    t.send("/diff t1\r")
+    assert t.wait_for(r"t1 works in your folder, so it has no worktree", 10), t.screen.text()
+    assert t.wait_for(r"Files pib saw it change: value\.txt", 5) and t.wait_for(r"\+300", 5), t.screen.text()
+    assert snapshot(box) == after, "/diff changed the folder"
+    t.send("/apply t1\r")
+    assert t.wait_for(r"has no worktree to apply", 10), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    assert snapshot(box) == after and worktrees(box) == []

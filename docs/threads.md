@@ -209,7 +209,8 @@ A thread with `worktree: true` works on a branch of its own, `pib/...`, in a wor
 - When the work no longer fits your folder, for instance because you committed changes to the same lines after the thread started, `/apply` changes nothing in your folder either. It commits the work on the thread's branch instead, and says so: merge it or cherry-pick it from there.
 - `/discard` asks first and names what goes: the files that changed, the commits on its branch, and the files that git ignores in the worktree, such as `node_modules`. Committed work goes with the branch unless you have merged it. It removes only a worktree and a branch that pib made; your folder, index and branches stay as they are.
 - A thread's report says whether its work is committed, and where.
-- Threads that share your folder have no worktree: there is nothing to apply, and `/diff` says so.
+- Threads that work in your folder have no worktree: there is nothing to apply or discard. `/diff` names the files that pib saw them change, and shows your folder's diff for those files.
+- If the changes are in your folder already, `/apply` says so and changes nothing.
 
 Good to know:
 

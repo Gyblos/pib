@@ -77,6 +77,40 @@ priv fn diff_text(id: str, d: WorkDiff, busy: bool) -> str {
     std.text.join(out, "\n")
 }
 
+/// What `/diff` says of a thread that works in your folder: the files that pib saw it change, and your
+/// folder's diff for them. Nothing is applied or removed, since those files are yours already.
+fn folder_text(ui: Ui, h: Hub, i: u64) -> str needs { Sys } {
+    let id: str = h.threads[i].id.clone()
+    let files: Vec<str> = []
+    for c in ui.crew.ledger.claims {
+        if c.who == id && !files.contains(c.file.path) { files.push(c.file.path.clone()) }
+    }
+    if files.len() == 0 { return "$id works in your folder, so it has no worktree, and pib saw no file change of its own." }
+    // Named as they are in the folder; git gets the full paths.
+    let folder: str = real_path(h.threads[i].cwd.clone())
+    let names: Vec<str> = []
+    for f in files.clone() { names.push(if f.starts_with("$folder/") { f[folder.len() + 1..].clone() } else { f.clone() }) }
+    let head: str = "$id works in your folder, so it has no worktree. Files pib saw it change: ${std.text.join(names, ", ")}. Your folder's diff for them:"
+    match folder_diff(h.threads[i].cwd.clone(), files) {
+        .Ok(text) => if text.trim().len() == 0 { "$head\n(none: they are as they were in your last commit)" } else { "$head\n${std.text.join(lines_shown(text), "\n")}" },
+        .Err(why) => "$head\n$why",
+    }
+}
+
+/// The first lines of a text that are shown in the transcript, and a note of how many are left out.
+priv fn lines_shown(text: str) -> Vec<str> {
+    let lines: Vec<str> = std.text.split(text.trim(), "\n")
+    let out: Vec<str> = []
+    for k in 0..lines.len() {
+        if k >= SHOWN_PATCH_LINES {
+            out.push("… ${lines.len() - k} more lines are left out.")
+            break
+        }
+        out.push(lines[k].clone())
+    }
+    out
+}
+
 /// Runs `/diff`, `/apply` or `/discard` for the thread that `rest` names. Those that change something
 /// need the thread to be done, and `/discard` removes nothing unless it is told `yes`.
 fn work_command(mut ui: Ui, h: Hub, command: str, rest: str) needs { Sys } {
@@ -100,7 +134,11 @@ fn work_command(mut ui: Ui, h: Hub, command: str, rest: str) needs { Sys } {
     }
     let id: str = h.threads[i].id.clone()
     if h.threads[i].worktree.len() == 0 {
-        ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree to $verb: its changes are in the files themselves.")
+        if command == "/diff" {
+            ui_say(mut ui, DIM, "  ", folder_text(ui, h, i))
+        } else {
+            ui_say(mut ui, DIM, "  ", "$id works in your folder, so it has no worktree to $verb: its changes are in the files themselves.")
+        }
         return
     }
     let spot: WorkSpot = work_spot_of(h.threads[i])
@@ -123,7 +161,7 @@ fn work_command(mut ui: Ui, h: Hub, command: str, rest: str) needs { Sys } {
     }
     if command == "/apply" {
         let done: WorkApplied = work_apply(spot)
-        ui_say(mut ui, if done.state == "applied" { GOOD } else if done.state == "nothing" { DIM } else { WARN }, "  ", done.text)
+        ui_say(mut ui, if done.state == "applied" { GOOD } else if done.state == "nothing" || done.state == "already" { DIM } else { WARN }, "  ", done.text)
         return
     }
     if words.len() < 2 || words[1] != "yes" {
