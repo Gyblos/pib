@@ -31,6 +31,8 @@ struct Page {
     told: Vec<(str, u64)> = []
     partial: str = ""
     musing: bool = false
+    trouble: str = ""
+    retries: u64 = 0
     flow: MarkdownFlow = MarkdownFlow {}
     running: Vec<ToolCall> = []
     turn: Turn = Turn {}
@@ -163,6 +165,8 @@ fn swap_page(mut ui: Ui, mut p: Page) {
     p.compact = std.mem.replace(mut ui.compact, p.compact)
     p.printed = std.mem.replace(mut ui.printed, p.printed)
     p.musing = std.mem.replace(mut ui.musing, p.musing)
+    p.retries = std.mem.replace(mut ui.retries, p.retries)
+    p.trouble = std.mem.replace(mut ui.trouble, std.mem.replace(mut p.trouble, ""))
     p.steering = std.mem.replace(mut ui.steering, p.steering)
     p.busy_since = std.mem.replace(mut ui.busy_since, p.busy_since)
     p.replaying = std.mem.replace(mut ui.replaying, p.replaying)
