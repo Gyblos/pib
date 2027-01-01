@@ -238,7 +238,7 @@ Good to know:
 - A repository whose own configuration names programs that git would run (`filter.*` such as Git LFS set up in the repository) is not looked at, and the command says why.
 - A worktree that was removed by hand, or that the thread turned into something else, is reported as gone.
 - Git runs in the background: the interface keeps going while a look, a check or an apply takes its time, one step at a time. `/apply` and `/discard` check again that the thread is not at work before they change anything.
-- After `/apply`, the next `/apply` of the same thread counts from the commit the worktree started from, not from what was applied: changes from the first time are then seen as a clash with your folder. Nothing is lost. Apply the new work by hand, or `/discard` the thread when you are done.
+- You can `/apply` again when the thread has gone on. It brings what changed since the last time, whether you committed that or not. Files of the first time that you undid come back, and those that you changed stay as you left them: when the thread changed one of those again, pib names it and applies nothing. What it needs to know this is kept beside the worktree, and goes with it.
 
 ### The candidates of a megacook
 

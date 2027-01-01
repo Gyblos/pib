@@ -367,7 +367,7 @@ test "a look leaves nothing in the repository: neither copies of the files nor w
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let (dir, w) = worktree_case("traces")
         sh_in("$dir/wt", "head -c 300000 /dev/urandom > big.bin; printf 'four\\n' >> a.txt")
-        let kept: str = "find '$dir/work/.git/objects' -type f | sort; ls '$dir/work/.git/worktrees/wt' | grep pib; true"
+        let kept: str = "find '$dir/work/.git/objects' -type f | sort; ls '$dir/work/.git/worktrees/wt' | grep pib-look; true"
         let before: str = shown(sh_in(dir, kept))
         assert work_status(w.clone()).starts_with("Its work is not committed: 2 files")
         let d: WorkDiff = match work_diff(w.clone()) {
@@ -387,4 +387,94 @@ test "a look leaves nothing in the repository: neither copies of the files nor w
 test "the card of the candidates is text for the terminal: who reads JSON gets no event without a type for it" {
     let data: std.json.Value = j_parse("{\"kind\":\"cook\",\"state\":\"\"}") ?? .Null
     assert hub_json(HubEvent { thread: "t3", kind: "work", data, text: "megacook · 3 candidates" }) == ""
+}
+
+/// A worktree whose first work is in the folder already, by `/apply`: a changed line, a new file and one that went.
+priv fn applied_case(name: str) -> (str, WorkSpot) needs { Sys, std.test.Asserts } {
+    let (dir, w) = worktree_case(name)
+    sh_in("$dir/wt", "printf 'four\\n' >> a.txt; echo 21 >> n.txt; printf 'new\\n' > c.txt; rm b.txt")
+    let first: WorkApplied = work_apply(w.clone())
+    must(first.state == "applied", first.text)
+    (dir, w)
+}
+
+test "a second apply brings what the thread did after the first, committed in your folder or not" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for committed in [false, true] {
+            let (dir, w) = applied_case("second")
+            let again: WorkApplied = work_apply(w.clone())
+            must(again.state == "already", again.text)
+            if committed { must(sh_in("$dir/work", "git add -A && git commit -qm took").ok, "the folder could not commit") }
+            sh_in("$dir/wt", "printf 'five\\n' >> a.txt; printf 'newer\\n' >> c.txt; printf 'third\\n' > d.txt; git add -A; git commit -qm more")
+            let second: WorkApplied = work_apply(w.clone())
+            must(second.state == "applied", second.text)
+            must(second.text.starts_with("Applied 3 files, changed since the last /apply, to your folder"), second.text)
+            assert second.files.len() == 3
+            same_as(file_text("$dir/work/a.txt"), "one\ntwo\nthree\nfour\nfive\n")
+            same_as(file_text("$dir/work/c.txt"), "new\nnewer\n")
+            same_as(file_text("$dir/work/d.txt"), "third\n")
+            // And a third one, which takes back a file that the first had brought.
+            sh_in("$dir/wt", "rm c.txt")
+            let third: WorkApplied = work_apply(w.clone())
+            must(third.state == "applied", third.text)
+            assert file_text("$dir/work/c.txt") == "(none)"
+            must(work_apply(w.clone()).text.contains("nothing new since the last /apply"), "it forgot what it had applied")
+            cleanup(dir)
+        }
+    }
+}
+
+test "a second apply leaves alone what you changed after the first" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        // In a file that the thread changes again, in one of the first that it leaves alone, and in one of your own.
+        for (mine, state, named) in [("echo mine >> c.txt", "blocked", "c.txt"), ("{ echo 0; cat n.txt; } > t && mv t n.txt", "applied", ""), ("echo mine > d.txt", "blocked", "d.txt")] {
+            let (dir, w) = applied_case("mine")
+            must(sh_in("$dir/work", mine).ok, "the folder could not change")
+            sh_in("$dir/wt", "printf 'newer\\n' >> c.txt; printf 'third\\n' > d.txt")
+            let before: str = fingerprint("$dir/work")
+            let second: WorkApplied = work_apply(w.clone())
+            must(second.state == state, "$mine: ${second.text}")
+            if state == "blocked" {
+                must(second.text.contains(named), second.text)
+                same_as(fingerprint("$dir/work"), before)
+            } else {
+                assert file_text("$dir/work/n.txt").starts_with("0\n1\n2\n") && file_text("$dir/work/n.txt").ends_with("\n20\n21\n")
+                same_as(file_text("$dir/work/d.txt"), "third\n")
+            }
+            cleanup(dir)
+        }
+    }
+}
+
+test "what you undid of the first apply comes back with the next one, and the rest is not touched" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = applied_case("part")
+        // One file goes back, another is rewritten, and the thread takes a third one away.
+        must(sh_in("$dir/work", "git checkout -q a.txt && echo mine > n.txt").ok, "the folder could not change")
+        sh_in("$dir/wt", "rm c.txt")
+        let second: WorkApplied = work_apply(w.clone())
+        must(second.state == "applied" && second.files.len() == 2, second.text)
+        same_as(file_text("$dir/work/a.txt"), "one\ntwo\nthree\nfour\n")
+        same_as(file_text("$dir/work/n.txt"), "mine\n")
+        assert file_text("$dir/work/c.txt") == "(none)"
+        cleanup(dir)
+    }
+}
+
+test "after you undo the first apply, the next one brings everything" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let (dir, w) = applied_case("undone")
+        must(sh_in("$dir/work", "git checkout -q . && rm c.txt").ok, "the folder could not go back")
+        sh_in("$dir/wt", "printf 'third\\n' > d.txt")
+        let second: WorkApplied = work_apply(w.clone())
+        must(second.state == "applied" && second.files.len() == 5, second.text)
+        same_as(file_text("$dir/work/a.txt"), "one\ntwo\nthree\nfour\n")
+        same_as(file_text("$dir/work/c.txt"), "new\n")
+        assert file_text("$dir/work/b.txt") == "(none)"
+        // What pib kept to count from goes with the worktree.
+        let dropped: WorkDropped = work_discard(w.clone())
+        must(dropped.done, dropped.text)
+        assert shown(sh_in(dir, "ls work/.git/worktrees 2>/dev/null; ls work/.git | grep pib; true")) == ""
+        cleanup(dir)
+    }
 }

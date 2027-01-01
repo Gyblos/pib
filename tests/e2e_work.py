@@ -311,3 +311,23 @@ def test_work_report_does_not_wait_for_git(box):
     p = box.pib("-p", "--threads", scn(call("thread_spawn", task=scn(call("bash", command="echo b > loose.txt"), say("the report")), name="wt", worktree=True), call("thread_wait"), say("END")))
     assert "END" in p.stdout and "the report" in results(box.mock.requests()), p.stdout
     assert time.time() - began < 15, time.time() - began
+
+
+def test_tui_work_second_apply(box):
+    """A thread goes on after `/apply`, and the next one brings only what is new."""
+    repo(box)
+    t = thread_in(box, "echo 200 > value.txt; echo made > made.txt")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"Applied 2 files to your folder", 15), t.screen.text()
+    t.send("/go t1\r")
+    assert t.wait_for(r"Write to it", 5), t.screen.text()
+    t.send(scn(call("bash", command="echo more >> made.txt; echo third > third.txt"), say("went on")) + "\r")
+    assert t.wait_for(r"\n\s*went on\s*\n", 15), t.screen.text()
+    t.send("/main\r")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"Applied 2 files, changed since the last /apply, to your folder", 15), t.screen.text()
+    assert (box.read("value.txt"), box.read("made.txt"), box.read("third.txt"), box.read("mine.txt")) == ("200\n", "made\nmore\n", "third\n", "one\ntwo\n")
+    t.send("/apply t1\r")
+    assert t.wait_for(r"nothing new since the last /apply", 15), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
