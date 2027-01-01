@@ -972,6 +972,57 @@ def test_provider_without_a_key(box):
     assert "mock-model" in listed and "openai " in listed and "azure " in listed and "google " not in listed, listed
 
 
+def test_claude_takes_so_many_unions(box):
+    """An early Claude refuses more than 16 parameters of several types: what does not fit goes as it is, at the first try."""
+    import http.server
+    import threading
+
+    seen = []
+
+    def unions(s):
+        inside = s.get("anyOf", []) + list(s.get("properties", {}).values()) + [s[k] for k in ("items",) if k in s]
+        return ("anyOf" in s or isinstance(s.get("type"), list)) + sum(unions(x) for x in inside)
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+            events = [
+                {"type": "message_start", "message": {"id": "m", "role": "assistant", "content": [], "usage": {"input_tokens": 5, "output_tokens": 1}}},
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "fine"}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+                {"type": "message_stop"},
+            ]
+            body = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}", "api": "anthropic-messages", "apiKey": "k",
+            "compat": {"supportsStrictTools": True}, "models": [{"id": "claude-haiku-5-5"}, {"id": "claude-sonnet-5-6"}],
+        }
+        box.write("models.json", {"providers": {"c": provider}}, box.agent)
+        for model, all_strict in (("claude-haiku-5-5", False), ("claude-sonnet-5-6", True)):
+            seen.clear()
+            box.pib("-p", "--no-session", "--threads", "--tools", "+grep,+find,+ls", "--model", f"c/{model}", "hi")
+            assert len(seen) == 1, (model, len(seen))
+            strict = {t["name"]: unions(t["input_schema"]) for t in seen[0]["tools"] if t.get("strict")}
+            assert {"read", "bash", "edit", "write"} <= set(strict), strict
+            assert (len(strict) == len(seen[0]["tools"])) == all_strict and (sum(strict.values()) > 16) == all_strict, (model, strict)
+    finally:
+        server.shutdown()
+
+
 def test_strict_tools_refused(box):
     """Tools are sent as strict, and once more without that when the provider cannot take them."""
     import http.server

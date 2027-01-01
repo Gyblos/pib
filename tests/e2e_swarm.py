@@ -267,6 +267,20 @@ def test_swarm_all_or_none(box):
     assert "None was started. Agent 2:" in seen and "a." not in [r for r in seen.split("\n")], (out, err, seen)
 
 
+def test_swarm_file_cwd(box):
+    """A file is no folder to work in, and none of the others starts. A link to a folder is one."""
+    with open(os.path.join(box.work, "notes"), "w") as f:
+        f.write("x")
+    os.mkdir(os.path.join(box.work, "sub"))
+    os.symlink("sub", os.path.join(box.work, "link"))
+    for place, started in (("notes", False), ("link", True)):
+        jobs = [agent("a.", "a"), {**agent("b.", "b"), "cwd": place}]
+        out, err = start(box, "swarm it 2 " + scn(call("thread_swarm", agents=jobs), say("END"), say("END"))).communicate(timeout=20)
+        seen = results(box.mock.requests()[-3:])
+        assert ("None was started. Agent 2: It is a file and not a directory" in seen) != started, (place, out, err, seen)
+        assert ("(t2), done" in seen) == started, (place, out, err, seen)
+
+
 def test_swarm_word_is_not_forgotten(box):
     """A model that answers without starting them is told once more, and then the user hears of it."""
     out, err = start(box, "swarm it " + scn(say("I would rather not"), say("no"), say("never"))).communicate(timeout=20)

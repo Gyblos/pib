@@ -168,6 +168,65 @@ pub fn strict_schema(schema: str, claude: bool) -> Option<str> {
     .Some(w.finish())
 }
 
+/// What one request to Claude may still have of what makes strict tools slow to prepare.
+struct StrictRoom {
+    tools: u64
+    /// Parameters of more than one type, as every optional one is in its strict form.
+    unions: u64
+}
+
+/// The room that `model` starts with. Up to version 5.5 Claude refuses a request with more than this;
+/// later ones only count the tools. An id without a version is taken for an early one.
+fn strict_room(model: str) -> StrictRoom {
+    let id: str = std.text.lower(model)
+    let version: Vec<u64> = []
+    for part in std.text.split(std.text.replace(id[find_at(id, "claude", 0) ?? 0..].clone(), ".", "-"), "-") {
+        // `claude-haiku-4-5-20251001` ends in a date.
+        let n: u64 = if part.len() < 3 { std.text.parse_u64(part) ?? 1000 } else { 1000 }
+        if n < 1000 { version.push(n) } else if version.len() > 0 { break }
+    }
+    let (major, minor): (u64, u64) = (if version.len() > 0 { version[0] } else { 0 }, if version.len() > 1 { version[1] } else { 0 })
+    if major > 5 || major == 5 && minor > 5 { StrictRoom { tools: 256, unions: 1000000 } } else { StrictRoom { tools: 20, unions: 16 } }
+}
+
+/// How many parameters of more than one type a strict schema has, at any depth.
+priv fn unions_in(v: std.json.Value) -> u64 {
+    let count: u64 = 0
+    if v.get_view("type") is .Some(t) && j_len(t) > 0 { count += 1 }
+    if v.get_view("anyOf") is .Some(options) {
+        count += 1
+        for i in 0..j_len(options) { if options.at_view(i) is .Some(option) { count += unions_in(option) } }
+    }
+    if v.get_view("items") is .Some(item) { count += unions_in(item) }
+    if v.get_view("properties") is .Some(p) && p is .Object { keys: _, values: fields } {
+        for i in 0..fields.len() { count += unions_in(fields.get(i)) }
+    }
+    count
+}
+
+/// The strict form of a tool for Claude, which takes its part of `room`, or "" when it has none or does
+/// not fit: that tool goes as it is, and the others stay strict.
+fn claude_strict(schema: str, mut room: StrictRoom) -> str {
+    let tight: str = strict_schema(schema, true) ?? return ""
+    let unions: u64 = unions_in(j_parse(tight) ?? return "")
+    if room.tools == 0 || unions > room.unions { return "" }
+    room.tools -= 1
+    room.unions -= unions
+    tight
+}
+
+test "what does not fit in a request to an early Claude goes as it is" {
+    let two: str = r#"{"type":"object","properties":{"a":{"type":"string"},"l":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}}}}},"required":["l"]}"#
+    let none: str = r#"{"type":"object","properties":{}}"#
+    let room: StrictRoom = strict_room("claude-haiku-5-5")
+    for i in 0..8 { assert claude_strict(two, mut room).len() > 0 }
+    assert claude_strict(two, mut room).len() == 0 && claude_strict(none, mut room).len() > 0
+    for i in 0..20 { claude_strict(none, mut room) }
+    assert room.tools == 0 && claude_strict(none, mut room).len() == 0
+    for early in ["claude-opus-5", "claude-fable-5-2", "anthropic/claude-opus-5.5", "claude-haiku-4-5-20251001", "claude-3-7-sonnet-20250219", "claude-mythos-preview", "mine"] { assert strict_room(early).unions == 16 }
+    for later in ["claude-opus-5-6", "claude-sonnet-5-6-20261101", "anthropic/claude-sonnet-5.6", "us.anthropic.claude-opus-6", "claude-opus-6-1"] { assert strict_room(later).tools == 256 }
+}
+
 test "optional properties become nullable and everything is required" {
     let plain: str = r#"{"type":"object","properties":{"a":{"type":"string"},"n":{"type":"number","description":"d"},"l":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"]}}},"required":["a","l"]}"#
     assert (strict_schema(plain, true) ?? "") == r#"{"type":"object","properties":{"a":{"type":"string"},"n":{"anyOf":[{"type":"number","description":"d"},{"type":"null"}]},"l":{"type":"array","items":{"type":"object","properties":{"x":{"type":"string"}},"required":["x"],"additionalProperties":false}}},"required":["a","n","l"],"additionalProperties":false}"#

@@ -8,6 +8,11 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 - **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#99](https://github.com/gilbertsahumada/pib/pull/99))
 
+### Fixed
+
+- With `grep`, `find` and `ls` on, or plugins with many optional parameters, Claude models up to 5.5 refused the first request of each session, and after that no tool had its arguments checked. Now the request fits, and only the tools that are too many go unchecked. ([#101](https://github.com/gilbertsahumada/pib/pull/101))
+- A swarm with a file as the folder of one agent started the others and lost that one. Now none starts, and the model is told why. ([#101](https://github.com/gilbertsahumada/pib/pull/101))
+
 ## 0.1.3-alpha (2027-01-01)
 
 ### New

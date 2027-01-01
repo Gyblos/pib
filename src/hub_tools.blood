@@ -370,12 +370,7 @@ fn spawn_problem(h: Hub, i: u64, args: std.json.Value) -> str needs { std.sys.Fs
     if h.threads.len() > THREAD_LIMIT { return "This session has started $THREAD_LIMIT threads, which is the limit" }
     if thread_model(h, i, args) is .Err(why) { return why }
     let cwd: str = thread_place(h, i, args)
-    let there: bool = try {
-        std.sys.Fs.exists(cwd)?
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if there { "" } else { "Directory does not exist: $cwd" }
+    if is_directory(cwd) { "" } else if path_exists(cwd) { "It is a file and not a directory: $cwd" } else { "Directory does not exist: $cwd" }
 }
 
 /// Adds the thread that `args` describes, which `spawn_problem` has nothing against.
