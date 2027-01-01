@@ -79,11 +79,11 @@ GitHub runs all of this on Linux for every pull request that touches the code, a
 ## Releases
 
 1. Change `VERSION` in `src/cli.blood`, the only place that has it. In `docs/changelog.md`, give what is under `Unreleased` a heading with that version and the date. Merge both.
-2. Tag that commit and push the tag: `git tag v0.1.1-alpha && git push origin v0.1.1-alpha`.
+2. Tag that commit and push the tag: `git tag v0.1.2-alpha && git push origin v0.1.2-alpha`.
 
 The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ, or if the changelog has nothing for that version: that part becomes the notes of the release. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
 
-A version such as `0.1.1-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
+A version such as `0.1.2-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
 `tools/release.sh` does the building and also works on your machine. What it builds carries its own source: the files that git tracks, as they are on disk. On Linux the same source gives the same bytes, here and on GitHub; on macOS they also depend on the version of Xcode. To try the archives in the systems they are for, with Docker:
 
@@ -125,7 +125,7 @@ interface or -p --threads
 | `src/pause_view.blood` | The pause at the limit as it is seen, and the Enter that goes on |
 | `src/orders.blood` | What a word in a message (`swarm it`, `grind it`, `delusional:`) asks for, and what the model is told about it |
 | `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |
-| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, and the commands and keys |
+| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood`, `src/work_json.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, the commands and keys, and the answers in JSON |
 | `src/thread_model.blood`, `src/thread_model_view.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |

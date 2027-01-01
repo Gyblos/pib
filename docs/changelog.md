@@ -2,14 +2,16 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
-## Unreleased
+## 0.1.2-alpha (2027-01-01)
 
-- **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. ([#61](https://github.com/gilbertsahumada/pib/pull/61))
+### New
+
 - **Go through your project with `@`.** The arrows open folders and go back, typing searches files and folders by name, and the file you are on is shown beside the list. ([#69](https://github.com/gilbertsahumada/pib/pull/69))
-- **Icons for files and folders.** `@` and what you drop say at a glance what each thing is. In Ghostty, Kitty and WezTerm there is nothing to install. ([#78](https://github.com/gilbertsahumada/pib/pull/78))
 - **Drop files on the terminal.** The box shows a short name instead of a long path, and the model sees the images. Those that are too big go smaller. ([#73](https://github.com/gilbertsahumada/pib/pull/73))
 - **See the images you drop.** Small under the box, and beside the list of `@`. Sharp in Ghostty and Kitty, in blocks of color in other terminals. ([#77](https://github.com/gilbertsahumada/pib/pull/77))
-- **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
+- **Icons for files and folders.** `@` and what you drop say at a glance what each thing is. In Ghostty, Kitty and WezTerm there is nothing to install. ([#78](https://github.com/gilbertsahumada/pib/pull/78))
+- **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. A second `/apply` brings only what is new. ([#61](https://github.com/gilbertsahumada/pib/pull/61), [#74](https://github.com/gilbertsahumada/pib/pull/74))
+- **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, what they changed, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64), [#76](https://github.com/gilbertsahumada/pib/pull/76))
 
 ### Better
 
@@ -17,6 +19,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Fixed
 
+- What you said to a thread was lost for the main session if you closed pib while the thread was at work. ([#81](https://github.com/gilbertsahumada/pib/pull/81))
 - A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
 - A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 - A folder could never be cleaned if pib was killed while it saved the work in it. ([#68](https://github.com/gilbertsahumada/pib/pull/68))

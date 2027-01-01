@@ -72,6 +72,41 @@ The answer to a message says that it was taken, not that it was read: `"disposit
 | `follow` | `threads` or `all` | Whose text you want as it is written. At first that of the main session only. It also keeps those threads at hand, so their next answer starts sooner |
 | `plan_swarm` | `message` | What a message would start, before you send it: `word`, how many agents (`least`, `most`), `costOfEach` in dollars, and a `summary` to show. `word` is null if it starts nothing |
 
+### Its work
+
+What [`/diff`, `/apply` and `/discard`](threads.md#its-work) do with what a thread changed in its worktree:
+
+| Command | Fields | Does |
+|---|---|---|
+| `thread_diff` | `thread` | Gives what it changed since it started. It can be asked while the thread works |
+| `thread_apply` | `thread` | Puts its changes in your folder, without a commit. After an earlier one, only what is new |
+| `thread_discard` | `thread`, `yes` | Gives what would be lost. With `"yes":true` it removes the worktree and its branch |
+
+The answer comes when git has finished, and others may come before it. Its `data` has a `state`, and `text` says it in words when there is something to add:
+
+| `state` | |
+|---|---|
+| `diff`, `plan` | What `thread_diff` and `thread_discard` found |
+| `folder` | The thread works in your folder: `paths` are the files that pib saw it change, and `patch` is the diff of your folder for them |
+| `applied`, `removed` | Done |
+| `nothing`, `already` | There is nothing to do: it changed nothing, or your folder has it already |
+| `blocked` | Your folder changes the same files, `clashes`. Commit, stash or undo those first |
+| `moved_on` | It does not fit your folder as it is now. `committedOn` is the branch where pib left its work, or null |
+| `submodule`, `refused`, `busy`, `gone`, `failed` | `error` says why |
+
+From `blocked` down nothing was done in your folder: `success` is false, and `error` is the sentence to show. What can be told at once, such as that the thread is still at work, or has no worktree, comes without `data`.
+
+| Field | In | |
+|---|---|---|
+| `files` | `thread_diff`, `thread_discard`, `thread_apply` | `path`, `change` (`added`, `changed`, `deleted`, `renamed` or `type`), `from` if it was renamed, lines `added` and `removed`, `binary`, `submodule` |
+| `patch`, `patchCut` | `thread_diff` | As git writes it, to be shown. Over 2 MB it is cut, and `patchCut` is true |
+| `worktree`, `branch`, `headBranch`, `base` | `thread_diff`, `thread_discard` | Where the work is, and the commit it started from. `headBranch` is the one the thread left there, or null |
+| `commits`, `uncommitted` | `thread_diff`, `thread_discard` | How many commits it made, and how many files are in none |
+| `ignored` | `thread_diff`, `thread_discard` | Files that git ignores, which are not in `files` and `thread_apply` leaves out: how many, `count`, and the `first` ones. null if they could not be counted |
+| `atWork` | `thread_diff` | It is still changing things |
+| `sinceLast` | `thread_apply` | Whether `files` are only what is new since an earlier one |
+| `clashes`, `committedOn` | `thread_apply` | See above |
+
 ### The run
 
 | Command | Fields | Does |
