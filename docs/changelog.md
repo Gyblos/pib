@@ -16,6 +16,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Fixed
 
+- pib could say that nothing was left of a folder when git had brought its branch back while it was being deleted. ([#95](https://github.com/gilbertsahumada/pib/pull/95))
 - A message written as soon as `pib -c` opened went without what the main session still had to know about its threads. Now it waits that instant. ([#94](https://github.com/gilbertsahumada/pib/pull/94))
 - Making the window narrower left copies of the box, or of the threads at work, on the screen. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
 - The board said "done" of a thread that had ended with a question for you. Now it shows the question. ([#87](https://github.com/gilbertsahumada/pib/pull/87))
