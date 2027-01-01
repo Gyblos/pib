@@ -27,6 +27,8 @@ struct Question {
     /// When the main session read it, and when it had nothing more to do about it.
     read: u64 = 0
     ended: u64 = 0
+    /// It ended because its turn failed, and has no answer.
+    failed: bool = false
     /// Whether it went to a thread without asking the main session.
     direct: bool = false
     takers: Vec<Taker> = []
@@ -90,10 +92,13 @@ fn question_read(mut h: Hub, text: str) needs { std.sys.Clock } {
     h.just_read.push(h.questions[k].id.clone())
 }
 
-/// The main session has answered what it had read, or has stopped.
-fn questions_over(mut h: Hub) needs { std.sys.Clock } {
+/// The main session has answered what it had read, or has stopped; or its turn has `failed`.
+fn questions_over(mut h: Hub, failed: bool) needs { std.sys.Clock } {
     for id in std.mem.replace(mut h.reading, []) {
-        if h.question(id) is .Some(k) && h.questions[k].ended == 0 { h.questions[k].ended = mono_ms() }
+        let k: u64 = h.question(id) ?? continue
+        if h.questions[k].ended > 0 { continue }
+        h.questions[k].ended = mono_ms()
+        h.questions[k].failed = failed
     }
 }
 
@@ -269,6 +274,7 @@ fn Hub.move_question(mut h: Hub, id: str, to: str) -> str needs { Sys } {
     h.questions[k].takers = []
     h.questions[k].read = 0
     h.questions[k].ended = 0
+    h.questions[k].failed = false
     h.questions[k].direct = to != "main"
     if to == "main" {
         h.send_question(k, [], "steer")
