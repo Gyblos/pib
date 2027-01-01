@@ -134,7 +134,13 @@ fn append_to(mut a: Assembler, at: u64, piece: str) {
     if piece.len() == 0 { return }
     let kind: str = family(a.message.content[at].kind)
     a.message.content[at].text.push(piece)
-    a.deltas.push(Delta { kind: "${kind}_delta", index: at, text: piece.clone() })
+    let last: u64 = a.deltas.len()
+    // What came together is passed on as one.
+    if last > 0 && a.deltas[last - 1].index == at && a.deltas[last - 1].kind == "${kind}_delta" {
+        a.deltas[last - 1].text.push(piece)
+    } else {
+        a.deltas.push(Delta { kind: "${kind}_delta", index: at, text: piece.clone() })
+    }
 }
 
 fn close_block(mut a: Assembler, at: u64) {

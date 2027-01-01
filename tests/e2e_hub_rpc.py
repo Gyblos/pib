@@ -178,6 +178,8 @@ def test_hub_rpc_commands(box):
     c.is_now("t1", status="done", report="from the start")
     texts = lambda data: [b["text"] for m in data["messages"] if m["role"] == "assistant" for b in m["content"] if b["type"] == "text"]
     assert texts(c.ask("get_messages", thread="t1"))[-1] == "from the start"
+    end = c.ask("get_messages", thread="t1", last=1)
+    assert texts(end) == ["from the start"] and len(end["messages"]) == 1 and end["earlier"] >= 1, end
     assert c.ask("get_messages")["messages"] == []
     # Without an id, and with one that is not unique.
     c.p.stdin.write(b' {"type":"get_state","thread":"t1"} \n{"id":"x","type":"get_state"}\n{"id":"x","type":"get_commands"}\nnonsense\n{"id":"n"}\n[1]\n\n')

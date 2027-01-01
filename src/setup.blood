@@ -99,7 +99,12 @@ pub fn session_choices(s: Session) -> (str, str, str) {
     let thinking: str = ""
     for i in s.path() {
         let e: view Entry = s.entries[i]
-        if e.kind != "model_change" && e.kind != "thinking_level_change" && e.kind != "message" { continue }
+        if e.answered_by() is .Some((by, name)) {
+            if by.len() > 0 { provider = by }
+            if name.len() > 0 { model = name }
+            continue
+        }
+        if e.kind != "model_change" && e.kind != "thinking_level_change" { continue }
         let doc: std.json.Value = match j_parse(e.line) {
             .Some(v) => v,
             .None => continue,
@@ -107,11 +112,8 @@ pub fn session_choices(s: Session) -> (str, str, str) {
         if e.kind == "model_change" {
             provider = j_str_or(doc, "provider", provider)
             model = j_str_or(doc, "modelId", model)
-        } else if e.kind == "thinking_level_change" {
+        } else {
             thinking = j_str_or(doc, "thinkingLevel", thinking)
-        } else if doc.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "assistant" {
-            provider = j_str_or(m, "provider", provider)
-            model = j_str_or(m, "model", model)
         }
     }
     (provider, model, thinking)
@@ -250,7 +252,7 @@ priv fn starting_level(o: Options, config: Config, session: Session, model: Mode
     if o.thinking.len() > 0 { return o.thinking.clone() }
     let usual: str = if config.settings.default_thinking.len() > 0 { config.settings.default_thinking.clone() } else { "medium" }
     let (_, _, used) = session_choices(session)
-    if session.context().len() > 0 { return if used.len() > 0 { used } else { usual } }
+    if session.context_count() > 0 { return if used.len() > 0 { used } else { usual } }
     if o.provider.len() == 0 && o.model.len() == 0 && config.scope.len() > 0 {
         let first: view ScopedModel = config.scope[config.scope_start()]
         if first.level.len() > 0 && first.model.id == model.id { return first.level.clone() }
@@ -581,7 +583,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
-    if agent.model.is_missing() { agent.thinking = thinking } else if agent.session.context().len() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
+    if agent.model.is_missing() { agent.thinking = thinking } else if agent.session.context_count() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
     if !agent.model.is_missing() && agent.session.thinking_level().len() == 0 { agent.session.append_thinking(agent.thinking) }
     agent.plugins = plugins
     agent.max_cost = max_cost
