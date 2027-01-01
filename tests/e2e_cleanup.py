@@ -93,6 +93,14 @@ def test_cleanup_command(box):
     [main] = [f for f in files(box) if "/threads/" not in f]
     os.remove(main), later(box)
     [mine] = made(box, "true", title="still here")
+    # A session that can't be read is there all the same: what its threads said is not left over.
+    [unread] = [f for f in files(box) if "/threads/" not in f]
+    later(box), os.chmod(unread, 0)
+    t = start(box)
+    do(t, "/clean\r", r"Everything that loses nothing +2 folders and 3 conversations, ")
+    t.send(ESC, 0.3)
+    end(t)
+    os.chmod(unread, 0o600)
     t = start(box)
     do(t, "/clean\r", r"Everything that loses nothing +2 folders and 3 conversations, \d+(\.\d)? MB")
     do(t, "", r"nothing in it is missing elsewhere[\s\S]*its work stays on pib/t2-\w+ \(1 file\)")

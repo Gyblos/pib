@@ -581,6 +581,9 @@ priv fn all_traces(h: Hub) -> (Vec<Trace>, Vec<str>) needs { Sys } {
         if files.len() == 0 { continue }
         let mains: Map<str, str> = Map.new()
         for main in list_session_files(folder) {
+            // Its name has the id too: a session that can't be read now is no less there.
+            let named: str = last_part(main)
+            if find_at(named, "_", 0) is .Some(at) && named.ends_with(".jsonl") { mains.insert(named[at + 1..named.len() - 6].clone(), main.clone()) }
             if session_head(main) is .Some(head) { mains.insert(j_str_or(head, "id", ""), main.clone()) }
         }
         let taken: Map<str, bool> = Map.new()
