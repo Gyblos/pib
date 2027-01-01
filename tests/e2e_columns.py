@@ -190,7 +190,8 @@ def test_columns_recipient(box):
     t.send(TAB + "count the old ones " + scn(say("Two is over.")) + ENTER)
     text = see(r"╰─◌ count the old ones  new thread · waits its turn")
     assert re.search(r"│ ◌ count the old ones", text), text
-    see(r"One is over\.[\s\S]*Two is over\.", 15)
+    # The answers, which start a line: the questions have the same words.
+    see(r"\n One is over\.[\s\S]*\n Two is over\.", 15)
     assert len(re.findall(r"READY TO READ", t.screen.text())) == 1
     requests = len(box.mock.requests())
     t.send(TAB + TAB)
