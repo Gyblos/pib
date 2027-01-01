@@ -194,6 +194,33 @@ On the usual screen messages have no such line, and Enter and Alt+Enter say when
 
 To watch, talk to or stop a thread yourself, see the [commands in the interface](usage.md#commands-in-the-interface).
 
+## Its work
+
+A thread with `worktree: true` works on a branch of its own, `pib/...`, in a worktree of its own. Its work is not in your folder until you say so. `/diff`, `/apply` and `/discard` take it from there, by name (`/diff t1`) or with the keys `d`, `a` and `D` on the [board](usage.md#the-board-of-threads) and in the [columns](usage.md#the-view-with-columns):
+
+| Command | What it does |
+|---|---|
+| `/diff t1` | Shows what the thread changed since it started: committed or not, new files, deleted ones and renames, with its patch. It is fine while the thread still works; it then says so |
+| `/apply t1` | Puts those changes in your folder, **without a commit**. The thread stays, with its worktree, and `/discard` removes it when you no longer need it |
+| `/discard t1` | Says what would go. `/discard t1 yes` removes the worktree and the branch |
+
+- The changes are counted from the commit the worktree started from, so a thread that committed by itself is seen whole. The patch is cut after 300 lines; the rest is in the worktree.
+- `/apply` is all or nothing. It stops, and changes nothing, when your folder also changes one of the same files (it says which), when the thread still works (`/stop t1` first), or when it changed a submodule. It never leaves conflict marks.
+- When the work no longer fits your folder, for instance because you committed changes to the same lines after the thread started, `/apply` changes nothing in your folder either. It commits the work on the thread's branch instead, and says so: merge it or cherry-pick it from there.
+- `/discard` asks first and names what goes: the files that changed, the commits on its branch, and the files that git ignores in the worktree, such as `node_modules`. Committed work goes with the branch unless you have merged it. It removes only a worktree and a branch that pib made; your folder, index and branches stay as they are.
+- A thread's report says whether its work is committed, and where.
+- Threads that share your folder have no worktree: there is nothing to apply, and `/diff` says so.
+
+Good to know:
+
+- A repository whose own configuration names programs that git would run (`filter.*` such as Git LFS set up in the repository) is not looked at, and the command says why.
+- A worktree that was removed by hand, or that the thread turned into something else, is reported as gone.
+- Looking at a large worktree takes git a while; pib waits up to a minute and then says so.
+
+### The candidates of a megacook
+
+When all three agents of a `megacook` are done, they are listed side by side: what each said it did, its files and lines, its cost and its time. The main session's reply says which one it prefers. From there, `/diff`, `/apply` and `/discard` on each one.
+
 ## Running pi in the threads
 
 `--engine pi` runs every session, the main one included, on your installed `pi`, with its login, models and extensions. pib remains the interface and the hub. `--engine /path/to/pi` picks a specific one.
