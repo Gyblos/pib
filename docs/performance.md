@@ -216,4 +216,4 @@ In a project written in Blood, pib tells the model once to read [the language's 
 | Cost for each solved program | $0.0205 | $0.0133 |
 | Median time | 78 s | 65 s |
 
-So it is **cheaper, not better**: 35% less for each solved program (95% interval: 22% to 45%), and the difference in what it solves can be chance. The compiler was installed in both, and it brings a longer guide that the model nearly always found alone. The money ended before the 50 pairs we had planned. [The plan, the rule and what went wrong](https://github.com/Gyblos/pib/blob/main/bench/manual/PLAN.md).
+So it is **cheaper, not better**: 35% less for each solved program (95% interval: 22% to 45%), and the difference in what it solves can be chance. The compiler was installed in both, and it brings a longer guide that the model nearly always found alone. The money ended before the 50 pairs we had planned. [The plan, the rule and what went wrong](https://github.com/gilbertsahumada/pib/blob/main/bench/manual/PLAN.md).

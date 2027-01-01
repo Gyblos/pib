@@ -4,15 +4,15 @@
 
 ## Documentation
 
-- [Using pib](https://raw.githubusercontent.com/Gyblos/pib/main/docs/usage.md): installing, commands, keys, projects, sessions, settings, spending limit
-- [Threads](https://raw.githubusercontent.com/Gyblos/pib/main/docs/threads.md): swarms, grinding, delusional, and the tools for threads
-- [Model providers](https://raw.githubusercontent.com/Gyblos/pib/main/docs/providers.md): keys, plans, sign-ins, your own servers and models.json
-- [Plugins](https://raw.githubusercontent.com/Gyblos/pib/main/docs/plugins.md): what a plugin can do and how it is allowed; `pib plugins guide` says how to write one
-- [Compatibility with pi](https://raw.githubusercontent.com/Gyblos/pib/main/docs/pi-compatibility.md): what is the same and what is missing
+- [Using pib](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/usage.md): installing, commands, keys, projects, sessions, settings, spending limit
+- [Threads](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/threads.md): swarms, grinding, delusional, and the tools for threads
+- [Model providers](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/providers.md): keys, plans, sign-ins, your own servers and models.json
+- [Plugins](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/plugins.md): what a plugin can do and how it is allowed; `pib plugins guide` says how to write one
+- [Compatibility with pi](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/pi-compatibility.md): what is the same and what is missing
 
 ## Changing pib
 
 - With pib installed, `pib docs` has these pages and `pib self guide` says how to change it and build it again, without a network
-- [Contributing](https://raw.githubusercontent.com/Gyblos/pib/main/CONTRIBUTING.md): building, tests, and what each file does
-- [Architecture](https://raw.githubusercontent.com/Gyblos/pib/main/docs/architecture.md): processes, the hub, and why
+- [Contributing](https://raw.githubusercontent.com/gilbertsahumada/pib/main/CONTRIBUTING.md): building, tests, and what each file does
+- [Architecture](https://raw.githubusercontent.com/gilbertsahumada/pib/main/docs/architecture.md): processes, the hub, and why
 - [Blood](https://github.com/anomalyco/blood): the language and its compiler
