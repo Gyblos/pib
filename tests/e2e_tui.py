@@ -718,6 +718,16 @@ def test_tui_image_sharp(box):
     ui.do(drop(shot), r"▀{40}" if ABLE else r"the model sees it")
     assert not pictures_in(ui.t.raw)
     ui.leave()
+    # Whoever knows better can say so.
+    settings(box, terminal={"images": "kitty"})
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), cells(10))
+    ui.leave()
+    settings(box, terminal={"images": False})
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), r"the model sees it")
+    assert not pictures_in(ui.t.raw) and "▀▀▀" not in ui.t.screen.text(12)
+    ui.leave()
 
 
 class Colors:

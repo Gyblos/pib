@@ -33,8 +33,9 @@ struct Thumb {
 priv fn new_thumb(path: str) -> Thumb { Thumb { path: path.clone(), there: [(0, 0), (0, 0)] } }
 
 /// Whether this terminal shows images where a program writes their cells. Inside another one, such as
-/// tmux, they would not get through.
-fn sharp_images() -> bool needs { std.sys.Env } {
+/// tmux, they would not get through. `way` is what the user says of it.
+fn sharp_images(way: str) -> bool needs { std.sys.Env } {
+    if way != "auto" { return way == "kitty" }
     for name in ["TMUX", "STY", "ZELLIJ"] { if (env_get(name) ?? "").len() > 0 { return false } }
     let term: str = env_get("TERM") ?? ""
     (env_get("TERM_PROGRAM") ?? "") == "ghostty" || term == "xterm-ghostty" || term == "xterm-kitty"
