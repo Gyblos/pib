@@ -30,7 +30,12 @@ test "what is packed comes out the same, and nothing that would leave the folder
 }
 
 test "what is compiled has every byte written so that nothing changes it" {
-    assert genome_source([0, 171, 34]).ends_with("\npub const GENOME: [u8; 3] = b\"\\x00\\xab\\x22\"\n")
+    assert genome_source([0, 171, 34]).contains("\npub const GENOME_1: [u8; 3] = b\"\\x00\\xab\\x22\"\npub const GENOME_2: [u8; 0] = b\"\"\n")
+    // One that is too large for a constant goes on in the next.
+    let long: Vec<u8> = []
+    for _ in 0..1000001 { long.push(7u8) }
+    let source: str = genome_source(long)
+    assert source.contains("GENOME_1: [u8; 1000000]") && source.contains("GENOME_2: [u8; 1] = b\"\\x07\"\n") && source.contains("GENOME_3: [u8; 0]")
     provide { std.sys.Host } {
         let t: str = private_folder() ?? ""
         let to: str = std.path.join(t, "tree")
