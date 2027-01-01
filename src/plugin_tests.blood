@@ -185,14 +185,14 @@ test "a question of a plugin waits for the user, and goes with its session" {
         h.has_user = true
         session_line(mut h, t1, asks)
         session_line(mut h, 0, asks.replace("q1", "q2"))
-        assert h.needs_user("t1") && h.needs_user("main") && sent(mut h, t1).len() == 0
+        assert h.plugin_waits("t1") && h.plugin_waits("main") && sent(mut h, t1).len() == 0
         match h.plugin_question() {
             .Some(q) => assert q.id == "q1" && q.thread == "t1" && q.text == "Sure?",
             .None => assert false,
         }
         h.answer_question("q1", true)
         let said: Vec<str> = sent(mut h, t1)
-        assert said.len() == 1 && said[0].contains(r#""id":"q1","confirmed":true"#) && !h.needs_user("t1") && h.needs_user("main")
+        assert said.len() == 1 && said[0].contains(r#""id":"q1","confirmed":true"#) && !h.plugin_waits("t1") && h.plugin_waits("main")
         // An answer that comes twice goes nowhere, and a session that stops takes its question with it.
         h.answer_question("q1", false)
         assert sent(mut h, t1).len() == 0
@@ -223,7 +223,7 @@ test "an agent that nobody may be watching waits for a while, and is never told 
         assert h.asked() == 3
         // The one of the main session has no limit.
         give_up_questions(mut h, now + 60000)
-        assert h.asked() == 1 && h.needs_user("t3")
+        assert h.asked() == 1 && h.plugin_waits("t3")
         for i in 1..3u64 {
             let back: Vec<str> = sent(mut h, i)
             assert back.len() == 1 && back[0].contains(r#""cancelled":true"#) && !back[0].contains("confirmed")

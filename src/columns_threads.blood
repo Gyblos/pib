@@ -2,11 +2,6 @@
 /// keys do there.
 namespace pib;
 
-/// What a thread is for the user: it needs them, it works, the limit holds it,
-/// it has something to read, or nothing.
-@derive(Copy, Eq)
-enum ThreadGroup { Needs, Working, Paused, Ready, Idle }
-
 fn ThreadGroup.title(g: ThreadGroup) -> str {
     match g {
         .Needs => "NEEDS YOU",
@@ -17,39 +12,13 @@ fn ThreadGroup.title(g: ThreadGroup) -> str {
     }
 }
 
-/// Whether thread `i` asks something that only the user can answer: the session that started it has
-/// stopped, or is the main one and has not even been told, as it gets the reports of its threads together.
-priv fn wants_user(ui: Ui, h: Hub, i: u64) -> bool {
-    let t: view Thread = h.threads[i]
-    if t.ended_ms == 0 || thread_asks(t).len() == 0 || ui.left.contains(t.id) { return false }
-    let parent: u64 = h.find(t.parent) ?? 0
-    if parent > 0 { return !is_busy(h.threads[parent]) }
-    if h.threads[0].status != .Running { return true }
-    for n in h.threads[0].inbox {
-        if n.from == t.id { return true }
-    }
-    false
-}
-
-priv fn group_of(ui: Ui, h: Hub, i: u64) -> ThreadGroup {
-    let t: view Thread = h.threads[i]
-    if h.needs_user(t.id) { return .Needs }
-    if t.status.unfinished() { return .Working }
-    if t.on_hold() { return .Paused }
-    if wants_user(ui, h, i) { return .Needs }
-    // What a thread that works has started stays under it.
-    if h.find(t.parent) is .Some(p) && p > 0 && h.threads[p].status.unfinished() { return .Working }
-    if t.ended_ms > 0 && thread_asks(t).len() > 0 && !ui.left.contains(t.id) { return .Working }
-    if ui.unread.contains(t.id) { .Ready } else { .Idle }
-}
-
 /// The threads in the order of the column: group, thread and how deep it is in it.
 fn column_order(ui: Ui, h: Hub) -> Vec<(ThreadGroup, u64, u64)> {
     let out: Vec<(ThreadGroup, u64, u64)> = []
     for g in [ThreadGroup.Needs, .Working, .Paused, .Ready, .Idle] {
         let some: Vec<u64> = []
         for i in 1..h.threads.len() {
-            if !h.threads[i].of_grind && group_of(ui, h, i) == g { some.push(i) }
+            if !h.threads[i].of_grind && h.attention(i) == g { some.push(i) }
         }
         if g == .Working {
             // Those that hang from one that isn't here hang from the main session.
@@ -80,9 +49,9 @@ fn column_order(ui: Ui, h: Hub) -> Vec<(ThreadGroup, u64, u64)> {
 priv fn wait_text(ms: u64) -> str { if ms < 60000 { "${ms / 1000}s" } else { age_text(0, ms) } }
 
 /// What it has changed and cost: `+31 -12 · 2 files · $0.21`.
-priv fn thread_sum(ui: Ui, t: Thread) -> str {
+priv fn thread_sum(h: Hub, t: Thread) -> str {
     let parts: Vec<str> = []
-    if ui.crew.known(t.id) is .Some(m) {
+    if h.crew.known(t.id) is .Some(m) {
         let (added, removed) = m.lines()
         if m.files.len() > 0 {
             parts.push("$GOOD+$added$PLAIN $BAD-$removed$PLAIN")
@@ -95,12 +64,12 @@ priv fn thread_sum(ui: Ui, t: Thread) -> str {
 }
 
 /// The mark of a thread in the column.
-priv fn column_mark(ui: Ui, t: Thread, g: ThreadGroup, now: u64) -> str {
+priv fn column_mark(h: Hub, t: Thread, g: ThreadGroup, now: u64) -> str {
     if g == .Needs || !t.status.unfinished() && thread_asks(t).len() > 0 && g != .Idle && g != .Ready { return "$BOLD$WARN?" }
     match t.status {
         .Queued => "$FAINT$ICON_QUEUED",
         .Waiting => "$DIM$ICON_QUEUED",
-        .Running => if quiet_for(ui.crew, t, now) > 0 { "$BAD$ICON_WARNING" } else { "${thread_ink(t.id)}●" },
+        .Running => if quiet_for(h.crew, t, now) > 0 { "$BAD$ICON_WARNING" } else { "${thread_ink(t.id)}●" },
         .Failed => "$BAD$ICON_BAD",
         .Stopped => if t.on_hold() { "$WARN$ICON_STOPPED" } else { "$DIM$ICON_STOPPED" },
         .Done => if g == .Idle { "$FAINT·" } else { "$GOOD$ICON_GOOD" },
@@ -110,8 +79,8 @@ priv fn column_mark(ui: Ui, t: Thread, g: ThreadGroup, now: u64) -> str {
 /// A thread: one line, and with `whole` what it does and what it has done under it.
 priv fn column_rows(ui: Ui, h: Hub, g: ThreadGroup, i: u64, lead: str, under: str, whole: bool, chosen: bool, now: u64, width: u64) -> Vec<str> {
     let t: view Thread = h.threads[i]
-    let mark: str = column_mark(ui, t, g, now)
-    let quiet: u64 = quiet_for(ui.crew, t, now)
+    let mark: str = column_mark(h, t, g, now)
+    let quiet: u64 = quiet_for(h.crew, t, now)
     let ended: u64 = if t.ended_ms > 0 && now > t.ended_ms { now - t.ended_ms } else { 0 }
     // A plugin asks about a call of it, or it has ended with a question.
     let call: str = h.asks_user(t.id)
@@ -126,13 +95,13 @@ priv fn column_rows(ui: Ui, h: Hub, g: ThreadGroup, i: u64, lead: str, under: st
     let used: u64 = text_width(without_codes(head, "")) + text_width(right) + 2
     let middle: str = ""
     if g == .Working && t.status.unfinished() && lead.len() == 0 && whole {
-        if width >= used + 13 { middle = " ${crew_strip(ui, t, t.started_ms, now, 12)}" }
+        if width >= used + 13 { middle = " ${crew_strip(h, t, t.started_ms, now, 12)}" }
     } else if g != .Idle && !(g == .Needs && whole) && width > used + 8 { middle = "  ${clip_line(words, width - used - 2)}" }
     let line: str = both_ends("$head$middle", "$DIM$right$PLAIN", width)
     if line.len() == 0 { line = clip_line(head, width) }
     let out: Vec<str> = [if chosen { "$band${std.text.replace(line, PLAIN, "$PLAIN$band")}$FILL" } else { line }]
     if !whole || lead.len() > 0 || g == .Idle { return out }
-    let sum: str = thread_sum(ui, t)
+    let sum: str = thread_sum(h, t)
     if g == .Working || g == .Needs {
         let last: bool = sum.len() == 0 && g != .Needs
         let room: u64 = if width > 4 { width - 2 } else { 2 }
@@ -194,7 +163,7 @@ fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> 
     let head: str = both_ends("$BOLD${if side { ACCENT.clone() } else { "" }}Threads$PLAIN", column_counts(order), width)
     let out: Vec<str> = [if head.len() > 0 { head } else { "Threads" }]
     let foot: Vec<str> = []
-    for line in clash_lines(ui, ui.crew, h, width) { foot.push(line.clone()) }
+    for line in clash_lines(ui, h.crew, h, width) { foot.push(line.clone()) }
     if side {
         if foot.len() > 0 { foot.push("") }
         if asking == "stop" { foot.push("${WARN}Stop it, and the threads under it? Enter yes · Esc no$PLAIN") } else {
@@ -288,11 +257,11 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
         c.asking = "stop"
     } else if key.text == "x" && i > 0 && order[at].0 != .Working && order[at].0 != .Paused {
-        if thread_asks(h.threads[i]).len() > 0 && !ui.left.contains(id) { ui.left.push(id.clone()) }
-        forget_unread(mut ui, id)
-    } else if (key.text == "y" || key.text == "n") && i > 0 && order[at].0 == .Needs && !h.needs_user(id) && takes_yes(h.threads[i]) {
+        if thread_asks(h.threads[i]).len() > 0 && !h.left.contains(id) { h.left.push(id.clone()) }
+        forget_unread(mut h, id)
+    } else if (key.text == "y" || key.text == "n") && i > 0 && order[at].0 == .Needs && !h.plugin_waits(id) && takes_yes(h.threads[i]) {
         let _ = h.tell_directly(id, if key.text == "y" { "Yes." } else { "No." }, "steer")
-        forget_unread(mut ui, id)
+        forget_unread(mut h, id)
     } else {
         mine = b.action("app.", key.key).len() == 0
     }
@@ -398,10 +367,10 @@ fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, foll
     if main {
         // Whoever goes on asking has read what was there.
         let rest: Vec<str> = []
-        for id in ui.unread {
+        for id in h.unread {
             if h.find(id) is .Some(i) && (h.threads[i].status == .Failed || h.threads[i].parent != "main") { rest.push(id.clone()) }
         }
-        ui.unread = rest
+        h.unread = rest
     }
     if to == "main" {
         let _ = h.ask_main(text, how)
@@ -426,7 +395,7 @@ fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, foll
             ui_say(mut ui, BAD, "", "That thread is gone")
             return true
         }
-        forget_unread(mut ui, to)
+        forget_unread(mut h, to)
     }
     add_extra(mut ui, h, Extra { kind: "question", at: now_ms(), id, text: text.clone() })
     true

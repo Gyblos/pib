@@ -134,7 +134,7 @@ swarm it  █████░░░░░░░░░░  2 of 6   ? 1 asks   ▲
 
 | Mark | What it says |
 |---|---|
-| `?` | It ended with a question. It "asks" while whoever started it can still answer, and "needs you" once the main session has stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer. A line above the box repeats a question that has gone up out of the screen |
+| `?` | It ended with a question. It "asks" while whoever started it, or the main session, is still at work, and "needs you" once both have stopped. Or a [plugin](plugins.md) asks you about a call of it, and it goes on with your answer. A line above the box repeats a question that has gone up out of the screen |
 | `▲` | It has given no news for 2 minutes (`PIB_QUIET_MS` changes it), or two threads changed the same file |
 | `✗` | It failed |
 | `●` `◌` | It works; it waits for its own threads, or for its turn |
@@ -192,7 +192,7 @@ Ctrl+N, or `/columns`, shows the main chat in the middle, its threads at the rig
 
 **Talking to a thread.** What you write in its chat goes to it directly. The main session gets a short note with its next message, so that it knows, but it doesn't start working because of it. If you quit before, it gets it when the session goes on.
 
-**Which goes where.** A thread *needs you* when it ended with a question and the main session, which may answer it, has stopped. So does one that waits because a [plugin](plugins.md) asks you about a call of it: the question opens under the chat. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
+**Which goes where.** A thread *needs you* when it ended with a question and nobody at work can answer it: neither the session that started it nor the main session is running or waiting for its threads. The same rule decides it in the block and in the view. So does one that waits because a [plugin](plugins.md) asks you about a call of it: the question opens under the chat. It is *ready to read* until you open it or go on asking. It is *paused* when a [limit](#spending-limit) holds it: the line over the box says so, and Enter goes on. The agents of `grind` and `delusional` stay in the main chat, with their stage. The marks are those of [the threads at work](#the-threads-at-work).
 
 **Copying.** pib leaves the mouse to your terminal, so you select text as always. A selection takes every column: hide the others first (→ and `w`, ← and `w`).
 

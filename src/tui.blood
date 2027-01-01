@@ -43,12 +43,6 @@ struct Ui {
     flow: MarkdownFlow = MarkdownFlow {}
     /// The tools at work.
     running: Vec<ToolCall> = []
-    /// The threads at work.
-    crew: Crew = Crew {}
-    /// The tries of a grind at work, which are told apart: its own view says what came of each.
-    tries: Crew = Crew {}
-    /// What each session has been doing.
-    pulses: Vec<Pulse> = []
     board: Option<Board> = .None
     turn: Turn = Turn {}
     /// Messages that wait to be read: first those that steer, and how many they are.
@@ -155,9 +149,6 @@ struct Ui {
     /// The side questions that wait for their answer, by the id of the request.
     asides: Vec<(str, str)> = []
     aside_count: u64 = 0
-    /// The threads that ended and nobody has looked at, and those whose question the user has left.
-    unread: Vec<str> = []
-    left: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -169,31 +160,14 @@ fn ui_thread_name(h: Hub, i: u64) -> str {
 }
 
 priv fn ui_status(mut ui: Ui, h: Hub, i: u64, status: str) needs { std.sys.Clock } {
-    if i == 0 { return }
-    if h.threads[i].of_grind {
-        // What came of it is said once it has been judged.
-        ui_pulse(mut ui, h, i, if status == "started" { .Thinking } else { .Nothing })
-        if status == "started" { ui.tries.join(h.threads[i], mono_ms()) } else if h.threads[i].on_hold() || h.threads[i].part.len() > 0 && !h.threads[i].status.unfinished() { ui.tries.end(h.threads[i], mono_ms()) } else if !h.threads[i].status.unfinished() { ui.tries.leave(h.threads[i].id) }
-        return
-    }
-    if status == "started" {
-        ui_pulse(mut ui, h, i, .Thinking)
-        ui.crew.join(h.threads[i], mono_ms())
-        let id: str = h.threads[i].id.clone()
-        forget_unread(mut ui, id)
-        ui.left = without(ui.left, id)
-    } else if status == "done" || status == "failed" || status == "stopped" {
-        ui_pulse(mut ui, h, i, .Nothing)
-        ui.crew.end(h.threads[i], mono_ms())
-        thread_told(mut ui, h, i)
-        ui_crew_over(mut ui, h, mono_ms())
-    }
+    if i == 0 || h.threads[i].of_grind { return }
+    if status == "done" || status == "failed" || status == "stopped" { thread_told(mut ui, h, i) }
 }
 
-/// Puts the batch in the transcript if it is over.
-priv fn ui_crew_over(mut ui: Ui, h: Hub, now: u64) {
-    if ui.crew.members.len() == 0 { return }
-    let some: Vec<u64> = crew_over(ui.crew, h)
+/// Draws the batch that is over: the card of several threads, or the line of one. It comes after what
+/// the last of them said, and the block that it was in has gone.
+priv fn ui_batch(mut ui: Ui, h: Hub, c: Crew, now: u64) {
+    let some: Vec<u64> = crew_under(c, h, 0)
     if some.len() == 0 { return }
     // The card is for the present screen: the view has the threads beside.
     let behind: bool = ui.columns is .Some(_)
@@ -201,66 +175,13 @@ priv fn ui_crew_over(mut ui: Ui, h: Hub, now: u64) {
     if some.len() == 1 {
         ui_thread_ended(mut ui, h, some[0])
     } else {
-        let card: Vec<str> = crew_card(ui, h, some, now)
+        let card: Vec<str> = crew_card(ui, h, c, some, now)
         ui_flush(mut ui)
         ui_card(mut ui, card)
     }
     ui.told = []
     for k in some { ui.told.push((h.threads[k].id.clone(), ui.printed)) }
     if behind { turn_page(mut ui, 0) }
-    crew_close(mut ui.crew, h)
-}
-
-priv fn without(all: Vec<str>, id: str) -> Vec<str> {
-    let rest: Vec<str> = []
-    for one in all {
-        if one != id { rest.push(one.clone()) }
-    }
-    rest
-}
-
-/// Notes what a session does from now on.
-fn ui_pulse(mut ui: Ui, h: Hub, i: u64, doing: Doing) needs { std.sys.Clock } {
-    let now: u64 = mono_ms()
-    let id: str = h.threads[i].id.clone()
-    for k in 0..ui.pulses.len() {
-        if ui.pulses[k].id == id {
-            ui.pulses[k].mark(now, doing)
-            return
-        }
-    }
-    let p: Pulse = Pulse { id }
-    p.mark(now, doing)
-    ui.pulses.push(p)
-}
-
-/// What an event says of what its session does.
-priv fn ui_follow(mut ui: Ui, h: Hub, i: u64, kind: str, data: std.json.Value) needs { std.sys.Clock } {
-    if i > 0 && h.threads[i].of_grind {
-        crew_event(mut ui.tries, h.threads[i], kind, data, ui.home, mono_ms())
-    } else {
-        crew_event(mut ui.crew, h.threads[i], kind, data, ui.home, mono_ms())
-    }
-    if i == 0 && kind == "message_start" && data.get_view("message") is .Some(m) && j_str_or(m, "role", "") == "user" && !from_thread(parse_message(m).text()) {
-        // Whatever the threads asked, the user has had a say.
-        ui.crew.asking = []
-        ui.crew.ready = 0
-    }
-    if kind == "message_update" {
-        if data.get_view("assistantMessageEvent") is .Some(part) {
-            let what: str = j_str_or(part, "type", "")
-            if what == "text_start" { ui_pulse(mut ui, h, i, .Writing) } else if what == "thinking_start" { ui_pulse(mut ui, h, i, .Thinking) } else if what == "toolcall_start" {
-                // Most of the time of a change goes in writing it, not in saving it.
-                ui_pulse(mut ui, h, i, if tool_kind(j_str_or(part, "toolName", "")) == .Editing { .Editing } else { .Thinking })
-            }
-        }
-    } else if kind == "tool_execution_start" {
-        ui_pulse(mut ui, h, i, tool_kind(j_str_or(data, "toolName", "")))
-    } else if kind == "tool_execution_end" || kind == "agent_start" || kind == "compaction_start" {
-        ui_pulse(mut ui, h, i, .Thinking)
-    } else if kind == "agent_settled" {
-        ui_pulse(mut ui, h, i, if h.threads[i].status == .Waiting { .Waiting } else { .Nothing })
-    }
 }
 
 fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
@@ -383,14 +304,14 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
         let name: str = h.threads[i].title.clone()
         ui_stats(mut ui, name, inner)
     } else if command == "new_session" {
-        columns_anew(mut ui)
+        columns_anew(mut ui, mut h)
         tell_present(mut ui, "New session", false)
         ui_say(mut ui, DIM, "  ", "New session")
         h.threads[i].context_tokens = 0
         ui_refresh_state(mut h, id)
     } else if command == "switch_session" || command == "fork" || command == "clone" {
         if i == 0 {
-            columns_anew(mut ui)
+            columns_anew(mut ui, mut h)
             tell_present(mut ui, if command == "switch_session" { "Session reopened" } else { "Branched into a new session" }, true)
         }
         if j_str(inner, "text") is .Some(t) && ui.editor.text.len() == 0 { ui.editor.set(without_note(t)) }
@@ -401,7 +322,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
     } else if command == "navigate_tree" {
         ui.moving = false
         if i == 0 && !j_bool_or(inner, "cancelled", false) {
-            columns_anew(mut ui)
+            columns_anew(mut ui, mut h)
             tell_present(mut ui, "Went on from the selected point", true)
         }
         if j_bool_or(inner, "cancelled", false) {
@@ -441,8 +362,12 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
 }
 
 priv fn ui_event(mut ui: Ui, mut h: Hub, e: HubEvent) needs { Sys } {
+    if e.kind == "batch" {
+        if e.batch is .Some(c) { ui_batch(mut ui, h, c.clone(), mono_ms()) }
+        ui.dirty = true
+        return
+    }
     let i: u64 = h.find(e.thread) ?? return
-    ui_follow(mut ui, h, i, e.kind, e.data)
     ui_show(mut ui, mut h, i, e, true)
     // The pages behind go on too, with what the session says and does.
     let mine: bool = e.kind == "response" && j_str_or(e.data, "command", "") == "get_messages"
@@ -877,13 +802,6 @@ priv fn ui_keys(mut ui: Ui, mut h: Hub, wait_ns: u64) -> Option<bool> needs { Sy
 
 /// What is due on the screen of leader `at` by the time that it is.
 priv fn ui_tick(mut ui: Ui, h: Hub, active: bool, elsewhere: bool, now: u64) {
-    // Those that wait for their turn give no sign of it.
-    for k in 1..h.threads.len() {
-        if h.threads[k].status.unfinished() && !h.threads[k].of_grind && ui.crew.at(h.threads[k].id) is .None { ui.crew.join(h.threads[k], now) }
-        if h.threads[k].status.unfinished() && h.threads[k].part.len() > 0 && ui.tries.at(h.threads[k].id) is .None { ui.tries.join(h.threads[k], now) }
-    }
-    // Those that were paused and were left so say nothing either.
-    ui_crew_over(mut ui, h, now)
     effects_tick(mut ui, h, active, now)
     // The view writes only what changes, a few times a second; when nothing works, ages grow by the minute.
     if ui.columns is .Some(_) && ui.lobby is .None && ui.shelf is .None && ui.board is .None {
@@ -1117,9 +1035,6 @@ fn ui_theme(s: Settings, dark: bool, depth: Depth, simple: bool) -> Theme {
 }
 
 /// How long to wait for the rest of an escape sequence: over a network it may take longer.
-/// After how long without news a thread is said to be quiet.
-priv fn quiet_wait() -> u64 needs { std.sys.Env } { std.text.parse_u64((env_get("PIB_QUIET_MS") ?? "").trim().clone()) ?? 120000 }
-
 priv fn escape_wait() -> u64 needs { std.sys.Env } {
     if env_get("PI_TUI_ESC_TIMEOUT") is .Some(text) {
         return std.text.parse_u64(text.trim()) ?? 10
@@ -1132,7 +1047,7 @@ fn new_ui(o: Options, config: Config, cwd: str, move theme: Theme) -> Ui needs {
     let skills: Vec<Skill> = if config.settings.skill_commands { session_skills(o, config, cwd) } else { [] }
     Ui {
         theme, urls: (env_get("TERM_PROGRAM") ?? "") == "Apple_Terminal", home: config.home.clone(), branch: branch_of(cwd),
-        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(), crew: Crew { quiet_ms: quiet_wait() }, tries: Crew { quiet_ms: quiet_wait() },
+        editor: Editor {}, keys: new_key_reader(), templates: session_templates(o, config, cwd), skills, cwd: cwd.clone(), escape_ms: escape_wait(),
         bindings: load_bindings(std.path.join(config.dir, "keybindings.json")), settings: config.settings.clone(),
     }
 }
@@ -1159,7 +1074,6 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let start: Options = o.clone()
         start.resume = false
         start.awaits_account = true
-        start.counts_changes = true
         use_project_model(mut start, config.dir, cwd)
         start_hub(start, config, cwd)?
     } catch {
@@ -1215,7 +1129,6 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     if o.continue_last || o.session.len() > 0 || o.fork.len() > 0 { ui.replaying = true }
     if ui.replaying { let _ = hub.command("main", r#"{"type":"get_messages"}"#) }
     if o.resume && o.session.len() == 0 { open_resume(mut ui, hub, "", true) }
-    hub.patience_ms = ui.crew.quiet_ms
     let bell: Bell = open_bell()
     let watched: bool = hub.watch_user([signal_outlet(watcher), bell.fd])
     let all: Vec<Leader> = []
