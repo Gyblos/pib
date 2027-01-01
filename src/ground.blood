@@ -18,7 +18,14 @@ fn look_named(theme: str) -> Look { if theme == "black" { .Black } else if theme
 /// Whether `theme` decides the colors, whatever the background of the terminal is.
 fn theme_decides(theme: str) -> bool { theme == "dark" || theme == "light" || look_named(theme) != .Own }
 
-/// Asks for the colors of the terminal and then changes them, which it does in that order.
+/// The `theme` that counts in a terminal with so many colors. One with few has no looks, and there the
+/// colors have to suit the background that it has.
+fn theme_here(theme: str, depth: Depth) -> str {
+    if look_named(theme) != .Own && (depth == .Few || depth == .None) { "system" } else { theme.clone() }
+}
+
+/// Asks for the colors of the terminal and then changes them, which it does in that order. At the end it
+/// asks for the background again, since some terminals leave theirs as it is.
 fn ground_on(look: Look) -> str {
     if look == .Own { return "" }
     let first: u64 = if look == .Black { 0 } else { 3 }
@@ -28,7 +35,7 @@ fn ground_on(look: Look) -> str {
         asked.push("\u{1b}]${GROUND_NAMES[k]};?\u{1b}\\")
         given.push("\u{1b}]${GROUND_NAMES[k]};${GROUNDS[first + k]}\u{1b}\\")
     }
-    "$asked$given"
+    "$asked$given\u{1b}]11;?\u{1b}\\"
 }
 
 /// Gives the terminal the colors it had, as far as it said them, and then the order to go back to its
@@ -60,12 +67,48 @@ fn note_color(mut had: Vec<str>, answer: str) {
     }
 }
 
+/// Puts on the look of the theme, and asks what the background is when that decides the colors.
+fn put_ground(mut ui: Ui) needs { std.sys.Stdio } {
+    if ui.theme.look != .Own {
+        ui_write(ground_on(ui.theme.look))
+        ui.owed += 2
+    } else if !theme_decides(theme_here(ui.settings.theme, ui.theme.depth)) {
+        ui_write("\u{1b}]11;?\u{1b}\\")
+        ui.owed += 1
+    }
+}
+
 /// Puts on the colors that the settings ask for. What is on the screen is painted again with them.
-fn dress(mut ui: Ui, dark: bool) needs { std.sys.Stdio } {
+/// Nobody waits for what the terminal says: `hear_ground` takes it when it comes, and some never do.
+fn dress(mut ui: Ui) needs { std.sys.Stdio, std.sys.Env } {
     let before: Look = ui.theme.look
-    ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
-    if ui.theme.look != before { ui_write("${ground_off(before, ui.had)}${ground_on(ui.theme.look)}") }
+    ui.theme = ui_theme(ui.settings, wants_dark(theme_here(ui.settings.theme, ui.theme.depth)), ui.theme.depth, ui.theme.simple)
+    if ui.theme.look != before || before == .Own {
+        ui_write(ground_off(before, ui.had))
+        put_ground(mut ui)
+    }
     columns_again(mut ui)
+    print_again(mut ui)
+}
+
+/// The terminal has said one of its colors. Its background decides the others, unless the user has.
+fn hear_ground(mut ui: Ui, answer: str) needs { std.sys.Stdio, std.sys.Env } {
+    let behind: bool = answer.starts_with("11;")
+    if behind && ui.owed > 0 { ui.owed -= 1 }
+    // The last answer comes after the change: that color is not one to give back.
+    let after: bool = behind && ui.owed == 0 && ui.theme.look != .Own
+    if !after { note_color(mut ui.had, answer) }
+    let dark: bool = if behind { dark_reply(answer) ?? return } else { return }
+    if after {
+        // It has not taken the background, and these colors can't be read on a light one.
+        if !dark {
+            ui.settings.theme = "system"
+            dress(mut ui)
+        }
+        return
+    }
+    if ui.theme.look != .Own || theme_decides(theme_here(ui.settings.theme, ui.theme.depth)) || dark == ui.theme.dark { return }
+    ui.theme = ui_theme(ui.settings, dark, ui.theme.depth, ui.theme.simple)
     print_again(mut ui)
 }
 
@@ -80,4 +123,5 @@ test "the terminal gets back the colors it had" {
     let on: str = ground_on(.Blood)
     assert (find_at(on, "]11;?", 0) ?? 999) < (find_at(on, "]11;rgb:12/0c/0e", 0) ?? 0)
     assert theme_decides("black") && theme_decides("light") && !theme_decides("system") && !theme_decides("light/dark")
+    assert theme_here("black", .Few) == "system" && theme_here("light", .Few) == "light" && theme_here("blood", .Many) == "blood"
 }
