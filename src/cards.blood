@@ -8,6 +8,13 @@ struct CardPlace {
     home: str = ""
     /// Show all there is.
     whole: bool = false
+    /// The key that shows all there is, if one does.
+    key: str = ""
+}
+
+/// Says that there is more than what is on screen.
+priv fn not_shown(n: u64, what: str, place: CardPlace) -> str {
+    "$DIM… ${plural(n, what)}${if place.key.len() > 0 { " · ${place.key} shows all" } else { "" }}$PLAIN"
 }
 
 /// A path as a person would say it from `cwd`.
@@ -193,7 +200,7 @@ fn diff_card(diff: str, path: str, place: CardPlace) -> (Vec<str>, u64, u64) {
         }
         i = come
     }
-    if i < rows.len() { out.push("  $DIM… ${rows.len() - i} more lines$PLAIN") }
+    if i < rows.len() { out.push("  ${not_shown(rows.len() - i, "more line", place)}") }
     (out, added, removed)
 }
 
@@ -207,7 +214,7 @@ priv fn barred(text: str, limit: u64, last: bool, place: CardPlace, look: str) -
     let shown: u64 = if place.whole || n <= limit { n } else { limit }
     let from: u64 = if last { n - shown } else { 0 }
     let out: Vec<str> = []
-    let more: str = "  $FAINT│ $PLAIN$DIM… ${n - shown} ${if last { "earlier" } else { "more" }} line${if n - shown == 1 { "" } else { "s" }}$PLAIN"
+    let more: str = "  $FAINT│ $PLAIN${not_shown(n - shown, if last { "earlier line" } else { "more line" }, place)}"
     if n > shown && last { out.push(more.clone()) }
     let room: u64 = if place.width > 14 { place.width - 4 } else { 10 }
     for k in from..from + shown {
@@ -276,7 +283,7 @@ fn tool_card(name: str, args: std.json.Value, o: ToolOutcome, place: CardPlace) 
         let limit: u64 = if place.whole { lines.len() } else { 6 }
         for k in 0..lines.len() {
             if k >= limit {
-                body.push("  $FAINT│ $PLAIN$DIM… ${lines.len() - limit} more lines$PLAIN")
+                body.push("  $FAINT│ $PLAIN${not_shown(lines.len() - limit, "more line", place)}")
                 break
             }
             let room: u64 = if place.width > 14 { place.width - 4 } else { 10 }
@@ -318,4 +325,9 @@ test "cards say how it went" {
     assert held("thread_wait", "Operation aborted") == "◆ Wait for threads  paused by the spending limit"
     assert held("bash", "one\n\nCommand aborted").ends_with("paused by the spending limit\n  │ one") && !held("read", "No such file").contains("paused")
     assert text_width(without_codes(title_line("●", [span("", std.text.repeat("x", 90))], "2 lines", 60), "")) <= 60
+}
+
+test "a card says which key shows what is left out" {
+    let said: fn(str) -> str = { key => without_codes(barred("1\n2\n3\n4\n5\n6\n7\n8", 6, true, CardPlace { width: 60, key: key.clone() }, DIM)[0], "") }
+    assert said("Ctrl+O") == "  │ … 2 earlier lines · Ctrl+O shows all" && said("") == "  │ … 2 earlier lines"
 }

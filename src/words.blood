@@ -142,6 +142,28 @@ fn short_path(path: str, home: str) -> str {
     if home.len() > 1 && path.starts_with("$home/") { "~${path[home.len()..]}" } else { path.clone() }
 }
 
+/// The end of `text` in `width` columns: of a path it is what matters most. Also how much is cut.
+priv fn cut_start(text: str, width: u64) -> (str, u64) {
+    if text_width(text) <= width { return (text.clone(), 0) }
+    let from: u64 = 0
+    for ch in text.chars() {
+        if text_width(text[from..]) < width { break }
+        let one: str = ""
+        std.text.push_char(mut one, ch)
+        from += one.len()
+    }
+    ("…${text[from..]}", from)
+}
+
+/// A path in `width` columns. Its end is what matters: whole folders go from its start.
+fn fitted_path(path: str, width: u64) -> str {
+    if text_width(path) <= width { return path.clone() }
+    for at in 1..path.len() {
+        if path[at..].starts_with("/") && text_width(path[at..]) + 1 <= width { return "…${path[at..]}" }
+    }
+    cut_start(path, width).0
+}
+
 /// Dollars and cents. Three decimals would look like thousands to whoever writes them with a dot, so
 /// only what is under a cent has them.
 fn money(cost: f64) -> str {
@@ -193,4 +215,10 @@ test "money is not taken for thousands" {
     assert money(7.58) == "7.58" && money(0.05) == "0.05" && money(0.0) == "0.00" && money(1234.5) == "1234.50"
     assert money(0.003) == "0.003" && money(0.0099) == "0.01" && money(0.996) == "1.00"
     assert money_limit(50.0) == "50" && money_limit(2.5) == "2.50"
+}
+
+test "a path that doesn't fit loses folders from its start" {
+    let path: str = "~/work/projects/shop"
+    assert fitted_path(path, 20) == path && fitted_path(path, 19) == "…/projects/shop" && fitted_path(path, 8) == "…/shop"
+    assert fitted_path("~/a-very-long-name", 10) == "…long-name"
 }

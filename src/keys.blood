@@ -464,7 +464,7 @@ priv fn shown_keys(keys: Vec<str>) -> str {
         let key: str = std.text.replace(std.text.replace(name, "pageup", "pageUp"), "pagedown", "pageDown")
         let parts: Vec<str> = []
         for p in std.text.split(if key.ends_with("++") { key[0..key.len() - 1].clone() } else { key.clone() }, "+") {
-            parts.push(if p.len() > 0 { "${std.text.upper(p[0..1].clone())}${p[1..]}" } else { "+" })
+            parts.push(if p == "escape" { "Esc" } else if p.len() > 0 { "${std.text.upper(p[0..1].clone())}${p[1..]}" } else { "+" })
         }
         out.push(std.text.join(parts, "+"))
     }

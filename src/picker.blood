@@ -36,6 +36,8 @@ struct Picker {
     secret: bool = false
     /// What was chosen before this list.
     before: str = ""
+    /// The notes are values, which go one under the other.
+    table: bool = false
     /// Something to say under the list.
     warning: str = ""
 }
@@ -164,6 +166,28 @@ fn Picker.press(mut p: Picker, b: Bindings, key: Press) -> Pick {
     .Searched
 }
 
+/// What a note of a table has at least, if it needs it. One that is longer may be cut, and not the names.
+priv const NOTE_ROOM: u64 = 16
+
+priv fn note_room(note: str) -> u64 { if text_width(note) < NOTE_ROOM { text_width(note) } else { NOTE_ROOM } }
+
+/// Where the notes of a table start: after the longest name, or before if they would not fit there.
+priv fn Picker.notes_at(p: Picker, width: u64) -> u64 {
+    let (names, notes): (u64, u64) = (0, 0)
+    for c in p.choices {
+        if text_width(c.text) > names { names = text_width(c.text) }
+        if note_room(c.note) > notes { notes = note_room(c.note) }
+    }
+    if names + notes + 4 <= width { names } else if width > notes + 4 { width - notes - 4 } else { 0 }
+}
+
+/// A name in a table, with the space up to its note. One that needs more room has it if the note still fits.
+priv fn table_name(name: str, note: str, at: u64, left: u64) -> str {
+    let most: u64 = if left > note_room(note) + 2 { left - note_room(note) - 2 } else { left / 2 }
+    let room: u64 = if text_width(name) > at { text_width(name) } else { at }
+    padded(name, if room < most { room } else { most })
+}
+
 /// What goes on screen in the place of the input box, and where the cursor is in it.
 fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
     let out: Vec<str> = []
@@ -189,6 +213,7 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
     let n: u64 = p.shown.len()
     let first: u64 = if n <= room || p.at < room / 2 { 0 } else if p.at + (room - room / 2) >= n { n - room } else { p.at - room / 2 }
     let last: u64 = if first + room < n { first + room } else { n }
+    let notes_at: u64 = if p.table { p.notes_at(width) } else { 0 }
     for k in first..last {
         let c: view Choice = p.choices[p.shown[k]]
         let chosen: bool = k == p.at
@@ -214,11 +239,11 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         if p.kind == "tree" { text = spans_text(inline_spans(text, "", false)) }
         // The text goes first; the note has what is left.
         let text_room: u64 = if note.len() > 0 && text_width(text) + text_width(note) + 2 > left && left > 40 { left - (if text_width(note) + 2 < left / 3 { text_width(note) + 2 } else { left / 3 }) } else { left }
-        text = cut_text(text, text_room)
+        text = if p.table { table_name(text, note, notes_at, left) } else { cut_text(text, text_room) }
         let line: str = if chosen { "$ACCENT❯$PLAIN " } else { "  " }
         line.push("$DIM$lead$PLAIN$WARN$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
         let rest: u64 = if left > text_width(text) + 3 { left - text_width(text) - 2 } else { 0 }
-        if note.len() > 0 && rest > 3 { line.push("$DIM  ${cut_text(note, rest)}$PLAIN") }
+        if note.len() > 0 && (rest > 3 || rest >= text_width(note)) { line.push("$DIM  ${cut_text(note, rest)}$PLAIN") }
         out.push(if chosen { "$CHOSEN_BAND${std.text.replace(line, PLAIN, "$PLAIN$CHOSEN_BAND")}$FILL" } else { line })
     }
     if n == 0 { out.push("$DIM  ${if p.choices.len() == 0 { "Nothing here yet" } else { "Nothing fits" }}$PLAIN") }
@@ -243,4 +268,14 @@ test "typing narrows a list down, and a question takes its place" {
     assert p.press(b, Press { key: "enter" }) is .Answered { text } && text == "oldx"
     assert p.press(b, Press { key: "escape" }) is .Nothing
     assert p.press(b, Press { key: "escape" }) is .Cancelled
+}
+
+test "the values of a table go one under the other, and a long name leaves room for its own" {
+    let p: Picker = new_picker("settings", "Settings", [Choice { id: "a", text: "Model", note: "the same one" }, Choice { id: "b", text: "Compact long conversations", note: "yes" }, Choice { id: "c", text: "Name", note: "a value that is long" }], "")
+    p.table = true
+    let rows: [(u64, str, str); 3] = [(60, "❯ Model                       the same one", "  Compact long conversations  yes"), (34, "❯ Model           the same one", "  Compact long conversations  yes"), (26, "❯ Model   the same one", "  Compact long conve…  yes")]
+    for (width, one, two) in rows {
+        let (lines, _, _) = p.lines(width, 24)
+        assert without_codes(lines[2], "").trim_end() == one && without_codes(lines[3], "") == two
+    }
 }

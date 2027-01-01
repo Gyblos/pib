@@ -349,14 +349,14 @@ def test_tui_settings(box):
             ui.do(ENTER)
 
     ui.do("/settings\r", r"❯ Model of the threads +the same as the main session")
-    ui.do(DOWN + " ", r"conversations by themselves +false")
+    ui.do(DOWN + " ", r"conversations by themselves +no\b")
     change("while it works")
     change("Hide what")
     change("silent")
     change("Never send")
     change("Quiet start")
     change("nobody decided")
-    change("Escape twice", 2)
+    change("Esc twice", 2)
     change("shows first", 2)
     change("sides of the box", 2)
     change("Suggestions", 1)
@@ -370,6 +370,27 @@ def test_tui_settings(box):
     }
     assert {k: now.get(k) for k in expected} == expected, now
     ui.leave()
+
+
+def test_tui_words(box):
+    """What pib says in a few words: nothing in pieces in a small window, and no names of its own."""
+    deep = os.path.join(box.work, "a-folder-with-a-name", "another-one", "shop")
+    os.makedirs(deep)
+    box.work = deep
+    t = box.term(cols=48)
+    assert t.wait_for(r"pib \S+  …\S*/shop\n\s+/help lists the commands · Esc stops\n", 10), t.screen.text()
+
+    def see(keys, pattern):
+        t.send(keys)
+        assert t.wait_for(pattern, 8), (pattern, t.screen.text())
+
+    see("/go\r", r"Say which thread, as in /go t1")
+    see("/stop nobody\r", r'No thread "nobody"')
+    see("/export\r", r"Could not export the session: ")
+    see(scn(call("bash", command="seq 30"), say("Counted.")) + "\r", r"… 24 earlier lines · Ctrl\+O shows all\n")
+    see("/session\r", r"1 message of yours, \d repl(y|ies), 1 tool\s+call\b")
+    see("/settings\r", r"Model of the threads {9}the same as the…\n  Compact long conversations by themselves  yes\n  Messages while it works {6}one at a time\n")
+    t.close()
 
 
 def test_tui_files(box):
@@ -705,8 +726,8 @@ def test_tui_image_preview(box):
     assert not pictures_in(ui.t.raw) and not os.listdir(tmp), os.listdir(tmp)
     # It can be turned off, and a terminal without the colors has none.
     ui.do(CTRL_C + "/settings" + ENTER, r"Settings")
-    ui.do("Show images", r"Show images in the terminal +true")
-    ui.do(ENTER, r"Show images in the terminal +false")
+    ui.do("Show images", r"Show images in the terminal +yes")
+    ui.do(ENTER, r"Show images in the terminal +no")
     ui.do(ESC)
     ui.do(drop(shot), r"two\.png  image[^\n]*the model sees it")
     time.sleep(0.3), ui.t.pump(0.2)

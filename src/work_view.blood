@@ -22,13 +22,13 @@ fn work_command(mut ui: Ui, mut h: Hub, command: str, rest: str) needs { Sys } {
     let name: str = words[0].clone()
     let verb: str = command[1..].clone()
     if name.len() == 0 {
-        ui_say(mut ui, DIM, "  ", "Say which thread, as in $command t1 (see /threads)")
+        no_thread(mut ui, command, name)
         return
     }
     let i: u64 = match h.find(name) {
         .Some(found) => found,
         .None => {
-            ui_say(mut ui, BAD, "", "No thread \"$name\" (see /threads)")
+            no_thread(mut ui, command, name)
             return
         },
     }

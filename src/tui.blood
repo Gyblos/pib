@@ -195,11 +195,19 @@ priv fn ui_batch(mut ui: Ui, h: Hub, c: Crew, now: u64) {
     if behind { turn_page(mut ui, 0) }
 }
 
+/// What could not be done, before why. Nothing when the reason says it all.
+priv fn not_done(command: str) -> str {
+    for (name, what) in [("export_html", "export the session"), ("bash", "run it"), ("fork", "start the new session"), ("clone", "copy the session"), ("compact", "summarize the conversation"), ("navigate_tree", "go on from there"), ("set_model", "change the model"), ("set_thinking_level", "change how much it thinks"), ("set_label", "change the label"), ("set_session_name", "name the session"), ("reload", "read the settings again")] {
+        if command == name { return "Could not $what: " }
+    }
+    ""
+}
+
 fn ui_stats(mut ui: Ui, name: str, data: std.json.Value) {
     let text: str = "Session ${j_str_or(data, "sessionId", "")}"
     if name.len() > 0 { text.push("\nName: $name") }
     if j_str(data, "sessionFile") is .Some(f) { text.push("\n$f") }
-    text.push("\n${j_u64_or(data, "userMessages", 0)} user messages, ${j_u64_or(data, "assistantMessages", 0)} replies, ${j_u64_or(data, "toolCalls", 0)} tool calls")
+    text.push("\n${plural(j_u64_or(data, "userMessages", 0), "message")} of yours, ${how_many_of(j_u64_or(data, "assistantMessages", 0), "reply", "replies")}, ${plural(j_u64_or(data, "toolCalls", 0), "tool call")}")
     if data.get_view("tokens") is .Some(t) {
         text.push("\nTokens: ${j_u64_or(t, "input", 0)} in, ${j_u64_or(t, "output", 0)} out, ${j_u64_or(t, "cacheRead", 0)} cache read, ${j_u64_or(t, "cacheWrite", 0)} cache write")
     }
@@ -281,7 +289,7 @@ priv fn ui_answer(mut ui: Ui, mut h: Hub, i: u64, data: std.json.Value) needs { 
             let _ = ui_take_tool(mut ui, "shell")
         }
         if asked == "u-share" { ui_share(mut ui, h, false) }
-        ui_say(mut ui, BAD, "", "$command: ${j_str_or(data, "error", "failed")}")
+        ui_say(mut ui, BAD, "", "${not_done(command)}${j_str_or(data, "error", "it failed")}")
         return
     }
     let inner: std.json.Value = match data.get_view("data") {
@@ -636,9 +644,18 @@ fn ui_trust(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
 priv fn ui_banner(mut ui: Ui, config: Config, verbose: bool, cwd: str) {
     let quiet: str = if verbose { "" } else { config.settings.quiet.clone() }
     if quiet == "true" { return }
-    let name: str = "$BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION  ${short_path(cwd, config.home)}$PLAIN"
-    let help: str = "$DIM/help lists the commands · Esc stops · Ctrl+C twice quits$PLAIN"
-    if ui.width >= 72 && ui.height >= 16 && !ui.theme.simple {
+    let logo: bool = ui.width >= 72 && ui.height >= 16 && !ui.theme.simple
+    // What does not fit is left out: in two lines the header would be in pieces.
+    let room: u64 = if ui.width > 20 { ui.width - if logo { 11 } else { 3 } } else { 17 }
+    let used: u64 = text_width("pib $VERSION  ")
+    let place: str = if room > used + 8 { "  ${fitted_path(short_path(cwd, config.home), room - used)}" } else { "" }
+    let name: str = "$BOLD${ink(70)}p${ink(71)}i${ink(72)}b$PLAIN $DIM$VERSION$place$PLAIN"
+    let tips: str = "/help lists the commands"
+    for tip in [" · Esc stops", " · Ctrl+C twice quits"] {
+        if text_width(tips) + text_width(tip) <= room { tips.push(tip) } else { break }
+    }
+    let help: str = "$DIM$tips$PLAIN"
+    if logo {
         // The logo: a π with a leg that ends in a drop.
         ui_line(mut ui, "$ACCENT▀██▀▀██▀$PLAIN  $name")
         ui_line(mut ui, "$ACCENT ██ ▄██▄$PLAIN  The coding agent for delusional engineers")
