@@ -1,0 +1,61 @@
+/// The sidebar: workspace and chat navigation whose hover glides instead of blinking.
+///
+/// Beautiful UI's `Sidebar Nav` is a list of destinations with an icon, a label and a count. This
+/// file is the row and the section around it: the active row keeps a raised ground and a loud ink,
+/// the pointer gets an overlay that springs in on `motion.SWIFT`, and a count rides at the end as
+/// a tabular stamp. It refuses to own the selection — `active` arrives as an index and `pick`
+/// reports what was chosen — and it refuses to invent a badge tone, so a count stays quiet.
+namespace pibui.ai;
+
+/// One destination in the sidebar: the icon, the words, and an optional count.
+pub struct NavItem {
+    pub icon: pibui.Icon
+    pub label: str
+    pub badge: str
+}
+
+/// One row of the sidebar. `active` paints the ground and the ink; `pick` is sent on click.
+pub fn nav_item<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, item: NavItem, active: bool, move pick: Msg) {
+    let ink: ui.Color = if active { p.text } else { p.muted }
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(if active { p.raised } else { ui.Color.clear() })
+        hover_bg: .Some(p.overlay)
+        radius: pibui.corners().md
+        pad: ui.Insets.xy(8.0, 6.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st }, |mut v| {
+        v.on_click(move pick)
+        pibui.icon(mut v, "i", item.icon, 13.0, ink)
+        pibui.text(mut v, "t", item.label, ink, pibui.sizes().small)
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        if item.badge.len() != 0u64 {
+            stamp(mut v, "b", item.badge, p)
+        }
+    })
+}
+
+/// A titled group of rows: the section label, then the items, with the active index raised.
+pub fn nav_section<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    title: str,
+    items: [NavItem],
+    active: u64,
+    pick: |u64| -> Msg,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        let label_st: ui.StyleId = v.style(ui.Style {
+            color: .Some(p.faint)
+            font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.5 }
+        })
+        v.text("title", title, label_st)
+        v.col("items", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            for i in 0..items.len() {
+                nav_item(mut v, "n${i}", p, items[i], i == active, pick(i))
+            }
+        })
+    })
+}

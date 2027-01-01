@@ -1,0 +1,52 @@
+/// The agent's face: a glass marble grown from its name.
+///
+/// Beautiful UI calls this `Agent Avatar`. The marble is a tinted disc of the state's ink with a
+/// ring around it and the name's initial in the middle; while the state is `Running` a brighter arc
+/// travels the ring, with the same maths as `pibui.ai.orbit`. It refuses to draw below 8 pt — there
+/// is no room for a ring and an initial — and it invents no ink: disc, ring and initial all read
+/// `AiState.ink`, and the travelling arc only brightens it with `pibui.over`.
+namespace pibui.ai;
+
+/// A glass marble grown from the agent's name, in the ink of its state.
+///
+/// `size` is the side of the square it occupies and `now_ms` drives the travelling arc while the
+/// state is `Running`. At 8 pt or less it draws nothing.
+pub fn agent_avatar<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, name: str, size: f32, state: AiState, now_ms: u64) {
+    if size <= 8.0 { return }
+    let ink: ui.Color = AiState.ink(state, p)
+    let mid: f32 = size * 0.5
+    let ring_r: f32 = size * 0.5 - 1.5
+    let running: bool = state == .Running
+    let t: f32 = (now_ms % 1150u64).to_f32() / 1150.0
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }, |mut v| {
+        v.canvas("marble", ui.Size { w: size, h: size }, |mut c, _| {
+            let center: ui.canvas.Pt = ui.canvas.Pt { x: mid, y: mid }
+            // The disc is a very short line with round caps, as wide as its diameter.
+            let disc: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+                ink: pibui.tint(p, ink)
+                width: size - 6.0
+                caps: ui.CAP_ROUND
+            }
+            c.line(ui.canvas.Pt { x: mid - 0.25, y: mid }, ui.canvas.Pt { x: mid + 0.25, y: mid }, disc)
+            let ring: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink, width: 1.4 }
+            c.arc(center, ring_r, 0.0, 6.2832, ring)
+            if running {
+                // The same travelling light as `orbit`, brighter than the ring it rides on.
+                let head: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+                    ink: pibui.over(ink, p.text, 0.55)
+                    width: 1.4
+                    caps: ui.CAP_ROUND
+                }
+                let a0: f32 = t * 6.2832
+                c.arc(center, ring_r, a0, a0 + 1.9, head)
+            }
+        })
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            let st: ui.StyleId = v.style(ui.Style {
+                color: .Some(ink)
+                font: ui.Font { size_pt: size * 0.36, face: ui.FACE_SEMIBOLD, explicit_face: true }
+            })
+            v.text("ch", initial(name), st)
+        })
+    })
+}

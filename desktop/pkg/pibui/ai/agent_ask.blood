@@ -1,0 +1,41 @@
+/// The agent asks for one thing; the rest wait behind it.
+///
+/// Beautiful UI's `Agent Ask`: one question, one action, and a count of what is queued behind it,
+/// so the person can see this is the only thing in the way. It refuses to stack and refuses to
+/// decide — the caller owns `connect`, `dismiss` and what `queued` counts.
+///
+/// The warn edge is the ask's own signal (`AiState.Asking` is `warn` too), and it is the only thing
+/// this card changes about `pibui.card_style`.
+namespace pibui.ai;
+
+/// One ask: a title, the body, an optional meta line, and a footer with the action and the queue.
+pub fn agent_ask<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    title: str,
+    body: str,
+    action: str,
+    meta: str,
+    queued: u64,
+    move connect: Msg,
+    move dismiss: Msg,
+) {
+    let base: ui.Style = pibui.card_style(p)
+    let card: ui.StyleId = v.style(ui.Style { border: .Some(p.warn.with_alpha(0.45)), border_w: 1.0, ..base })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card }, |mut v| {
+        pibui.text(mut v, "t", title, p.text, pibui.sizes().body)
+        pibui.text(mut v, "b", body, p.muted, pibui.sizes().small)
+        if meta.len() > 0u64 {
+            pibui.text(mut v, "m", meta, p.faint, 10.0)
+        }
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.button(mut v, "go", action, p, pibui.ButtonKind.Primary, pibui.Size.Sm, move connect)
+            pibui.button(mut v, "no", "Ahora no", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move dismiss)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            if queued > 0u64 {
+                stamp(mut v, "q", "${queued}", p)
+            }
+        })
+    })
+}

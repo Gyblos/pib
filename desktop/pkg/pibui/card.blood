@@ -1,0 +1,13 @@
+/// The card: the raised surface a panel or a message sits on.
+namespace pibui;
+
+/// A card: the raised surface a panel or a message sits on, with its border spelled by the tokens.
+pub fn card_style(p: Palette) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets.all(space(4))
+        radius: corners().lg
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+    }
+}

@@ -1,0 +1,66 @@
+/// The skin: what a ported `ui.kit` control asks for.
+///
+/// `ui.kit` was written against `ui.tokens.Theme`, an enum of two palettes whose colours live in
+/// `const` tables — so a control could be dark or light and nothing else. A `Skin` is the same
+/// thing as a value: the seven roles `ui.Theme` has, plus the four a `pibui.kit.FeedbackTone`
+/// paints. It is the `Colors` of `UPSTREAM.md`, kept on our side of the fence until that patch
+/// lands; the twenty-five ported controls only ever call `Skin.theme` and `Skin.status`.
+namespace pibui;
+
+@derive(Copy, Eq)
+pub struct Skin {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub subtle: ui.Color
+    pub accent: ui.Color
+    /// Whether the paper is dark. The kit asks this to pick a scrim strength, a thumb ink or a
+    /// shadow; both of our palettes are dark, and a light one would say so here.
+    pub dark: bool
+    pub info: ui.Color
+    pub ok: ui.Color
+    pub warn: ui.Color
+    pub danger: ui.Color
+}
+
+pub fn Skin.theme(s: Skin) -> ui.Theme {
+    ui.Theme {
+        bg: s.bg
+        surface: s.surface
+        border: s.border
+        text: s.text
+        muted: s.muted
+        subtle: s.subtle
+        accent: s.accent
+    }
+}
+
+pub fn Skin.status(s: Skin, kind: pibui.kit.FeedbackTone) -> ui.Color {
+    match kind {
+        .Info => s.info
+        .Ok => s.ok
+        .Warn => s.warn
+        .Danger => s.danger
+    }
+}
+
+/// Our palette as the skin a ported control takes. One mapping, in one place: `link` plays the
+/// part of `info`, because both mean "a reference you can follow".
+pub fn Palette.skin(p: Palette) -> Skin {
+    Skin {
+        bg: p.bg
+        surface: p.surface
+        border: p.border
+        text: p.text
+        muted: p.muted
+        subtle: p.subtle
+        accent: p.accent
+        dark: true
+        info: p.link
+        ok: p.ok
+        warn: p.warn
+        danger: p.danger
+    }
+}

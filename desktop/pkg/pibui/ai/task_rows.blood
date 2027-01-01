@@ -1,0 +1,70 @@
+/// Live agent tasks as rows: what is running, what failed, what is done.
+///
+/// Beautiful UI calls these `Task Rows`. A row refuses to be a spinner farm: the state dot carries
+/// the state, the meta stamp carries the word, and only a running row grows a progress track —
+/// everything a pure function of `progress` and `now_ms`.
+namespace pibui.ai;
+
+/// One task: its title, an optional detail, its state, a meta word, and progress in `0.0..=1.0`.
+pub struct TaskRow {
+    pub title: str
+    pub detail: str
+    pub state: AiState
+    pub meta: str
+    pub progress: f32
+}
+
+/// The 3 pt track of a running row: a quiet line with round caps, and the accent fill of
+/// `progress` over it. With no progress there is nothing to measure, so the row draws a drive
+/// loader instead and this is never called.
+fn task_track<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, width: f32, progress: f32) {
+    if width <= 0.0 { return }
+    let fill_w: f32 = width * ui.clamp01(progress)
+    v.canvas(key, ui.Size { w: width, h: 3.0 }, |mut c, _| {
+        let track: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+            ink: pibui.over(p.raised, p.text, 0.16)
+            width: 3.0
+            caps: ui.CAP_ROUND
+        }
+        c.line(ui.canvas.Pt { x: 0.0, y: 1.5 }, ui.canvas.Pt { x: width, y: 1.5 }, track)
+        if fill_w > 0.0 {
+            let fill: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink: p.accent, width: 3.0, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt { x: 0.0, y: 1.5 }, ui.canvas.Pt { x: fill_w, y: 1.5 }, fill)
+        }
+    })
+}
+
+/// One row: state dot, the title with its detail under it, a spacer, and the meta stamp. A running
+/// row draws its track under the text — or a drive loader while there is no progress to show.
+pub fn task_row<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, row: TaskRow, width: f32, now_ms: u64) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
+        state_dot(mut v, "dot", row.state, p, 7.0, now_ms)
+        v.col("tx", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, |mut v| {
+            pibui.text(mut v, "title", row.title, p.text, pibui.sizes().body)
+            if row.detail.len() > 0u64 {
+                pibui.text(mut v, "detail", row.detail, p.faint, pibui.sizes().small)
+            }
+            if row.state == .Running {
+                if row.progress > 0.0 {
+                    task_track(mut v, "prog", p, width, row.progress)
+                } else {
+                    loading(mut v, "prog", p, .Drive, 12.0, now_ms)
+                }
+            }
+        })
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        stamp(mut v, "meta", row.meta, p)
+    })
+}
+
+/// The rows of a task list, with a hairline between one and the next.
+pub fn task_rows<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, rows: [TaskRow], width: f32, now_ms: u64) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        for i in 0..rows.len() {
+            if i > 0u64 {
+                pibui.rule(mut v, "r${i}", p)
+            }
+            task_row(mut v, "t${i}", p, rows[i], width, now_ms)
+        }
+    })
+}

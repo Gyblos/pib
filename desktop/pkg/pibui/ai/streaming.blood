@@ -1,0 +1,107 @@
+/// The parts of an answer that are not the answer: the caret that says it is still arriving, the
+/// sources it stood on, and the follow-ups it offers when it stops.
+///
+/// Beautiful UI calls the whole thing `Streaming Text`. The streaming itself is the app's job (it owns
+/// the words and the clock); these are the three pieces around it, so every app does not rebuild them.
+namespace pibui.ai;
+
+/// A source an answer cites: the page, and where it lives.
+pub struct Source {
+    pub title: str
+    pub domain: str
+}
+
+/// The caret of a stream: a two-point block that breathes while the answer is still arriving. Put it
+/// at the end of the text, or as its own node after a `pibui.text`.
+pub fn caret<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, now_ms: u64, h: f32) {
+    let tall: f32 = if h > 4.0 { h } else { 13.0 }
+    let t: f32 = (now_ms % 950u64).to_f32() / 950.0
+    let tri: f32 = 1.0 - std.f32.abs(t * 2.0 - 1.0)
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.30 + 0.70 * tri))
+        radius: 1.0
+    })
+    v.rect(key, ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: tall }, style: st })
+}
+
+/// One source as a chip: a mark with the domain's initial, the title, and the domain under it.
+pub fn source_chip<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, s: Source) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.raised)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().md
+        pad: ui.Insets.xy(8.0, 5.0)
+        hover_bg: .Some(pibui.over(p.raised, p.text, 0.06))
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center, style: st }, |mut v| {
+        let mark: ui.StyleId = v.style(ui.Style {
+            bg: .Some(pibui.tint(p, p.link))
+            radius: 3.0
+        })
+        v.col("mark", ui.Box {
+            w: .Fixed { pt: 16.0 }
+            h: .Fixed { pt: 16.0 }
+            align: .Center
+            justify: .Center
+            style: mark
+        }, |mut v| {
+            pibui.text(mut v, "i", initial(s.domain), p.link, 9.0)
+        })
+        v.col("tx", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }, |mut v| {
+            pibui.text(mut v, "t", s.title, p.text, pibui.sizes().small)
+            pibui.text(mut v, "d", s.domain, p.faint, 10.0)
+        })
+    })
+}
+
+/// The first character of a string, or `?` when there is nothing to take it from.
+pub fn initial(s: str) -> str {
+    if s.len() == 0u64 { return "?" }
+    s[0..1]
+}
+
+/// A row of sources, capped: past `max` the rest collapse into one `+N` chip, so a long answer does
+/// not push the conversation sideways.
+pub fn sources<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, items: [Source], max: u64) {
+    let n: u64 = items.len()
+    let shown: u64 = if max == 0u64 || max > n { n } else { max }
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        for i in 0..shown {
+            source_chip(mut v, "s${i}", p, items[i])
+        }
+        if shown < n {
+            let rest: u64 = n - shown
+            let st: ui.StyleId = v.style(ui.Style {
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: pibui.corners().md
+                pad: ui.Insets.xy(8.0, 5.0)
+            })
+            v.row("more", ui.Box { w: .Hug, h: .Hug, style: st }, |mut v| {
+                pibui.text(mut v, "n", "+${rest}", p.faint, pibui.sizes().small)
+            })
+        }
+    })
+}
+
+/// The follow-ups an answer leaves behind: one row each, with the arrow that says "ask this".
+pub fn follow_ups<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, items: [str], pick: |u64| -> Msg) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        for i in 0..items.len() {
+            let st: ui.StyleId = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 6.0)
+                radius: pibui.corners().md
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(p.raised)
+                transition: .Curve(motion.SWIFT.enter)
+            })
+            v.row("f${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st }, |mut v| {
+                v.on_click(pick(i))
+                pibui.icon(mut v, "a", pibui.Icon.ArrowUp, 11.0, p.faint)
+                pibui.text(mut v, "t", items[i], p.muted, pibui.sizes().body)
+            })
+        }
+    })
+}

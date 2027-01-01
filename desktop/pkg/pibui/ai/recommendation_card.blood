@@ -1,0 +1,68 @@
+/// An agent suggestion with a confidence meter and two ways out.
+///
+/// Beautiful UI's `Recommendation Card`. The meter is a pure function of `confidence`: the track is
+/// the text ink let into `raised`, and the fill takes `ok`, `warn` or `danger` at two thresholds, so
+/// a suggestion says how much to trust it without the caller formatting a number. It refuses to
+/// round, to animate and to choose: `accept` and `alternatives` are the caller's messages.
+namespace pibui.ai;
+
+/// The ink of a confidence: high trusts, the middle warns, low warns loudly.
+fn confidence_ink(p: pibui.Palette, confidence: f32) -> ui.Color {
+    if confidence >= 0.66 {
+        p.ok
+    } else if confidence >= 0.33 {
+        p.warn
+    } else {
+        p.danger
+    }
+}
+
+/// The meter: a 4 pt track with round caps, and a fill of `width * clamp01(confidence)` over it.
+/// A zero fill draws nothing — a round cap on a zero-length line would still paint a dot.
+fn confidence_meter<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, confidence: f32, width: f32) {
+    let w: f32 = if width > 4.0 { width } else { 4.0 }
+    let h: f32 = 4.0
+    let fill: f32 = w * ui.clamp01(confidence)
+    let ink: ui.Color = confidence_ink(p, confidence)
+    v.canvas(key, ui.Size { w: w, h: h }, |mut c, _| {
+        let mid: f32 = h * 0.5
+        let track: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+            ink: pibui.over(p.raised, p.text, 0.14)
+            width: h
+            caps: ui.CAP_ROUND
+        }
+        c.line(ui.canvas.Pt { x: 0.0, y: mid }, ui.canvas.Pt { x: w, y: mid }, track)
+        if fill > 0.0 {
+            let bar: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink, width: h, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt { x: 0.0, y: mid }, ui.canvas.Pt { x: fill, y: mid }, bar)
+        }
+    })
+}
+
+/// One recommendation: title, body, the meter with its label on the right, and the two actions.
+pub fn recommendation_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    title: str,
+    body: str,
+    confidence: f32,
+    confidence_label: str,
+    width: f32,
+    move accept: Msg,
+    move alternatives: Msg,
+) {
+    let card: ui.StyleId = v.style(pibui.card_style(p))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card }, |mut v| {
+        pibui.text(mut v, "t", title, p.text, pibui.sizes().body)
+        pibui.text(mut v, "b", body, p.muted, pibui.sizes().small)
+        v.row("meter", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            confidence_meter(mut v, "m", p, confidence, width)
+            stamp(mut v, "c", confidence_label, p)
+        })
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.button(mut v, "a", "Aceptar", p, pibui.ButtonKind.Primary, pibui.Size.Sm, move accept)
+            pibui.button(mut v, "b", "Alternativas", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move alternatives)
+        })
+    })
+}

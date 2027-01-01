@@ -1,0 +1,39 @@
+/// Tabs: a strip of labels where one is open.
+namespace pibui;
+
+/// A tab: the open one takes the raised surface and the loud ink, the others a quiet one.
+pub fn tab_style(p: Palette, active: bool) -> ui.Style {
+    let ink: ui.Color = if active { p.text } else { p.muted }
+    let bg: ui.Color = if active { p.raised } else { ui.Color.clear() }
+    ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0)
+        radius: corners().md
+        bg: .Some(bg)
+        hover_bg: .Some(over(if active { bg } else { p.surface }, ink, 0.08))
+        pressed_bg: .Some(over(if active { bg } else { p.surface }, ink, 0.16))
+        color: .Some(ink)
+        font: ui.Font { size_pt: sizes().body }
+        transition: .Curve(motion.SWIFT.enter)
+    }
+}
+
+/// A strip of tabs. Each tab is keyed by its index, as `ui.kit` does, so two tabs with the same
+/// label stay two targets.
+pub fn tabs<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: Palette,
+    labels: [str],
+    active: u64,
+    pick: |u64| -> Msg,
+) {
+    if labels.len() == 0 { return }
+    v.row(key, ui.Box { w: .Fill, gap: 2.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                let st: ui.StyleId = v.style(tab_style(p, i == active))
+                v.button_styled("tab", labels[i], st, pick(i))
+            }
+        }
+    }
+}

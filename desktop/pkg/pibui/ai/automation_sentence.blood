@@ -1,0 +1,50 @@
+/// An automation written as a sentence: plain words and editable tags in one row.
+///
+/// Beautiful UI calls this `Automation Sentence`. Each tag is a chip the caller can edit; the words
+/// between them are quiet text. It refuses to wrap: `ui` has no line wrapping yet, so keep the
+/// sentence to one line or split it into several rows.
+namespace pibui.ai;
+
+/// The kind of a part: words of the sentence or an editable tag.
+@derive(Copy, Eq)
+pub enum PartKind { Text, Tag }
+
+/// One part of the sentence, in order.
+pub struct Part {
+    pub kind: PartKind
+    pub text: str
+}
+
+/// The sentence as one row of parts. `edit(i)` is the message of the i-th part, for tag parts.
+///
+/// `ui` has no line wrapping yet, so keep the sentence to one line or split it into several rows.
+pub fn automation_sentence<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, parts: [Part], edit: |u64| -> Msg) {
+    let card: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().md
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let chip: ui.StyleId = v.style(ui.Style {
+        bg: .Some(pibui.tint(p, p.accent))
+        hover_bg: .Some(pibui.over(p.surface, p.accent, 0.24))
+        radius: pibui.corners().sm
+        pad: ui.Insets.xy(7.0, 2.0)
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: card }, |mut v| {
+        v.row("line", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+            for i in 0..parts.len() {
+                if parts[i].kind == .Text {
+                    pibui.text(mut v, "t${i}", parts[i].text, p.muted, pibui.sizes().body)
+                } else {
+                    v.row("g${i}", ui.Box { w: .Hug, h: .Hug, align: .Center, style: chip }, |mut v| {
+                        v.on_click(edit(i))
+                        pibui.text(mut v, "x", parts[i].text, p.accent, pibui.sizes().small)
+                    })
+                }
+            }
+        })
+    })
+}

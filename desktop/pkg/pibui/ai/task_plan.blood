@@ -1,0 +1,76 @@
+/// A plan the user approves, and then watches run: the same card before and after.
+///
+/// Beautiful UI calls this `Task Plan`. The card refuses to change shape between the two moments:
+/// the header always carries the done count over the step count and the elapsed time, the rows
+/// always carry their state dot, and the footer always offers run and edit — while any step runs,
+/// an orbit loader sits at its right edge.
+namespace pibui.ai;
+
+/// One step of a plan: what it will do, an optional detail, and how it is going.
+pub struct PlanStep {
+    pub title: str
+    pub detail: str
+    pub state: AiState
+}
+
+/// Whether any step is still running: the footer keeps an orbit loader while one is.
+fn plan_running(steps: [PlanStep]) -> bool {
+    for i in 0..steps.len() {
+        if steps[i].state == .Running { return true }
+    }
+    false
+}
+
+/// One step as a row: the state dot, and the title with its detail under it.
+fn plan_row<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, s: PlanStep, now_ms: u64) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+        state_dot(mut v, "dot", s.state, p, 6.0, now_ms)
+        v.col("tx", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            pibui.text(mut v, "title", s.title, p.text, pibui.sizes().small)
+            if s.detail.len() > 0u64 {
+                pibui.text(mut v, "detail", s.detail, p.faint, pibui.sizes().small)
+            }
+        })
+    })
+}
+
+/// A plan card: the header with its counts, one row per step, a rule, and the footer with the run
+/// and edit actions. `run` and `edit` are the app's messages for the two buttons.
+pub fn task_plan<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    title: str,
+    steps: [PlanStep],
+    since_ms: u64,
+    now_ms: u64,
+    move run: Msg,
+    move edit: Msg,
+) {
+    let total: u64 = steps.len()
+    let done: u64 = 0u64
+    for i in 0..total {
+        if steps[i].state == .Done { done = done + 1u64 }
+    }
+    let span: str = elapsed(since_ms, now_ms)
+    let cst: ui.StyleId = v.style(pibui.card_style(p))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: cst }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.text(mut v, "title", title, p.text, pibui.sizes().body)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            stamp(mut v, "count", "${done}/${total} · ${span}", p)
+        })
+        for i in 0..total {
+            plan_row(mut v, "s${i}", p, steps[i], now_ms)
+        }
+        pibui.rule(mut v, "rule", p)
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.button(mut v, "run", "Run plan", p, .Primary, .Sm, move run)
+            pibui.button(mut v, "edit", "Editar", p, .Ghost, .Sm, move edit)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            if plan_running(steps) {
+                loading(mut v, "spin", p, .Orbit, 12.0, now_ms)
+            }
+        })
+    })
+}

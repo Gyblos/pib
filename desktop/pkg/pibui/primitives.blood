@@ -1,0 +1,20 @@
+/// Trimmings: a colour sample and a hairline.
+namespace pibui;
+
+/// A colour sample, for the gallery and for anyone choosing a theme. It carries its own hairline,
+/// so a swatch whose fill is the surface behind it is still a rectangle you can see.
+pub fn swatch<Msg>(mut v: ui.View<Msg>, ix: u64, p: Palette, c: ui.Color, h: f32) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(c)
+        border: .Some(p.subtle)
+        border_w: 1.0
+        radius: corners().sm
+    })
+    v.rect("sw${ix}", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: st })
+}
+
+/// A horizontal rule in the palette's own line colour.
+pub fn rule<Msg>(mut v: ui.View<Msg>, key: str, p: Palette) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(p.border) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}

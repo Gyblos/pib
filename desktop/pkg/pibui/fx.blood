@@ -1,0 +1,66 @@
+/// The effects: the blood that flows, the light that crosses, the loader that breathes.
+///
+/// Ported from pib's terminal (`src/effects.blood`: `surge`, `beat` and `blood_ink`), where the
+/// heartbeat is a front that travels along a line and the calm is a wave under it. Here the same
+/// idea is drawn with strokes instead of cells, so it keeps working at any size and in any ink.
+namespace pibui;
+
+/// How lit a point is by a light sitting at `at` with a half-width of `width`. Squared falloff, so
+/// the crest is narrow and the tail is long — a passing light, not a switch.
+pub fn lit(pos: f32, at: f32, width: f32) -> f32 {
+    if width <= 0.0 { return 0.0 }
+    let d: f32 = std.f32.abs(pos - at)
+    if d >= width { return 0.0 }
+    let k: f32 = 1.0 - d / width
+    k * k
+}
+
+/// One light crossing a grid on the diagonal: the loader of an agent that is working.
+///
+/// Nine cells, each a stroke as long as the cell and as thick as it, so a square costs one line.
+pub fn loader<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, cell: f32, now_ms: u64) {
+    if cell <= 0.0 { return }
+    let gap: f32 = 1.6
+    let side: f32 = cell * 3.0 + gap * 2.0
+    let t: f32 = (now_ms % 1150u64).to_f32() / 1150.0
+    let head: f32 = -side + t * side * 2.4
+    let dim: ui.Color = over(p.raised, p.accent, 0.30)
+    let hot: ui.Color = over(p.raised, p.accent, 1.0)
+    v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| {
+        for i in 0..3u64 {
+            for j in 0..3u64 {
+                let x: f32 = j.to_f32() * (cell + gap)
+                let y: f32 = i.to_f32() * (cell + gap)
+                let k: f32 = lit(x + y, head, cell * 2.6)
+                let ink: ui.Color = over(dim, hot, k)
+                let st: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink, width: cell }
+                c.line(
+                    ui.canvas.Pt { x, y: y + cell * 0.5 },
+                    ui.canvas.Pt { x: x + cell, y: y + cell * 0.5 },
+                    st,
+                )
+            }
+        }
+    })
+}
+
+/// A band of light crossing a row, behind its text. Give the row `animate: true` so it glides.
+pub fn shine<Msg>(mut v: ui.View<Msg>, key: str, p: Palette, width: f32, phase_ms: u64, heat: f32) {
+    if heat <= 0.0 { return }
+    let band: f32 = 96.0
+    let t: f32 = (phase_ms % 2600u64).to_f32() / 2600.0
+    let x: f32 = -band + t * (width + band * 2.0)
+    let st: ui.StyleId = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.clear()
+            to: over(p.raised, p.accent, 0.26 * heat)
+            vertical: false
+        })
+        radius: 8.0
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.decorative()
+        v.spacer("l", .Fixed { pt: x }, .Fill)
+        v.rect("band", ui.Box { w: .Fixed { pt: band }, h: .Fill, style: st })
+    })
+}

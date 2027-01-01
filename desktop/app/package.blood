@@ -1,0 +1,15 @@
+/// The gallery: every token and every control of `pibui`, drawn once, with no window.
+///
+/// `blood build gallery.main -o bin/gallery && bin/gallery` opens it; adding
+/// `--headless-render out.png --frames 3` draws it to a file instead. That is the whole visual
+/// regression story of the design system: one PNG per state, diffed in CI.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "pibui", source: .Path { path: "../pkg/pibui" } }
+    ]
+}

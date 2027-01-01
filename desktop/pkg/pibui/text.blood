@@ -1,0 +1,13 @@
+/// Text in one ink and one size. Every string in the app goes through this.
+namespace pibui;
+
+/// Text in one ink and one size. Every string in the app goes through something like this, which
+/// is why the palette has roles instead of colours.
+pub fn ink_style(ink: ui.Color, pt: f32) -> ui.Style {
+    ui.Style { color: .Some(ink), font: ui.Font { size_pt: pt } }
+}
+
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, s: str, ink: ui.Color, pt: f32) {
+    let st: ui.StyleId = v.style(ink_style(ink, pt))
+    v.text(key, s, st)
+}

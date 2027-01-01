@@ -1,0 +1,782 @@
+/// pib as a desktop app, alive: projects and threads you can click, a composer that takes text,
+/// Enter that sends, and threads that move while you read them.
+///
+/// No pib is behind it — every answer is scripted in `seed`. What is real is the state machine,
+/// so this is where the interactions are decided before real project data is wired in.
+namespace demo;
+
+// ---- type ------------------------------------------------------------------------------------
+
+fn ui_font(pt: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: pt, face, explicit_face: face != 0u8 }
+}
+
+fn mono(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_MONO, explicit_face: true }
+}
+
+fn prose(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_REGULAR, line_height: pt * 1.55, explicit_face: false }
+}
+
+fn num(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_TABULAR_MONO, explicit_face: true }
+}
+
+fn txt<Msg>(mut v: ui.View<Msg>, key: str, s: str, ink: ui.Color, f: ui.Font) {
+    let st: ui.StyleId = v.style(ui.Style { color: .Some(ink), font: f })
+    v.text(key, s, st)
+}
+
+fn label<Msg>(mut v: ui.View<Msg>, key: str, s: str, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.faint)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.5 }
+    })
+    v.text(key, s, st)
+}
+
+/// The dot of a thread that is working: the same shape, with the opacity springing between two
+/// values, so the column breathes without moving.
+fn pulsing<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, d: f32, now: u64) {
+    let up: bool = (now / 550u64) % 2u64 == 0u64
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(c)
+        corners: .Circle
+        opacity: if up { 1.0 } else { 0.35 }
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    v.rect(key, ui.Box { w: .Fixed { pt: d }, h: .Fixed { pt: d }, style: st })
+}
+
+fn dot<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, d: f32) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(c), corners: .Circle })
+    v.rect(key, ui.Box { w: .Fixed { pt: d }, h: .Fixed { pt: d }, style: st })
+}
+
+// ---- what is on the screen ---------------------------------------------------------------
+
+/// No `Copy`: a `ui.FieldChange` is a move, and the field owns it.
+enum Msg {
+    Info { info: ui.WindowInfo }
+    Tick
+    Theme
+    Pick { i: u64 }
+    Into { i: u64 }
+    Back
+    Tab { i: u64 }
+    Field { change: ui.FieldChange }
+    Submit
+    Approve
+    Diff
+    Quit
+}
+
+@derive(Copy, Eq)
+enum Who { You, Pib, Tool, Note }
+
+struct Entry {
+    who: Who
+    text: str
+    /// What is left to write while the answer streams in, and how much of it is out.
+    rest: Vec<str> = []
+    at: u64 = 0
+}
+
+fn Entry.writing(e: Entry) -> bool { e.at < e.rest.len() }
+
+/// One more word of an answer. Called on every tick while it is being written.
+fn Entry.step(mut e: Entry) {
+    if e.at < e.rest.len() {
+        let word: str = e.rest[e.at]
+        if e.text.len() > 0 { e.text.push(" ") }
+        e.text.push(word)
+        e.at = e.at + 1
+    }
+}
+
+/// An answer that writes itself, one word per tick.
+fn replying(move words: Vec<str>) -> Entry {
+    Entry { who: .Pib, text: "", rest: words, at: 0 }
+}
+
+@derive(Copy, Eq)
+enum Phase { Working, Waiting, Ready, Asking, Stopped }
+
+struct Thread {
+    name: str
+    step: str
+    phase: Phase
+    /// When it started, and when its next step comes, in ms of the wall clock.
+    since: u64
+    next: u64
+    took: u64
+    files: u64
+    added: u64
+    removed: u64
+    /// Thousandths of a dollar.
+    cost: u64
+    chat: Vec<Entry>
+}
+
+struct Project {
+    name: str
+    path: str
+    chat: Vec<Entry>
+    threads: Vec<Thread>
+}
+
+struct State {
+    now: u64 = 0
+    tone: pibui.Tone = .Black
+    w: f32 = 1180.0
+    h: f32 = 700.0
+    project: u64 = 0
+    /// `Some` when you have stepped into a thread.
+    thread: Option<u64> = .None
+    tab: u64 = 0
+    field: ui.TextField = ui.TextField {}
+    focused: bool = false
+    /// The question the assistant is waiting on, and whether it is still open.
+    asking: bool = true
+    projects: Vec<Project> = []
+}
+
+fn Phase.ink(ph: Phase, p: pibui.Palette) -> ui.Color {
+    match ph {
+        .Working => p.ok
+        .Waiting => p.muted
+        .Ready => p.ok
+        .Asking => p.warn
+        .Stopped => p.faint
+    }
+}
+
+fn Phase.words(ph: Phase) -> str {
+    match ph {
+        .Working => "trabajando"
+        .Waiting => "esperando"
+        .Ready => "listo"
+        .Asking => "necesita de vos"
+        .Stopped => "detenido"
+    }
+}
+
+fn clock(ms: u64) -> str {
+    let s: u64 = ms / 1000
+    if s < 60 { "${s}s" } else { "${s / 60}m ${s % 60}s" }
+}
+
+fn money(thousandths: u64) -> str {
+    let rest: str = "${1000 + thousandths % 1000}"
+    "$$${thousandths / 1000}.${rest[1..4]}"
+}
+
+fn State.chat(s: State) -> [Entry] {
+    let p: Project = s.projects[s.project]
+    match s.thread {
+        .Some(ix) => {
+            if ix < p.threads.len() { p.threads[ix].chat } else { p.chat }
+        }
+        .None => p.chat
+    }
+}
+
+// ---- the seed, which is all that is fake ---------------------------------------------------
+
+fn thread(move name: str, move step: str, ph: Phase, since: u64, move chat: Vec<Entry>) -> Thread {
+    Thread {
+        name
+        step
+        phase: ph
+        since
+        next: since + 3000
+        took: 0
+        files: 0
+        added: 0
+        removed: 0
+        cost: 4
+        chat
+    }
+}
+
+fn seed(now: u64) -> Vec<Project> {
+    let shop: Project = Project {
+        name: "Shop"
+        path: "~/shop · main"
+        chat: [
+            Entry {
+                who: .Pib
+                text: "Encontré el flaky: un timeout de 2s en cart.spec.ts. Lo subí a 5s y corrí la suite veinte veces."
+            },
+            Entry { who: .Tool, text: "vitest · 20 corridas, 0 fallos · +3 −2 en 2 archivos" },
+            Entry {
+                who: .You
+                text: "Checkout tiene que andar con Apple Pay. Averiguá por qué la búsqueda está lenta, escribí tests del carrito y limpiá lo que deja el build."
+            },
+            Entry {
+                who: .Pib
+                text: "Cuatro hilos están en eso. La búsqueda lenta es casi seguro la base: te digo en cuanto lo sepa."
+            },
+            Entry { who: .Tool, text: "apple-pay · Read src/checkout/pay.ts · 2s" },
+            Entry { who: .Tool, text: "search-speed · Search \"LIKE\" in src · 8s" },
+            Entry { who: .Tool, text: "cart-tests · Read src/cart/cart.ts · 1s" },
+        ]
+        threads: [
+            thread(
+                "apple-pay"
+                "Read src/checkout/pay.ts"
+                .Working
+                now
+                [
+                    Entry { who: .You, text: "Hacé que checkout ande con Apple Pay." },
+                    Entry { who: .Pib, text: "Leo el flujo de pago y veo qué falta del lado del cliente." },
+                ]
+            ),
+            thread(
+                "search-speed"
+                "Search \"LIKE\" in src"
+                .Working
+                now - 6000
+                [
+                    Entry { who: .You, text: "La búsqueda tarda 1.8s. Averiguá por qué." },
+                    Entry { who: .Tool, text: "EXPLAIN ANALYZE · Seq Scan on products · 1.4s" },
+                    Entry { who: .Pib, text: "Es un LIKE sin índice: la tabla se lee entera en cada tecla." },
+                ]
+            ),
+            thread(
+                "cart-tests"
+                "Write src/cart/cart.test.ts"
+                .Working
+                now - 2000
+                [
+                    Entry { who: .You, text: "Escribí tests del carrito, sobre todo el caso de stock 0." },
+                    Entry { who: .Pib, text: "Voy por los tres caminos: agregar, quitar y quedarse sin stock." },
+                ]
+            ),
+            thread(
+                "cleanup"
+                "Waiting for you"
+                .Asking
+                now - 20000
+                [
+                    Entry { who: .You, text: "Limpiá lo que deja el build." },
+                    Entry { who: .Note, text: "¿Puedo borrar dist/? Son 240 MB y tarda 40s en volver." },
+                ]
+            ),
+            thread(
+                "deps"
+                "waits for another thread"
+                .Waiting
+                now - 30000
+                [Entry { who: .Pib, text: "Espero a que termine cart-tests para no tocar el mismo lock." }]
+            ),
+            thread(
+                "stock-sync"
+                "Read src/stock/sync.ts"
+                .Ready
+                now - 90000
+                [
+                    Entry { who: .You, text: "Sincronizá el stock cada 30s." },
+                    Entry { who: .Pib, text: "Listo: un timer de 30s con reintento y un test que lo prueba." },
+                ]
+            ),
+        ]
+    }
+    let api: Project = Project {
+        name: "API"
+        path: "~/api · rates"
+        chat: [
+            Entry { who: .You, text: "Agregá rate limiting por API key." },
+            Entry { who: .Pib, text: "Prefiero un balde por key en memoria y Redis cuando haya más de una máquina." },
+        ]
+        threads: [thread("limits", "Read src/limits.ts", .Working, now, [
+            Entry { who: .You, text: "Rate limiting por key." },
+        ])]
+    }
+    let docs: Project = Project {
+        name: "Docs"
+        path: "~/docs · main"
+        chat: [Entry { who: .Note, text: "Nada abierto todavía. Escribí abajo para empezar." }]
+        threads: []
+    }
+    [shop, api, docs]
+}
+
+// ---- pieces ----------------------------------------------------------------------------------
+
+fn project_row(mut v: ui.View<Msg>, ix: u64, pr: Project, p: pibui.Palette, here: bool) {
+    let bg: ui.Color = if here { p.raised } else { ui.Color.clear() }
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.overlay)
+        pressed_bg: .Some(p.overlay)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 8.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+        pressed_opacity: .Some(0.9)
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: st }) { mut v =>
+        v.on_click(Msg.Pick { i: ix })
+        v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            if here { dot(mut v, "here", p.accent, 5.0) }
+            pibui.icon(mut v, "f", pibui.Icon.Folder, 13.0, if here { p.text } else { p.faint })
+            txt(mut v, "n", pr.name, if here { p.text } else { p.muted }, ui_font(13.0, if here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+        }
+        txt(mut v, "p", pr.path, p.faint, mono(10.5))
+    }
+}
+
+fn thread_row(mut v: ui.View<Msg>, ix: u64, th: Thread, p: pibui.Palette, here: bool, now: u64) {
+    let bg: ui.Color = if here { p.raised } else { ui.Color.clear() }
+    let working: bool = th.phase == .Working
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.overlay)
+        pressed_bg: .Some(p.overlay)
+        radius: 7.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 5.0
+        transition: .Curve(motion.SWIFT.enter)
+        pressed_opacity: .Some(0.9)
+        // The band of light belongs to the row, so it stops at the row.
+        clip_children: true
+    })
+    let meta: str = match th.phase {
+        .Working | .Asking => clock(if now > th.since { now - th.since } else { 0 })
+        .Ready => clock(th.took)
+        .Waiting => "—"
+        .Stopped => "—"
+    }
+    v.stack("row${ix}", ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+        v.on_click(Msg.Into { i: ix })
+        // What is working carries a band of light across its own row.
+        // Each row runs the light at its own time, so three rows never pulse together.
+        if working { pibui.shine(mut v, "shine", p, 252.0, now + ix * 700u64, 1.0) }
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+                if working {
+                    pibui.loader(mut v, "d", p, 2.4, now)
+                } else {
+                    dot(mut v, "d", th.phase.ink(p), 6.0)
+                }
+                txt(mut v, "n", th.name, p.text, ui_font(12.5, ui.FACE_MEDIUM))
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                txt(mut v, "m", meta, p.faint, num(10.5))
+            }
+            v.row("step", ui.Box { w: .Fill, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                txt(mut v, "s", th.step, p.muted, ui_font(11.0, ui.FACE_REGULAR))
+            }
+        })
+    })
+}
+
+fn entry(mut v: ui.View<Msg>, ix: u64, e: Entry, p: pibui.Palette) {
+    // One curve for every turn: it rises 8 pt and fades in, and leaves as a fading ghost, so a
+    // conversation grows instead of appearing. Everything after it moves by FLIP, not by step.
+    let shown: str = if e.writing() { "${e.text}▍" } else { e.text }
+    let ent: ui.Transition = .Curve(motion.SNAP.enter)
+    match e.who {
+        .You => {
+            let st: ui.StyleId = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.all(14.0)
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 8.0
+                transition: ent
+            })
+            v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+                txt(mut v, "t", shown, p.text, prose(13.5))
+            })
+        }
+        .Pib => {
+            let st: ui.StyleId = v.style(ui.Style {
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 8.0
+                transition: ent
+            })
+            v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+                txt(mut v, "t", shown, p.text, prose(13.5))
+            })
+        }
+        .Tool => {
+            let st: ui.StyleId = v.style(ui.Style {
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 6.0
+                transition: ent
+                pad: ui.Insets { left: 14.0, top: 0.0, right: 6.0, bottom: 0.0 }
+            })
+            v.row_ix(ix, ui.Box { w: .Fill, gap: 8.0, align: .Center, style: st }) { mut v =>
+                dot(mut v, "d", p.ok, 5.0)
+                txt(mut v, "t", shown, p.muted, mono(11.0))
+            }
+        }
+        .Note => {
+            let st: ui.StyleId = v.style(ui.Style {
+                bg: .Some(pibui.over(p.surface, p.warn, 0.08))
+                border: .Some(pibui.over(p.surface, p.warn, 0.40))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.all(14.0)
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                enter_dy: 8.0
+                transition: ent
+            })
+            v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+                txt(mut v, "t", shown, p.text, prose(12.5))
+            })
+        }
+    }
+}
+
+fn sidebar(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(p.sunken), pad: ui.Insets.all(12.0) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 236.0 }, h: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+            txt(mut v, "logo", "pib", p.accent, ui_font(16.0, ui.FACE_BOLD))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            txt(mut v, "v", "0.0.28", p.faint, mono(10.0))
+        }
+        v.col("gap1", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 } }, |_| {})
+        label(mut v, "proj_l", "PROYECTOS", p)
+        for i in 0..s.projects.len() {
+            project_row(mut v, i, s.projects[i], p, i == s.project)
+        }
+        v.spacer("grow", .Fill, .Fill)
+        pibui.rule(mut v, "r", p)
+        v.col("gap2", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }, |_| {})
+        v.row("theme", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            pibui.icon(
+                mut v,
+                "th",
+                if s.tone == pibui.Tone.Black { pibui.Icon.Moon } else { pibui.Icon.Sun },
+                12.0,
+                p.muted,
+            )
+            txt(mut v, "t", pibui.tone_name(s.tone), p.muted, ui_font(12.0, ui.FACE_REGULAR))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.kit.kbd(mut v, "k", "⌘T", p.skin())
+        }
+        v.row("cost", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            txt(mut v, "c", "$0.031 de $20", p.muted, num(11.0))
+        }
+    }
+}
+
+fn header(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
+    let pr: Project = s.projects[s.project]
+    let chip: ui.StyleId = v.style(ui.Style { bg: .Some(p.raised), radius: 5.0 })
+    let st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 0.0, right: 20.0, bottom: 0.0 } })
+    v.col("head_v", ui.Box { w: .Fill, h: .Hug, style: st }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center }) { mut v =>
+            if s.thread is .Some(ix) {
+                v.col("back", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    v.on_click(Msg.Back)
+                    pibui.icon(mut v, "b", pibui.Icon.ArrowLeft, 15.0, p.muted)
+                }
+            }
+            txt(
+                mut v,
+                "name",
+                match s.thread {
+                    .Some(ix) => {
+                        if ix < pr.threads.len() { pr.threads[ix].name } else { pr.name }
+                    }
+                    .None => pr.name
+                },
+                p.text,
+                ui_font(15.0, ui.FACE_SEMIBOLD),
+            )
+            v.row("branch", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
+                pibui.icon(mut v, "ib", pibui.Icon.Branch, 11.0, p.muted)
+                txt(mut v, "b", "main", p.muted, mono(10.5))
+            }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.icon(mut v, "find", pibui.Icon.Search, 13.0, p.faint)
+            pibui.badge(mut v, "free", "libre", p, pibui.BadgeTone.Ok, Msg.Tick)
+            txt(mut v, "hint", "podés seguir pidiendo", p.faint, ui_font(11.0, ui.FACE_REGULAR))
+        }
+        pibui.rule(mut v, "hr", p)
+    }
+}
+
+fn conversation(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
+    let clip: ui.StyleId = v.style(ui.Style { clip_children: true })
+    v.col("convo", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+        v.scroll("scroller", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            let chat: [Entry] = s.chat()
+            for i in 0..chat.len() {
+                entry(mut v, i, chat[i], p)
+            }
+            if s.asking && s.thread is .None {
+                let ask: ui.StyleId = v.style(ui.Style {
+                    bg: .Some(pibui.over(p.surface, p.accent, 0.09))
+                    border: .Some(pibui.over(p.surface, p.accent, 0.45))
+                    border_w: 1.0
+                    radius: 10.0
+                    pad: ui.Insets.all(14.0)
+                })
+                v.col("ask", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: ask }) { mut v =>
+                    v.row("whorow", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        pibui.icon(mut v, "ia", pibui.Icon.Alert, 13.0, p.warn)
+                        txt(mut v, "who", "cleanup necesita de vos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
+                    }
+                    txt(mut v, "what", "¿Puedo borrar dist/ y volver a construirlo? Son 240 MB y tarda 40s.", p.muted, prose(12.5))
+                    v.row("ans", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                        pibui.button(mut v, "yes", "Sí, dale", p, pibui.ButtonKind.Primary, pibui.Size.Sm, Msg.Approve)
+                        pibui.button(mut v, "no", "Ver el diff", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, Msg.Diff)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn composer(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
+    let plain: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui_font(13.5, ui.FACE_REGULAR)
+        bg: .Some(ui.Color.clear())
+        border_w: 0.0
+    })
+    v.col("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+        let box: ui.StyleId = v.style(ui.Style {
+            bg: .Some(p.raised)
+            border: .Some(pibui.over(p.raised, p.accent, if s.focused { 0.34 } else { 0.0 }))
+            border_w: 1.0
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 12.0)
+            transition: .Curve(motion.SETTLE.enter)
+        })
+        v.col("box", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: box }) { mut v =>
+            v.text_field("field", "Pedile algo a Shop…", s.field, ui.FieldSpec { h: .Fixed(22.0), style: plain }) { move change =>
+                Msg.Field { change: move change }
+            }
+            v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                pibui.icon(mut v, "clip", pibui.Icon.Clip, 13.0, p.faint)
+                pibui.icon(mut v, "cmd", pibui.Icon.Command, 12.0, p.faint)
+                txt(mut v, "kc", "comandos", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                txt(mut v, "ctx_l", "ctx", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+                pibui.kit.meter(mut v, "ctx", 0.34, 0.70, 0.90, 44.0, p.skin())
+                pibui.kit.kbd(mut v, "send_k", "↵", p.skin())
+                let send_st: ui.StyleId = v.style(ui.Style {
+                    bg: .Some(p.accent)
+                    hover_bg: .Some(pibui.over(p.accent, p.on_accent, 0.18))
+                    pressed_bg: .Some(pibui.over(p.accent, p.on_accent, 0.30))
+                    radius: 6.0
+                    pad: ui.Insets.all(6.0)
+                    transition: .Curve(motion.SWIFT.enter)
+                    pressed_opacity: .Some(0.85)
+                })
+                v.col("send", ui.Box { w: .Hug, h: .Hug, style: send_st }, |mut v| {
+                    v.on_click(Msg.Submit)
+                    pibui.icon(mut v, "i", pibui.Icon.ArrowUp, 14.0, p.on_accent)
+                })
+            }
+        }
+        txt(
+            mut v,
+            "note",
+            "Enter manda · ⌘T cambia el tema · click en un proyecto o en un hilo",
+            p.faint,
+            ui_font(10.5, ui.FACE_REGULAR),
+        )
+    }
+}
+
+fn rail(mut v: ui.View<Msg>, s: State, p: pibui.Palette) {
+    let pr: Project = s.projects[s.project]
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(p.sunken), pad: ui.Insets.all(12.0) })
+    v.col("rail", ui.Box { w: .Fixed { pt: 276.0 }, h: .Fill, gap: 6.0, style: st }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+            pibui.icon(mut v, "ic", pibui.Icon.Chat, 13.0, p.muted)
+            txt(mut v, "h", "Hilos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            txt(mut v, "n", "${pr.threads.len()}", p.faint, num(11.0))
+        }
+        if pr.threads.len() == 0 {
+            txt(mut v, "empty", "Ninguno abierto.", p.faint, ui_font(11.5, ui.FACE_REGULAR))
+        }
+        pibui.segmented(mut v, "tabs", p, ["Todos", "Activos", "Listos"], s.tab, 252.0, |i| Msg.Tab { i })
+        v.col("gap", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 } }, |_| {})
+        for i in 0..pr.threads.len() {
+            let th: Thread = pr.threads[i]
+            let show: bool = match s.tab {
+                0 => true
+                1 => th.phase == .Working || th.phase == .Asking,
+                _ => th.phase == .Ready || th.phase == .Stopped || th.phase == .Waiting
+            }
+            if show {
+                let here: bool = match s.thread {
+                    .Some(ix) => ix == i
+                    .None => false
+                }
+                thread_row(mut v, i, th, p, here, s.now)
+            }
+        }
+        v.spacer("grow", .Fill, .Fill)
+        pibui.rule(mut v, "r", p)
+        v.row("all", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 8.0) }) { mut v =>
+            txt(mut v, "a", "Un hilo por agente, todos a la vista", p.muted, ui_font(11.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p: pibui.Palette = pibui.tone_palette(s.tone)
+    let root: ui.StyleId = v.style(ui.Style { bg: .Some(p.bg) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }, |mut v| {
+        v.row("all", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            sidebar(mut v, s, p)
+            v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                v.col("measure", ui.Box { w: .Fill, max_w: 560.0, h: .Fill }) { mut v =>
+                    header(mut v, s, p)
+                    conversation(mut v, s, p)
+                    composer(mut v, s, p)
+                    v.key(.Enter, ui.Mods {}, Msg.Submit)
+                    v.key(.Escape, ui.Mods {}, Msg.Back)
+                    v.key(ui.KeyIn.Char { ch: 116 }, ui.Mods { cmd: true }, Msg.Theme)
+                    v.key(ui.KeyIn.Char { ch: 113 }, ui.Mods { cmd: true }, Msg.Quit)
+                }
+            })
+            rail(mut v, s, p)
+        })
+    })
+}
+
+// ---- what each message does ------------------------------------------------------------------
+
+fn to_field(mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(ui.key("root").child("center").child("measure").child("foot").child("box").child("field"))
+}
+
+fn submit(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let text: str = std.text.trim(s.field.value)
+    if text.len() == 0 { return }
+    s.field.set("")
+    // The same words open a thread when this was the project's own conversation.
+    let again: str = text.clone()
+    let p: u64 = s.project
+    match s.thread {
+        .Some(ix) => {
+            if ix < s.projects[p].threads.len() {
+                s.projects[p].threads[ix].chat.push(Entry { who: .You, text })
+                s.projects[p].threads[ix].chat.push(replying([
+                    "Te", "contesto", "acá", "cuando", "haya", "un", "modelo", "detrás:", "por",
+                    "ahora", "el", "hilo", "solo", "muestra", "cómo", "se", "ve", "tu", "pedido.",
+                ]))
+            }
+        }
+        .None => {
+            s.projects[p].chat.push(Entry { who: .You, text })
+            s.projects[p].chat.push(replying([
+                "Anotado.", "Abrí", "dos", "hilos", "para", "eso:", "uno", "mira", "la", "búsqueda",
+                "y", "otro", "el", "checkout.", "Te", "aviso", "cuando", "uno", "termine.",
+            ]))
+            s.projects[p].threads.push(thread("nuevo-hilo", "Leyendo el pedido…", .Working, s.now, [
+                Entry { who: .You, text: again },
+            ]))
+        }
+    }
+    to_field(mut cmds)
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Tick => {
+            let now: u64 = s.now
+            // One word per tick is what makes an answer feel like it is being written.
+            for i in 0..s.projects.len() {
+                let n: u64 = s.projects[i].chat.len()
+                for j in 0..n { s.projects[i].chat[j].step() }
+                for j in 0..s.projects[i].threads.len() {
+                    let m: u64 = s.projects[i].threads[j].chat.len()
+                    for k in 0..m { s.projects[i].threads[j].chat[k].step() }
+                }
+                for j in 0..s.projects[i].threads.len() {
+                    if s.projects[i].threads[j].phase == .Working && now > s.projects[i].threads[j].next {
+                        s.projects[i].threads[j].next = now + 3000
+                        let step: str = s.projects[i].threads[j].step
+                        s.projects[i].threads[j].step = if step.len() > 40 { "Leyendo un archivo más…" } else { "Escribiendo un cambio…" }
+                    }
+                }
+            }
+        }
+        .Info { info } => {
+            s.w = info.w
+            s.h = info.h
+            if !s.focused {
+                s.focused = true
+                to_field(mut cmds)
+            }
+        }
+        .Theme => s.tone = pibui.tone_other(s.tone)
+        .Pick { i } => {
+            if i < s.projects.len() {
+                s.project = i
+                s.thread = .None
+                s.asking = i == 0
+            }
+        }
+        .Into { i } => {
+            if i < s.projects[s.project].threads.len() { s.thread = .Some(i) }
+        }
+        .Back => s.thread = .None
+        .Tab { i } => s.tab = i
+        .Field { change } => { let _ = s.field.apply_change(change) }
+        .Submit => submit(mut s, mut cmds)
+        .Approve => {
+            s.asking = false
+            let p: u64 = s.project
+            s.projects[p].chat.push(replying([
+                "Listo:", "dist/", "borrado", "y", "reconstruido", "en", "38s.", "Nada", "se", "rompió.",
+            ]))
+        }
+        .Diff => {
+            s.tab = 2
+        }
+        .Quit => cmds.quit()
+    }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "pib", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1180.0, h: 700.0 }, min: .Some(ui.Size { w: 900.0, h: 520.0 }) }
+        capacity: 1024
+    })
+    sh.on_change { info => Msg.Info { info } }
+    sh.every("tick", std.time.millis(60), .Tick)
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let r: ui.app.Runner<ui.app.Main, Msg> = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let s: State = State { now: std.sys.Clock.now() / 1_000_000 }
+        s.projects = seed(s.now)
+        for a in std.os.args() { if a == "--blood" { s.tone = .Blood } }
+        while r.next(mut s, shell, { _, state, mut v => draw(state, mut v) }, { mut state, move msg, mut cmds =>
+            if !(msg is .Tick) { }
+            update(mut state, move msg, mut cmds)
+        }) {
+            s.now = std.sys.Clock.now() / 1_000_000
+        }
+        0
+    }
+}

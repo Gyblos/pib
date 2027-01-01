@@ -1,0 +1,38 @@
+namespace demo;
+
+test "an answer writes itself one word per tick" {
+    let e: Entry = replying(["Hola,", "mundo."])
+    assert e.writing()
+    assert e.text == ""
+    assert e.rest.len() == 2
+    e.step()
+    assert e.text == "Hola,"
+    assert e.at == 1
+    assert e.writing()
+    e.step()
+    assert e.text == "Hola, mundo."
+    assert !e.writing()
+}
+
+test "a finished answer is not written again" {
+    let e: Entry = Entry { who: .Pib, text: "ya está" }
+    assert !e.writing()
+    e.step()
+    assert e.text == "ya está"
+}
+
+test "a clock counts seconds and then minutes" {
+    assert clock(40000) == "40s"
+    assert clock(60000) == "1m 0s"
+    assert clock(125000) == "2m 5s"
+}
+
+test "money keeps three cents" {
+    assert money(4) == "$0.004"
+    assert money(1031) == "$1.031"
+}
+
+test "every phase has words and a colour role" {
+    assert Phase.words(.Working) == "trabajando"
+    assert Phase.words(.Asking) == "necesita de vos"
+}

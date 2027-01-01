@@ -1,0 +1,146 @@
+/// The loaders: four ways to say "something is happening" without inventing a number.
+///
+/// Beautiful UI's `Loading State` has five of these (Churning, Drive, Dots, Orbit, Surfer). These are
+/// the four that survive contact with a coding agent: a grid that churns, three dots, a ring with a
+/// light going round it, and a bar with no percentage. All four are driven by `now_ms`, so they cost
+/// one rebuild per frame and no timer of their own.
+namespace pibui.ai;
+
+@derive(Copy, Eq)
+pub enum LoadKind { Churn, Dots, Orbit, Drive }
+
+/// Elapsed time as `m:ss`, which is how a loader reads next to a label: `0:07`, not `7s`.
+pub fn elapsed(since_ms: u64, now_ms: u64) -> str {
+    let span: u64 = if now_ms > since_ms { now_ms - since_ms } else { 0u64 }
+    let s: u64 = span / 1000u64
+    let pad: u64 = 100u64 + s % 60u64
+    let two: str = "${pad}"
+    "${s / 60u64}:${two[1..3]}"
+}
+
+/// A number that can change, in the tabular face, in `faint`. Durations, counts, percentages.
+pub fn stamp<Msg>(mut v: ui.View<Msg>, key: str, s: str, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.faint)
+        font: ui.Font { size_pt: pibui.sizes().small, face: ui.FACE_TABULAR_MONO, explicit_face: true }
+    })
+    v.text(key, s, st)
+}
+
+/// The pixel grid: cells lit by one light crossing on the diagonal, so the grid appears to churn.
+/// This is `pibui.loader` with the grid as a parameter, which is what a big empty state wants.
+pub fn churn<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, cell: f32, cols: u64, rows: u64, now_ms: u64) {
+    if cell <= 0.0 || cols == 0u64 || rows == 0u64 { return }
+    let gap: f32 = cell * 0.30
+    let w: f32 = cols.to_f32() * cell + (cols.to_f32() - 1.0) * gap
+    let h: f32 = rows.to_f32() * cell + (rows.to_f32() - 1.0) * gap
+    let t: f32 = (now_ms % 1700u64).to_f32() / 1700.0
+    let head: f32 = 0.0 - w - h + t * (w + h) * 2.3
+    let dim: ui.Color = pibui.over(p.raised, p.accent, 0.20)
+    v.canvas(key, ui.Size { w: w, h: h }, |mut c, _| {
+        for i in 0..rows {
+            for j in 0..cols {
+                let x: f32 = j.to_f32() * (cell + gap)
+                let y: f32 = i.to_f32() * (cell + gap)
+                let k: f32 = pibui.lit(x + y, head, cell * 3.2)
+                let st: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+                    ink: pibui.over(dim, p.accent, k)
+                    width: cell
+                }
+                c.line(
+                    ui.canvas.Pt { x: x, y: y + cell * 0.5 },
+                    ui.canvas.Pt { x: x + cell, y: y + cell * 0.5 },
+                    st,
+                )
+            }
+        }
+    })
+}
+
+/// Three dots with one light passing over them. The cheapest loader there is.
+pub fn dots<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, d: f32, now_ms: u64) {
+    let dot: f32 = if d > 2.0 { d } else { 6.0 }
+    let t: f32 = (now_ms % 1250u64).to_f32() / 1250.0
+    let head: f32 = t * 4.4 - 0.7
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: dot * 0.85, align: .Center }, |mut v| {
+        for i in 0..3u64 {
+            let k: f32 = pibui.lit(i.to_f32(), head, 1.15)
+            let st: ui.StyleId = v.style(ui.Style {
+                bg: .Some(pibui.over(p.subtle, p.accent, k))
+                radius: dot * 0.5
+            })
+            v.rect("d${i}", ui.Box { w: .Fixed { pt: dot }, h: .Fixed { pt: dot }, style: st })
+        }
+    })
+}
+
+/// A ring with a light going round it. For a spinner that has to sit next to a word.
+pub fn orbit<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, size: f32, now_ms: u64) {
+    let side: f32 = if size > 4.0 { size } else { 16.0 }
+    let t: f32 = (now_ms % 1150u64).to_f32() / 1150.0
+    v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| {
+        let mid: ui.canvas.Pt = ui.canvas.Pt { x: side * 0.5, y: side * 0.5 }
+        let r: f32 = side * 0.5 - 1.6
+        let track: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+            ink: pibui.over(p.raised, p.accent, 0.22)
+            width: 1.6
+        }
+        c.arc(mid, r, 0.0, 6.2832, track)
+        let a0: f32 = t * 6.2832
+        let head: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink: p.accent, width: 1.6, caps: ui.CAP_ROUND }
+        c.arc(mid, r, a0, a0 + 1.9, head)
+    })
+}
+
+/// A bar with no percentage: a band of light crossing a track, on a loop. For work whose end is not
+/// known, which is most of an agent's work.
+pub fn drive<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, width: f32, now_ms: u64) {
+    let w: f32 = if width > 16.0 { width } else { 120.0 }
+    let h: f32 = 3.0
+    let band: f32 = w * 0.34
+    let t: f32 = (now_ms % 1500u64).to_f32() / 1500.0
+    let x: f32 = 0.0 - band + t * (w + band)
+    v.canvas(key, ui.Size { w: w, h: h }, |mut c, _| {
+        let track: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+            ink: pibui.over(p.raised, p.text, 0.16)
+            width: h
+            caps: ui.CAP_ROUND
+        }
+        c.line(ui.canvas.Pt { x: 0.0, y: h * 0.5 }, ui.canvas.Pt { x: w, y: h * 0.5 }, track)
+        let x0: f32 = if x < 0.0 { 0.0 } else { x }
+        let x1: f32 = if x + band > w { w } else { x + band }
+        if x1 > x0 {
+            let fill: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink: p.accent, width: h, caps: ui.CAP_ROUND }
+            c.line(ui.canvas.Pt { x: x0, y: h * 0.5 }, ui.canvas.Pt { x: x1, y: h * 0.5 }, fill)
+        }
+    })
+}
+
+/// One call for the four. `size` is the height of the control; each kind derives its own geometry.
+pub fn loading<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, kind: LoadKind, size: f32, now_ms: u64) {
+    match kind {
+        .Churn => churn(mut v, key, p, size * 0.22, 4u64, 4u64, now_ms)
+        .Dots => dots(mut v, key, p, size * 0.30, now_ms)
+        .Orbit => orbit(mut v, key, p, size, now_ms)
+        .Drive => drive(mut v, key, p, size * 5.0, now_ms)
+    }
+}
+
+/// A loader with its label and its elapsed time: the row an empty state or a working thread wants.
+pub fn loading_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    kind: LoadKind,
+    label: str,
+    since_ms: u64,
+    now_ms: u64,
+    size: f32,
+) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }, |mut v| {
+        loading(mut v, "l", p, kind, size, now_ms)
+        pibui.text(mut v, "t", label, p.muted, pibui.sizes().small)
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        stamp(mut v, "e", elapsed(since_ms, now_ms), p)
+    })
+}

@@ -1,0 +1,14 @@
+/// `pibui`: the design system of pib's desktop app, in the blood-idiomatic shape of shadcn.
+///
+/// A palette is a value, so a theme is never a fork of a control: every control takes a `Palette`
+/// and a variant is a function that returns a `ui.Style`. Tokens and controls are pure (no window,
+/// no ffi), so the gallery, the app and the tests read them without opening one.
+Package {
+    name: "pibui"
+    caps: []
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "color", source: .Blood }
+    ]
+}
