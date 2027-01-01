@@ -164,10 +164,14 @@ The model gets these tools:
 | `thread_send` | Writes to a thread or to the parent (`parent`): `steer` (after the current tool calls) or `follow_up` (when it would stop) |
 | `thread_list` | Status, activity and task of each thread |
 | `thread_read` | Latest messages and tool calls of a thread |
-| `thread_wait` | Waits and returns the final reports (600 s by default) |
+| `thread_wait` | Waits and returns the final reports (600 s by default). With `until: "first"` it returns as soon as one thread finishes, and says which ones have not |
 | `thread_stop` | Stops a thread and the ones under it |
 
 - If a session is not waiting, reports reach it as a message once it is idle and none of its children are still working. It is not woken after an Esc: the reports that were ready by then, also those it was waiting for, follow your next message. There is a limit of 20 wake-ups. At the [spending limit](usage.md#spending-limit) everything pauses, and the reports wait with the threads until you go on.
+- A thread can wait for one that it did not start, and write to it by name. Two that would wait for each other for ever are told so at once.
+- Messages from other sessions that wait for a busy thread are read together, in one step. Those that you write keep their turn, one by one unless `steeringMode` or `followUpMode` is `"all"` in [your settings](usage.md#settings). With `--engine pi`, pi reads all of them one by one.
+- A message reaches a busy thread after its current tool calls, so a long command holds it up.
+- Reports that arrive together take up to 40,000 bytes, about 10,000 tokens. Past that the longest lose their middle, and `thread_read` gives each one whole.
 - Limits: 4 threads at once (`--max-threads`; the agents of a swarm don't count), 2 levels deep (`--max-depth`), 256 unfinished and 2,000 in total. A waiting thread does not take up a slot. A finished one that gets a message from another session waits for its turn too; when you write to it yourself, it starts at once.
 - With `worktree: true` the thread works in `<pib directory>/worktrees/...`, on a `pib/...` branch. **Worktrees are never deleted automatically.** If it can't be made, the thread fails and takes no messages: it would work in the folder of the others.
 - The process of a finished thread closes after a second. If someone writes to the thread, it comes back from its file.
