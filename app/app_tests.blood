@@ -1,0 +1,114 @@
+/// The same screen with no window: what the pointer and the keys do.
+namespace pibapp;
+
+fn ready() -> State {
+    let s: State = State { now: 1000, w: 1400.0, h: 860.0 }
+    s.projects.push(shop(s.now))
+    s.projects.push(Project { name: "API", path: "~/api", branch: "rates", chat: long_chat() })
+    for _ in 0..400u64 { let _ = s.projects[0].chat.tick() }
+    s.fit()
+    s
+}
+
+/// The point of the window over a column of a line of the conversation.
+fn point(s: State, line: u64, col: u64) -> (f32, f32) {
+    (LEFT + SIDE + (s.chat().lines[line].pad + col).to_f32() * LETTER, HEAD + 8.0 + line.to_f32() * ROW - s.scroll + 10.0)
+}
+
+priv fn line_with(s: State, text: str) -> u64 {
+    let c: view Chat = s.chat()
+    for i in 0..c.lines.len() { if c.lines[i].text.contains(text) { return i } }
+    assert false
+    0
+}
+
+test "dragging over two lines that were one paragraph copies them as one line" {
+    let s: State = ready()
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, 1400.0, 860.0)
+    let sh: ui.Window = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let line: u64 = line_with(s, "Four threads")
+    let (x0, y0): (f32, f32) = point(s, line, 5)
+    let (x1, y1): (f32, f32) = point(s, line + 1, 5)
+    w.input_with(mut s, .Down { x: x0, y: y0 }, draw, { mut s, move m, move c =>
+        let c: ui.Cmds<Msg> = move c
+        update(mut s, move m, mut c)
+        move c
+    })
+    assert s.dragging
+    w.input_with(mut s, .Move { x: x1, y: y1 }, draw, { mut s, move m, move c =>
+        let c: ui.Cmds<Msg> = move c
+        update(mut s, move m, mut c)
+        move c
+    })
+    assert s.selected() == "threads are on it. The slow search is most likely the database: I will tell you as soon as I know."
+}
+
+test "a click on a thread of the conversation steps into it" {
+    let s: State = ready()
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, 1400.0, 860.0)
+    let sh: ui.Window = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let c: view Chat = s.chat()
+    let line: u64 = 0
+    while c.lines[line].thread is .None { line += 1 }
+    let (x, y): (f32, f32) = point(s, line, 6)
+    w.input_with(mut s, .Down { x, y }, draw, { mut s, move m, move c =>
+        let c: ui.Cmds<Msg> = move c
+        update(mut s, move m, mut c)
+        move c
+    })
+    assert s.thread is .None
+    w.input_with(mut s, .Up { x, y }, draw, { mut s, move m, move c =>
+        let c: ui.Cmds<Msg> = move c
+        update(mut s, move m, mut c)
+        move c
+    })
+    assert s.thread == .Some(0)
+}
+
+test "the selection keeps letters of several bytes whole" {
+    let s: State = ready()
+    s.projects[0].chat.add(Entry.Say { text: "año nuevo · ñandú `LIKE '%…%'` fin" })
+    s.fit()
+    let line: u64 = line_with(s, "año nuevo")
+    s.selection = Selection { from: Spot { line, col: 1 }, to: Spot { line, col: 29 } }
+    assert s.selected() == "ño nuevo · ñandú LIKE '%…%' "
+}
+
+test "zerg it starts twelve threads and covers the conversation for a while" {
+    let s: State = ready()
+    s.field.set("zerg it: close what is open")
+    submit(mut s)
+    assert s.projects[0].threads.len() == 24
+    assert s.plague is .Some(_)
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new<Msg>()
+    s.now += PLAGUE_MS + 1
+    update(mut s, Msg.Tick, mut cmds)
+    assert s.plague is .None
+}
+
+test "when all is done there is no timer" {
+    let s: State = ready()
+    s.projects[0].threads[3].question = ""
+    for _ in 0..6000u64 {
+        s.now += 200
+        let _ = s.projects[0].tick(s.now, 80)
+    }
+    assert !s.moves()
+}
+
+test "Cmd+T changes the theme and comes back" {
+    let s: State = ready()
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, 1400.0, 860.0)
+    let sh: ui.Window = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for want in [Theme.Blood, Theme.Black] {
+        w.input_with(mut s, .Key { key: ui.KeyIn.Char { ch: 116 }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c =>
+            let c: ui.Cmds<Msg> = move c
+            update(mut s, move m, mut c)
+            move c
+        })
+        assert s.theme == want
+    }
+}
