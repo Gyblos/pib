@@ -284,8 +284,16 @@ work() {
     [ -z "$branch" ] || [ -n "$kept" ] || judge "$branch"
     done_with; return
   fi
-  # Nobody is there, so a lock is of a git that was killed.
-  rm -f "$own/index.lock"
+  # Nobody is there, so a lock is of a git that was killed. That of the branch is among those of the
+  # whole repository: one that works has it for an instant, and it goes only if it is the same a second later.
+  rm -f "$own/index.lock" "$own/HEAD.lock"
+  case "$head" in pib/*)
+    lock=$common/refs/heads/$head.lock
+    if [ -f "$lock" ]; then
+      was=$(ls -lin "$lock"); sleep 1
+      [ "$(ls -lin "$lock")" != "$was" ] || rm -f "$lock"
+    fi ;;
+  esac
   printf '%s\n' "$keys" | while IFS= read -r p; do [ -z "$p" ] || rm -f "$p"; done
   git add -A || { say stuck "git could not take what is in it"; return; }
   new=$(git write-tree) && at=$(git rev-parse HEAD) || { say stuck "git could not take what is in it"; return; }

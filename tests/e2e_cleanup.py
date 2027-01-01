@@ -7,6 +7,7 @@ from e2e_grind import git
 from e2e_leaders import do, end
 from e2e_leaders import start as opened
 from e2e_tui import desk
+from vt import let_pass
 
 CTRL_D, ENTER, ESC = "\x04", "\r", "\x1b"
 
@@ -57,7 +58,7 @@ def until(test, seconds=10):
     end = time.time() + seconds
     while not test():
         assert time.time() < end, "it did not come to be"
-        time.sleep(0.05)
+        let_pass(0.05)
 
 
 # Each folder takes several calls of git, and what came of them is told when all are done.
