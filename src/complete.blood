@@ -2,6 +2,12 @@
 /// with Tab.
 namespace pib;
 
+/// A part of a text, by its bytes.
+struct Mark {
+    from: u64 = 0
+    to: u64 = 0
+}
+
 struct MenuItem {
     /// What takes the place of the text from `Menu.from` to the cursor.
     insert: str
@@ -9,6 +15,12 @@ struct MenuItem {
     note: str = ""
     /// There is more to choose after it: a folder.
     open: bool = false
+    /// The same as `insert`, to stop at a folder and not go on inside.
+    whole: str = ""
+    /// The part of `text` that fits what was typed, when there is one.
+    mark: Mark = Mark {}
+    /// The file it stands for, to look at it.
+    file: str = ""
 }
 
 struct Menu {
@@ -19,17 +31,25 @@ struct Menu {
     at: u64 = 0
     /// Whether the arrows chose the item.
     moved: bool = false
+    /// Of files: the folder that is open, as it is typed, and its path by parts. Nothing in a search.
+    folder: Option<str> = .None
+    place: Vec<str> = []
+    /// The cursor only came by: the arrows go on through the text until an item is chosen.
+    passing: bool = false
+    /// The start of the file that is chosen, and which one that is.
+    peek: Vec<Vec<Span>> = []
+    peeked: str = ""
 }
 
 /// A path being typed, which may start with `@` and be in quotes.
-priv struct TypedPath {
+struct TypedPath {
     from: u64
     at_sign: bool
     quoted: bool
     path: str
 }
 
-priv fn typed_path(text: str, cursor: u64) -> TypedPath {
+fn typed_path(text: str, cursor: u64) -> TypedPath {
     let bytes: [u8] = text
     let begin: u64 = cursor
     while begin > 0 && bytes[begin - 1] != '\n' { begin -= 1 }
@@ -53,7 +73,7 @@ priv fn typed_path(text: str, cursor: u64) -> TypedPath {
 }
 
 /// `path` as it goes into the text.
-priv fn written_path(t: TypedPath, path: str, folder: bool) -> str {
+fn written_path(t: TypedPath, path: str, folder: bool) -> str {
     let quoted: bool = t.quoted || path.contains(" ")
     let out: str = if t.at_sign { "@" } else { "" }
     if quoted { out.push("\"") }
@@ -65,7 +85,7 @@ priv fn written_path(t: TypedPath, path: str, folder: bool) -> str {
 }
 
 /// What is in the folder that the typed path names, folders first.
-priv fn folder_items(t: TypedPath, cwd: str, home: str) -> Vec<MenuItem> needs { std.sys.Fs } {
+fn folder_items(t: TypedPath, cwd: str, home: str) -> Vec<MenuItem> needs { std.sys.Fs } {
     let b: [u8] = t.path
     let cut: u64 = b.len()
     while cut > 0 && b[cut - 1] != '/' { cut -= 1 }
@@ -106,7 +126,7 @@ priv const LIST_FILES: str = r#"for fd in "$1/fd" fd fdfind; do
     exec "$fd" --hidden --follow --exclude .git --type f --type d --color never --max-results 50000 .
   fi
 done
-git ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 6 -name '.?*' -prune -o -type f -print | sed 's|^\./||' | head -20000"#
+git -c core.quotePath=false ls-files -co --exclude-standard 2>/dev/null || find . -maxdepth 6 -name '.?*' -prune -o -type f -print | sed 's|^\./||' | head -20000"#
 
 fn project_files(cwd: str, bin: str) -> Vec<str> needs { std.sys.Process } {
     let text: str = try {
@@ -124,7 +144,7 @@ fn project_files(cwd: str, bin: str) -> Vec<str> needs { std.sys.Process } {
 }
 
 /// Points of a file for what is typed, as pi gives them; 0 when it doesn't fit.
-priv fn file_score(path: str, query: str) -> u64 {
+fn file_score(path: str, query: str) -> u64 {
     let whole: str = std.text.lower(path)
     let folder: bool = whole.ends_with("/")
     if folder { whole = whole[0..whole.len() - 1].clone() }
@@ -133,37 +153,9 @@ priv fn file_score(path: str, query: str) -> u64 {
     if points > 0 && folder { points + 10 } else { points }
 }
 
-priv fn file_items(t: TypedPath, files: Vec<str>) -> Vec<MenuItem> {
-    let query: str = std.text.lower(t.path)
-    let found: Vec<(u64, str)> = []
-    for f in files {
-        let points: u64 = file_score(f, query)
-        if points > 0 { found.push((points, f.clone())) }
-    }
-    found.sort_by { x, y => if x.0 != y.0 { y.0.cmp(x.0) } else { x.1.len().cmp(y.1.len()) } }
-    let out: Vec<MenuItem> = []
-    for f in found {
-        if out.len() >= 20 { break }
-        let folder: bool = f.1.ends_with("/")
-        let bare: str = if folder { f.1[0..f.1.len() - 1].clone() } else { f.1.clone() }
-        out.push(MenuItem { insert: written_path(t, f.1, folder), text: "${last_part(bare)}${if folder { "/" } else { "" }}", note: bare, open: folder })
-    }
-    out
-}
-
 /// Whether the cursor is after `@` and the start of a file's name.
 fn names_file(text: str, cursor: u64) -> bool {
     typed_path(text, cursor).at_sign
-}
-
-/// The files to offer after `@`.
-fn file_menu(text: str, cursor: u64, files: Vec<str>, cwd: str, home: str) -> Option<Menu> needs { std.sys.Fs } {
-    let t: TypedPath = typed_path(text, cursor)
-    if !t.at_sign { return .None }
-    let elsewhere: bool = t.path.starts_with("/") || t.path.starts_with("~") || t.path.starts_with(".")
-    let items: Vec<MenuItem> = if elsewhere { folder_items(t, cwd, home) } else { file_items(t, files) }
-    if items.len() == 0 { return .None }
-    .Some(Menu { kind: "file", from: t.from, items })
 }
 
 /// The paths that complete what is before the cursor, for Tab.
@@ -229,11 +221,18 @@ fn Menu.step(mut m: Menu, up: bool, by: u64) {
     }
 }
 
-/// The menu on screen, at most `rows` lines of it.
-fn Menu.lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
+/// The items that are seen when `rows` of them fit: from the first to before the second.
+fn Menu.window(m: Menu, rows: u64) -> (u64, u64) {
     let n: u64 = m.items.len()
     let first: u64 = if n <= rows || m.at < rows / 2 { 0 } else if m.at + (rows - rows / 2) >= n { n - rows } else { m.at - rows / 2 }
-    let last: u64 = if first + rows < n { first + rows } else { n }
+    (first, if first + rows < n { first + rows } else { n })
+}
+
+/// The menu on screen, at most `rows` lines of it.
+fn Menu.lines(m: Menu, width: u64, rows: u64) -> Vec<str> {
+    if m.kind == "file" { return m.file_lines(width, rows) }
+    let n: u64 = m.items.len()
+    let (first, last) = m.window(rows)
     let widest: u64 = 0
     for k in first..last {
         let w: u64 = text_width(m.items[k].text)
@@ -265,13 +264,4 @@ test "commands and arguments are offered by their letters" {
     assert offered(command_menu("/mo", 3, commands)) == "/model ,/scoped-models "
     assert offered(command_menu("/model x", 8, commands)) == ""
     assert offered(argument_menu("/thinking hi", 12, [("low", ""), ("high", ""), ("xhigh", "")])) == "high,xhigh"
-}
-
-test "files are offered by their name first" {
-    let files: Vec<str> = ["docs/", "docs/main.md", "src/main.blood", "src/domain/", "a b/main c"]
-    provide { std.sys.Host } {
-        assert offered(file_menu("see @main", 9, files, "/", "/")) == "@\"a b/main c\" ,@docs/main.md ,@src/main.blood ,@src/domain/"
-        assert offered(file_menu("see main", 8, files, "/", "/")) == ""
-        assert offered(file_menu("see @\"a b", 9, files, "/", "/")) == "@\"a b/main c\" "
-    }
 }

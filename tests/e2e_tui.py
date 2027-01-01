@@ -510,6 +510,50 @@ def test_tui_colors(box):
     assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
+def test_tui_at_files(box):
+    """`@` goes through the folders of a project with the arrows, and searches as soon as something is typed."""
+    left, right = "\x1b[D", "\x1b[C"
+    shop = {"README.md": "x\n", "src/app/page.tsx": "x\n", "src/shop/Button.tsx": "export function Button() {\n\treturn 1\n}\n", "src/shop/pay/PayButton.tsx": "x\n",
+            "src/shop/logo.png": b"\x89PNG\0\0", "src/shop/.env": "KEY=hush-hush\n", "docs/el año.md": "x\n", "lib/skip.js": "x\n", ".gitignore": "lib\n"}
+    for name, content in shop.items():
+        box.write(name, content)
+    os.makedirs(os.path.join(box.root, "home", "void"))
+    subprocess.run(["git", "init", "-q"], cwd=box.work, env=box.env, check=True)
+    ui = Ui(box)
+    ui.do("see @", r"\n  work\n❯ docs/ +1 file\n  src/ +5 files\n  README\.md +2B\n[\s\S]*→ opens it · Enter puts it in · 1/4")
+    assert "lib" not in ui.t.screen.text(8)
+    ui.do(DOWN + right, r"▌ see @src/\n[\s\S]*\n  work › src\n❯ app/ +1 file\n  shop/ +4 files\n  → opens it · ← goes back")
+    ui.do(DOWN + right, r"▌ see @src/shop/\n[\s\S]*\n  work › src › shop\n❯ pay/")
+    # The file that is chosen is beside the list, but not one that may have keys, nor what is not text.
+    ui.do(DOWN, r"❯ Button\.tsx +\d+B +│   return 1")
+    ui.do(DOWN, r"│ not text")
+    ui.do(DOWN, r"│ not shown: it may have keys")
+    assert "hush" not in ui.t.screen.text()
+    # Back where one came from, and a folder can be put in too.
+    ui.do(left, r"▌ see @src/\n[\s\S]*\n  work › src\n  app/.*\n❯ shop/")
+    ui.do(left, r"▌ see @\n[\s\S]*\n  docs/.*\n❯ src/")
+    ui.do(ENTER + "now", r"▌ see @src/ now\n")
+    # Going by a path that is there already changes nothing, until something is chosen.
+    ui.do(left * 6 + "x", r"▌ see @srxc/ now\n")
+    ui.do("\x7f" + right * 2, r"▌ see @src/ now\n[\s\S]*\n❯ app/ +1 file\n  shop/ +4 files\n  Enter puts it in")
+    ui.do(DOWN + right, r"▌ see @src/shop/ now\n")
+    ui.do(CTRL_C)
+    ui.do("go @button", r"❯ src/shop/Button\.tsx\n  src/shop/pay/PayButton\.tsx\n  Enter puts it in · 1/2")
+    ui.do("\x15go @paybt", r"❯ src/shop/pay/PayButton\.tsx\n  Enter puts it in")
+    ui.do("\x15go @año" + ENTER, r'▌ go @"docs/el año\.md"')
+    # Outside of the project, and out of a folder with nothing in it.
+    ui.do("\x15go @~/" + right, r"▌ go @~/void/\n[\s\S]*\n  ~ › void\n❯ \(empty\)\n  ← goes back")
+    ui.do(left, r"▌ go @~/\n[\s\S]*\n  ~\n❯ void/")
+    ui.do(CTRL_C)
+    ui.leave()
+    # Without room for it there is no file beside the list.
+    ui = Ui(box, cols=60)
+    ui.do("see @src/shop/" + DOWN, r"❯ Button\.tsx +\d+B\n")
+    assert "│" not in ui.t.screen.text(12)
+    ui.do(CTRL_C)
+    ui.leave()
+
+
 class Colors:
     """A terminal that says its colors, and keeps the ones it is given. Like that of macOS, it may not
     know the order to go back to its own."""
@@ -799,7 +843,7 @@ def test_tui_menu(box):
     ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")
     ui.do("/hotkeys\r", r"In /tree[\s\S]*In lists[\s\S]*In /tree")
     # Files, by their name.
-    ui.do("see @gui", r"❯ guide\.md +docs/guide\.md")
+    ui.do("see @gui", r"❯ docs/guide\.md")
     ui.do(ENTER, r"▌ see @docs/guide\.md\n")
     ui.do("and @other" + TAB, r'and @"docs/other file\.md"\n')
     ui.do(CTRL_C)

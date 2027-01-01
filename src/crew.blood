@@ -22,7 +22,7 @@ fn both_ends(left: str, right: str, width: u64) -> str {
 }
 
 /// Pieces of text in `room` columns at most.
-priv fn short_spans(spans: Vec<Span>, room: u64) -> str {
+fn short_spans(spans: Vec<Span>, room: u64) -> str {
     let text: str = spans_text(spans)
     if text_width(text) <= room { return spans_line(spans) }
     let end: u64 = cut_text(text, room).len()

@@ -5,7 +5,13 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 ## Unreleased
 
 - **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. ([#61](https://github.com/gilbertsahumada/pib/pull/61))
+- **Go through your project with `@`.** The arrows open folders and go back, typing searches files and folders by name, and the file you are on is shown beside the list. ([#69](https://github.com/gilbertsahumada/pib/pull/69))
 - **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
+
+### Fixed
+
+- A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
+- A folder could never be cleaned if pib was killed while it saved the work in it. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 
 ## 0.1.1-alpha (2027-01-01)
 

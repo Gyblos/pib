@@ -56,6 +56,12 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 
 Commands, their arguments and files after `@` are offered while you type: the arrows choose and Tab completes. In every list, typing searches.
 
+### Files with `@`
+
+`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, except those that may have keys, like `.env`.
+
+Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
+
 ### Keys
 
 The keys are pi's; `/hotkeys` lists them all.
