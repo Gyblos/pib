@@ -154,7 +154,8 @@ def test_crew_narrow(box):
     for cols in (100, 60, 44, 30):
         t, see = start(box, cols=cols)
         t.send(swarm(jobs, "Done.") + ENTER)
-        text = see(r"1 of 3[\s\S]*├─\? asks [\s\S]*├─● slow [\s\S]*╰─✓ a-thre[\s\S]*\n▌ ")
+        at_work = ".*⣿" if cols >= 72 else ""  # its strip is empty until the command has begun
+        text = see(rf"1 of 3[\s\S]*├─\? asks [\s\S]*├─● slow {at_work}[\s\S]*╰─✓ a-thre[\s\S]*\n▌ ")
         block = text[text.rindex("swarm it"):].split("\n")
         assert ("░" in block[0]) == (cols >= 60), text
         assert ("⣿" in block[2]) == (cols >= 72), text
