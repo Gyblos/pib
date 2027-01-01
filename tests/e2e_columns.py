@@ -170,12 +170,13 @@ def test_columns_move(box):
 
 
 def test_columns_needs(box):
-    """A thread that asks goes first, even while others work, and one key answers it."""
+    """A thread that asks waits while the main session waits for its threads, then goes first, and one key answers it."""
     slow = scn(call("bash", command="sleep 5"), say("slow is over"))
     t, see = view(box)
     t.send(scn({"parallel": [spawn("pr", say("It is ready.\n\nMerge PR 2023?")), call("thread_spawn", name="slow", task=slow)]}, say("Both are on it.")) + ENTER)
-    text = see(r"│ NEEDS YOU *\n.*│ \? pr +waits \ds *\n.*│ │ Merge PR 2023\? *\n.*│ ╰─y yes · n no · Enter talk to it")
-    assert re.search(r"\? 1  ● 1", text) and re.search(r"├─\? pr  asks something", text), text
+    text = see(r"WORKING *\n.*\? pr +Merge PR 2023\?")
+    assert "NEEDS YOU" not in text, text
+    text = see(r"│ NEEDS YOU *\n.*│ \? pr +waits \ds *\n.*│ │ Merge PR 2023\? *\n.*│ ╰─y yes · n no · Enter talk to it", 20)
     t.send(RIGHT + "y")
     text = see(r"│ (READY TO READ|IDLE) *\n.*│ \S pr ")
     assert "NEEDS YOU" not in text, text

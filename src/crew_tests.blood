@@ -30,26 +30,26 @@ priv fn enlist(mut ui: Ui, mut h: Hub, id: str, parent: str, status: ThreadStatu
     let i: u64 = add_thread(mut h, id, parent, status)
     h.threads[i].name = id.clone()
     h.threads[i].started_ms = at
-    ui.crew.join(h.threads[i], at)
+    h.crew.join(h.threads[i], at)
     i
 }
 
 /// A tool that thread `i` ran, as its events tell it.
-priv fn ran(mut ui: Ui, h: Hub, i: u64, name: str, args: str, output: str, details: str, failed: bool, at: u64) {
+priv fn ran(mut h: Hub, i: u64, name: str, args: str, output: str, details: str, failed: bool, at: u64) {
     let start: std.json.Value = j_parse("{\"toolCallId\":\"c1\",\"toolName\":\"$name\",\"args\":$args}") ?? .Null
     let end: std.json.Value = j_parse("{\"toolCallId\":\"c1\",\"isError\":$failed,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${j_quote(output)}}],\"details\":$details}}") ?? .Null
-    crew_event(mut ui.crew, h.threads[i], "tool_execution_start", start, "/home/me", at)
-    crew_event(mut ui.crew, h.threads[i], "tool_execution_end", end, "/home/me", at)
+    crew_event(mut h.crew, h.threads[i], "tool_execution_start", start, "/home/me", at)
+    crew_event(mut h.crew, h.threads[i], "tool_execution_end", end, "/home/me", at)
 }
 
-priv fn changes_two(mut ui: Ui, h: Hub, i: u64, path: str, at: u64) { ran(mut ui, h, i, "edit", "{\"path\":\"$path\"}", "ok", "{\"diff\":\"+ 1 a\\n+ 2 b\\n- 1 c\\n  3 d\"}", false, at) }
+priv fn changes_two(mut h: Hub, i: u64, path: str, at: u64) { ran(mut h, i, "edit", "{\"path\":\"$path\"}", "ok", "{\"diff\":\"+ 1 a\\n+ 2 b\\n- 1 c\\n  3 d\"}", false, at) }
 
 priv fn over(mut ui: Ui, mut h: Hub, i: u64, status: ThreadStatus, report: str, at: u64) -> Vec<u64> {
     h.threads[i].status = status
     h.threads[i].report = report.clone()
     h.threads[i].ended_ms = at
-    ui.crew.end(h.threads[i], at)
-    crew_over(ui.crew, h)
+    h.crew.end(h.threads[i], at)
+    crew_over(h.crew, h)
 }
 
 test "a question is what a report ends in" {
@@ -78,9 +78,9 @@ test "whoever needs something goes first, and the finished ones stay" {
             "5 threads ███░░░░░░░░░░░░ 1 of 5 ? 1 asks ✗ 1 10s", "├─? t2 Up or down? waits 8s", "├─✗ t3 no such model 2.0s", "├─● t4 Run make 10s", "├─◌ t5 waiting its turn", "╰─✓ t1 It is ready. 2.0s",
         ])
         // Without news for two minutes; any event is news, but not one of the hub.
-        crew_event(mut ui.crew, h.threads[d], "notice", .Null, "/", 130000)
+        crew_event(mut h.crew, h.threads[d], "notice", .Null, "/", 130000)
         assert seen(crew_lines(ui, h, 0, 121000, 60))[2] == "├─▲ t4 quiet for 2m · Run make 2m00s"
-        crew_event(mut ui.crew, h.threads[d], "message_update", .Null, "/", 121000)
+        crew_event(mut h.crew, h.threads[d], "message_update", .Null, "/", 121000)
         assert seen(crew_lines(ui, h, 0, 122000, 60))[3] == "├─● t4 Run make 2m01s"
         // The user has to answer only once the main session has stopped.
         h.threads[0].status = .Stopped
@@ -99,27 +99,27 @@ test "what each thread changed, and how its tests went" {
             let i: u64 = enlist(mut ui, mut h, id, "main", .Running, 1000)
             h.threads[i].cwd = "/shop"
         }
-        changes_two(mut ui, h, 1, "cart.py", 10)
-        changes_two(mut ui, h, 1, "/shop/cart.py", 20)
-        ran(mut ui, h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
-        ran(mut ui, h, 1, "bash", "{\"command\":\"ls\"}", "ok", "null", false, 40)
+        changes_two(mut h, 1, "cart.py", 10)
+        changes_two(mut h, 1, "/shop/cart.py", 20)
+        ran(mut h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
+        ran(mut h, 1, "bash", "{\"command\":\"ls\"}", "ok", "null", false, 40)
         let bad: str = "no\n\nCommand exited with code 1"
-        ran(mut ui, h, 2, "bash", "{\"command\":\"npm test\"}", bad, "null", true, 30)
-        ran(mut ui, h, 2, "edit", "{\"path\":\"cart.py\"}", "not found", "null", true, 35)
+        ran(mut h, 2, "bash", "{\"command\":\"npm test\"}", bad, "null", true, 30)
+        ran(mut h, 2, "edit", "{\"path\":\"cart.py\"}", "not found", "null", true, 35)
         for k in 1..3 {
             let _ = over(mut ui, mut h, k, .Done, "Done.", 2000)
         }
         let lines: Vec<str> = seen(crew_lines(ui, h, 0, 3000, 60))
         same_lines(lines, ["3 threads ██████████░░░░░ 2 of 3 2.0s", "├─● t3 thinking 2.0s", "├─✓ t1 +4 -2 · tests pass 1.0s", "╰─✓ t2 tests fail 1.0s"])
         // What they said was about the code as it was then.
-        changes_two(mut ui, h, 1, "cart.py", 50)
+        changes_two(mut h, 1, "cart.py", 50)
         assert seen(crew_lines(ui, h, 0, 3000, 60))[2] == "├─✓ t1 +6 -3 1.0s"
         // Two threads in the same file. In a worktree of its own it would be another file.
-        changes_two(mut ui, h, 3, "cart.py", 60)
+        changes_two(mut h, 3, "cart.py", 60)
         assert seen(crew_lines(ui, h, 0, 3000, 60))[4] == "▲ t1 and t3 both changed cart.py"
         h.threads[3].cwd = "/trees/t3"
-        ui.crew.members[2].files = []
-        changes_two(mut ui, h, 3, "cart.py", 70)
+        h.crew.members[2].files = []
+        changes_two(mut h, 3, "cart.py", 70)
         assert seen(crew_lines(ui, h, 0, 3000, 60)).len() == 4
         close_test_hub(move h)
     }
@@ -136,9 +136,9 @@ test "the card at the end" {
         }
         h.swarm = .Some(StartedSwarm { way: .Swarm, each: 0.5, ids: ["t1", "t2", "t3"] })
         assert seen(crew_lines(ui, h, 0, 5000, 90))[0] == "swarm it ░░░░░░░░░░░░░░░ 0 of 3 5.0s · $$0.75 of about $$1.50"
-        changes_two(mut ui, h, 1, "a.py", 10)
-        ran(mut ui, h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
-        changes_two(mut ui, h, 2, "b.py", 10)
+        changes_two(mut h, 1, "a.py", 10)
+        ran(mut h, 1, "bash", "{\"command\":\"npm test\"}", "ok", "null", false, 30)
+        changes_two(mut h, 2, "b.py", 10)
         assert over(mut ui, mut h, 1, .Done, "Fine.", 1000).len() == 0
         assert over(mut ui, mut h, 2, .Done, "Fine.", 1000).len() == 0
         // Another one starts before the last ends: the batch goes on.
@@ -147,16 +147,16 @@ test "the card at the end" {
         h.threads[last].error = "boom"
         let some: Vec<u64> = over(mut ui, mut h, last, .Failed, "", 62000)
         assert some.len() == 4
-        same_lines(seen(crew_card(ui, h, some, 62000)), ["✗ 4 threads 2 of 4 +4 -2 in 2 files · tests pass in 1 of 2 1m02s · $$0.75", "├─t1 t2 t3 t4 Tab opens their reports", "├─? t3 Keep it?", "╰─✗ t4 boom"])
-        for line in crew_card(ui, h, some, 62000) { assert text_width(without_codes(line, "")) <= 100 }
-        crew_close(mut ui.crew, h)
-        assert crew_lines(ui, h, 0, 63000, 90).len() == 0 && ui.crew.ready == 3
+        same_lines(seen(crew_card(ui, h, h.crew.clone(), some, 62000)), ["✗ 4 threads 2 of 4 +4 -2 in 2 files · tests pass in 1 of 2 1m02s · $$0.75", "├─t1 t2 t3 t4 Tab opens their reports", "├─? t3 Keep it?", "╰─✗ t4 boom"])
+        for line in crew_card(ui, h, h.crew.clone(), some, 62000) { assert text_width(without_codes(line, "")) <= 100 }
+        close_batch(mut h)
+        assert crew_lines(ui, h, 0, 63000, 90).len() == 0 && h.crew.ready == 3
         // It is for the user once the main session stops, unless that one asks too.
         assert asking_lines(ui, h, 90).len() == 0
         h.threads[0].status = .Done
         same_lines(seen(asking_lines(ui, h, 90)), ["? t3 needs you Keep it? Tab opens it"])
         h.threads[0].report = "Do you want to keep it?"
-        assert asking_lines(ui, h, 90).len() == 0 && crew_asking(ui.crew, h).len() == 0
+        assert asking_lines(ui, h, 90).len() == 0 && crew_asking(h.crew, h).len() == 0
         h.threads[0].report = "Done."
         // Someone answered it.
         h.threads[3].status = .Running
@@ -231,7 +231,7 @@ test "the tries of a grind are not of the batch" {
         let try_one: u64 = add_thread(mut h, "t2", "main", .Running)
         h.threads[try_one].of_grind = true
         h.threads[try_one].started_ms = 1000
-        ui.tries.join(h.threads[try_one], 1000)
+        h.tries.join(h.threads[try_one], 1000)
         same_lines(seen(grind_lines(ui, h, 3000, 60)), ["╰─● name-t2 thinking 2.0s"])
         same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["╰─● t1 thinking 2.0s"])
         // Nor does the batch wait for it.
@@ -252,18 +252,18 @@ test "threads that the spending limit stopped are paused, not over" {
         let _ = over(mut ui, mut h, 2, .Stopped, "", 2000)
         same_lines(seen(crew_lines(ui, h, 0, 3000, 60)), ["3 threads █████░░░░░░░░░░ 1 of 3 ■ 1 paused 3.0s", "├─● t3 thinking 0.0s", "├─■ t2 paused 0.0s", "╰─✓ t1 Fine. 0.0s"])
         h.threads[3].halt = .Running
-        assert over(mut ui, mut h, 3, .Stopped, "", 4000).len() == 0 && crew_paused(ui.crew, h)
+        assert over(mut ui, mut h, 3, .Stopped, "", 4000).len() == 0 && crew_paused(h.crew, h)
         // The clock stands still, and it is the same batch when they go on.
         assert seen(crew_lines(ui, h, 0, 90000, 60))[0] == "3 threads █████░░░░░░░░░░ 1 of 3 ■ 2 paused 4.0s"
         h.threads[2].halt = .Not
         h.threads[2].status = .Running
-        ui.crew.join(h.threads[2], 95000)
-        assert !crew_paused(ui.crew, h) && over(mut ui, mut h, 2, .Done, "Fine.", 99000).len() == 0
+        h.crew.join(h.threads[2], 95000)
+        assert !crew_paused(h.crew, h) && over(mut ui, mut h, 2, .Done, "Fine.", 99000).len() == 0
         assert seen(crew_lines(ui, h, 0, 99000, 60))[0].contains("2 of 3 ■ 1 paused")
         // The last one is left as it is: nothing else is coming.
         h.threads[3].halt = .Not
-        assert crew_over(ui.crew, h).len() == 3
-        assert seen(crew_card(ui, h, crew_over(ui.crew, h), 99000))[0] == "■ 3 threads 2 of 3 · 1 stopped 1m39s"
+        assert crew_over(h.crew, h).len() == 3
+        assert seen(crew_card(ui, h, h.crew.clone(), crew_over(h.crew, h), 99000))[0] == "■ 3 threads 2 of 3 · 1 stopped 1m39s"
         close_test_hub(move h)
     }
 }
@@ -282,20 +282,57 @@ test "the agents of a stage are one block with its name" {
             h.threads[i].of_grind = true
             h.threads[i].part = part.clone()
             h.threads[i].started_ms = 1000
-            ui.tries.join(h.threads[i], 1000)
+            h.tries.join(h.threads[i], 1000)
         }
         h.threads[1].status = .Done
         h.threads[1].ended_ms = 3000
         h.threads[1].report = "{\"idea\":\"a\"}\n{\"idea\":\"b\"}\nShall I go on?"
-        ui.tries.end(h.threads[1], 3000)
+        h.tries.end(h.threads[1], 3000)
         h.threads[2].status = .Stopped
         h.threads[2].halt = .Running
         h.threads[2].ended_ms = 4000
-        ui.tries.end(h.threads[2], 4000)
+        h.tries.end(h.threads[2], 4000)
         same_lines(seen(stage_lines(ui, h, 5000, 60)), ["Dreaming █████░░░░░░░░░░ 1 of 3 ■ 1 paused 4.0s", "├─● name-t3 thinking 4.0s", "├─■ name-t2 paused 3.0s", "╰─✓ name-t1 2 ideas 2.0s"])
         // Between two stages pib measures, and nobody is at work.
         h.delusions[0].stage = .Judging
         assert stage_lines(ui, h, 5000, 60).len() == 0 && grind_lines(ui, h, 5000, 60).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "one rule says who needs the user, whether the main session is idle, running or waiting" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        let a: u64 = add_thread(mut h, "a", "main", .Done)
+        h.threads[a].report = "Merge it?"
+        h.threads[a].ended_ms = 5000
+        // Idle: nobody else will answer, so it is the user's.
+        h.threads[0].status = .Done
+        assert h.attention(a) == .Needs
+        // Running, or waiting for its threads: the main session answers it, as it gets the reports.
+        h.threads[0].status = .Running
+        assert h.attention(a) == .Working
+        h.threads[0].status = .Waiting
+        assert h.attention(a) == .Working
+        // Once the user has left it, it is not asked again, and there is nothing else to do about it.
+        h.threads[0].status = .Done
+        h.left.push("a")
+        assert h.attention(a) == .Idle
+        h.left = []
+        // A thread of a thread: the one that started it must have stopped too, and the main session.
+        let b: u64 = add_thread(mut h, "b", "a", .Done)
+        h.threads[b].report = "Which color?"
+        h.threads[b].ended_ms = 6000
+        assert h.attention(b) == .Needs
+        h.threads[0].status = .Running
+        assert h.attention(b) == .Working
+        h.threads[0].status = .Done
+        h.threads[a].status = .Waiting
+        assert h.attention(b) == .Working
+        // A plugin that waits for a yes needs the user whatever the thread does.
+        let c: u64 = add_thread(mut h, "c", "main", .Running)
+        h.plugin_questions.push(UserQuestion { id: "q1", thread: "c", title: "Merge", text: "Go on?" })
+        assert h.attention(c) == .Needs
         close_test_hub(move h)
     }
 }
