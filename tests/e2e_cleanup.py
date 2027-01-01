@@ -2,7 +2,7 @@
 not is checked case by case in `cleanup.py`; this is about pib. `e2e.py` runs these too."""
 import json, os, re, signal, subprocess, time
 
-from e2e import call, say, scn
+from e2e import alive, call, descendants, say, scn
 from e2e_grind import git
 from e2e_leaders import do, end
 from e2e_leaders import start as opened
@@ -190,8 +190,11 @@ def test_cleanup_when_it_ends(box):
     do(t, CTRL_D, r"Delete")
     t.send(ENTER, 0)
     until(lambda: len(trees(box)) < 4)
+    at_work = descendants(t.pid)
     os.kill(t.pid, signal.SIGKILL)
     t.close()
+    # What it was taking away, it may still be: until that ends, the folder is one where something runs.
+    until(lambda: not any(map(alive, at_work)))
     left = trees(box)
     t = start(box)
     if left:
