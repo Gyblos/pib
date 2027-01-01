@@ -57,8 +57,8 @@ class Client:
         return id
 
     def ask(self, kind, seconds=15, good=True, **fields):
+        self.answers.pop(fields.get("id"), None)
         id = self.send(kind, **fields)
-        self.answers.pop(id, None)
         answer = self.until(f"an answer to {kind}", lambda: self.answers.pop(id, None), seconds)
         assert answer["command"] == kind and answer["success"] == good, answer
         return answer.get("data") if good else answer["error"]
