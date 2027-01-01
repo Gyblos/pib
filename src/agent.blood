@@ -48,6 +48,13 @@ pub enum Event {
 /// `Opening` is while plugins say what they add to the instructions.
 enum Phase { Idle, Opening, Streaming, Tools, Retrying, Compacting }
 
+/// A message that waits for the agent.
+priv struct Queued {
+    message: Message
+    /// It goes to the model with others like it that come right after.
+    together: bool = false
+}
+
 struct CallSlot {
     call: Block
     started_ms: u64
@@ -149,8 +156,8 @@ pub struct Agent {
     priv keys: CloudKeys = CloudKeys {}
     priv phase: Phase = .Idle
     priv events: Vec<Event> = []
-    priv steering: Vec<Message> = []
-    priv follow_ups: Vec<Message> = []
+    priv steering: Vec<Queued> = []
+    priv follow_ups: Vec<Queued> = []
     priv stream: Option<LlmStream> = .None
     /// The last finished request, whose connection the next one can use.
     priv spare: Option<HttpStream> = .None
@@ -218,9 +225,9 @@ pub fn Agent.queued(a: Agent) -> u64 {
 /// The texts of the queued steering and follow-up messages.
 pub fn Agent.queue_texts(a: Agent) -> (Vec<str>, Vec<str>) {
     let steering: Vec<str> = []
-    for m in a.steering { steering.push(m.text()) }
+    for q in a.steering { steering.push(q.message.text()) }
     let follow_up: Vec<str> = []
-    for m in a.follow_ups { follow_up.push(m.text()) }
+    for q in a.follow_ups { follow_up.push(q.message.text()) }
     (steering, follow_up)
 }
 
@@ -231,13 +238,17 @@ priv fn emit_queue(mut a: Agent) {
 
 /// Starts a run with `message`, or queues it when one is active: `steer` delivers it after the
 /// current tool calls, anything else when the agent would stop. Returns `started` or `queued`.
-pub fn Agent.send(mut a: Agent, message: Message, behavior: str) -> str needs { Sys } {
+pub fn Agent.send(mut a: Agent, message: Message, behavior: str) -> str needs { Sys } { a.take_message(message, behavior, false) }
+
+/// The same. When it is queued and `together`, the model reads it with others like it.
+fn Agent.take_message(mut a: Agent, message: Message, behavior: str, together: bool) -> str needs { Sys } {
     if !a.busy() {
         let first: Vec<Message> = [message.clone_message()]
         start_run(mut a, first)
         return "started"
     }
-    if behavior == "steer" { a.steering.push(message.clone_message()) } else { a.follow_ups.push(message.clone_message()) }
+    let queued: Queued = Queued { message: message.clone_message(), together }
+    if behavior == "steer" { a.steering.push(queued) } else { a.follow_ups.push(queued) }
     emit_queue(mut a)
     "queued"
 }
@@ -626,22 +637,18 @@ priv fn handle_reply(mut a: Agent, reply_in: Message, retry_after: u64) needs { 
     start_tools(mut a, calls, reply.stop_reason == "length")
 }
 
-priv fn take_first(mut list: Vec<Message>) -> Option<Message> {
-    if list.len() == 0 { return .None }
-    try {
-        Option.Some(list.remove(0)?)
-    } catch {
-        std.NotFound { .. } => .None,
+/// The messages to deliver now: every one in the queue, or the first. Those of other sessions that
+/// come one after another go together.
+priv fn take_queued(mut list: Vec<Queued>, all: bool) -> Vec<Message> {
+    let (out, rest): (Vec<Message>, Vec<Queued>) = ([], [])
+    let more: bool = true
+    for q in move std.mem.replace(mut list, []) {
+        let joins: bool = q.together
+        if more && (all || out.len() == 0 || q.together) { out.push(q.message.clone_message()) } else { rest.push(move q) }
+        more = more && rest.len() == 0 && (all || joins)
     }
-}
-
-/// The messages to deliver now: every one in the queue, or the first.
-priv fn take_queued(mut list: Vec<Message>, all: bool) -> Vec<Message> {
-    if all { return std.mem.replace(mut list, []) }
-    match take_first(mut list) {
-        .Some(m) => [m],
-        .None => [],
-    }
+    list = rest
+    out
 }
 
 /// After a turn: deliver a steering message, or a follow-up when the model is done, and go on.
@@ -1305,4 +1312,18 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
         let _ = job.into_result()
     }
     session
+}
+
+test "messages of other sessions that come one after another go together, and those of the user one by one" {
+    let list: Vec<Queued> = []
+    for (text, together) in [("a", true), ("b", true), ("you", false), ("c", true), ("d", true)] { list.push(Queued { message: user_message(text, 1), together }) }
+    let turns: Vec<str> = []
+    while list.len() > 0 {
+        let texts: Vec<str> = []
+        for m in take_queued(mut list, false) { texts.push(m.text()) }
+        turns.push(std.text.join(texts, "+"))
+    }
+    assert std.text.join(turns, " ") == "a+b you c+d"
+    for text in ["one", "two"] { list.push(Queued { message: user_message(text, 1) }) }
+    assert take_queued(mut list, true).len() == 2 && list.len() == 0
 }

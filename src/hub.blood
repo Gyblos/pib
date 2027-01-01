@@ -35,6 +35,8 @@ struct Wait {
     call_id: str
     ids: Vec<str>
     deadline_ms: u64
+    /// It ends with the first of them that finishes, not with the last.
+    first: bool = false
 }
 
 /// Where a session is.
