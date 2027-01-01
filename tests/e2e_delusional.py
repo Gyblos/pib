@@ -460,9 +460,10 @@ def test_delusional_after_a_kill(box):
     marker = f"sleep 62.{box.mock.port}"
     p = start(box, delusional(box, builders=[marker]))
     until("the builder", lambda: pids("^" + marker.replace(".", r"\.") + "$"), 30)
+    # The first builder can be at work before the folder of the second is there.
+    until("the three worktrees", lambda: len(os.listdir(os.path.join(box.agent, "worktrees"))) == 3, 30)
     p.kill()
     p.wait()
-    assert len(os.listdir(os.path.join(box.agent, "worktrees"))) == 3
     for path in glob.glob(os.path.join(box.agent, "sessions", "*", "threads", "*.delusional-*")):
         os.remove(path)
     out, err, seen = run(box, delusional(box, builders=["echo 50 > value.txt"]))

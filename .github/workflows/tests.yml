@@ -17,20 +17,18 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  # Four machines at once: `part` is a share of the end-to-end tests, and `rest` is all the other tests.
+  linux:
+    name: linux, ${{ matrix.part || 'the rest' }}
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes are expensive in a private repository, so there it only runs by hand.
-        # Once the repository is public, it runs on every change too.
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || !github.event.repository.private) && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
-        # The end-to-end tests are shared between two machines. The second does all the rest too.
-        part: [1, 2]
-    runs-on: ${{ matrix.os }}
+        include: [{ part: 1/3 }, { part: 2/3 }, { part: 3/3 }, { rest: true }]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
+    env: &env
       PI_VERSION: 1.12.0
-    steps:
+    steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,16 +63,17 @@ jobs:
 
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
+        if: matrix.rest
       - run: blood build pib.main -o bin/pib
       - run: blood test
-        if: matrix.part == 2
+        if: matrix.rest
 
       - name: Installing it, from a stand-in for the releases
-        if: matrix.part == 2
+        if: matrix.rest
         run: python3 tests/install.py
 
       - name: Cleaning up loses nothing
-        if: matrix.part == 2
+        if: matrix.rest
         run: python3 tests/cleanup.py
 
       - name: Install pi, to compare with it
@@ -83,36 +82,51 @@ jobs:
           echo "PI=$RUNNER_TEMP/pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
 
       - name: End-to-end tests
+        if: matrix.part
         env:
-          PART: ${{ matrix.part }}/2
+          PART: ${{ matrix.part }}
           JOBS: ${{ runner.os == 'macOS' && 4 || 6 }} # most of the time they wait
         run: python3 tests/e2e.py
 
       - name: Same tool results as pi
-        if: matrix.part == 2
+        if: matrix.rest
         run: python3 tests/parity.py
 
       - name: Same requests to every model as pi
-        if: matrix.part == 2
+        if: matrix.rest
         run: |
           blood build pib.probe.main -o bin/pib-probe
           node tests/providers.mjs "$RUNNER_TEMP/pi/node_modules"
 
       - name: Same edits as pi
-        if: matrix.part == 2
+        if: matrix.rest
         run: node tests/edits.mjs "$RUNNER_TEMP/pi/node_modules"
 
       - name: Same searches as pi
-        if: matrix.part == 2
+        if: matrix.rest
         run: node tests/search.mjs "$RUNNER_TEMP/pi/node_modules"
 
       - name: Same keys, tree and search in lists as pi
-        if: matrix.part == 2
+        if: matrix.rest
         run: node tests/keyboard.mjs "$RUNNER_TEMP/pi/node_modules"
 
       - name: Nothing of pi is missing without a note
-        if: matrix.part == 2
+        if: matrix.rest
         run: node tests/inventory.mjs "$RUNNER_TEMP/pi/node_modules"
+
+  # Not in a pull request: GitHub often has no Mac free for a quarter of an hour, and then gives up. They test
+  # what reaches main, and any branch when started by hand.
+  macos:
+    name: macos, ${{ matrix.part }}
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ part: 1/2 }, { part: 2/2, rest: true }]
+    runs-on: macos-15
+    timeout-minutes: 20
+    env: *env
+    steps: *steps
 
   # The system that builds the releases, which is also one of the oldest that pib runs on. Its git is
   # older than those of the machines above, and nobody wants to find that out with a version half out.
