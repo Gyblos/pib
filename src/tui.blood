@@ -497,8 +497,9 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
     } else if kind == "status" {
         ui_status(mut ui, h, i, e.text)
     } else if kind == "work" {
-        // What a run on the work of a thread ended with: a refusal is in red, a change that went in in green.
-        ui_say(mut ui, work_event_style(j_str_or(e.data, "state", "")), "  ", e.text)
+        if e.work is .Some(run) { work_say(mut ui, run) }
+    } else if kind == "cook" {
+        ui_say(mut ui, DIM, "  ", cook_text(h))
     } else if kind == "grind" {
         ui_flush(mut ui)
         ui_card(mut ui, h.grind_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))

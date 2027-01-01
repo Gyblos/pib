@@ -178,7 +178,7 @@ test "discard names what goes, then removes the worktree and its branch and noth
         let (dir, w) = worktree_case("discard")
         sh_in("$dir/wt", "printf 'four\\n' >> a.txt; git commit -qam four; printf 'x\\n' > u.txt; mkdir cache && printf 'x\\n' > cache/big.bin")
         let plan: str = match work_discard_plan(w.clone()) {
-            .Ok(text) => text,
+            .Ok(run) => work_plan_of(run, work_diff_of(run.look.clone(), run.look.base.clone())),
             .Err(why) => { must(false, why); return },
         }
         must(plan.contains("1 commit on pib/t1-abc") && plan.contains("cache/") && plan.contains("u.txt") && plan.contains("do not change"), plan)
@@ -318,7 +318,7 @@ test "what a thread adds to git by force is in its diff, its apply and the plan 
         for f in d.files.clone() { names.push(f.path.clone()) }
         must(names.contains("dist/out") && names.contains("dist/again"), std.text.join(names, ","))
         let plan: str = match work_discard_plan(w.clone()) {
-            .Ok(text) => text,
+            .Ok(run) => work_plan_of(run, work_diff_of(run.look.clone(), run.look.base.clone())),
             .Err(why) => { must(false, why); return },
         }
         must(plan.contains("dist/out"), plan)
@@ -384,9 +384,8 @@ test "a look leaves nothing in the repository: neither copies of the files nor w
     }
 }
 
-test "the card of the candidates is text for the terminal: who reads JSON gets no event without a type for it" {
-    let data: std.json.Value = j_parse("{\"kind\":\"cook\",\"state\":\"\"}") ?? .Null
-    assert hub_json(HubEvent { thread: "t3", kind: "work", data, text: "megacook · 3 candidates" }) == ""
+test "what is for the terminal is no event for who reads JSON" {
+    assert hub_json(HubEvent { thread: "t3", kind: "work" }) == "" && hub_json(HubEvent { thread: "t3", kind: "cook" }) == ""
 }
 
 /// A worktree whose first work is in the folder already, by `/apply`: a changed line, a new file and one that went.
@@ -477,4 +476,15 @@ test "after you undo the first apply, the next one brings everything" {
         assert shown(sh_in(dir, "ls work/.git/worktrees 2>/dev/null; ls work/.git | grep pib; true")) == ""
         cleanup(dir)
     }
+}
+
+test "a patch in JSON is cut at the end of a line, and says so" {
+    let line: str = "+${"x".repeat(98)}\n"
+    let run: WorkRun = WorkRun { kind: "folder", state: "folder", spot: WorkSpot { worktree: "/w", branch: "" } }
+    run.look.patch = std.bytes.of_str(line.repeat(20000))
+    let whole: str = work_json(run)
+    assert whole.ends_with("x\\n\",\"patchCut\":false}")
+    run.look.patch.push(43)
+    run.look.patch.push(255)
+    assert work_json(run) == "${whole[0..whole.len() - 6]}true}"
 }

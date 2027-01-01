@@ -125,7 +125,7 @@ interface or -p --threads
 | `src/pause_view.blood` | The pause at the limit as it is seen, and the Enter that goes on |
 | `src/orders.blood` | What a word in a message (`swarm it`, `grind it`, `delusional:`) asks for, and what the model is told about it |
 | `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |
-| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, and the commands and keys |
+| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood`, `src/work_json.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, the commands and keys, and the answers in JSON |
 | `src/thread_model.blood`, `src/thread_model_view.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |

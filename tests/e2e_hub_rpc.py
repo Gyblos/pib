@@ -1,10 +1,11 @@
 """Another program drives a hub over JSON: `--mode rpc --threads`. Run by tests/e2e.py."""
-import contextlib, json, os, signal, subprocess, sys, threading, time
+import contextlib, json, os, shutil, signal, subprocess, sys, threading, time
 
 from e2e import PIB, ROOT, alive, call, descendants, pids, say, scn, thinking_models
 from e2e_grind import grind, project
 from e2e_plugins import GATE, HOOK, allow, script
 from e2e_swarm import until
+from e2e_work import git, repo, snapshot, worktrees
 
 
 class Client:
@@ -371,6 +372,129 @@ def test_hub_rpc_long_session(box):
     assert c.until("an answer", lambda: c.answers.get(asked))["error"] == "The session ended before it answered"
     c.status = c.p.wait(10)
     assert c.status == 1, c.status
+
+
+def works(c, command, name="w", **more):
+    """A thread of the main session that runs `command`, and has ended."""
+    c.ask("prompt", message=scn(call("thread_spawn", name=name, task=scn(call("bash", command=command), say("did it")), **more), call("thread_wait"), say("OVER " + name)))
+    c.until(f"{name} over", lambda: "OVER " + name in c.said())
+    # What a session says comes at once, and the state a little later.
+    return c.until(f"{name} in the state", lambda: next((id for id, t in c.threads.items() if t.get("name") == name and t.get("status") == "done"), None))
+
+
+def refused(c, kind, **fields):
+    """The whole answer to what was not done."""
+    id = c.send(kind, **fields)
+    m = c.until(f"an answer to {kind}", lambda: c.answers.pop(id, None))
+    assert m["command"] == kind and not m["success"] and m["error"], m
+    return m
+
+
+def test_hub_rpc_work(box):
+    """What a thread changed: seen, put in the folder, once more when it goes on, and thrown away."""
+    before = repo(box)
+    c = Client(box)
+    t = works(c, "echo 200 > value.txt && git commit -qam two && echo made > made.txt", worktree=True)
+    d = c.ask("thread_diff", thread=t)
+    files = [{"path": "made.txt", "change": "added", "from": None, "added": 1, "removed": 0, "binary": False, "submodule": False},
+             {"path": "value.txt", "change": "changed", "from": None, "added": 1, "removed": 1, "binary": False, "submodule": False}]
+    assert d["state"] == "diff" and d["files"] == files and "+made\n" in d["patch"] and not d["patchCut"], d
+    assert (d["commits"], d["uncommitted"], d["atWork"], d["base"]) == (1, 1, False, git(box, "rev-parse", "HEAD")), d
+    assert d["worktree"] == c.threads[t]["worktree"] and d["branch"] == d["headBranch"] == c.threads[t]["branch"], d
+    assert d["ignored"] == {"count": 0, "first": []}, d
+    plan = c.ask("thread_discard", thread=t)
+    assert plan["state"] == "plan" and plan["files"] == files and plan["commits"] == 1 and "patch" not in plan, plan
+    assert snapshot(box) == before and len(worktrees(box)) == 1
+    # Two at once: each answer goes to whoever asked, and the second apply finds the first one there.
+    one, two = c.send("thread_apply", thread=t, id="one"), c.send("thread_apply", thread=t, id="two")
+    c.until("both", lambda: {one, two} <= set(c.answers))
+    a, b = c.answers.pop(one)["data"], c.answers.pop(two)["data"]
+    assert (a["state"], a["files"], a["sinceLast"], a["clashes"], a["committedOn"]) == ("applied", files, False, [], None), a
+    assert a["text"].startswith("Applied 2 files to your folder") and b["state"] == "already", (a, b)
+    assert (box.read("value.txt"), box.read("made.txt"), box.read("mine.txt")) == ("200\n", "made\n", "one\ntwo\n")
+    # It goes on, and the next one brings what is new; not over what the user wrote in between.
+    c.ask("prompt", thread=t, message=scn(call("bash", command="echo more >> made.txt"), say("went on")))
+    c.is_now(t, status="done", report="went on")
+    box.write("made.txt", "made\nby me\n")
+    m = refused(c, "thread_apply", thread=t)
+    assert m["data"]["state"] == "blocked" and m["data"]["clashes"] == ["made.txt"] and "text" not in m["data"] and m["thread"] == t, m
+    assert box.read("made.txt") == "made\nby me\n"
+    box.write("made.txt", "made\n")
+    a = c.ask("thread_apply", thread=t)
+    assert a["sinceLast"] and [f["path"] for f in a["files"]] == ["made.txt"] and box.read("made.txt") == "made\nmore\n", a
+    gone = c.ask("thread_discard", thread=t, yes=True)
+    assert gone["state"] == "removed" and worktrees(box) == [] and "pib/" not in git(box, "branch"), gone
+    m = refused(c, "thread_diff", thread=t)
+    assert m["data"] == {"state": "gone"}, m
+    # None of this is an event for whoever reads the others.
+    assert not [m for m in c.seen if m["type"] == "work" or m["type"] == "thread_event" and m["event"]["type"] == "work"]
+    c.same()
+    assert c.close() == 0, c.errors
+
+
+def test_hub_rpc_work_refused(box):
+    """What can't be done says why: no worktree, still at work, no such thread, and a folder that has moved on."""
+    repo(box)
+    c = Client(box)
+    for kind in ("thread_diff", "thread_apply", "thread_discard"):
+        assert "no worktree of its own" in c.ask(kind, good=False)
+        assert "no thread" in c.ask(kind, good=False, thread="t9")
+    here = works(c, "echo 300 > value.txt", name="here")
+    d = c.ask("thread_diff", thread=here)
+    assert d["state"] == "folder" and [os.path.basename(p) for p in d["paths"]] == ["value.txt"] and "+300" in d["patch"], d
+    assert "works in your folder" in c.ask("thread_apply", good=False, thread=here)
+    git(box, "checkout", "-q", "value.txt")
+    quiet = works(c, "true", name="quiet", worktree=True)
+    d = c.ask("thread_diff", thread=quiet)
+    assert (d["state"], d["files"], d["patch"]) == ("nothing", [], ""), d
+    assert c.ask("thread_apply", thread=quiet)["state"] == "nothing"
+    big = works(c, "yes 'a line' | head -n 400000 > big.txt", name="big", worktree=True)
+    d = c.ask("thread_diff", thread=big)
+    assert d["patchCut"] and 1_999_900 < len(d["patch"]) <= 2_000_000 and d["patch"].endswith("+a line\n") and d["files"][0]["added"] == 400_000, d["files"]
+    moved = works(c, "echo 200 > value.txt", name="moved", worktree=True)
+    box.write("value.txt", "the user's\n")
+    git(box, "commit", "-qm", "mine", "value.txt")
+    m = refused(c, "thread_apply", thread=moved)
+    assert m["data"]["state"] == "moved_on" and m["data"]["committedOn"] == c.threads[moved]["branch"], m
+    assert git(box, "show", m["data"]["committedOn"] + ":value.txt") == "200" and box.read("value.txt") == "the user's\n"
+    c.ask("prompt", message=scn(call("thread_spawn", name="busy", worktree=True, task=scn(call("bash", command="echo 1 > value.txt; sleep 60"), say("never"))), call("thread_wait"), say("never")))
+    c.until("the file", lambda: any(t.get("name") == "busy" and t.get("activity") for t in c.threads.values()))
+    busy = next(id for id, t in c.threads.items() if t["name"] == "busy")
+    c.until("its change", lambda: [f["path"] for f in c.ask("thread_diff", thread=busy)["files"]] == ["value.txt"])
+    assert c.ask("thread_diff", thread=busy)["atWork"]
+    for kind in ("thread_apply", "thread_discard"):
+        assert "still at work" in c.ask(kind, good=False, thread=busy, yes=True)
+    c.ask("thread_stop", thread=busy)
+    assert c.close() == 0, c.errors
+
+
+def test_hub_rpc_work_to_the_end(box):
+    """Closing pib while it writes in the folder does not leave half of it, and what was asked is answered."""
+    repo(box)
+    slow, writing = os.path.join(box.root, "slow"), os.path.join(box.root, "writing")
+    box.write("git", f'''#!/bin/sh
+case " $* " in
+*" --check "* | *" --reverse "*) ;;
+*" apply "*) : > "{writing}"; sleep 2;;
+esac
+exec "{shutil.which("git")}" "$@"
+''', slow)
+    os.chmod(os.path.join(slow, "git"), 0o755)
+    box.env["PATH"] = slow + os.pathsep + box.env["PATH"]
+    for how in ("input", "signal"):
+        c = Client(box)
+        t = works(c, f"echo {how} > {how}.txt", worktree=True)
+        id = c.send("thread_apply", thread=t)
+        until("git to write", lambda: os.path.exists(writing))
+        os.remove(writing)
+        if how == "signal":
+            c.p.terminate()
+            c.status = c.p.wait(15)
+            assert c.status == 130, c.status
+        else:
+            assert c.close(20) == 0, c.errors
+            assert c.answers[id]["data"]["state"] == "applied", c.answers
+        assert box.read(how + ".txt") == how + "\n"
 
 
 def test_hub_rpc_docs(box):

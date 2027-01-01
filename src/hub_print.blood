@@ -44,7 +44,7 @@ fn hub_json(e: HubEvent) -> str {
         w.end_object()
         return w.finish()
     }
-    if e.kind == "response" || e.kind == "handled" || e.kind == "work" || e.kind == "batch" || e.kind == RAW_ANSWER { return "" }
+    if e.kind == "response" || e.kind == "handled" || e.kind == "work" || e.kind == "cook" || e.kind == "batch" || e.kind == RAW_ANSWER { return "" }
     if e.thread == "main" { return e.data.encode() }
     w.begin_object()
     w.field_str("type", "thread_event")

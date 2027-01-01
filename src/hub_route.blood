@@ -203,6 +203,14 @@ fn direct_over(mut h: Hub, t: u64) -> bool needs { std.sys.Fs, std.sys.Stdio } {
     !owes
 }
 
+/// What the user said to threads that are still at work when pib closes: the main session has to know it too.
+pub fn keep_direct(mut h: Hub) needs { std.sys.Fs, std.sys.Stdio } {
+    for t in 1..h.threads.len() {
+        let said: Vec<str> = std.mem.replace(mut h.threads[t].direct, [])
+        if said.len() > 0 { note_aside(mut h, "The user talked directly with thread \"${h.threads[t].name}\" (${h.threads[t].id}): ${std.text.join(said, " / ")}\npib was closed before it was done") }
+    }
+}
+
 /// Keeps something for the main session to know with its next message, also if pib quits before.
 priv fn note_aside(mut h: Hub, text: str) needs { std.sys.Fs, std.sys.Stdio } {
     h.asides.push(text.clone())

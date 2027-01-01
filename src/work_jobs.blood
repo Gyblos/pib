@@ -8,6 +8,8 @@ namespace pib;
 priv const REPORT_WAIT_MS: u64 = 3000
 /// How long one script may take in the hub, before it is stopped.
 priv const JOB_LIMIT_SECS: f64 = 120.0
+/// How long pib waits, when it is closed, for a step that changes something.
+priv const LAST_STEP_MS: u64 = 10000
 
 /// What the logic needs of a thread.
 pub fn work_spot_of(t: view Thread) -> WorkSpot {
@@ -35,6 +37,59 @@ pub fn queue_work(mut h: Hub, move run: WorkRun) {
     h.works.push(run)
 }
 
+/// The files that pib saw thread `i` change, for one that works in your folder.
+priv fn folder_paths(h: Hub, i: u64) -> Vec<str> {
+    let id: str = h.threads[i].id.clone()
+    let paths: Vec<str> = []
+    for c in h.crew.ledger.claims {
+        if c.who == id && !paths.contains(c.file.path) { paths.push(c.file.path.clone()) }
+    }
+    paths
+}
+
+/// Queues what the user asks of the work of thread `i`: `diff`, `apply` or `discard`, which removes nothing unless
+/// `yes`. `asked` is how whoever asks calls it, and what comes of it is a `work` event. Returns why it can't be, or "".
+fn ask_work(mut h: Hub, i: u64, kind: str, yes: bool, asked: str) -> str needs { Sys } {
+    if i == 0 { return "The main session has no worktree of its own: $kind is for a thread" }
+    let id: str = h.threads[i].id.clone()
+    if h.threads[i].worktree.len() == 0 {
+        if kind != "diff" { return "$id works in your folder, so it has no worktree to $kind: its changes are in the files themselves" }
+        let paths: Vec<str> = folder_paths(h, i)
+        let run: WorkRun = WorkRun { kind: "folder", thread: id, asked: asked.clone(), spot: WorkSpot { worktree: real_path(h.threads[i].cwd.clone()), branch: "" }, step: "folder", paths }
+        if run.paths.len() == 0 {
+            run.step = ""
+            run.state = "nothing"
+            run.text = "${run.thread} works in your folder, so it has no worktree, and pib saw no file change of its own."
+        }
+        queue_work(mut h, run)
+        return ""
+    }
+    let busy: bool = work_busy_thread(h, i) || work_shared_with(h, i).len() > 0
+    if kind != "diff" && busy { return "$id is still at work: stop it first, then $kind" }
+    let run: WorkRun = work_start(kind, id, work_spot_of(h.threads[i]))
+    run.asked = asked.clone()
+    run.busy = busy
+    run.yes = yes
+    queue_work(mut h, run)
+    ""
+}
+
+/// Lets a step that changes your folder or the repository come to its end before pib does: cut short, `/apply`
+/// would leave some of the files.
+pub fn finish_work(mut h: Hub) needs { Sys } {
+    let step: str = if h.work_now is .Some(run) { run.step.clone() } else { "" }
+    if step != "apply" && step != "commit" && step != "remove" { return }
+    match std.mem.replace(mut h.work_job, .None) {
+        .Some(found) => {
+            let job: BashJob = found
+            let until: u64 = mono_ms() + LAST_STEP_MS
+            while !job.done && mono_ms() < until { job.step(20000000) }
+            keep_work_job(mut h, move job)
+        },
+        .None => {},
+    }
+}
+
 /// Queues the look at what thread `i` left, when it has ended. Its report waits for the look, for a few seconds.
 pub fn queue_report(mut h: Hub, i: u64) needs { Sys } {
     let t: view Thread = h.threads[i]
@@ -43,17 +98,6 @@ pub fn queue_report(mut h: Hub, i: u64) needs { Sys } {
     run.summary = t.rush
     run.due_ms = mono_ms() + REPORT_WAIT_MS
     h.works.push(run)
-}
-
-/// Tells the interface what a run ended with: `kind` is what it was for, `state` how it ended, and `text` what
-/// to say. The interface shows it in the chat.
-fn push_work(mut h: Hub, thread: str, kind: str, state: str, text: str) {
-    let data: std.json.Writer = std.json.Writer.new()
-    data.begin_object()
-    data.field_str("kind", kind.clone())
-    data.field_str("state", state.clone())
-    data.end_object()
-    h.events.push(HubEvent { thread: thread.clone(), kind: "work", data: j_parse(data.finish()) ?? .Null, text: text.clone() })
 }
 
 /// What a finished look at a thread says of its work, set on the thread and in its record.
@@ -71,7 +115,7 @@ fn work_report_done(mut h: Hub, run: WorkRun) needs { Sys } {
 fn work_deliver_report(mut h: Hub, run: WorkRun) needs { Sys } {
     let i: u64 = h.find(run.thread) ?? return
     if !run.delivered { deliver_report(mut h, i) }
-    if cook_complete(h) { push_work(mut h, run.thread.clone(), "cook", "", cook_text(h)) }
+    if cook_complete(h) { h.events.push(HubEvent { thread: run.thread.clone(), kind: "cook" }) }
 }
 
 /// Whether all the candidates of the last megacook are done, and their reports are in.
@@ -91,31 +135,7 @@ fn cook_complete(h: Hub) -> bool {
     true
 }
 
-/// The candidates of a megacook side by side: what each said it did, its files and lines, its cost and its time.
-/// The main session says in its reply which one it prefers.
-fn cook_text(h: Hub) -> str needs { Sys } {
-    let s: StartedSwarm = match h.swarm {
-        .Some(found) => found,
-        .None => return "",
-    }
-    let now: u64 = mono_ms()
-    let out: Vec<str> = ["megacook · ${s.ids.len()} candidates"]
-    for id in s.ids.clone() {
-        let k: u64 = match h.find(id) {
-            .Some(found) => found,
-            .None => continue,
-        }
-        let t: view Thread = h.threads[k]
-        let files: str = if t.worktree.len() == 0 { "in your folder" } else if t.changed.len() > 0 { t.changed.clone() } else { "files unknown" }
-        let cost: str = if t.cost >= 0.0005 { "$${money(t.cost)}" } else { "" }
-        let said: str = brief(one_line(t.report.clone()), 60)
-        out.push("  ${padded(t.id.clone(), 4)} ${padded(brief(one_line(t.name.clone()), 16), 16)} ${padded(t.state(), 9)} ${padded(files, 22)} ${padded(cost, 8)} ${padded(elapsed_text(ran_for(t, now)), 8)} $said")
-    }
-    out.push("Look at one with /diff t1, put it in your folder with /apply t1, and remove the others with /discard t2.")
-    std.text.join(out, "\n")
-}
-
-/// What a run ended with: its text goes to the interface, and the report of a thread to its session.
+/// What a run ended with goes to whoever asked, and the report of a thread to its session.
 fn work_done(mut h: Hub, run: WorkRun) needs { Sys } {
     if run.kind == "report" {
         work_report_done(mut h, run.clone())
@@ -128,7 +148,7 @@ fn work_done(mut h: Hub, run: WorkRun) needs { Sys } {
         let i: u64 = h.find(run.thread.clone()) ?? 0
         if i > 0 && h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
     }
-    push_work(mut h, run.thread.clone(), run.kind.clone(), run.state.clone(), run.text.clone())
+    h.events.push(HubEvent { thread: run.thread.clone(), kind: "work", work: .Some(run.clone()) })
 }
 
 /// Keeps the job that is still at work.
@@ -145,9 +165,11 @@ fn start_work_step(mut h: Hub, move run: WorkRun) needs { Sys } {
     let mutating: bool = run.step == "apply" || run.step == "commit" || run.step == "remove"
     let i: u64 = h.find(run.thread.clone()) ?? 0
     if mutating && i > 0 && (work_busy_thread(h, i) || work_shared_with(h, i).len() > 0) {
-        let text: str = "Nothing was ${if run.kind == "discard" { "removed" } else { "applied" }}: ${run.thread} is still at work, or another thread in its worktree is: /stop it first, then ask again."
         work_clear(run)
-        push_work(mut h, run.thread.clone(), run.kind.clone(), "busy", text)
+        run.step = ""
+        run.state = "busy"
+        run.text = "Nothing was ${if run.kind == "discard" { "removed" } else { "applied" }}: ${run.thread} is still at work, or another thread in its worktree is. Stop it first, then ask again."
+        work_done(mut h, run)
         return
     }
     let (script, args): (str, Vec<str>) = work_script(run.clone())
