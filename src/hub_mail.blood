@@ -73,6 +73,24 @@ priv fn hand_over(mut h: Hub, i: u64, move line: str) needs { Sys } {
     }
 }
 
+/// What the user wrote to the main session before its record was read.
+struct Early {
+    said: str
+    word: Option<SwarmWord>
+    images: Vec<Block>
+    behavior: str
+}
+
+/// Gives the main session what has waited for its record.
+fn send_early(mut h: Hub) needs { Sys } {
+    h.nameless = false
+    let all: Vec<Early> = std.mem.replace(mut h.early, [])
+    for one in all {
+        if h.threads[0].unacked > 0 { h.threads[0].unacked -= 1 }
+        let _ = h.prompt_for("main", one.said, one.word.clone(), one.images, one.behavior)
+    }
+}
+
 /// A message from the user. It interrupts a `thread_wait` so the model hears it.
 pub fn Hub.prompt(mut h: Hub, id: str, said: str, images: Vec<Block>, behavior: str) -> bool needs { Sys } {
     h.prompt_for(id, said, said_word(said), images, behavior)
@@ -85,6 +103,13 @@ fn Hub.prompt_for(mut h: Hub, id: str, said: str, word: Option<SwarmWord>, image
         .None => return false,
     }
     if h.tried(i) { return false }
+    if i == 0 && h.nameless {
+        // It counts as sent: the hub has something to do.
+        h.threads[0].unacked += 1
+        h.threads[0].begin(mono_ms())
+        h.early.push(Early { said: said.clone(), word: word.clone(), images: images.clone(), behavior: behavior.clone() })
+        return true
+    }
     if h.homeless(i) {
         warn(mut h, i, "Your message was not sent: $HOMELESS")
         return true
@@ -144,6 +169,8 @@ pub fn Hub.abort(mut h: Hub, id: str) needs { Sys } {
         .Some(i) => i,
         .None => return,
     }
+    // What waits would start after it was stopped.
+    if i == 0 { send_early(mut h) }
     h.threads[i].paused = true
     h.threads[i].drop_wait()
     if i == 0 {
@@ -434,6 +461,8 @@ fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     h.threads[i].unacked = 0
     if status == .Stopped { return }
     if i == 0 {
+        h.nameless = false
+        h.early = []
         h.failure = if errors.len() > 0 {
             errors.clone()
         } else if h.threads[0].error.len() > 0 {

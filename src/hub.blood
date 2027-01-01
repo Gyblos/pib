@@ -202,6 +202,10 @@ pub struct Hub {
     priv held_over: bool = false
     /// The session whose record has been read.
     priv loaded: str = ""
+    /// It goes on with a session that has not said yet which it is, so its record has not been read. What the
+    /// user writes meanwhile waits: it has to go with the notes that are there.
+    priv nameless: bool = false
+    priv early: Vec<Early> = []
     /// The swarm that the user asked for and the main session has not started.
     pub order: Option<SwarmOrder> = .None
     /// The last one that it has started.
@@ -453,6 +457,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
         if i == 0 {
             hold_for_pi(mut h)
             load_record(mut h)
+            send_early(mut h)
         }
         announce(mut h, i, "ready")
         return
@@ -830,6 +835,7 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
     let h: Hub = Hub { options, config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd), crew: Crew { quiet_ms: quiet }, tries: Crew { quiet_ms: quiet }, patience_ms: quiet }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
+    h.nameless = !o.no_session && (o.continue_last || o.resume || o.session.len() > 0 || o.session_id is .Some(_))
     if !launch(mut h, 0) {
         let why: str = h.threads[0].error.clone()
         h.close()
