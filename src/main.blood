@@ -107,10 +107,20 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
         cwd = place
     }
     let interactive: bool = o.mode.len() == 0 && !o.print && !o.list_models && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    // Another program drives the hub, and answers as the user does in a terminal.
+    let driven: bool = o.mode == "rpc" && o.threads is .Some(true) && env_get("PIB_HUB") is .None
+    if driven && runs_pi(o) {
+        std.sys.Stdio.eprintln("Error: --mode rpc --threads does not work with --engine pi")
+        return 1
+    }
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    let early: Vec<str> = []
     let trust: str = find_trust(o, config, cwd)
     if trust == "ask" {
         if interactive {
             trust = ask_trust(o, config, cwd)
+        } else if driven {
+            trust = ask_trust_over_rpc(o, config, cwd, mut input, mut early) ?? return 0
         } else {
             if !o.list_models { std.sys.Stdio.eprintln("This folder is not trusted yet, so these were left out: ${left_out(o, config, cwd)}. Start pib here to decide, or use --approve.") }
             trust = "no"
@@ -147,7 +157,9 @@ priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
             return 1
         },
     }
-    let code: u8 = if o.mode == "rpc" {
+    let code: u8 = if driven {
+        run_hub_rpc(o, config, cwd, watcher, move input, early)
+    } else if o.mode == "rpc" {
         run_rpc(o, config, cwd, watcher)
     } else if interactive {
         run_tui(o, config, cwd, watcher)

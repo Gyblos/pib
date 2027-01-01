@@ -379,11 +379,12 @@ pib -p @notes.md @screenshot.png "..."    # attach files
 git diff | pib -p "review this"           # piped input goes first
 pib --mode json "..."                     # every event as a JSON line
 pib --mode rpc                            # drive it over JSON lines on stdin and stdout
+pib --mode rpc --threads                  # the same with threads, as the interface does
 ```
 
 RPC is [pi's](https://github.com/earendil-works/pi). pib adds what pi only does with the keyboard: `navigate_tree` (`entryId`, `summarize`, `customInstructions`, `label`), `set_label` (`entryId`, `label`), `set_scope` (`models`), `reload`, `"direction": "backward"` in `cycle_model`, and `"parts": true` in `get_session_stats`, which says what the context is made of. What the command of a [plugin](plugins.md) says arrives as pi sends it, in an `extension_ui_request` with `"method": "notify"`. When a plugin speaks by itself, `"plugin"` says which one. What it shows under the box comes with `"method": "setStatus"`. What one asks about a call comes with `"method": "confirm"`: the call waits for your `extension_ui_response`, and does not run if it is `cancelled`. `plugin_check` (`plugin`) makes one ready and says what it offers. If it is not in Blood that runs it, so it also needs `agreed`, the SHA-256 of the file that the user said yes to.
 
-Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
+Add `--threads` to `-p` or `--mode json` to let the model use [threads](threads.md). With `--mode rpc` it lets your program follow them, answer them and stop them too: [driving pib from another program](rpc.md) has the protocol. As in pi, `-p` reads piped input until it closes: in a script that leaves stdin open, add `< /dev/null`.
 
 ## Keys and configuration
 
@@ -505,7 +506,8 @@ The first time you start pib in a folder that has files for the agent, it lists 
 
 - Answers are saved in `trust.json`, in pi's format, and cover the folders below. `/trust yes` and `/trust no` change them.
 - If `trust.json` is there but cannot be read or is not valid, no folder is trusted, whatever `defaultProjectTrust` says, and pib writes nothing to it until you fix or remove it. `--approve` still works.
-- Without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer. `--approve` is only for the folder you start pib in: leaders in other folders, and sessions that go on in another one, need those to be trusted.
+- With `--mode rpc --threads`, pib asks [the program that drives it](rpc.md#trust).
+- Otherwise, without a terminal (`-p`, `--mode json`, `--mode rpc`) pib cannot ask: it leaves the files out and says so on stderr. `--approve` and `--no-approve` decide for one run, and `"defaultProjectTrust"` in your `settings.json` (`ask`, `always` or `never`) for every folder without an answer. `--approve` is only for the folder you start pib in: leaders in other folders, and sessions that go on in another one, need those to be trusted.
 - A thread in the same folder, below it or in a worktree inherits the answer. One that is sent elsewhere needs that folder to be trusted too.
 - Unlike pi, pib also holds back `AGENTS.md` and `CLAUDE.md`. With `--engine pi`, a folder you don't trust runs with `--no-context-files`, which leaves out your global `AGENTS.md` as well.
 
@@ -526,6 +528,7 @@ Enter in an empty box adds the same amount again and lets everyone go on, in all
 - Each session goes on from where it was, without repeating what it had finished. A command that the limit cut short is marked as aborted, and the model is told to look at what it did before running it again. Reports that were ready are delivered, and so are messages that nobody had read yet.
 - A message you write to a thread during the pause is kept, and sent when you go on. One to the main session stays in the box.
 - You can leave it for another day. When you come back to the session with `--continue` or `/resume`, pib says what is waiting: Enter goes on and Esc leaves it as it is. If you write something else, the reports go with it and the threads keep waiting. A swarm that was cut comes back as separate threads. A [grind](threads.md#grinding) and [`delusional`](threads.md#delusional) do not go on after you quit: their report is kept.
+- With `--mode rpc --threads` it waits for [the program that drives it](rpc.md#the-run).
 - With `-p` and `--mode json` nothing waits: pib ends with an error, and the session keeps what was left for later.
 
 Also:

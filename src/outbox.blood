@@ -1,0 +1,100 @@
+/// What waits to be written for the program at the other end of stdout. Writing never holds anybody
+/// up: whoever reads slowly gets less of what it can do without, and is told when it has missed more.
+namespace pib;
+
+priv const OUTBOX_SOFT: u64 = 4000000
+/// A pipe that says it can take something takes at least this much without waiting.
+priv const SAFE_WRITE: u64 = 512
+
+struct Outbox {
+    priv bytes: std.bytes.Bytes
+    /// How much of `bytes` has been written.
+    priv sent: u64 = 0
+    /// Something was left out that will not come again.
+    lost: bool = false
+    /// Whether there is still somebody to read.
+    open: bool = true
+    /// With more than this waiting, text on its way is left out: it comes whole when it is finished.
+    soft: u64
+    /// With more than this, everything but answers is, and no more commands are taken.
+    hard: u64
+}
+
+/// `PIB_OUTBOX` says how many bytes may wait before text is left out, for the tests.
+fn new_outbox() -> Outbox needs { std.sys.Env } {
+    let soft: u64 = std.text.parse_u64((env_get("PIB_OUTBOX") ?? "").trim().clone()) ?? OUTBOX_SOFT
+    Outbox { bytes: std.bytes.Bytes.new(), soft, hard: soft * 8 }
+}
+
+fn Outbox.waiting(b: Outbox) -> u64 { b.bytes.len() - b.sent }
+
+/// Whether there is so much waiting that what can wait, or be left out, should.
+fn Outbox.behind(b: Outbox) -> bool { b.waiting() > b.soft }
+
+fn Outbox.full(b: Outbox) -> bool { b.waiting() > b.hard }
+
+/// Puts an answer, or something else that can't be missed, in the line.
+fn Outbox.put(mut b: Outbox, line: str) {
+    if !b.open || line.len() == 0 { return }
+    b.bytes.push_str(line)
+    b.bytes.push_byte('\n')
+}
+
+/// Puts an event in the line, unless there is too much in it. From the first one that is left out
+/// none goes in until `caught_up`, so that what comes is never in pieces.
+fn Outbox.event(mut b: Outbox, line: str) {
+    if line.len() == 0 { return }
+    if b.lost || b.full() { b.lost = true } else { b.put(line) }
+}
+
+/// Whether events were left out and there is room for them again.
+fn Outbox.caught_up(b: Outbox) -> bool { b.lost && !b.behind() }
+
+/// Writes as much as can be taken. With `wait_ms` it waits that long, once, for room.
+fn Outbox.flush(mut b: Outbox, wait_ms: i32) needs { std.os.Libc, std.sys.Stdio } {
+    let patience: i32 = wait_ms
+    while b.open && b.waiting() > 0 {
+        let polled: std.os.PollBatch = std.os.poll_batch(1, std.os.POLLOUT)
+        let ready: i32 = try {
+            std.os.Libc.poll(mut polled, std.ffi.CNfds.from_u64(1), patience)?
+        } catch {
+            std.os.Errno { .. } => 0,
+        }
+        patience = 0
+        if ready <= 0 { break }
+        let end: u64 = if b.waiting() > SAFE_WRITE { b.sent + SAFE_WRITE } else { b.bytes.len() }
+        b.open = try {
+            std.sys.Stdio.write_out_no_sigpipe(b.bytes.view_of()[b.sent..end])?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        b.sent = end
+    }
+    if b.sent == b.bytes.len() {
+        b.bytes.clear()
+        b.sent = 0
+    } else if b.sent > 1000000 {
+        b.bytes.consume(b.sent)
+        b.sent = 0
+    }
+}
+
+test "whoever reads slowly misses events, never answers, and is told" {
+    let b: Outbox = Outbox { bytes: std.bytes.Bytes.new(), soft: 20, hard: 40 }
+    b.event("0123456789")
+    assert !b.behind() && b.waiting() == 11
+    b.event("0123456789")
+    assert b.behind() && !b.full()
+    b.event("0123456789")
+    b.event("0123456789")
+    assert b.full() && !b.lost
+    b.event("left out")
+    assert b.lost && b.waiting() == 44
+    b.put("answer")
+    assert b.waiting() == 51 && !b.caught_up()
+    b.sent = 40
+    // It has room, but what was left out comes first.
+    b.event("left out too")
+    assert b.caught_up() && b.waiting() == 11
+}
