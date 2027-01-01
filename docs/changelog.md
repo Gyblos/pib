@@ -9,6 +9,10 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - A very fast answer shows sooner, with less than half of the processor time. ([#83](https://github.com/gilbertsahumada/pib/pull/83))
 - A long session opens in two thirds of the time and memory. ([#84](https://github.com/gilbertsahumada/pib/pull/84))
 
+### Fixed
+
+- When a plugin that stays running died but had left something open, the next question to it waited 5 seconds and was lost. Now it starts again and gets it. ([#72](https://github.com/gilbertsahumada/pib/issues/72))
+
 ## 0.1.2-alpha (2027-01-01)
 
 ### New
