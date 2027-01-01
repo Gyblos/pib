@@ -31,6 +31,10 @@ jobs:
             refs/tags/*) [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but src/cli.blood says $version"; exit 1; } ;;
           esac
 
+      - name: The changelog has this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: tools/release.sh notes "${GITHUB_REF_NAME#v}" || { echo "::error::docs/changelog.md has nothing under ## ${GITHUB_REF_NAME#v}"; exit 1; }
+
   build:
     needs: version
     strategy:
@@ -127,6 +131,10 @@ jobs:
       id-token: write # both of these to sign where each file comes from
       attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -155,7 +163,12 @@ jobs:
           END
             *) : > notes.md ;;
           esac
+          printf "## What's new\n\n" >> notes.md
+          tools/release.sh notes "${GITHUB_REF_NAME#v}" >> notes.md
           cat >> notes.md <<'END'
+
+          ## Install or update
+
           Install or update pib on macOS 15 or newer, or on Linux with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora...):
 
           ```sh

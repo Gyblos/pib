@@ -84,16 +84,6 @@ fn leader_ink(number: u64) -> str {
 // ---------------------------------------------------------------------------------------------
 // What each one is up to
 
-/// The first words of a text, for a name.
-priv fn few_words(text: str) -> str {
-    let out: str = ""
-    for word in std.text.split(one_line(text), " ") {
-        if out.len() > 0 && text_width(out) + text_width(word) > 17 { break }
-        if word.len() > 0 { out.push("${if out.len() > 0 { " " } else { "" }}$word") }
-    }
-    cut_text(out, 18)
-}
-
 /// How a leader that has just stopped left things.
 priv fn verdict(h: Hub) -> str {
     if h.capped.len() > 0 { return "paused" }
@@ -650,9 +640,4 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     all.push(Leader { ui, hub, watched })
     show_leader(mut all, at, to)
     to
-}
-
-test "what a leader is called and how it ended" {
-    assert few_words("Prepare the shop for the launch, with a swarm") == "Prepare the shop"
-    assert few_words("internationalization-of-everything now") == "internationalizat…"
 }

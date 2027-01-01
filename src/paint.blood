@@ -108,8 +108,8 @@ struct Theme {
     depth: Depth
     /// Only characters that any terminal has.
     simple: bool = false
-    /// The font has the icons of `icons.blood`.
-    icons: bool = false
+    /// Where the icons of `icons.blood` come from.
+    icons: IconFont = .None
     /// Whose background is behind.
     look: Look = .Own
     /// What to send for each name from 900.
@@ -135,7 +135,7 @@ priv fn between(from: str, to: str, tenths: u64) -> str {
 }
 
 /// The closest of the 256 colors: the cube, or the greys when it has no hue.
-priv fn close_color(r: u64, g: u64, b: u64) -> u64 {
+fn close_color(r: u64, g: u64, b: u64) -> u64 {
     let apart: fn(u64, u64) -> u64 = { x, y => if x > y { (x - y) * (x - y) } else { (y - x) * (y - x) } }
     let step: fn(u64) -> u64 = { v => if v < 48 { 0 } else if v < 115 { 1 } else { (v - 35) / 40 } }
     let level: fn(u64) -> u64 = { s => if s == 0 { 0 } else { 55 + s * 40 } }
@@ -272,7 +272,7 @@ priv fn simple_char(c: u32) -> str {
 
 /// `text` as the terminal has to get it.
 fn Theme.paint(t: Theme, text: str) -> str {
-    let source: str = if t.icons && !t.simple { text.clone() } else { without_icons(text, t.simple) }
+    let source: str = if t.simple || t.icons == .None { without_icons(text, t.simple) } else if t.icons == .Nerd { nerd_icons(text) } else { text.clone() }
     if t.simple {
         let text: str = source.clone()
         source = ""

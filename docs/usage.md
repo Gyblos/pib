@@ -32,6 +32,7 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 | Command | What it does |
 |---|---|
 | `/threads`, `/go <id\|name>`, `/main`, `/stop <id\|name>` | Open the [board](#the-board-of-threads), talk to a thread, come back, stop one |
+| `/diff <id\|name>`, `/apply <id\|name>`, `/discard <id\|name>` | See what a thread changed in its worktree, put it in your folder without a commit, or remove its worktree. [Details](threads.md#its-work) |
 | `/columns` | The chat and its threads [side by side](#the-view-with-columns), or back |
 | `/btw <question>` | A [side question](#side-questions): answered now, without tools, and it doesn't stay in the conversation |
 | `/login`, `/logout` | [Connect a provider](providers.md#connecting-an-account): ChatGPT, OpenRouter, a plan or a key; or disconnect it |
@@ -54,6 +55,32 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 | `!command`, `!!command` | Shell (`!!` stays out of the conversation) |
 
 Commands, their arguments and files after `@` are offered while you type: the arrows choose and Tab completes. In every list, typing searches.
+
+### Files with `@`
+
+`@` lists the folder you are in. ↑ and ↓ choose, → opens a folder, ← goes back to the one above, and Enter puts the path in your message, of a file or of a whole folder. In a wide terminal the chosen file is shown beside the list, [images too](#seeing-images), except those that may have keys, like `.env`. An [icon](#icons) says what each one is: a folder, text, code, an image, sound or video, a configuration, an archive, or something that may have keys.
+
+Type to search the whole project by name, files and folders alike: `@button`, or just some of its letters, `@paybt`. What git ignores stays out. `@~/`, `@../` and `@/` leave the project.
+
+### Dropping files
+
+Drop files or folders on the terminal, as many as you want, or paste them with Ctrl+V. The box shows a short name, such as `▣ mockup.png`, and the model gets the path. Backspace takes the whole name out.
+
+Images go with the message, so the model sees them at once, also the preview of a screenshot that macOS deletes right after. One that is too big for providers, or in a format they don't take such as HEIC, goes smaller: macOS does that by itself, and Linux with ImageMagick. Under the box you see what happens to each one.
+
+After `!`, or where a command takes a path, such as `/import`, you get the path as it is.
+
+### Seeing images
+
+The image you drop is shown small under the box until you send the message. With more than one, it is the one before the cursor. `@` shows the one you are on beside the list.
+
+| Terminal | How it looks |
+|---|---|
+| Ghostty, Kitty | The image itself, sharp |
+| Others, and inside tmux, screen or Zellij | The same image in blocks of color, enough to tell one from another |
+| With fewer than 256 colors, or `NO_COLOR` | Only its name |
+
+The small copy is made by macOS itself, and on Linux by ImageMagick. Without that, Ghostty and Kitty still show PNG files. "Show images in the terminal" in `/settings` turns them off.
 
 ### Keys
 
@@ -329,6 +356,7 @@ What took most of a stretch of time gets its mark. Something brief, such as read
 | Enter | Go into it |
 | `m` | Send it a message |
 | `s` | Stop it and the threads under it. It asks first |
+| `d`, `a`, `D` | Show what it changed, apply it to your folder, or say what discarding would remove: nothing goes until `/discard <id> yes` |
 | Tab, Esc, `q` | Back to the chat |
 
 ### Colors and fonts
@@ -348,11 +376,23 @@ What pib printed stays in the terminal after it ends, in colors for a dark backg
 
 Terminals with 256 or 16 colors get the closest ones. `NO_COLOR=1` turns colors off, and `PIB_ASCII=1` keeps to characters that every font has.
 
-The font is the one of your terminal: a program can't choose it. Any monospaced font works. To have icons, use **Pib Mono**, which is Roboto Mono with 24 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
+#### Icons
+
+The font is the one of your terminal: a program can't choose it. Any monospaced font works.
+
+| Terminal | Icons |
+|---|---|
+| Ghostty, Kitty, WezTerm | Those of [Nerd Fonts](https://www.nerdfonts.com) for files and tools, which these terminals have inside: nothing to install |
+| Others, and inside tmux, screen or Zellij | Characters that most fonts have, such as `▸` and `▣`. If your font is a Nerd Font, choose `nerd-font` |
+| Any, with Pib Mono | Its own, everywhere in pib |
+
+`/settings` → Icons changes them: `auto`, `pib-mono`, `nerd-font` or `off`.
+
+**Pib Mono** is Roboto Mono with 31 icons from [Hugeicons](https://hugeicons.com), each as wide as a letter:
 
 1. Install the four files of [`fonts/`](../fonts). On macOS: `cp fonts/PibMono-*.ttf ~/Library/Fonts/`. On Linux: copy them to `~/.local/share/fonts/` and run `fc-cache`.
 2. Choose "Pib Mono" in the settings of your terminal.
-3. In pib, `/settings` → Icons, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it is off until you say so.
+3. In pib, `/settings` → Icons → `pib-mono`, or `"icons": true` in `settings.json`. pib can't tell which font you have, so it waits until you say so.
 
 A light goes over the tools and threads that are working, and leaves them in their own colors when they end. `/settings` → "A light over what is working", or `"shine": false`, turns it off.
 
@@ -435,11 +475,12 @@ The page is plain HTML without scripts. It has everything that the session has, 
 | `bashHiddenEnv` | More variables that commands don't get, besides the provider keys: `["EXA_API_KEY"]` ([who sees what](#who-sees-your-keys)) |
 | `skills`, `prompts` | More files and folders to load. `!pattern` leaves some out |
 | `images.blockImages` | Never send images |
+| `terminal.showImages`, `terminal.images` | Show [small images](#seeing-images) in the terminal (`true`), and how: `"auto"`, or `"kitty"` for a terminal that shows them as Kitty does and pib does not know. `"iterm2"` gives blocks of color |
 | `sessionDir` | Where to save sessions |
 | `quietStartup` | Start without the first lines (`true`), or with only them (`"header"`) |
 | `branchSummary.skipPrompt` | Move in `/tree` without asking about a summary |
 | `externalEditor` | The editor of Ctrl+G, instead of `$VISUAL` or `$EDITOR` |
-| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark`, `light`, `black` or `blood`; whether your font has the icons; the light over what is working |
+| `theme`, `icons`, `shine` | The [colors](#colors-and-fonts), `system`, `dark`, `light`, `black` or `blood`; the [icons](#icons), `auto`, `true` for Pib Mono, `nerd-font` or `false`; the light over what is working |
 | `effects`, `swarmEffect`, `zergEffect`, `megacookEffect` | Blood in the branches, and [how a swarm appears](#effects) |
 | `hideThinkingBlock`, `doubleEscapeAction`, `treeFilterMode`, `editorPaddingX`, `autocompleteMaxVisible` | How the interface behaves. `/settings` explains them |
 

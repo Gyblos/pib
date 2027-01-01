@@ -2,17 +2,6 @@
 /// descriptions every tool advertises to the model.
 namespace pib;
 
-/// What the model and the system prompt are told about a tool.
-pub struct ToolSpec {
-    pub name: str
-    pub description: str
-    /// JSON Schema of the arguments, as JSON text.
-    pub schema: str
-    /// One line for the system prompt's tool list.
-    pub snippet: str
-    pub guidelines: Vec<str> = []
-}
-
 pub fn read_spec() -> ToolSpec {
     ToolSpec {
         name: "read",
@@ -67,14 +56,6 @@ pub fn resolve_tool_path(path: str, cwd: str, home: str) -> str {
     }
 }
 
-fn path_exists(path: str) -> bool needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.exists(path)?
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-}
-
 fn existing_variant(path: str) -> str needs { std.sys.Fs } {
     if path_exists(path) { return path.clone() }
     let narrow: str = std.text.replace(std.text.replace(path, " AM.", "\u{202F}AM."), " PM.", "\u{202F}PM.")
@@ -84,7 +65,7 @@ fn existing_variant(path: str) -> str needs { std.sys.Fs } {
     path.clone()
 }
 
-priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     try {
         std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir
     } catch {
@@ -92,7 +73,7 @@ priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn image_mime(b: [u8]) -> str {
+fn image_mime(b: [u8]) -> str {
     let n: u64 = b.len()
     if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
     if n >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF { return "image/jpeg" }
@@ -102,14 +83,6 @@ priv fn image_mime(b: [u8]) -> str {
     }
     if n >= 2 && b[0] == 'B' && b[1] == 'M' { return "image/bmp" }
     ""
-}
-
-pub fn base64_text(bytes: [u8]) -> str {
-    let len: u64 = std.enc.base64_encoded_len(bytes.len(), std.enc.Base64.Standard)
-    let out: Vec<u8> = Vec.with_capacity(len)
-    for _ in 0..len { out.push(0) }
-    let written: u64 = std.enc.base64_encode_into(bytes, std.enc.Base64.Standard, mut out)
-    std.text.from_utf8_lossy(out[0..written])
 }
 
 pub fn read_tool(path: str, offset: Option<u64>, limit: Option<u64>, cwd: str, home: str) -> ToolOutput needs { std.sys.Fs } {
@@ -307,4 +280,52 @@ priv fn push_edit(mut out: Vec<EditPair>, item: std.json.Value) {
     if j_str(item, "oldText") is .Some(old_text) && j_str(item, "newText") is .Some(new_text) {
         out.push(EditPair { old_text, new_text })
     }
+}
+
+/// A tool at work, until its card goes into the transcript.
+struct ToolCall {
+    id: str
+    name: str
+    args: str
+    since: u64 = 0
+    /// The last thing it has written.
+    line: str = ""
+    /// Whether the session has said what it changed, and when it ended by the clock of that.
+    counted: bool = false
+    ended: u64 = 0
+}
+
+/// How a finished tool went.
+struct ToolOutcome {
+    text: str = ""
+    details: str = ""
+    failed: bool = false
+    /// The spending limit has stopped its session.
+    paused: bool = false
+    ms: Option<u64> = .None
+}
+
+/// What a tool call is about, for status lines.
+pub fn tool_summary(name: str, args: std.json.Value) -> str {
+    if name == "bash" { return brief(j_str_or(args, "command", ""), 80) }
+    if name == "read" || name == "write" || name == "edit" { return brief(j_str_or(args, "path", ""), 80) }
+    if name == "ls" { return brief(j_str_or(args, "path", "."), 80) }
+    if name == "grep" || name == "find" {
+        let pattern: str = j_str_or(args, "pattern", "")
+        let glob: str = j_str_or(args, "glob", "")
+        return brief("${if name == "grep" { "/$pattern/" } else { pattern }} in ${j_str_or(args, "path", ".")}${if glob.len() > 0 { " ($glob)" } else { "" }}", 80)
+    }
+    if name == "thread_spawn" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
+    if name == "thread_swarm" {
+        let n: u64 = match args.get_view("agents") {
+            .Some(list) => list.len(),
+            .None => 0,
+        }
+        return "$n agents"
+    }
+    if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
+    if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
+    if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
+    if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
+    ""
 }

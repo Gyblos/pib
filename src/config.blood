@@ -116,8 +116,9 @@ pub struct Settings {
     pub hide_thinking: bool = false
     /// `dark`, `light`, or anything else for what suits the terminal.
     pub theme: str = "black"
-    /// The font of the terminal has the icons of `fonts/`.
-    pub icons: bool = false
+    /// Where the icons come from: `auto`, `pib-mono` (or true) for the font of `fonts/`, `nerd-font`, or
+    /// `off` (or false) for none.
+    pub icons: str = "auto"
     /// A light goes over what is working.
     pub shine: bool = true
     /// Blood in the branches of the threads that work, and what a swarm appears with: `veins` or
@@ -131,6 +132,10 @@ pub struct Settings {
     pub editor_padding: u64 = 0
     /// The most suggestions to show at once.
     pub menu_rows: u64 = 5
+    /// Whether the terminal shows a small picture of the images you drop or look at.
+    pub show_images: bool = true
+    /// `kitty` when it can show them itself whatever it says it is, or `auto`.
+    pub image_way: str = "auto"
     /// What Escape does twice in an empty box: `tree`, `fork` or `none`.
     pub double_escape: str = "tree"
     pub tree_filter: str = "default"
@@ -165,10 +170,6 @@ pub struct Config {
 
 pub fn Config.trusted(c: Config) -> bool {
     c.trust == "yes"
-}
-
-pub fn env_get(name: str) -> Option<str> needs { std.sys.Env } {
-    std.sys.Env.var_non_empty(name)
 }
 
 /// `PIB_AGENT_DIR`, then pi's `PI_CODING_AGENT_DIR`, then `~/.pib`.
@@ -728,6 +729,10 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
         }
     }
     if text_list(doc, "enabledModels") is .Some(list) { s.enabled_models = list }
+    if doc.get_view("terminal") is .Some(t) {
+        s.show_images = j_bool_or(t, "showImages", s.show_images) && j_bool_or(t, "images", true)
+        s.image_way = j_str_or(t, "images", s.image_way)
+    }
     if doc.get_view("images") is .Some(i) { s.tuning.no_images = j_bool_or(i, "blockImages", s.tuning.no_images) }
     if time_limit(doc, "httpIdleTimeoutMs") is .Some(ms) { s.network.idle_ms = ms }
     if j_str(doc, "shellPath") is .Some(v) { s.shell_path = v }
@@ -735,7 +740,7 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
     if j_str(doc, "sessionDir") is .Some(v) { s.session_dir = v }
     s.skill_commands = j_bool_or(doc, "enableSkillCommands", s.skill_commands)
     s.theme = j_str_or(doc, "theme", s.theme)
-    s.icons = j_bool_or(doc, "icons", s.icons)
+    s.icons = if j_bool(doc, "icons") is .Some(on) { if on { "pib-mono" } else { "off" } } else { j_str_or(doc, "icons", s.icons) }
     s.shine = j_bool_or(doc, "shine", s.shine)
     s.effects = j_str_or(doc, "effects", if j_bool_or(doc, "effects", s.effects) { "on" } else { "off" }) != "off"
     s.swarm_effect = known_value(doc, "swarmEffect", "veins swarm off", s.swarm_effect)
@@ -819,6 +824,11 @@ pub fn split_thinking(pattern: str) -> (str, str) {
         }
     }
     (pattern.clone(), "")
+}
+
+/// Whether an entry of a list of tools adds one (`+name`) or takes one away (`-name`).
+fn changes_tools(entry: str) -> bool {
+    entry.starts_with("+") || entry.starts_with("-")
 }
 
 test "a thinking level can follow the model" {

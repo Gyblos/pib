@@ -19,39 +19,6 @@ priv const USUAL_OUTPUT: f64 = 0.025
 priv const USUAL_CACHE_READ: f64 = 1.0
 priv const USUAL_CACHE_WRITE: f64 = 0.075
 
-@derive(Copy, Eq)
-pub enum SwarmWay {
-    /// Several agents, each with a part of the work.
-    Swarm,
-    /// As many as the spending limit allows.
-    Zerg,
-    /// A few that do the same thing, each in its own way, with the most thinking there is.
-    Cook,
-    /// One number, improved try by try.
-    Grind,
-    /// Many ideas, a few prototypes and whoever doubts them.
-    Delusional,
-}
-
-fn SwarmWay.name(w: SwarmWay) -> str {
-    match w {
-        .Swarm => "swarm it",
-        .Zerg => "zerg it",
-        .Cook => "megacook",
-        .Grind => "grind it",
-        .Delusional => "delusional",
-    }
-}
-
-/// The tool that starts what a word asks for.
-fn SwarmWay.tool(w: SwarmWay) -> str { if w == .Grind { "thread_grind" } else if w == .Delusional { "thread_delusional" } else { "thread_swarm" } }
-
-/// The hub runs it by itself, on copies of the last commit.
-priv fn SwarmWay.runs_alone(w: SwarmWay) -> bool { w == .Grind || w == .Delusional }
-
-/// Whether `tool` is one of those that only a word of the user allows.
-fn starts_work(tool: str) -> bool { tool == "thread_swarm" || tool == "thread_grind" || tool == "thread_delusional" || tool == "thread_pick" }
-
 /// Where a message says one of the words, and how many agents it asks for (0 when it doesn't say);
 /// `delusional` counts prototypes.
 @derive(Copy)
@@ -60,28 +27,6 @@ pub struct SwarmWord {
     pub from: u64
     pub to: u64
     pub count: u64 = 0
-}
-
-/// What the main session has to start, and has not yet.
-pub struct SwarmOrder {
-    pub way: SwarmWay
-    pub least: u64
-    pub most: u64
-    /// Dollars that each agent may cost, more or less.
-    pub each: f64
-    /// Whether that is of a plan, and not charged.
-    plan: bool = false
-    /// ` on claude-haiku-5-5:low`, or "" when they have the model of the session.
-    on: str = ""
-    /// The thinking level of the agents, or "" for that of the session.
-    pub level: str = ""
-    /// Whether the session has been reminded of it.
-    pub reminded: bool = false
-    /// What the user wrote, and what this run had spent by then.
-    pub said: str = ""
-    pub since: f64 = 0.0
-    /// The stages of `delusional`.
-    priv funnel: Funnel = Funnel {}
 }
 
 /// The last swarm that started, to call its agents by the word that the user said.
@@ -93,25 +38,6 @@ pub struct StartedSwarm {
 
 // ---------------------------------------------------------------------------------------------
 // The words
-
-priv fn part_of_word(c: u8) -> bool {
-    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c >= 128
-}
-
-/// Whether a word that goes from `from` to `to` stands by itself: `"swarm it"`, `swarm-it.md` and
-/// `/swarm-it` only name it.
-priv fn stands_alone(b: [u8], from: u64, to: u64) -> bool {
-    if from > 0 {
-        let before: u8 = b[from - 1]
-        if part_of_word(before) || before == '-' || before == '/' || before == '.' || before == '"' || before == '\'' || before == '`' || before == '@' { return false }
-    }
-    if to < b.len() {
-        let after: u8 = b[to]
-        if part_of_word(after) || after == '-' || after == '/' || after == '"' || after == '\'' || after == '`' { return false }
-        if after == '.' && to + 1 < b.len() && part_of_word(b[to + 1]) { return false }
-    }
-    true
-}
 
 /// The number of agents said right after a word: `swarm it 14`, `swarm it with 14 agents`.
 priv fn count_after(text: str, at: u64) -> u64 {
@@ -157,108 +83,8 @@ pub fn find_swarm(text: str) -> Option<SwarmWord> {
     .None
 }
 
-/// The ink of one letter of a word in the input box: each way has a light of its own.
-priv fn letter_ink(way: SwarmWay, k: u64, at: u64) -> str {
-    match way {
-        // Colors that run along it, those of the agents.
-        .Swarm => ink(40 + (k + 700000 - at / 3 % 7) % 7),
-        // It flickers.
-        .Zerg => [MAUVE.clone(), GOOD.clone(), ink(34), MAUVE.clone(), GLOW.clone()][(k * 7 + at / 4 * (k % 3 + 1)) % 5].clone(),
-        // Heat that goes up and down.
-        .Cook => {
-            let step: u64 = (k + at / 3) % 10
-            ink(32 + (if step > 4 { 9 - step } else { step }))
-        },
-        // A spark that goes along it.
-        .Grind => if (k + 12 - at / 2 % 12) % 12 == 0 { GLOW.clone() } else { ink(33) },
-        // A dream: each letter drifts through all the lights at its own pace.
-        .Delusional => [GLOW.clone(), ink(44), ink(46), ROSE.clone(), ink(45), MAUVE.clone(), ink(41)][(k * k + at / (4 + k % 3)) % 7].clone(),
-    }
-}
-
-/// The rows of the input box with the word lit up. `spans` says where each row is in the text.
-fn light_word(w: SwarmWord, text: str, spans: Vec<(u64, u64)>, at: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    for (from, to) in spans {
-        let start: u64 = if w.from > from { w.from } else { from }
-        let end: u64 = if w.to < to { w.to } else { to }
-        if start >= end {
-            out.push(text[from..to].clone())
-            continue
-        }
-        // The words are plain letters: a byte each.
-        let line: str = text[from..start].clone()
-        for k in start..end { line.push("${letter_ink(w.way, k - w.from, at)}$BOLD${text[k..k + 1]}$PLAIN") }
-        line.push(text[end..to])
-        out.push(line)
-    }
-    out
-}
-
-test "the light of a word goes on however long the machine has been on" {
-    // `at` counts from when the machine was started: a day is two million. This is more than a century.
-    for way in [SwarmWay.Swarm, .Zerg, .Cook, .Grind, .Delusional] {
-        let w: SwarmWord = SwarmWord { way, from: 0, to: 8 }
-        for at in [0u64, 2400001, 100000000000] { assert without_codes(light_word(w, "grind it", [(0, 8)], at)[0], "") == "grind it" }
-        // And it moves as it did.
-        let same: bool = true
-        for step in 1..24 { same = same && light_word(w, "grind it", [(0, 8)], step)[0] == light_word(w, "grind it", [(0, 8)], 0)[0] }
-        assert !same
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // What is said to the model
-
-/// What tells a message with a note, also as the session files have it.
-const NOTE_MARK: str = "<pib-swarm>"
-priv const NOTE_START: str = "\n\n<pib-swarm>\n"
-priv const NOTE_END: str = "\n</pib-swarm>"
-
-priv fn how_many(o: SwarmOrder) -> str {
-    if o.least == o.most { "exactly ${o.most}" } else { "from ${o.least} to ${o.most}" }
-}
-
-/// What goes after the user's message, so that the model divides the work at once.
-fn SwarmOrder.note(o: SwarmOrder) -> str {
-    if o.way == .Grind { return "$NOTE_START${grind_advice()}$NOTE_END" }
-    if o.way == .Delusional { return "$NOTE_START${o.funnel.advice()}$NOTE_END" }
-    let how: str = match o.way {
-        .Swarm => "Divide the work into independent parts and call thread_swarm once, with ${how_many(o)} agents. Look at the project first only as much as you need to divide it well. If the work has fewer parts than agents, let the others review or test what the parts are about.",
-        .Zerg => "Divide the work as finely as it makes sense and call thread_swarm once, with ${how_many(o)} agents: as many as the work can use. Look at the project first only as much as you need to divide it well.",
-        .Cook => "Call thread_swarm once, with ${how_many(o)} agents that all do the whole task, each following a different idea that you describe in its task. Give each worktree: true if this is a git repository. When they are done, judge their results yourself: compare them, check the best one, and tell the user which one you chose, why, and where it is.",
-        _ => "",
-    }
-    "${NOTE_START}The user wrote \"${o.way.name()}\", which asks pib for a swarm of agents. $how They all start together and thread_swarm returns their reports. Until then, thread_spawn is not available.$NOTE_END"
-}
-
-/// A message without what pib added to it.
-pub fn without_note(text: str) -> str {
-    without_last(text, ["swarm", "route", "note"])
-}
-
-/// The note of a word that a message carries, or "". What pib adds of other kinds goes after it.
-fn note_of(text: str) -> str {
-    let said: str = without_last(text, ["route", "note"])
-    if !said.ends_with(NOTE_END) { return "" }
-    let at: u64 = std.text.rfind(said, NOTE_START) ?? return ""
-    said[at..].clone()
-}
-
-/// `text` without the notes of those kinds that it ends with.
-priv fn without_last(text: str, kinds: Vec<str>) -> str {
-    let out: str = text.clone()
-    for _ in 0..4 {
-        let before: str = out.clone()
-        for name in kinds {
-            if !out.ends_with("\n</pib-$name>") { continue }
-            let at: u64 = std.text.rfind(out, "\n\n<pib-$name") ?? continue
-            out = out[0..at].clone()
-        }
-        if out == before { break }
-    }
-    out
-}
 
 fn SwarmOrder.reminder(o: SwarmOrder) -> str {
     if o.way == .Grind { return "[Message from pib]\nThe user asked for \"grind it\" and you have not called thread_grind. Call it now, or tell the user what keeps this from being measured." }
@@ -470,8 +296,7 @@ fn tool_swarm(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         settle_thread(mut h, k, i, "", j_str_or(job, "context", "fresh") == "fork")
     }
     h.swarm = .Some(StartedSwarm { way, each, ids: ids.clone() })
-    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + 86400000 })
-    h.threads[i].status = .Waiting
+    h.threads[i].wait_for(move Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + 86400000 })
     announce(mut h, i, "waiting")
     check_wait(mut h, i, false)
 }
@@ -505,11 +330,4 @@ test "the words are left alone where they are only named" {
     for text in ["", "swarm", "swarm its queen", "aswarm it", "what does \"swarm it\" do?", "read `swarm it`", "`a swarm it b`", "open swarm-it.md", "docs/swarm-it", "/swarm it", "!echo swarm it", "megacooked", "zergit_now", "grind its teeth", "swarm  it"] {
         if found(text).len() > 0 { std.test.assert_eq(found(text), "", text) }
     }
-}
-
-test "what pib adds to a message can be taken off again" {
-    let o: SwarmOrder = SwarmOrder { way: .Swarm, least: 14, most: 14, each: 0.0 }
-    assert o.note().contains("exactly 14 agents")
-    assert without_note("swarm it 14${o.note()}") == "swarm it 14"
-    assert without_note("plain") == "plain"
 }

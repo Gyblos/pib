@@ -353,3 +353,10 @@ fn edit_details(path: str, base: str, updated: str, reps: Vec<Match>) -> str {
     w.end_object()
     w.finish()
 }
+
+struct Match {
+    edit: u64
+    at: u64
+    len: u64
+    new_text: str
+}

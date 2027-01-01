@@ -216,17 +216,6 @@ fn ui_take_tool(mut ui: Ui, id: str) -> Option<ToolCall> {
 // ---------------------------------------------------------------------------------------------
 // Threads
 
-/// The first thing a report says, without its Markdown.
-fn gist(report: str) -> str {
-    for line in std.text.split(plain_text(report), "\n") {
-        let text: str = line.trim().clone()
-        let start: u64 = std.text.skip_bytes(text, 0, { c => c == '#' || c == ' ' || c == '-' || c == '>' })
-        let rest: str = spans_text(inline_spans(text[start..].clone(), "", false))
-        if rest.trim().len() > 0 && !rest.starts_with("```") { return rest }
-    }
-    ""
-}
-
 /// A thread that worked alone has finished: how it went and what it says first, in one line.
 fn ui_thread_ended(mut ui: Ui, h: Hub, i: u64) {
     let t: view Thread = h.threads[i]
@@ -313,15 +302,4 @@ fn ui_history(mut ui: Ui, h: Hub, messages: std.json.Value) {
     for k in told..extras.len() { say_extra(mut ui, h, extras[k]) }
     ui.musing = false
     ui.turn = Turn { cost: ui.turn.cost, on_plan: ui.turn.on_plan }
-}
-
-/// The text of a tool result as the protocol carries it.
-fn ui_content_text(result: std.json.Value) -> str {
-    let out: str = ""
-    if result.get_view("content") is .Some(c) {
-        for b in parse_content(c) {
-            if b.kind == "text" { out.push(b.text) }
-        }
-    }
-    out
 }

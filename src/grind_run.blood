@@ -96,7 +96,7 @@ fn Hub.grinding(h: Hub) -> bool {
 fn Hub.grind_paused(h: Hub) -> bool { h.capped.len() > 0 && h.grinds[h.grinds.len() - 1].ending.len() == 0 && h.judge is .None }
 
 /// Whether thread `i` was a try that is over: its folder is gone.
-fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && (h.threads[i].status.unfinished() || h.threads[i].on_hold())) }
+fn Hub.tried(h: Hub, i: u64) -> bool { h.threads[i].of_grind && h.threads[i].worktree.len() == 0 && !(h.threads[i].part == "scout" && h.threads[i].has_work()) }
 
 /// Whether thread `i` asked for a worktree and has none. It has no folder to work in then: the one it
 /// was asked from belongs to others.
@@ -151,7 +151,12 @@ if [ $# -gt 0 ]; then
     commit=$(git commit-tree "$tree" -p "$from" -m "Add what measures it") || no "git could not make a commit"
   fi
 fi
-said=$(quiet worktree add --detach "$bench" "$commit" 2>&1) || no "git could not make a worktree: $said"
+# git fails if another worktree comes or goes meanwhile.
+n=0
+until said=$(quiet worktree add --detach "$bench" "$commit" 2>&1); do
+  n=$((n + 1)); [ $n -lt 5 ] && [ ! -e "$bench" ] || no "git could not make a worktree: $said"
+  sleep 0.1
+done
 [ -z "$(git status --porcelain -uno)" ]; clean=$?
 printf 'open\n%s\n%s\n%s\n%s' "$from" "$commit" "$clean" "$inner"
 "#
@@ -493,8 +498,7 @@ fn tool_grind(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
     h.grinds.push(Grind { plan, name, branch, cwd, bench, order, call_id: call_id.clone(), began_ms: mono_ms(), ledger })
     let n: u64 = h.grinds.len() - 1
     // A month: the grind has reasons of its own to end.
-    h.threads[0].wait = .Some(Wait { call_id: call_id.clone(), ids: [GRIND_ID], deadline_ms: mono_ms() + 30 * 86400000 })
-    h.threads[0].status = .Waiting
+    h.threads[0].wait_for(move Wait { call_id: call_id.clone(), ids: [GRIND_ID], deadline_ms: mono_ms() + 30 * 86400000 })
     announce(mut h, 0, "waiting")
     run_git(mut h, n, OPEN_SCRIPT, files)
 }
@@ -725,8 +729,7 @@ fn retire_thread(mut h: Hub, i: u64, cwd: str) needs { std.sys.Fs, std.sys.Stdio
     h.threads[i].worktree = ""
     h.threads[i].branch = ""
     h.threads[i].cwd = cwd.clone()
-    h.threads[i].halt = .Not
-    h.threads[i].held = []
+    h.threads[i].forget_rest()
     hub_record(mut h, i)
 }
 
@@ -821,7 +824,7 @@ priv fn end_tries(mut h: Hub, n: u64) needs { Sys } {
     for t in h.grinds[n].tries.clone() {
         if t.judged { continue }
         let i: u64 = h.find(t.thread) ?? continue
-        if h.threads[i].status.unfinished() || h.threads[i].on_hold() { let _ = h.stop(t.thread) }
+        if h.threads[i].has_work() { let _ = h.stop(t.thread) }
         if h.workers[i] is .Some(_) && !h.threads[i].closing { shut_down(mut h, i) }
         if h.workers[i] is .Some(_) || h.threads[i].preparing { waiting = true }
     }
@@ -853,10 +856,7 @@ priv fn grind_over(mut h: Hub, n: u64) needs { Sys } {
     h.grinds[n].summary = text.clone()
     let asked: bool = if h.threads[0].wait is .Some(w) { listed(w.ids, GRIND_ID) } else { false }
     if asked && refused {
-        let call_id: str = if h.threads[0].wait is .Some(w) { w.call_id.clone() } else { "" }
-        h.threads[0].wait = .None
-        h.threads[0].status = .Running
-        answer(mut h, 0, call_id, text, true)
+        if h.threads[0].wait_over() is .Some(w) { answer(mut h, 0, w.call_id, text, true) }
     } else if asked {
         check_wait(mut h, 0, false)
     } else {
@@ -949,4 +949,60 @@ fn abandon_grind(mut h: Hub, why: str) needs { Sys } {
     h.grinds[n].spent = h.spent - h.grinds[n].order.since
     h.grinds[n].paid = h.paid()
     if h.grinds[n].begun { note_end(mut h, n) }
+}
+
+/// How the reason ends when a try would cost more than there is.
+const NO_ROOM: str = "does not fit in the spending limit"
+
+fn short_commit(id: str) -> str { if id.len() > 10 { id[0..10].clone() } else { id.clone() } }
+
+/// `412 ms → 152 ms, 2.7x better, in 12 tries of which 3 were kept`.
+fn Grind.outcome(g: Grind) -> str {
+    if !g.begun { return "It ended before the start was measured" }
+    let (tries, kept): (str, u64) = (how_many_of(g.tries.len(), "try", "tries"), g.kept())
+    if kept == 0 { return "Nothing was better than the start, ${g.plan.shown(g.start.number)}, in $tries" }
+    let times: str = g.plan.times_text(g.start.number, g.best.number)
+    "${g.plan.shown(g.start.number)} -> ${g.plan.shown(g.best.number)}${if times.len() > 0 { ", $times better" } else { "" }}, in $tries of which $kept ${if kept == 1 { "was" } else { "were" }} kept"
+}
+
+/// How it went, for the session that started it.
+fn Grind.report(g: Grind) -> str {
+    if g.refused.len() > 0 && g.ending.len() == 0 { return "Nothing was started. ${g.refused}" }
+    if !g.begun { return "The grind ended before the start was measured: ${g.ending}. Nothing was changed." }
+    let out: str = "The grind is over: ${g.ending}.\n\nMeasured by pib: ${g.outcome()}. It took ${elapsed_text(g.ended_ms - g.began_ms)}${if g.spent >= 0.0005 { " and cost ${cost_in_full(g.spent, g.paid)}, with what this session spent on it" } else { "" }}."
+    if g.minimum is .Some(least) && !g.plan.meets(g.best.number, least) { out.push("\nThis falls short of the least that the user would accept, ${g.plan.shown(least)}. Say so.") }
+    if g.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
+    if g.kept() == 0 {
+        out.push("\nThere is no branch, because nothing was kept.")
+    } else {
+        out.push("\n\nKept:")
+        for t in g.tries {
+            if t.kept && t.got is .Some(m) { out.push("\n- ${if t.idea.len() > 0 { t.idea } else { "try ${t.number}" }}: ${g.plan.shown(t.before)} -> ${g.plan.shown(m.number)}") }
+        }
+        out.push("\n\nIt is on the branch ${g.branch}, a commit for each. Nothing was merged and the user's files are as they were. To see it: git diff ${short_commit(g.from)} ${g.branch}")
+    }
+    if g.ending.contains(NO_ROOM) || g.ending == "the spending limit is used up" {
+        out.push("\nIt stopped for money. To go on from here, the user can ${if g.kept() > 0 { "switch to that branch or merge it, " } else { "" }}raise the limit with ${if g.ending.contains("$NO_ROOM of ") { "/project edit" } else { "/max-cost" }} and write \"grind it\" again. Tell them.")
+    }
+    if g.ledger.len() > 0 { out.push("\nEvery try is written down in ${g.ledger}") }
+    out.push("\n\nTell the user how it went, with these numbers and no others. Do not merge it.")
+    out
+}
+
+/// Where the session is told when it asks, or is asked for something else, meanwhile.
+fn Hub.grind_state(h: Hub) -> str {
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if g.step == .Over { return g.summary.clone() }
+    "pib is still grinding: ${if g.begun { g.outcome() } else { "it is measuring the start" }}. How it ends will come as a message. thread_stop with the id \"$GRIND_ID\" ends it."
+}
+
+/// What it does right now, in few words.
+fn Hub.grind_doing(h: Hub) -> str {
+    if !h.grinding() { return h.delusion_doing() }
+    let g: view Grind = h.grinds[h.grinds.len() - 1]
+    if g.step == .Closing || g.ending.len() > 0 { return "Putting the tries away" }
+    if !g.begun { return if g.step == .Measuring { "Measuring the start" } else if g.step == .Checking { "Checking the start" } else { "Getting ready to grind" } }
+    if g.step == .Checking { return "Grinding · checking try ${g.judging}" }
+    if g.step == .Measuring { return "Grinding · measuring try ${g.judging}" }
+    if g.step == .Resting { "Grinding" } else { "Grinding · looking at try ${g.judging}" }
 }

@@ -17,8 +17,8 @@ test "each question knows which thread took it" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
         attach(mut h, 0)
-        let first: str = h.ask_main("make it fast", "steer")
-        let second: str = h.ask_main("and translate it", "steer")
+        let first: str = h.ask_main("make it fast", [], "steer")
+        let second: str = h.ask_main("and translate it", [], "steer")
         // Both are read at once: each thread is about the first one without any.
         reads(mut h)
         assert h.questions[0].read > 0 && h.questions[1].read > 0
@@ -29,7 +29,7 @@ test "each question knows which thread took it" {
         finish_turn(mut h, 0)
         assert h.questions[1].ended > 0
         // One for a thread that is there.
-        let third: str = h.ask_main("is it ready?", "steer")
+        let third: str = h.ask_main("is it ready?", [], "steer")
         reads(mut h)
         reply(mut h, 0, "I ask", 0.0)
         let _ = call_tool(mut h, 0, "thread_send", r#"{"to":"hero","message":"ready?"}"#)
@@ -50,9 +50,9 @@ test "the main session says which question a thread is for" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
         attach(mut h, 0)
-        let first: str = h.ask_main("test it", "steer")
-        let second: str = h.ask_main("which port?", "steer")
-        let third: str = h.ask_main("fix the crash", "steer")
+        let first: str = h.ask_main("test it", [], "steer")
+        let second: str = h.ask_main("which port?", [], "steer")
+        let third: str = h.ask_main("fix the crash", [], "steer")
         reads(mut h)
         let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"fix\",\"task\":\"go\",\"question\":\"$third\"}")
         let _ = call_tool(mut h, 0, "thread_spawn", "{\"name\":\"tests\",\"task\":\"go\",\"question\":\"$first, $third\"}")
@@ -70,10 +70,10 @@ test "a question is answered when the main session has written an answer" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
         attach(mut h, 0)
-        let port: str = h.ask_main("which port?", "steer")
+        let port: str = h.ask_main("which port?", [], "steer")
         reads(mut h)
         session_line(mut h, 0, r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"bash","arguments":{}}],"stopReason":"toolUse"}}"#)
-        let hero: str = h.ask_main("make it fast", "steer")
+        let hero: str = h.ask_main("make it fast", [], "steer")
         reads(mut h)
         // It was only looking: the first one goes on, and the thread is not about it.
         assert h.questions[0].ended == 0
@@ -146,7 +146,7 @@ test "what the user agrees with a thread is a note for the main session, not a r
         assert h.threads[0].inbox.len() == 0
         flush_inboxes(mut h)
         assert h.idle() && sent(mut h, 0).len() == 0
-        let _ = h.ask_main("and now?", "steer")
+        let _ = h.ask_main("and now?", [], "steer")
         let text: str = said(prompts(sent(mut h, 0))[0], "message")
         assert text.contains("directly with thread \"name-t1\" (t1): smaller image\nIt ended with: 60 kB now") && without_note(text) == "and now?"
         assert h.asides.len() == 0
@@ -165,15 +165,15 @@ test "threads that the user starts have the same limits" {
         let h: Hub = test_hub()
         h.options.max_threads = 1
         attach(mut h, 0)
-        assert h.open_thread("look at the first one") is .Ok(_)
-        assert h.open_thread("and the other") is .Ok(_)
+        assert h.open_thread("look at the first one", []) is .Ok(_)
+        assert h.open_thread("and the other", []) is .Ok(_)
         assert statuses(h) == "running queued"
         assert h.threads[1].name == "look at the first" && h.threads[1].parent == "main" && h.threads[1].depth == 1
         h.threads[2].status = .Done
         // Talking to one that has finished doesn't put one more to work either.
         assert h.tell_directly("t2", "go on", "steer") && h.threads[2].status == .Queued
         h.options.max_depth = 0
-        assert h.open_thread("one more") is .Err(_)
+        assert h.open_thread("one more", []) is .Err(_)
         close_test_hub(move h)
     }
 }
@@ -185,7 +185,7 @@ test "a question changes hands" {
         let t: u64 = add_thread(mut h, "t9", "main", .Done)
         attach(mut h, t)
         h.spawned = 9
-        let id: str = h.ask_main("make it fast", "steer")
+        let id: str = h.ask_main("make it fast", [], "steer")
         reads(mut h)
         let _ = call_tool(mut h, 0, "thread_spawn", r#"{"name":"hero","task":"go"}"#)
         // The thread that was only for it stops, and the main session, which is still at it, leaves it.

@@ -192,4 +192,3 @@ pub fn Message.tool_calls(m: Message) -> Vec<Block> {
     }
     out
 }
-

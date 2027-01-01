@@ -277,8 +277,7 @@ priv fn leave_session(mut h: Hub, i: u64, command: std.json.Value, kind: str) ->
     h.threads[0].context_tokens = 0
     h.threads[0].turns = 0
     h.threads[0].tool_calls = 0
-    h.threads[0].started_ms = 0
-    h.threads[0].ended_ms = 0
+    h.threads[0].start_over()
     ""
 }
 
@@ -304,7 +303,7 @@ priv fn hub_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, ki
         d.follows = wanted ?? []
         h.kept_open = d.follows.clone()
     } else if kind == "thread_open" {
-        match h.open_thread(j_str_or(command, "message", "")) {
+        match h.open_thread(j_str_or(command, "message", ""), images_of(command)) {
             .Ok(_) => { done = "{\"thread\":${j_quote(h.threads[h.threads.len() - 1].id)}}" },
             .Err(why) => return .Some(.Err(why)),
         }

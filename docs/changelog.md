@@ -1,0 +1,48 @@
+# What's new
+
+What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
+
+## Unreleased
+
+- **See, apply or throw away what a thread did.** `/diff`, `/apply` and `/discard` work on the folder of a thread, and on the candidates of a `megacook`. ([#61](https://github.com/gilbertsahumada/pib/pull/61))
+- **Go through your project with `@`.** The arrows open folders and go back, typing searches files and folders by name, and the file you are on is shown beside the list. ([#69](https://github.com/gilbertsahumada/pib/pull/69))
+- **Icons for files and folders.** `@` and what you drop say at a glance what each thing is. In Ghostty, Kitty and WezTerm there is nothing to install. ([#78](https://github.com/gilbertsahumada/pib/pull/78))
+- **Drop files on the terminal.** The box shows a short name instead of a long path, and the model sees the images. Those that are too big go smaller. ([#73](https://github.com/gilbertsahumada/pib/pull/73))
+- **See the images you drop.** Small under the box, and beside the list of `@`. Sharp in Ghostty and Kitty, in blocks of color in other terminals. ([#77](https://github.com/gilbertsahumada/pib/pull/77))
+- **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
+
+### Fixed
+
+- A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
+- A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
+- A folder could never be cleaned if pib was killed while it saved the work in it. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
+
+## 0.1.1-alpha (2027-01-01)
+
+### New
+
+- **Three columns.** Ctrl+N, or `/columns`: your projects, the chat and its threads side by side. Keep asking while they work, or talk to a thread directly. `/btw` asks something on the side. ([#33](https://github.com/gilbertsahumada/pib/pull/33))
+- **Nothing is left on your disk.** Deleting a session takes the folders of its threads with it. Work that is nowhere else is saved in a local branch first, and `/clean` shows what older sessions left. ([#52](https://github.com/gilbertsahumada/pib/pull/52))
+- **A model for the threads.** A strong one to talk to and a cheap one for the work: `/settings` → Model of the threads. ([#44](https://github.com/gilbertsahumada/pib/pull/44))
+- **Plugins in TypeScript**, with Node, Bun or Deno and nothing to install. Plugins also hear what happens in a session and can stay running. ([#43](https://github.com/gilbertsahumada/pib/pull/43), [#33](https://github.com/gilbertsahumada/pib/pull/33))
+- **An example plugin that searches the web** and reads pages, without an account. ([#42](https://github.com/gilbertsahumada/pib/pull/42))
+- **pib carries its documentation, its own source and Blood's guide**: `pib docs` and `pib self`, which builds the next pib. ([#38](https://github.com/gilbertsahumada/pib/pull/38))
+- **Six effects** for how a swarm appears, and two looks, black and blood. Choose in `/settings`. ([#34](https://github.com/gilbertsahumada/pib/pull/34), [#54](https://github.com/gilbertsahumada/pib/pull/54))
+- **Hide more variables from commands** with `bashHiddenEnv`. ([#41](https://github.com/gilbertsahumada/pib/pull/41))
+
+### Better
+
+- Threads hear of each other sooner, and two that wait for each other no longer stand still. ([#53](https://github.com/gilbertsahumada/pib/pull/53))
+- pib starts lighter, and sleeps when nothing happens. ([#33](https://github.com/gilbertsahumada/pib/pull/33))
+- It starts with the black look. Your own `theme` stays. ([#60](https://github.com/gilbertsahumada/pib/pull/60))
+- There is a [site with the documentation](https://gilbertsahumada.github.io/pib/). ([#36](https://github.com/gilbertsahumada/pib/pull/36))
+
+### Fixed
+
+- Typing `grind it` ended pib on a machine that had been on for more than a day. ([#46](https://github.com/gilbertsahumada/pib/pull/46))
+- Two pibs could open the same session, and what one of them said was lost. Now the second one asks. ([#57](https://github.com/gilbertsahumada/pib/pull/57))
+- What a thread changed through commands did not count as changed. ([#35](https://github.com/gilbertsahumada/pib/pull/35))
+
+## 0.1.0-alpha (2026-12-31)
+
+The first release: pi rewritten in Blood, with [threads and swarms](threads.md). `swarm it`, `zerg it`, `megacook`, `grind it` and `delusional` start many agents from one line, with a [spending limit](usage.md#spending-limit).

@@ -97,8 +97,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     }
     // What is paused stays so in the record, for when the session comes back.
     for i in 0..h.threads.len() {
-        h.threads[i].halt = .Not
-        h.threads[i].held = []
+        h.threads[i].forget_rest()
         h.threads[i].recorded = false
     }
     h.held_over = false
@@ -202,11 +201,26 @@ fn fork_history(from: str, to: str, cwd: str) -> bool needs { std.sys.Fs, std.sy
 }
 
 /// Makes the worktree $2 on the new branch $3 from the repository of $1, at the commit $4 if there is
-/// one, and says how deep in it $1 is.
+/// one. Says how deep in it $1 is, then the commit that the worktree starts from.
+///
+/// To add one, git reads all the others, and fails if one comes or goes meanwhile, as when another pib
+/// cleans. By then it has made the branch, but no folder: that is tried again, and leaves no branch if
+/// it can't be.
 priv const WORKTREE_SCRIPT: str = r#"
 inner=$(git -C "$1" rev-parse --show-prefix 2>&1) || { printf '%s' "$inner"; exit 1; }
-said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || { printf '%s' "$said"; exit 1; }
-printf 'made:%s' "$inner"
+there() { git -C "$1" show-ref -q --verify "refs/heads/$3"; }
+half() { [ -n "$new" ] && [ ! -e "$2" ] && there "$@"; }
+new=; there "$@" || new=1
+said=$(git -C "$1" worktree add "$2" -b "$3" ${4:+"$4"} 2>&1) || {
+  n=0; made=
+  while [ -z "$made" ] && [ $n -lt 5 ] && half "$@"; do
+    sleep 0.1; n=$((n + 1))
+    said=$(git -C "$1" worktree add "$2" "$3" 2>&1) && made=1
+  done
+  [ -n "$made" ] || { half "$@" && git -C "$1" update-ref -d "refs/heads/$3"; printf '%s' "$said"; exit 1; }
+}
+printf 'made:%s\n' "$inner"
+git -C "$2" rev-parse HEAD
 "#
 
 const NO_WORKTREE: str = "Cannot create a worktree: "
@@ -250,9 +264,12 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].preparing = false
         let said: str = if output.content.len() > 0 { output.content[0].text.clone() } else { "" }
         if !output.is_error && said.starts_with("made:") {
+            let lines: Vec<str> = std.text.split(said, "\n")
             // `--show-prefix` ends in a slash.
-            let inner: str = said[5..].trim()
+            let inner: str = lines[0][5..].trim()
             if inner.ends_with("/") { inner = inner[0..inner.len() - 1].clone() }
+            // The commit it starts from: what `/diff` counts its changes from.
+            h.threads[k].base = if lines.len() > 1 { lines[1].trim().clone() } else { "" }
             h.threads[k].cwd = if inner.len() > 0 { std.path.join(h.threads[k].worktree, inner) } else { h.threads[k].worktree.clone() }
             if h.threads[k].on_hold() {
                 // Nobody waits for the answer: the limit cut that call too.
@@ -271,8 +288,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
         h.threads[k].no_worktree = true
         h.threads[k].error = "$NO_WORKTREE$why"
         if h.threads[k].on_hold() {
-            h.threads[k].halt = .Not
-            h.threads[k].held = []
+            h.threads[k].forget_rest()
             finish(mut h, k, .Failed)
             continue
         }
@@ -282,7 +298,7 @@ fn step_jobs(mut h: Hub) needs { Sys } {
                 finish(mut h, k, .Failed)
                 continue
             }
-            h.threads[k].status = .Failed
+            h.threads[k].end(.Failed, mono_ms())
             hub_record(mut h, k)
         }
         let problem: str = h.threads[k].error.clone()
@@ -390,6 +406,7 @@ fn enlist_thread(mut h: Hub, i: u64, args: std.json.Value) -> u64 needs { Sys } 
         worktree,
         branch: if apart { "pib/$id-${random_hex(3)}" } else { "" },
         trust,
+        origin: if apart { cwd.clone() } else { "" },
         preparing: apart,
     }
     h.threads.push(thread)
@@ -433,7 +450,7 @@ fn begin_thread(mut h: Hub, k: u64, i: u64, call_id: str, fork: bool) needs { Sy
     // Before anything that was said to it while it was being prepared.
     // The user may have started it without the main session, and then the task is what they wrote.
     let own: bool = h.threads[k].direct.len() > 0
-    let lines: Vec<str> = [if own { user_line(h.requests, first, first.len() - h.threads[k].task.len() - advice.len(), "followUp", none) } else { prompt_line(h.requests, first, "followUp", none) }]
+    let lines: Vec<str> = [if own { user_line(h.requests, first, first.len() - h.threads[k].task.len() - advice.len(), "followUp", std.mem.replace(mut h.threads[k].pictures, [])) } else { prompt_line(h.requests, first, "followUp", none) }]
     for line in h.threads[k].held { lines.push(line.clone()) }
     h.threads[k].held = lines
     h.threads[k].unacked += 1
@@ -618,8 +635,7 @@ fn tool_wait(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     }
     let seconds: f64 = j_f64(args, "timeout_seconds") ?? 600.0
     let bounded: f64 = if seconds < 1.0 { 1.0 } else if seconds > 7200.0 { 7200.0 } else { seconds }
-    h.threads[i].wait = .Some(Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64(), first })
-    h.threads[i].status = .Waiting
+    h.threads[i].wait_for(move Wait { call_id: call_id.clone(), ids, deadline_ms: mono_ms() + (bounded * 1000.0).to_u64(), first })
     announce(mut h, i, "waiting")
     check_wait(mut h, i, false)
 }

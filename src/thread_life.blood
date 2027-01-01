@@ -1,0 +1,219 @@
+/// The life of a thread: in the queue, at work, waiting for others, paused, or over. Here is what each of
+/// those means and every way from one to another, and nowhere else does a thread's `status`, `halt`, `wait`,
+/// `started_ms` or `ended_ms` change: `tests/layers.py` sees to it. Nothing here talks to a process, writes
+/// a file or tells anybody: whoever calls does that.
+///
+/// `status` is where it is, and `halt` what the spending limit stopped it in. They are two things because a
+/// paused thread may have stopped halfway, or have ended with a message or a report still to read.
+namespace pib;
+
+/// Where a session is.
+@derive(Copy, Eq)
+pub enum ThreadStatus {
+    /// Not started yet.
+    Queued,
+    Running,
+    /// Stopped working until its threads finish.
+    Waiting,
+    Done,
+    Failed,
+    Stopped,
+}
+
+pub fn ThreadStatus.text(s: ThreadStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .Running => "running",
+        .Waiting => "waiting",
+        .Done => "done",
+        .Failed => "failed",
+        .Stopped => "stopped",
+    }
+}
+
+fn ThreadStatus.unfinished(s: ThreadStatus) -> bool {
+    s == .Queued || s == .Running || s == .Waiting
+}
+
+/// The status a record gives; whatever was not finished then has stopped.
+fn recorded_status(text: str) -> ThreadStatus {
+    if text == "done" { .Done } else if text == "failed" { .Failed } else { .Stopped }
+}
+
+/// A `thread_wait` call that has not been answered.
+struct Wait {
+    call_id: str
+    ids: Vec<str>
+    deadline_ms: u64
+    /// It ends with the first of them that finishes, not with the last.
+    first: bool = false
+}
+
+/// What the pause found a session doing.
+@derive(Copy, Eq)
+enum Halt {
+    /// It is not paused.
+    Not,
+    /// It had only messages that it had not begun with, such as the task of a thread in the queue.
+    Queued,
+    Running,
+    /// In a tool call that waits for its threads.
+    Blocked,
+    /// It had stopped until its threads finish.
+    Waiting,
+}
+
+fn Halt.text(h: Halt) -> str {
+    match h {
+        .Not => "",
+        .Queued => "queued",
+        .Running => "running",
+        .Blocked => "blocked",
+        .Waiting => "waiting",
+    }
+}
+
+priv fn recorded_halt(text: str) -> Halt {
+    for h in [Halt.Queued, Halt.Running, Halt.Blocked, Halt.Waiting] {
+        if h.text() == text { return h }
+    }
+    .Not
+}
+
+fn Thread.on_hold(t: Thread) -> bool { t.halt != .Not }
+
+/// Its status in a word, for people and models.
+fn Thread.state(t: Thread) -> str { if t.on_hold() { "paused" } else { t.status.text() } }
+
+/// How many messages for the model are among `lines`.
+priv fn prompts_in(lines: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for line in lines {
+        if j_str_or(j_parse(line) ?? .Null, "type", "") == "prompt" { n += 1 }
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------------------------
+// At work
+
+/// Whether it has something left to do, now or when the user lets it go on.
+fn Thread.has_work(t: Thread) -> bool { t.status.unfinished() || t.on_hold() }
+
+/// It starts on something new, or its turn has come.
+fn Thread.begin(mut t: Thread, now: u64) {
+    t.status = .Running
+    t.ended_ms = 0
+    t.error = ""
+    if t.started_ms == 0 { t.started_ms = now }
+}
+
+/// Its process says that a turn begins. One that was asked to end may still say so, and that is past: taken
+/// for true it would be at work for ever. The same goes for a thread that is paused.
+fn Thread.turn_began(mut t: Thread) {
+    if t.closing || t.wait is .Some(_) || t.on_hold() && t.id != "main" { return }
+    t.status = .Running
+    t.ended_ms = 0
+}
+
+/// It goes to the end of the queue.
+fn Thread.line_up(mut t: Thread) {
+    t.status = .Queued
+    t.ended_ms = 0
+    t.error = ""
+}
+
+/// Its turn came and there was no room for it. `since` is when it had started before, or 0.
+fn Thread.miss_turn(mut t: Thread, since: u64) {
+    t.line_up()
+    t.started_ms = since
+}
+
+/// It is in a tool call that others have to end.
+fn Thread.wait_for(mut t: Thread, move w: Wait) {
+    t.wait = .Some(w)
+    t.status = .Waiting
+}
+
+/// The answer to that call is there, so it goes on. Returns the call, or nothing when it was in none.
+fn Thread.wait_over(mut t: Thread) -> Option<Wait> {
+    let w: Wait = std.mem.replace(mut t.wait, .None) ?? return .None
+    t.status = .Running
+    .Some(w)
+}
+
+/// Nobody has to answer that call any more.
+fn Thread.drop_wait(mut t: Thread) { t.wait = .None }
+
+/// Its turn is over, and what its threads do will wake it.
+fn Thread.rest(mut t: Thread) { t.status = .Waiting }
+
+/// It is over, for now: a message starts it again.
+fn Thread.end(mut t: Thread, how: ThreadStatus, now: u64) {
+    t.status = how
+    t.activity = ""
+    t.ended_ms = now
+}
+
+/// As if it had done nothing yet, for another conversation.
+fn Thread.start_over(mut t: Thread) {
+    t.started_ms = 0
+    t.ended_ms = 0
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pause at the spending limit
+
+/// Remembers what it was at, if it was at something. A thread stops there; the main session is at work until
+/// its turn ends.
+fn Thread.pause(mut t: Thread, now: u64) {
+    if !t.status.unfinished() { return }
+    // What was sent to one whose process is ending has not begun.
+    t.halt = if t.status == .Queued || t.closing { .Queued } else if t.status == .Running { .Running } else if t.wait is .Some(_) { .Blocked } else { .Waiting }
+    t.wait = .None
+    t.activity = ""
+    if t.id != "main" { t.end(.Stopped, now) }
+}
+
+/// It ended its turn by itself just as the pause came. `left` says that there is something for it to hear,
+/// and `chooses` that it has to go on by itself. Returns whether it stays paused.
+fn Thread.pause_after_turn(mut t: Thread, chooses: bool, left: bool) -> bool {
+    t.halt = if t.held.len() > 0 { .Queued } else if chooses { .Running } else if left { .Waiting } else { .Not }
+    t.on_hold()
+}
+
+/// Keeps `line` for when it goes on.
+fn Thread.keep(mut t: Thread, move line: str) {
+    t.held.push(line)
+    if !t.on_hold() { t.halt = .Queued }
+}
+
+/// Paused as the record of an earlier run says. A try of `grind it` has no folder any more.
+fn Thread.pause_again(mut t: Thread, recorded: str) { t.halt = if t.of_grind { .Not } else { recorded_halt(recorded) } }
+
+/// It is paused no more. What it had left stays.
+fn Thread.unpause(mut t: Thread) { t.halt = .Not }
+
+/// It is paused no more, and what it had left is forgotten.
+fn Thread.forget_rest(mut t: Thread) {
+    t.halt = .Not
+    t.held = []
+}
+
+/// It goes on from the pause with what it had left: in the queue, at work, or waiting for its threads.
+fn Thread.go_on(mut t: Thread, at: ThreadStatus) {
+    t.halt = .Not
+    t.status = at
+    t.ended_ms = 0
+    t.error = ""
+    t.unacked = prompts_in(t.held)
+}
+
+/// Somebody writes to it while it is paused, which lets it go on.
+fn Thread.hear(mut t: Thread) {
+    if !t.on_hold() { return }
+    t.halt = .Not
+    t.unacked = prompts_in(t.held)
+    // It can't start before its worktree is there.
+    if t.preparing { t.status = .Queued }
+}

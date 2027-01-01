@@ -1,5 +1,5 @@
 """Another program drives a hub over JSON: `--mode rpc --threads`. Run by tests/e2e.py."""
-import json, os, signal, subprocess, sys, threading, time
+import contextlib, json, os, signal, subprocess, sys, threading, time
 
 from e2e import PIB, ROOT, alive, call, descendants, pids, say, scn, thinking_models
 from e2e_grind import grind, project
@@ -365,7 +365,9 @@ def test_hub_rpc_long_session(box):
     until("the command", lambda: len(descendants(c.pid)) >= 2)
     for pid in descendants(c.pid):
         if "--mode rpc" in subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout:
-            os.kill(pid, signal.SIGKILL)
+            # Without the main session the hub ends, and it may have ended the thread before this gets to it.
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
     assert c.until("an answer", lambda: c.answers.get(asked))["error"] == "The session ended before it answered"
     c.status = c.p.wait(10)
     assert c.status == 1, c.status

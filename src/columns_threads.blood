@@ -173,7 +173,7 @@ fn thread_column(ui: Ui, h: Hub, now: u64, width: u64, height: u64) -> Vec<str> 
     // Those of a grind or of `delusional` have their own rows in the chat, under what they are for.
     let apart: u64 = 0
     for t in h.threads {
-        if t.of_grind && (t.status.unfinished() || t.on_hold()) { apart += 1 }
+        if t.of_grind && t.has_work() { apart += 1 }
     }
     if apart > 0 {
         out.push("")
@@ -235,6 +235,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     }
     let open: str = ""
     let mine: bool = true
+    let pending: str = ""
     let i: u64 = if at < order.len() { order[at].1 } else { 0 }
     if i > 0 { c.chosen = h.threads[i].id.clone() }
     let id: str = c.chosen.clone()
@@ -254,8 +255,11 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
     } else if key.text == "w" {
         c.side = false
         c.hidden = !c.hidden
-    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
+    } else if key.text == "s" && i > 0 && h.threads[i].has_work() {
         c.asking = "stop"
+    } else if (key.text == "d" || key.text == "a" || key.text == "D") && i > 0 {
+        // The view is put away while its command runs, so the command runs once it is back.
+        pending = key.text.clone()
     } else if key.text == "x" && i > 0 && order[at].0 != .Working && order[at].0 != .Paused {
         if thread_asks(h.threads[i]).len() > 0 && !h.left.contains(id) { h.left.push(id.clone()) }
         forget_unread(mut h, id)
@@ -266,6 +270,7 @@ priv fn side_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
         mine = b.action("app.", key.key).len() == 0
     }
     ui.columns = .Some(c)
+    if pending.len() > 0 { work_key(mut ui, mut h, id.clone(), pending) }
     // Putting the threads away or bringing them back gives the chat another width.
     fit_if_changed(mut ui, mut h)
     if open.len() > 0 { columns_go(mut ui, mut h, open) }
@@ -355,7 +360,7 @@ fn columns_key(mut ui: Ui, mut h: Hub, key: Press) -> bool needs { Sys } {
 }
 
 /// Sends what was typed to whoever it is for. False when it goes as ever.
-fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, follow_up: bool) -> bool needs { Sys } {
+fn columns_send(mut ui: Ui, mut h: Hub, text: str, images: Vec<Block>, word: Option<SwarmWord>, follow_up: bool) -> bool needs { Sys } {
     let to: str = recipient(ui, h)
     let main: bool = ui.focus == "main"
     if to == "main" && (word is .Some(_) || !main) { return false }
@@ -373,12 +378,12 @@ fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, foll
         h.unread = rest
     }
     if to == "main" {
-        let _ = h.ask_main(text, how)
+        let _ = h.ask_main(text, images, how)
         return true
     }
     let id: str = ""
     if to == "new" {
-        match h.open_thread(text) {
+        match h.open_thread(text, images) {
             .Ok(made) => id = made,
             .Err(why) => {
                 ui_say(mut ui, BAD, "", why)
@@ -387,10 +392,10 @@ fn columns_send(mut ui: Ui, mut h: Hub, text: str, word: Option<SwarmWord>, foll
             },
         }
     } else if to == ui.focus {
-        if !h.tell_directly(to, text, how) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
+        if !h.tell_with(to, text, images, how) { ui_say(mut ui, BAD, "", "That thread is gone (/main to return)") }
         return true
     } else {
-        id = h.ask_thread(to, text, how)
+        id = h.ask_thread(to, text, images, how)
         if id.len() == 0 {
             ui_say(mut ui, BAD, "", "That thread is gone")
             return true

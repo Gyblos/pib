@@ -1,0 +1,74 @@
+/// Choosing the model of the threads in the interface.
+namespace pib;
+
+/// The models, with the one in use marked. `selected` is where the cursor starts, or "" for that one.
+fn open_thread_models(mut ui: Ui, h: Hub, selected: str) {
+    let now: str = ui.settings.thread_model.clone()
+    let current: str = if h.config.exactly(now) is .Some(found) { "${found.0.provider}/${found.0.id}" } else { "" }
+    let list: Vec<Choice> = [Choice { id: "same", text: SAME_MODEL, mark: if now.len() == 0 { "\u{2713} " } else { "" } }]
+    for c in model_choices(h, false, current) { list.push(c.clone()) }
+    let p: Picker = new_picker("thread-model", "Model of the threads", list, if selected.len() > 0 { selected.clone() } else if current.len() > 0 { current.clone() } else { "same" })
+    p.help = "Enter to use it · Esc to go back"
+    if h.config.models.len() == 0 {
+        p.warning = if runs_pi(h.options) { "pib has no account of its own: write \"threadModel\" in settings.json" } else { "There are no models yet: $NO_ACCOUNT" }
+    } else if now.len() > 0 && current.len() == 0 {
+        p.warning = if h.check_thread_model(now) is .Err(why) { why } else { "It is $now, which pib does not list" }
+    } else if h.project_threads is .Some(project) {
+        p.warning = "${project.0} has one of its own, which comes first: /project edit"
+    }
+    ui.picker = .Some(p)
+}
+
+/// One of them was chosen. Returns why it can't be, or "".
+fn thread_model_chosen(mut ui: Ui, mut h: Hub, id: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    if id == "same" {
+        keep_thread_model(mut ui, mut h, "")
+        return ""
+    }
+    let t: ThreadModel = match h.check_thread_model(id) {
+        .Ok(found) => found,
+        .Err(why) => return why,
+    }
+    let m: Model = t.model ?? return ""
+    let levels: Vec<str> = thinking_levels(m)
+    if levels.len() < 2 {
+        keep_thread_model(mut ui, mut h, id)
+        return ""
+    }
+    let now: str = ""
+    let used: bool = false
+    if h.config.exactly(ui.settings.thread_model) is .Some(found) && "${found.0.provider}/${found.0.id}" == id {
+        now = found.1.clone()
+        used = true
+    }
+    let list: Vec<Choice> = [Choice { id: "same", text: SAME_MODEL, mark: if used && now.len() == 0 { "\u{2713} " } else { "" } }]
+    for l in levels { list.push(Choice { id: l.clone(), text: l.clone(), mark: if l == now { "\u{2713} " } else { "" } }) }
+    let p: Picker = new_picker("thread-level", "How much ${m.id} thinks", list, if now.len() > 0 { now } else { "same" })
+    p.help = "Enter to use it · Esc to go back"
+    p.before = id.clone()
+    ui.picker = .Some(p)
+    ""
+}
+
+fn thread_level_chosen(mut ui: Ui, mut h: Hub, model: str, level: str) needs { std.sys.Fs, std.sys.Stdio } {
+    keep_thread_model(mut ui, mut h, if level == "same" { model.clone() } else { "$model:$level" })
+}
+
+/// Saves it and goes back to the settings.
+priv fn keep_thread_model(mut ui: Ui, mut h: Hub, value: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if value != ui.settings.thread_model && ui_saved(mut ui, h, "", "threadModel", j_quote(value)) {
+        ui.settings.thread_model = value.clone()
+        h.config.settings.thread_model = value.clone()
+    }
+    open_settings(mut ui, "threads")
+}
+
+/// What was chosen in leader `at`, the one on screen, counts for all of them.
+fn share_thread_model(mut all: Vec<Leader>, at: u64) {
+    let value: str = all[at].hub.config.settings.thread_model.clone()
+    for k in 0..all.len() {
+        if all[k].hub.config.settings.thread_model == value { continue }
+        all[k].hub.config.settings.thread_model = value.clone()
+        all[k].ui.settings.thread_model = value.clone()
+    }
+}

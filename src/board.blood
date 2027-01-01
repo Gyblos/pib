@@ -317,7 +317,7 @@ fn board_lines(ui: Ui, h: Hub, b: Board, now: u64) -> (Vec<str>, u64, u64) {
         return (lines, 0, 0)
     }
     let (enter, tab): (str, str) = (ui.bindings.shown("tui.select.confirm"), ui.bindings.shown("tui.input.tab"))
-    let help: str = " ↑↓ choose · $enter opens · m message · s stop · $tab goes back"
+    let help: str = " ↑↓ choose · $enter opens · m message · s stop · d diff · a apply · D discard · $tab goes back"
     if text_width(help) > width { help = " $enter opens · m message · s stop · $tab back" }
     lines.push("$DIM$help$PLAIN")
     (lines, 0, 0)
@@ -376,10 +376,14 @@ fn board_key(mut ui: Ui, mut h: Hub, key: Press) -> Option<u64> needs { Sys } {
     } else if keys.has("tui.select.cancel", key.key) || keys.has("tui.input.tab", key.key) || key.text == "q" {
         close_board(mut ui)
         return .None
+    } else if (key.text == "d" || key.text == "a" || key.text == "D") && i > 0 {
+        close_board(mut ui)
+        work_key(mut ui, mut h, h.threads[i].id.clone(), key.text)
+        return .None
     } else if key.text == "m" {
         b.asking = "message"
         b.answer = Editor {}
-    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
+    } else if key.text == "s" && i > 0 && h.threads[i].has_work() {
         b.asking = "stop"
     }
     ui.board = .Some(b)

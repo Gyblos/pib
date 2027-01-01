@@ -44,6 +44,7 @@ It answers `noted:` and your message, unless the message carries a script with t
 blood test                              # unit tests, next to the code they test
 python3 tests/e2e.py                    # the real binary against the mock model
 python3 tests/e2e.py threads tui_chat   # only some of them
+python3 tests/layers.py                 # no file uses a layer above its own; see docs/architecture.md
 python3 tests/cleanup.py                # what /clean may never lose, without pib or a model
 python3 tests/install.py                # install.sh, against a stand-in for the releases
 ```
@@ -71,16 +72,16 @@ The ones that end in `.mjs` take the `node_modules` folder where pi is installed
 
 No test calls a real model. If you try your change with one, set `--max-cost`.
 
-`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py`, `tests/e2e_plugin_events.py` and `tests/e2e_plugin_ts.py`, [plugins](docs/plugins.md) (those in TypeScript also with Bun and Deno, if you have them), `tests/e2e_effects.py`, [effects](docs/usage.md#effects), `tests/e2e_thread_model.py`, [the model of the threads](docs/threads.md#their-model), `tests/e2e_sessions.py`, [a session for one pib at a time](docs/usage.md#sessions), `tests/e2e_cleanup.py`, [what is left on the disk](docs/threads.md#what-is-left-on-the-disk), `tests/e2e_hub_rpc.py`, [another program that drives pib](docs/rpc.md), `tests/e2e_self.py`, [what pib carries of itself](docs/usage.md#its-own-documentation-and-source), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
+`tests/e2e.py` also runs `tests/e2e_tui.py`, the interface, `tests/e2e_crew.py`, [the threads at work](docs/usage.md#the-threads-at-work), `tests/e2e_columns.py` and `tests/e2e_columns_projects.py`, [the view with columns](docs/usage.md#the-view-with-columns), `tests/e2e_swarm.py`, [what goes wrong with many threads](docs/architecture.md#what-goes-wrong-and-what-happens-then), `tests/e2e_grind.py`, [`grind it`](docs/threads.md#grinding), `tests/e2e_delusional.py`, [`delusional:`](docs/threads.md#delusional), `tests/e2e_pause.py`, [the spending limit as a pause](docs/usage.md#spending-limit), `tests/e2e_projects.py`, [projects](docs/usage.md#projects), `tests/e2e_review.py`, what a review of the code found, `tests/e2e_plan.py`, [limits with a plan](docs/usage.md#with-a-plan), `tests/e2e_plugins.py`, `tests/e2e_plugin_events.py` and `tests/e2e_plugin_ts.py`, [plugins](docs/plugins.md) (those in TypeScript also with Bun and Deno, if you have them), `tests/e2e_effects.py`, [effects](docs/usage.md#effects), `tests/e2e_thread_model.py`, [the model of the threads](docs/threads.md#their-model), `tests/e2e_sessions.py`, [a session for one pib at a time](docs/usage.md#sessions), `tests/e2e_cleanup.py`, [what is left on the disk](docs/threads.md#what-is-left-on-the-disk), `tests/e2e_hub_rpc.py`, [another program that drives pib](docs/rpc.md), `tests/e2e_work.py`, [its work](docs/threads.md#its-work), `tests/e2e_self.py`, [what pib carries of itself](docs/usage.md#its-own-documentation-and-source), and `tests/e2e_login.py`, signing in. That one runs its own OpenAI and OpenRouter: `PIB_SIGNIN_SERVER` puts a server of this machine in their place, and `PIB_BROWSER` a program in the browser's.
 
 GitHub runs all of this on Linux for every pull request that touches the code, and compares pib with a pinned version of pi. While the repository is private, macOS only runs when someone starts it by hand (Actions → Tests → Run workflow).
 
 ## Releases
 
-1. Change `VERSION` in `src/cli.blood`, the only place that has it, and merge that.
+1. Change `VERSION` in `src/cli.blood`, the only place that has it. In `docs/changelog.md`, give what is under `Unreleased` a heading with that version and the date. Merge both.
 2. Tag that commit and push the tag: `git tag v0.1.1-alpha && git push origin v0.1.1-alpha`.
 
-The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
+The [release workflow](.github/workflows/release.yml) fails if the tag and `VERSION` differ, or if the changelog has nothing for that version: that part becomes the notes of the release. It builds pib for each system, installs every archive with `install.sh` in clean containers and Macs, and then publishes the release, with SHA-256 sums and a record of where each file was built. Started by hand (Actions → Release → Run workflow), it does all but publish.
 
 A version such as `0.1.1-alpha` says that it is an alpha in its title and notes. Don't mark it as a prerelease on GitHub: `install.sh` would not find it.
 
@@ -105,6 +106,7 @@ interface or -p --threads
 | File | Contents |
 |---|---|
 | `src/agent.blood` | Agent loop |
+| `src/words.blood`, `src/system.blood` | Small things that every file uses: what is done to a text, and what is asked of the machine |
 | `src/providers.blood`, `src/cloud.blood`, `src/catalog_data.blood` | Providers, accounts and the catalog of models, generated by `tools/gen_catalog.py` |
 | `src/accounts.blood`, `src/login.blood`, `src/tui_login.blood`, `src/plans.blood` | `auth.json`, connecting and disconnecting providers, `pib auth`, `/login`, and the plans that work with a key |
 | `src/signin.blood`, `src/chatgpt.blood`, `src/rsa.blood` | Signing in with ChatGPT and OpenRouter, using and renewing a ChatGPT plan, and checking who signed in |
@@ -119,11 +121,15 @@ interface or -p --threads
 | `src/prompt.blood`, `src/skills.blood`, `src/ignore.blood` | System prompt, context files, prompt templates and skills |
 | `src/session.blood`, `src/compaction.blood`, `src/aside.blood` | Sessions, compaction and side questions |
 | `src/hub.blood`, `src/hub_pool.blood`, `src/hub_mail.blood`, `src/hub_ledger.blood`, `src/pause.blood`, `src/hub_tools.blood`, `src/hub_route.blood` | Threads: the core, their processes, messages and reports, what they spent, the pause at the limit, their tools, and who takes each question |
+| `src/thread_life.blood` | The states of a thread and every way from one to another |
+| `src/pause_view.blood` | The pause at the limit as it is seen, and the Enter that goes on |
+| `src/orders.blood` | What a word in a message (`swarm it`, `grind it`, `delusional:`) asks for, and what the model is told about it |
 | `src/watch.blood`, `src/bell.blood` | Waiting for every session, the keyboard, signals and the size of the window at once |
-| `src/thread_model.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
+| `src/work.blood`, `src/work_jobs.blood`, `src/work_view.blood` | [Its work](docs/threads.md#its-work): what a thread changed in its worktree, putting it in your folder, and removing the worktree. The logic and its git scripts, the runs the hub steps through, and the commands and keys |
+| `src/thread_model.blood`, `src/thread_model_view.blood` | [The model of the threads](docs/threads.md#their-model): who chooses it, whether it can be used, and its lists in `/settings` |
 | `src/thread_tools.blood`, `src/word_tools.blood`, `src/pi_engine.blood` | How the model sees the thread tools, when it gets those of a word, and running pi in the threads |
 | `src/trust.blood`, `src/config.blood`, `src/settings_file.blood`, `src/setup.blood` | Project trust, configuration and session setup |
-| `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work as the block draws them (`crew`), and the box, keys and lists |
+| `src/tui*.blood`, `src/crew.blood`, `src/editor.blood`, `src/keys.blood`, `src/picker.blood`, `src/complete.blood`, `src/at_files.blood`, `src/drops.blood`, `src/thumbs.blood`, `src/tree_view.blood` | The interface: its loop and commands, what stays on screen (`tui_transcript`), what moves (`tui_live`), the threads at work as the block draws them (`crew`), and the box, keys and lists (`at_files`: the files after `@`; `drops`: what is dropped on the terminal; `thumbs`: how images look on it) |
 | `src/changes.blood`, `src/crew_ledger.blood` | What a thread changes on disk, also through `bash`, and whose a change is when several work in the same folder |
 | `src/crew_state.blood`, `src/pulse.blood` | What the threads at work are, as the hub keeps them: their changes, tests, questions and who needs the user, and what each one did and when |
 | `src/terminal.blood` | Taking the keyboard from the terminal, with what was already typed, and giving it back |
@@ -133,7 +139,8 @@ interface or -p --threads
 | `src/projects_view.blood`, `src/project_form.blood` | How they are drawn: the list and the form |
 | `src/columns.blood`, `src/columns_threads.blood`, `src/columns_projects.blood`, `src/terminal_guard.blood` | The view with columns: its chat, its threads, the projects, and leaving the terminal as it was even if pib is killed |
 | `src/icons.blood`, `fonts/` | The icons, and the font that has them. `python3 fonts/build.py` makes it again from the drawings in `fonts/icons` |
-| `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood` | How it looks: colors, styled text, Markdown, code, and a card for each tool |
+| `src/markdown_text.blood` | What a line of Markdown says, and the first thing that a report says, without how they look |
+| `src/paint.blood`, `src/spans.blood`, `src/markdown.blood`, `src/highlight.blood`, `src/cards.blood`, `src/pulse_view.blood`, `src/word_light.blood` | How it looks: colors, styled text, Markdown, code, a card for each tool, the strip of what each thread did, and the light of words such as `swarm it` |
 | `src/welcome.blood` | What a new person sees, until there is an account |
 | `src/rpc.blood`, `src/print.blood`, `src/hub_print.blood` | Non-interactive modes |
 | `install.sh`, `tools/release.sh` | Installing pib, and building what a release has |
@@ -166,6 +173,7 @@ The version is pinned in `package.blood`. Blood changes fast, so please leave up
 - pib behaves like pi unless there is a reason not to. If yours differs, say why and note it in `docs/`.
 - Run `blood test` and `python3 tests/e2e.py` before you send it.
 - With your branch up to date with `main`, run `python3 bench/compare.py origin/main bin/pib` too. It takes about a minute and says whether your change makes pib [heavier](docs/performance.md#does-a-change-make-pib-heavier). Put what it calls `HEAVIER` in the pull request, with the reason why it is worth it.
+- If whoever uses pib will notice, add a line to `Unreleased` in `docs/changelog.md`: what they can do now, not how it is made.
 - Code, comments, commits and issues are in English.
 
 ## Reporting bugs

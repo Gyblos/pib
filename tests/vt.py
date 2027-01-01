@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Drives a program in a pseudo-terminal and renders its screen (enough of VT100 for pib)."""
-import fcntl, os, pty, re, select, signal, struct, sys, termios, time
+import fcntl, os, pty, re, select, signal, struct, sys, termios, threading, time
 
 
 CSI = re.compile(r"\x1b\[([0-9;?<>]*)([@-~])")
@@ -28,6 +28,9 @@ class Screen:
         return self.lines[i]
 
     def put(self, ch):
+        if 0x300 <= ord(ch) <= 0x36F and self.c > 0 and self.c <= len(self.line()):
+            self.line()[self.c - 1] += ch
+            return
         if self.c >= self.cols and self.wraps:
             self.newline(); self.c = 0
         self.c = min(self.c, self.cols - 1)
@@ -100,6 +103,12 @@ class Screen:
                     if not end:
                         break
                     i = end.end(); continue
+                if s[i:i + 2] == "\x1b_":
+                    # An order for images: what it says is in `raw`.
+                    end = s.find("\x1b\\", i + 2)
+                    if end < 0:
+                        break
+                    i = end + 2; continue
                 if len(s) - i < 2 or CSI_START.match(s, i):
                     break  # incomplete
                 i += 2; continue
@@ -121,6 +130,21 @@ class Screen:
         return "\n".join(out if last is None else out[-last:])
 
 
+# The terminals of each thread, which is to say of each test.
+MINE = threading.local()
+
+
+def let_pass(seconds):
+    """Lets time pass while the terminals of this test are read. One that nobody reads gets full, soon on macOS:
+    then pib stands still until somebody reads it, its sessions too, and a test that waits for them waits for ever."""
+    end = time.time() + seconds
+    for t in getattr(MINE, "terms", []):
+        # Some tests close theirs.
+        if t.status is None and os.isatty(t.fd):
+            t.pump(0)
+    time.sleep(max(0, end - time.time()))
+
+
 class Term:
     def __init__(self, argv, env=None, cwd=None, rows=30, cols=100, log=None):
         self.screen = Screen(rows, cols)
@@ -139,6 +163,7 @@ class Term:
         os.kill(pid, signal.SIGWINCH)
         os.set_blocking(fd, False)
         self.status = None
+        MINE.terms = [t for t in getattr(MINE, "terms", []) if t.status is None] + [self]
 
     def pump(self, seconds):
         end = time.time() + seconds

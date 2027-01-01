@@ -6,27 +6,6 @@ priv const SPINNER: [str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 
 fn spinner(at: u64) -> str { "$GLOW${SPINNER[at % 10]}$PLAIN" }
 
-/// Dollars and cents. Three decimals would look like thousands to whoever writes them with a dot, so
-/// only what is under a cent has them.
-fn money(cost: f64) -> str {
-    let mills: u64 = (cost * 1000.0 + 0.5).to_u64()
-    if mills > 0 && mills < 10 { return "0.00$mills" }
-    let all: u64 = (cost * 100.0 + 0.5).to_u64()
-    "${all / 100}.${if all % 100 < 10 { "0" } else { "" }}${all % 100}"
-}
-
-/// A limit: `50`, or `2.50` when it is not whole.
-fn money_limit(limit: f64) -> str {
-    let text: str = money(limit)
-    if text.ends_with(".00") { text[0..text.len() - 3].clone() } else { text }
-}
-
-test "money is not taken for thousands" {
-    assert money(7.58) == "7.58" && money(0.05) == "0.05" && money(0.0) == "0.00" && money(1234.5) == "1234.50"
-    assert money(0.003) == "0.003" && money(0.0099) == "0.01" && money(0.996) == "1.00"
-    assert money_limit(50.0) == "50" && money_limit(2.5) == "2.50"
-}
-
 /// A number of tokens in a few letters: `850`, `2.4k`, `124k`, `1M`.
 fn short_amount(n: u64) -> str {
     if n < 1000 { return "$n" }
@@ -48,12 +27,6 @@ fn context_line(used: u64, window: u64, width: u64) -> str {
 fn gauge(used: u64, window: u64) -> str {
     if window == 0 { return "$DIM${short_amount(used)} tokens$PLAIN" }
     "${context_line(used, window, 8)}$DIM ${if used >= window { 100 } else { used * 100 / window }}%$PLAIN"
-}
-
-fn ran_for(t: Thread, now: u64) -> u64 {
-    if t.started_ms == 0 { return 0 }
-    let end: u64 = if t.ended_ms > t.started_ms { t.ended_ms } else { now }
-    if end > t.started_ms { end - t.started_ms } else { 0 }
 }
 
 /// The icon of a thread and its space, in one style: an icon may be drawn over part of that space.
@@ -93,12 +66,6 @@ fn thread_doing(ui: Ui, h: Hub, t: Thread) -> str {
     if t.activity.len() > 0 { return one_line(tool_doing(t.activity)) }
     let doing: Doing = doing_now(h, t.id)
     if doing == .Editing { "writing a change" } else if doing == .Writing { "writing" } else { "thinking" }
-}
-
-fn padded(text: str, width: u64) -> str {
-    let cut: str = cut_text(text, width)
-    let used: u64 = text_width(cut)
-    "$cut${std.text.repeat(" ", if width > used { width - used } else { 0 })}"
 }
 
 fn strip_of(h: Hub, id: str, from: u64, to: u64, cells: u64) -> str {
@@ -335,6 +302,10 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
         for r in ui.editor.rows(ui.editor.width) { spans.push((r.from, r.to)) }
         rows = light_word(w, ui.editor.text, spans, if ui.settings.shine { ui.light } else { 0 })
     }
+    let drops: Vec<Drop> = ui.editor.enclosed()
+    for k in 0..rows.len() {
+        for d in drops { rows[k] = std.text.replace(rows[k], d.label, "$ROSE${d.label}$PLAIN") }
+    }
     let limit: u64 = if ui.height > 12 { ui.height / 3 } else { 4 }
     let first: u64 = if cursor_row >= limit { cursor_row + 1 - limit } else { 0 }
     let shown: u64 = if rows.len() - first < limit { rows.len() - first } else { limit }
@@ -352,9 +323,22 @@ priv fn ui_live(ui: Ui, h: Hub) -> (Vec<str>, u64, u64) needs { std.sys.Clock } 
     if tabs.len() > 0 { lines.push(tabs) }
     if ui.view { lines.push(view_keys(ui, h, status == .Running || grinding, width)) }
     if ui.menu is .Some(m) {
-        for line in m.lines(width, ui.settings.menu_rows) { lines.push(line.clone()) }
+        for line in m.lines(width, menu_rows(ui, m), if m.image.len() > 0 { thumb_lines(ui) } else { [] }) { lines.push(line.clone()) }
+    } else {
+        for line in drop_lines(drops, ui.pictures, unseen_images(ui, h), width) { lines.push(line.clone()) }
+        for line in thumb_lines(ui) { lines.push("  $line") }
     }
     fit_screen(ui, lines, at_row, cursor_column + 2 + ui.settings.editor_padding)
+}
+
+/// Why whoever gets the message sees no images, or "".
+priv fn unseen_images(ui: Ui, h: Hub) -> str {
+    if ui.settings.tuning.no_images { return "images are off in /settings" }
+    let to: u64 = h.find(recipient(ui, h)) ?? 0
+    for m in h.config.models {
+        if "${m.provider}/${m.id}" == h.threads[to].model && !m.images { return "this model sees no images, and gets its path" }
+    }
+    ""
 }
 
 priv fn fit_screen(ui: Ui, lines: Vec<str>, at_row: u64, column: u64) -> (Vec<str>, u64, u64) {
@@ -381,20 +365,24 @@ priv fn ui_title(mut ui: Ui, h: Hub, mut out: std.bytes.Bytes) {
 }
 
 fn ui_draw(mut ui: Ui, h: Hub) needs { Sys } {
-    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.text) } else { .None }
+    ui.word = if recipient(ui, h) == "main" && ui.focus == "main" && ui.picker is .None { find_swarm(ui.editor.typed()) } else { .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if ui.columns is .Some(_) && ui.lobby is .None && ui.shelf is .None && ui.board is .None {
         ui_title(mut ui, h, mut out)
+        // The view has a screen of its own, and until the first frame it is not there.
+        let there: bool = if ui.columns is .Some(c) { c.entered } else { false }
+        if there { out.push_str(thumb_orders(mut ui, true)) }
         let title: str = out.to_str() ?? ""
         // The present screen is behind, and it is drawn whole when it comes back.
         ui.drawn = Drawn {}
         columns_draw(mut ui, h, title)
-        ui.dirty = false
+        ui.dirty = !there && ui.thumbs.len() > 0
         ui.drawn_at = mono_ms()
         return
     }
     out.push_str("\u{1b}[?2026h\u{1b}[?25l")
     ui_title(mut ui, h, mut out)
+    if ui.columns is .None && ui.lobby is .None && ui.shelf is .None && ui.board is .None { out.push_str(thumb_orders(mut ui, false)) }
     let whole: Option<(Vec<str>, u64, u64)> = match ui.lobby {
         .Some(b) => .Some(lobby_lines(ui, b)),
         .None => match ui.board {
@@ -477,6 +465,7 @@ fn ui_write(text: str) needs { std.sys.Stdio } {
 /// Removes the live region, leaving only the transcript.
 fn ui_clear_live(mut ui: Ui) needs { std.sys.Stdio } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(forget_thumbs(mut ui, false))
     if ui.row > 0 { out.push_str("\u{1b}[${ui.row}A") }
     out.push_str("\r\u{1b}[J")
     for line in ui.above {

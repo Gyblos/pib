@@ -1,5 +1,5 @@
 """The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
-import glob, json, os, re, stat, subprocess, time
+import base64, glob, json, os, re, shutil, stat, struct, subprocess, time, zlib
 
 from e2e import call, say, scn, settings, thinking_models
 
@@ -510,6 +510,261 @@ def test_tui_colors(box):
     assert "\U000f2b0e" in drawn(cols=60) and "\U000f2b0e" not in drawn(cols=60, TERM="linux")
 
 
+def test_tui_at_files(box):
+    """`@` goes through the folders of a project with the arrows, and searches as soon as something is typed."""
+    left, right = "\x1b[D", "\x1b[C"
+    shop = {"README.md": "x\n", "src/app/page.tsx": "x\n", "src/shop/Button.tsx": "export function Button() {\n\treturn 1\n}\n", "src/shop/pay/PayButton.tsx": "x\n",
+            "src/shop/logo.png": b"\x89PNG\0\0", "src/shop/.env": "KEY=hush-hush\n", "docs/el año.md": "x\n", "lib/skip.js": "x\n", ".gitignore": "lib\n"}
+    for name, content in shop.items():
+        box.write(name, content)
+    os.makedirs(os.path.join(box.root, "home", "void"))
+    subprocess.run(["git", "init", "-q"], cwd=box.work, env=box.env, check=True)
+    ui = Ui(box)
+    ui.do("see @", r"\n  work\n❯ ▸ docs/ +1 file\n  ▸ src/ +5 files\n  ≡ README\.md +2B\n[\s\S]*→ opens it · Enter puts it in · 1/4")
+    assert "lib" not in ui.t.screen.text(8)
+    ui.do(DOWN + right, r"▌ see @src/\n[\s\S]*\n  work › src\n❯ ▸ app/ +1 file\n  ▸ shop/ +4 files\n  → opens it · ← goes back")
+    ui.do(DOWN + right, r"▌ see @src/shop/\n[\s\S]*\n  work › src › shop\n❯ ▸ pay/")
+    # The file that is chosen is beside the list, but not one that may have keys, nor what is not text.
+    ui.do(DOWN, r"❯ λ Button\.tsx +\d+B +│   return 1")
+    ui.do(DOWN, r"│ not text[\s\S]*❯ ▣ logo\.png")
+    ui.do(DOWN, r"│ not shown: it may have keys[\s\S]*❯ ⊘ \.env")
+    assert "hush" not in ui.t.screen.text()
+    # Back where one came from, and a folder can be put in too.
+    ui.do(left, r"▌ see @src/\n[\s\S]*\n  work › src\n  ▸ app/.*\n❯ ▸ shop/")
+    ui.do(left, r"▌ see @\n[\s\S]*\n  ▸ docs/.*\n❯ ▸ src/")
+    ui.do(ENTER + "now", r"▌ see @src/ now\n")
+    # Going by a path that is there already changes nothing, until something is chosen.
+    ui.do(left * 6 + "x", r"▌ see @srxc/ now\n")
+    ui.do("\x7f" + right * 2, r"▌ see @src/ now\n[\s\S]*\n❯ ▸ app/ +1 file\n  ▸ shop/ +4 files\n  Enter puts it in")
+    ui.do(DOWN + right, r"▌ see @src/shop/ now\n")
+    ui.do(CTRL_C)
+    ui.do("go @button", r"❯ λ src/shop/Button\.tsx\n  λ src/shop/pay/PayButton\.tsx\n  Enter puts it in · 1/2")
+    ui.do("\x15go @paybt", r"❯ λ src/shop/pay/PayButton\.tsx\n  Enter puts it in")
+    ui.do("\x15go @año" + ENTER, r'▌ go @"docs/el año\.md"')
+    # Outside of the project, and out of a folder with nothing in it.
+    ui.do("\x15go @~/" + right, r"▌ go @~/void/\n[\s\S]*\n  ~ › void\n❯ \(empty\)\n  ← goes back")
+    ui.do(left, r"▌ go @~/\n[\s\S]*\n  ~\n❯ ▸ void/")
+    ui.do(CTRL_C)
+    ui.leave()
+    # Without room for it there is no file beside the list.
+    ui = Ui(box, cols=60)
+    ui.do("see @src/shop/" + DOWN, r"❯ λ Button\.tsx +\d+B\n")
+    assert "│" not in ui.t.screen.text(12)
+    ui.do(CTRL_C)
+    ui.leave()
+
+
+def test_tui_icons(box):
+    """`@` marks what each thing is, with the icons that the terminal has: some have those of Nerd Fonts inside."""
+    for name in ("src/a.ts", "logo.png", "notes.md", "app.json", "clip.mp4", "old.zip", "LICENSE", ".env"):
+        box.write(name, "x\n")
+    subprocess.run(["git", "init", "-q"], cwd=box.work, env=box.env, check=True)
+    def listed(icons, **env):
+        saved = dict(box.env)
+        box.env.update(env)
+        ui = Ui(box)
+        ui.do("@", r"\n❯ %s src/ [\s\S]*\n  %s app\.json [\s\S]*\n  %s clip\.mp4 [\s\S]*\n  %s LICENSE [\s\S]*\n  %s logo\.png " % tuple(icons[:5]))
+        ui.do(DOWN * 7, r"\n  %s notes\.md [\s\S]*\n  %s old\.zip [\s\S]*\n❯ %s \.env " % tuple(icons[5:]))
+        ui.do(CTRL_C)
+        ui.leave()
+        box.env = saved
+    plain = "▸∷♪·▣≡▤⊘"
+    nerd, hugeicons = "\uf07b\uf013\uf144\uf016\uf03e\uf0f6\uf187\uf023", "".join(chr(0xF2B00 + n) for n in (12, 31, 32, 30, 28, 9, 33, 34))
+    listed(plain)
+    listed(nerd, TERM_PROGRAM="ghostty", TMUX="")
+    listed(plain, TERM_PROGRAM="ghostty", TMUX="/tmp/tmux-1/default,1,0")
+    # The settings say it for any other, and have the last word.
+    ui = Ui(box)
+    ui.do("/settings" + ENTER, r"Settings")
+    for shown, kept in (("auto", None), ("pib-mono", True), ("nerd-font", "nerd-font"), ("off", False)):
+        ui.do("Icons" if kept is None else ENTER, r"❯ Icons +%s" % shown)
+        if kept is not None:
+            assert json.loads(read(box.agent, "settings.json"))["icons"] is kept or kept == "nerd-font", kept
+    ui.do(ESC)
+    ui.leave()
+    listed(plain, TERM_PROGRAM="ghostty", TMUX="")
+    settings(box, icons="nerd-font")
+    listed(nerd)
+    settings(box, icons=True)
+    listed(hugeicons, TERM_PROGRAM="ghostty", TMUX="")
+
+
+def drop(*paths):
+    """What a terminal sends when files are dropped on it."""
+    return "\x1b[200~" + " ".join(re.sub(r"([ ()'&])", r"\\\1", p) for p in paths) + " \x1b[201~"
+
+
+def test_tui_drop_files(box):
+    """What is dropped has a short name in the box. The model gets its path, and sees the images."""
+    from e2e import PNG
+    other = os.path.join(box.root, "home", "design")
+    shot = box.write("Screenshot 1 (2).png", PNG, other)
+    box.write("colors and more.md", "red\n", other), box.write("src/a.ts", "one\n")
+    for k in range(6):
+        box.write(f"n{k}.txt", "x\n")
+    ui = Ui(box)
+    ui.do("make it like" + drop(shot) + "with" + drop(other, os.path.join(box.work, "src/a.ts")),
+          r"▌ make it like ▣ Screenshot 1 \(2\)\.png with ▸ design/ λ a\.ts\n[\s\S]*"
+          r"▣ Screenshot 1 \(2\)\.png  image, \d+B · the model sees it\n +▸ design/  folder · in ~\n +λ a\.ts  4B")
+    # The preview of a screenshot is gone once it was dropped.
+    os.remove(shot)
+    ui.do("now" + ENTER, r"noted: make it like")
+    q = box.mock.requests()[-1]
+    assert q["images"] == 1 and q["lastUser"].endswith(f'make it like "{shot}" with {other} src/a.ts now'), q
+    assert "▣" not in ui.t.screen.text(8), ui.t.screen.text()
+    # It goes as one, and undo brings it back. What is out of the text is out of the message.
+    box.write("dot.png", PNG)
+    dot = os.path.join(box.work, "dot.png")
+    ui.do(drop(dot) + drop(os.path.join(box.work, "src/a.ts")), r"▌ ▣ dot\.png λ a\.ts\n")
+    ui.do("\x7f\x7f", r"▌ ▣ dot\.png\n")
+    ui.do("\x1f", r"▌ ▣ dot\.png λ a\.ts")
+    ui.do("\x01\x1b[3~what" + ENTER, r"noted: what src/a\.ts")
+    assert box.mock.requests()[-1]["images"] == 1, "only that of the first message"
+    # A message may start with a path, which is no command, and its name starts no swarm.
+    home = os.path.join(box.root, "home")
+    swarm = box.write("swarm it.png", PNG, home)
+    ui.do(drop(swarm) + "is it ok?" + ENTER, r"is it ok\? \[1 image[\s\S]*noted: \"/")
+    q = box.mock.requests()[-1]
+    assert q["images"] == 2 and q["lastUser"].endswith(f'"{swarm}" is it ok?'), q
+    # Two of one name, and many at once.
+    ui.do(drop(dot, box.write("dot.png", PNG, other)), r"▌ ▣ dot\.png ▣ design/dot\.png")
+    ui.do(CTRL_C + drop(*[os.path.join(box.work, f"n{k}.txt") for k in range(6)]), r"≡ n3\.txt  2B\n +and 2 more")
+    # Where a path is wanted it is left as it came, and so is what is no path, or is not there.
+    ui.do(CTRL_C + "!ls" + " " + drop(dot), r"▌ !ls\s+(▌ )?/\S*dot\.png\n")
+    ui.do(CTRL_C + "/import" + " " + drop(dot), r"▌ /import\s+(▌ )?/\S*dot\.png\n")
+    ui.do(CTRL_C + "see " + drop("/tmp/not-there.png"), r"▌ see /tmp/not-there\.png")
+    ui.do(CTRL_C + "see " + "\x1b[200~not /tmp a path\x1b[201~", r"▌ see not /tmp a path")
+    ui.do(CTRL_C)
+    ui.leave()
+
+
+def test_tui_drop_big_image(box):
+    """An image that providers refuse, for its size or its kind, goes smaller where something can make it so."""
+    wide, high = 2400, 1600
+    big = os.path.join(box.root, "big.bmp")
+    with open(big, "wb") as f:
+        f.write(b"BM" + struct.pack("<IHHIIiiHHIIiiII", 54 + wide * high * 3, 0, 0, 54, 40, wide, high, 1, 24, 0, wide * high * 3, 2835, 2835, 0, 0) + os.urandom(wide * 3) * high)
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env["TMPDIR"] = tmp
+    able = any(shutil.which(tool) for tool in ("sips", "magick", "convert"))
+    ui = Ui(box)
+    ui.do(drop(big), r"▣ big\.bmp  image, 11\.0MB, " + ("sent smaller · the model sees it" if able else "too big to show: the model gets its path"))
+    ui.do("look" + ENTER, r"noted: ")
+    q = box.mock.requests()[-1]
+    assert q["images"] == able and q["lastUser"].endswith("big.bmp look"), q
+    assert not [f for f in os.listdir(tmp) if f.startswith("pib-smaller")], "it left a copy"
+    ui.leave()
+
+
+def stripes(wide=400, high=200):
+    """A PNG whose left half is red and the right one blue."""
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    line = b"\0" + b"\xff\0\0" * (wide // 2) + b"\0\0\xff" * (wide - wide // 2)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(line * high)) + part(b"IEND", b"")
+
+
+def pictures_in(raw):
+    """The orders for images in what a terminal got: the keys of each and the image, if it is in them."""
+    out = []
+    for keys, data in re.findall(rb"\x1b_G([^;\x1b]*);?([^\x1b]*)\x1b\\", raw):
+        keys = dict(k.split("=") for k in keys.decode().split(","))
+        if out and out[-1][0].get("m") == "1":
+            out[-1][0]["m"] = keys["m"]
+            out[-1][1] += data
+        else:
+            out.append([keys, data])
+    return [(keys, base64.b64decode(data)) for keys, data in out]
+
+
+ABLE = any(shutil.which(tool) for tool in ("sips", "magick", "convert"))
+
+
+def test_tui_image_preview(box):
+    """An image that is dropped, or that `@` is on, is seen in blocks of color where there are enough colors."""
+    shot = box.write("two.png", stripes())
+    box.write("a.txt", "plain\n")
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env.update(TMPDIR=tmp, COLORTERM="truecolor")
+    # Twice as wide as it is high, in cells that are twice as high.
+    lines = r"the model sees it" + r"\n  ▀{40}" * 10 + r"(?!\n  ▀)"
+    ui = Ui(box, cols=120, rows=40)
+    ui.do("like " + drop(shot), lines if ABLE else r"the model sees it")
+    if ABLE:
+        red, blue = re.search(rb"38;2;(\d+);(\d+);(\d+);48;[\d;]+m\xe2\x96\x80", ui.t.raw), re.search(rb"38;2;(\d+);(\d+);(\d+);48;[\d;]+m(?:\xe2\x96\x80)+\x1b\[0m", ui.t.raw)
+        (r, _, b), (r2, _, b2) = [int(v) for v in red.groups()], [int(v) for v in blue.groups()]
+        assert r > 200 > 100 > b and b2 > 200 > 100 > r2, (red, blue)
+    ui.do(ENTER, r"noted: like")
+    ui.do("x", r"\n▌ x\n")
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    ui.do(CTRL_C + "see @", r"❯ ≡ a\.txt [^\n]*│ plain")
+    ui.do(DOWN, r"❯ ▣ two\.png +\S+ +│ ▀+(\n +│ ▀+)+" if ABLE else r"│ an image")
+    ui.do(UP, r"❯ ≡ a\.txt [^\n]*│ plain")
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    assert not pictures_in(ui.t.raw) and not os.listdir(tmp), os.listdir(tmp)
+    # It can be turned off, and a terminal without the colors has none.
+    ui.do(CTRL_C + "/settings" + ENTER, r"Settings")
+    ui.do("Show images", r"Show images in the terminal +true")
+    ui.do(ENTER, r"Show images in the terminal +false")
+    ui.do(ESC)
+    ui.do(drop(shot), r"two\.png  image[^\n]*the model sees it")
+    time.sleep(0.3), ui.t.pump(0.2)
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    assert json.loads(read(box.agent, "settings.json"))["terminal"] == {"showImages": False}
+    ui.do(CTRL_C)
+    ui.leave()
+
+
+def test_tui_image_sharp(box):
+    """Ghostty and Kitty get the image itself, once, and forget it when the message goes."""
+    from e2e_columns import COLUMNS
+    shot, other = box.write("two.png", stripes()), box.write("wide.png", stripes(800, 100))
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env.update(TMPDIR=tmp, TERM_PROGRAM="ghostty", TMUX="")
+    cells = lambda rows: r"(\n  (\U0010EEEE[\u0300-\u036f]*){40}){%d}(?!\n  \U0010EEEE)" % rows
+    ui = Ui(box, cols=120, rows=40)
+    ui.do("like " + drop(shot), r"the model sees it" + cells(10))
+    (keys, png), = pictures_in(ui.t.raw)
+    assert (keys["a"], keys["U"], keys["c"], keys["r"], keys["q"]) == ("T", "1", "40", "10", "2") and png[:4] == b"\x89PNG", keys
+    number = int(keys["i"])
+    assert f"\x1b[38;2;{number >> 16};{number >> 8 & 255};{number & 255}m\U0010EEEE\u0305\u0305\U0010EEEE".encode() in ui.t.raw
+    ui.do(" and", r"and\n")
+    assert len(pictures_in(ui.t.raw)) == 1, "it was sent again"
+    # The one before the cursor is the one that is seen.
+    ui.do(drop(other), r"wide\.png  image[^\n]*" + cells(3))
+    assert [k["a"] for k, _ in pictures_in(ui.t.raw)] == ["T", "T"]
+    ui.do("\x1b[D" * 3, r"wide\.png  image[^\n]*" + cells(10))
+    ui.do(ENTER, r"noted: like")
+    gone = [k for k, _ in pictures_in(ui.t.raw) if k["a"] == "d"]
+    assert {k["i"] for k in gone} == {k["i"] for k, _ in pictures_in(ui.t.raw)} and len(gone) == 2 and gone[0]["d"] == "I", gone
+    # The view with columns is another screen, which has to get it too.
+    ui.do(drop(shot), cells(10))
+    before = len(ui.t.raw)
+    ui.do(COLUMNS, r"Ctrl\+N closes")
+    ui.leave()
+    last = [k["a"] for k, _ in pictures_in(ui.t.raw[before:])]
+    assert last.count("T") == 1 and last.count("d") == 2, last
+    assert not os.listdir(tmp), os.listdir(tmp)
+    # Within tmux they would not get through.
+    box.env["TMUX"] = "/tmp/tmux-1/default,1,0"
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), r"▀{40}" if ABLE else r"the model sees it")
+    assert not pictures_in(ui.t.raw)
+    ui.leave()
+    # Whoever knows better can say so.
+    settings(box, terminal={"images": "kitty"})
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), cells(10))
+    ui.leave()
+    settings(box, terminal={"images": False})
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), r"the model sees it")
+    assert not pictures_in(ui.t.raw) and "▀▀▀" not in ui.t.screen.text(12)
+    ui.leave()
+
+
 class Colors:
     """A terminal that says its colors, and keeps the ones it is given. Like that of macOS, it may not
     know the order to go back to its own."""
@@ -725,7 +980,7 @@ def test_tui_nested_threads(box):
     see(r"context  tools    time    cost\n +◆ main .*\n ❯ ├─◆ lead .*\n   │ ├─◆ deep .*\d+% +3 .*\n   │ ╰─◆ other .*\n   ╰─◆ last ")
     see(r"── lead ─[\s\S]*2 threads under it  2 not done")
     t.send(DOWN)
-    see(r"── deep ─[\s\S]*• 3 tools  2 bash · 1 read *\n +✦ 1 skill  tidy *\n +≡ .* · trunk  github\.com/acme/shop")
+    see(r"── deep ─[\s\S]*• 3 tools  2 bash · 1 read *\n +✦ 1 skill  tidy *\n +▸ .* · trunk  github\.com/acme/shop")
     assert "secret" not in t.screen.text(), t.screen.text()
     t.send(TAB)
     see(r"\nEveryone is back\.")
@@ -791,15 +1046,15 @@ def test_tui_menu(box):
     ui.do("/se", r"▌ /se\n[\s\S]*❯ /session|❯ /settings")
     ui.do(ESC)
     assert "tokens and cost" not in ui.t.screen.text(12)
-    ui.do("\x15/", r"\(1/3\d\)")
+    ui.do("\x15/", r"\(1/4\d\)")
     ui.do(DOWN + DOWN + UP, r"❯ /go")
-    ui.do(KEY["tui.select.pageDown"], r"\(7/3\d\)")
+    ui.do(KEY["tui.select.pageDown"], r"\(7/4\d\)")
     ui.do(KEY["tui.select.pageUp"], r"❯ /go")
     # Enter runs what is selected.
     ui.do("\x15/hotk" + ENTER, r"In lists[\s\S]*In /tree")
     ui.do("/hotkeys\r", r"In /tree[\s\S]*In lists[\s\S]*In /tree")
     # Files, by their name.
-    ui.do("see @gui", r"❯ guide\.md +docs/guide\.md")
+    ui.do("see @gui", r"❯ ≡ docs/guide\.md")
     ui.do(ENTER, r"▌ see @docs/guide\.md\n")
     ui.do("and @other" + TAB, r'and @"docs/other file\.md"\n')
     ui.do(CTRL_C)

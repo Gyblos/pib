@@ -1,0 +1,438 @@
+/// Small pictures in the terminal: of what is dropped on the box, and of the image that `@` is on.
+/// Ghostty and Kitty get the image itself and show it sharp. The others that have the colors get it
+/// made of half blocks, two dots of color in each.
+namespace pib;
+
+/// The most room that one takes under the box.
+const THUMB_COLUMNS: u64 = 40
+const THUMB_ROWS: u64 = 10
+/// Those looked at with `@` that are kept, to go back to them.
+priv const THUMBS_KEPT: u64 = 8
+/// What the terminal takes of an image in one piece.
+priv const PIECE: u64 = 4096
+/// An image goes as it is, where nothing can make it smaller, up to this size.
+priv const AS_IS_LIMIT: u64 = 3500000
+/// How long to wait for the program that makes it smaller.
+priv const MAKING_MS: u64 = 15000
+
+struct Thumb {
+    path: str
+    /// Its size: of `dots`, or of the image that the terminal has. Nothing if it could not be made.
+    wide: u64 = 0
+    high: u64 = 0
+    /// Red, green and blue of each dot, from the top.
+    dots: Vec<u8> = []
+    /// The image in base64, for a terminal that shows it itself, and its number there.
+    png: str = ""
+    id: u64 = 0
+    /// The columns and rows that the terminal has it for, in the chat and in the view with columns,
+    /// which are two screens: one doesn't know the images of the other. `(0, 0)` if it has none.
+    there: [(u64, u64); 2]
+}
+
+priv fn new_thumb(path: str) -> Thumb { Thumb { path: path.clone(), there: [(0, 0), (0, 0)] } }
+
+/// Whether this terminal shows images where a program writes their cells. Inside another one, such as
+/// tmux, they would not get through. `way` is what the user says of it.
+fn sharp_images(way: str) -> bool needs { std.sys.Env } {
+    if way != "auto" { return way == "kitty" }
+    for name in ["TMUX", "STY", "ZELLIJ"] { if (env_get(name) ?? "").len() > 0 { return false } }
+    let term: str = env_get("TERM") ?? ""
+    (env_get("TERM_PROGRAM") ?? "") == "ghostty" || term == "xterm-ghostty" || term == "xterm-kitty"
+}
+
+/// Makes `$2` from the image `$1`: `$3` is `png` or `bmp`, and `$4` the most dots at a side.
+priv const SMALL_COPY: str = r#"if [ "$(uname)" = Darwin ]; then exec sips -Z "$4" -s format "$3" "$1" --out "$2" >/dev/null 2>&1; fi
+for tool in magick convert; do
+  command -v $tool >/dev/null 2>&1 || continue
+  if [ "$3" = bmp ]; then exec $tool "$1[0]" -auto-orient -resize "$4x$4" -background black -flatten -type TrueColor "bmp3:$2" >/dev/null 2>&1; fi
+  exec $tool "$1[0]" -auto-orient -resize "$4x$4>" "png:$2" >/dev/null 2>&1
+done
+exit 1"#
+
+priv fn copy_args(path: str, file: str, sharp: bool) -> Vec<str> {
+    ["-c", SMALL_COPY, "pib", path.clone(), file.clone(), if sharp { "png" } else { "bmp" }, if sharp { "640" } else { "160" }]
+}
+
+priv fn copy_place() -> str needs { std.sys.Env, std.sys.Random, std.sys.Clock } { std.path.join(env_get("TMPDIR") ?? "/tmp", "pib-thumb-${random_hex(8)}") }
+
+priv fn small_number(b: [u8], at: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..bytes { n = n * 256 + b[at + bytes - 1 - k].to_u64() }
+    n
+}
+
+/// The dots of a BMP of 24 or 32 bits: width, height, and the colors from the top.
+priv fn bmp_dots(b: [u8]) -> Option<(u64, u64, Vec<u8>)> {
+    if b.len() < 54 || b[0] != 'B' || b[1] != 'M' { return .None }
+    let start: u64 = small_number(b, 10, 4)
+    let wide: u64 = small_number(b, 18, 4)
+    let tall: u64 = small_number(b, 22, 4)
+    let bits: u64 = small_number(b, 28, 2)
+    // A height below zero says that it goes from the top.
+    let down: bool = tall >= 2147483648
+    let high: u64 = if down { 4294967296 - tall } else { tall }
+    if bits != 24 && bits != 32 || wide == 0 || high == 0 || wide > 4096 || high > 4096 { return .None }
+    let each: u64 = bits / 8
+    let line: u64 = (wide * each + 3) / 4 * 4
+    if start + line * high > b.len() { return .None }
+    let out: Vec<u8> = Vec.with_capacity(wide * high * 3)
+    for y in 0..high {
+        let from: u64 = start + line * (if down { y } else { high - 1 - y })
+        for x in 0..wide {
+            let at: u64 = from + x * each
+            out.push(b[at + 2])
+            out.push(b[at + 1])
+            out.push(b[at])
+        }
+    }
+    .Some((wide, high, out))
+}
+
+/// The size that a PNG says it has.
+priv fn png_size(b: [u8]) -> Option<(u64, u64)> {
+    if b.len() < 24 || image_mime(b[0..16]) != "image/png" { return .None }
+    let (wide, high): (u64, u64) = (0, 0)
+    for k in 0..4 {
+        wide = wide * 256 + b[16 + k].to_u64()
+        high = high * 256 + b[20 + k].to_u64()
+    }
+    if wide == 0 || high == 0 { .None } else { .Some((wide, high)) }
+}
+
+priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+}
+
+priv fn forget_file(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// The picture of `path` from its small copy, which goes away.
+priv fn thumb_from(path: str, file: str, made: bool, sharp: bool) -> Thumb needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let t: Thumb = new_thumb(path)
+    let bytes: Vec<u8> = if made { bytes_of(file) } else { [] }
+    forget_file(file)
+    if !sharp {
+        if bmp_dots(bytes) is .Some(found) {
+            t.wide = found.0
+            t.high = found.1
+            t.dots = found.2
+        }
+        return t
+    }
+    if bytes.len() == 0 {
+        let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+        if size <= AS_IS_LIMIT { bytes = bytes_of(path) }
+    }
+    if png_size(bytes) is .Some(size) {
+        t.wide = size.0
+        t.high = size.1
+        t.png = base64_text(bytes)
+        // Of 24 bits, as a color is what names it. Small ones are what other programs would use.
+        for b in random_bytes(3) { t.id = t.id * 256 + b.to_u64() }
+        t.id = t.id % 16000000 + 700000
+    }
+    t
+}
+
+/// The picture of an image, made now.
+fn make_thumb(path: str, sharp: bool) -> Thumb needs { Sys } {
+    let file: str = copy_place()
+    let made: bool = if run_quietly("sh", copy_args(path, file, sharp), MAKING_MS / 1000) is .Some(done) { done.0 == 0 } else { false }
+    thumb_from(path, file, made, sharp)
+}
+
+/// The columns and rows it takes, at most those given. A cell is twice as high as it is wide.
+fn Thumb.room(t: Thumb, columns: u64, rows: u64) -> (u64, u64) {
+    if t.wide == 0 || t.high == 0 || columns == 0 || rows == 0 { return (0, 0) }
+    let c: u64 = (rows * 2 * t.wide + t.high / 2) / t.high
+    if c > columns { c = columns }
+    if c == 0 { c = 1 }
+    let r: u64 = (c * t.high + t.wide) / (t.wide * 2)
+    (c, if r == 0 { 1 } else if r > rows { rows } else { r })
+}
+
+/// What tells a cell which row of the image it has, in the order of the protocol.
+priv const ROW_MARKS: [u32; 24] = [0x305, 0x30D, 0x30E, 0x310, 0x312, 0x33D, 0x33E, 0x33F, 0x346, 0x34A, 0x34B, 0x34C, 0x350, 0x351, 0x352, 0x357, 0x35B, 0x363, 0x364, 0x365, 0x366, 0x367, 0x368, 0x369]
+
+/// The color of the dots from `(x0, y0)` up to `(x1, y1)`, all together.
+priv fn mixed(t: Thumb, x0: u64, y0: u64, x1: u64, y1: u64) -> (u64, u64, u64) {
+    let (r, g, b, n): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for y in y0..(if y1 > y0 { y1 } else { y0 + 1 }) {
+        for x in x0..(if x1 > x0 { x1 } else { x0 + 1 }) {
+            let at: u64 = (y * t.wide + x) * 3
+            r += t.dots[at].to_u64()
+            g += t.dots[at + 1].to_u64()
+            b += t.dots[at + 2].to_u64()
+            n += 1
+        }
+    }
+    (r / n, g / n, b / n)
+}
+
+/// Its lines on the screen, `size.0` columns by `size.1` rows.
+fn Thumb.lines(t: Thumb, size: (u64, u64), depth: Depth) -> Vec<str> {
+    let (columns, rows) = size
+    let out: Vec<str> = []
+    if columns == 0 { return out }
+    for r in 0..rows {
+        let line: str = ""
+        if t.png.len() > 0 {
+            if r >= ROW_MARKS.len() { break }
+            // Text that the terminal changes for the image: it moves and goes away as any other.
+            line.push("\u{1b}[38;2;${t.id / 65536};${t.id / 256 % 256};${t.id % 256}m")
+            for c in 0..columns {
+                line.push("\u{10EEEE}")
+                if c == 0 {
+                    std.text.push_scalar(mut line, ROW_MARKS[r])
+                    line.push("\u{305}")
+                }
+            }
+        } else {
+            let last: str = ""
+            for c in 0..columns {
+                let (x0, x1) = (c * t.wide / columns, (c + 1) * t.wide / columns)
+                let code: str = ""
+                for k in r * 2..r * 2 + 2 {
+                    let (red, green, blue) = mixed(t, x0, k * t.high / (rows * 2), x1, (k + 1) * t.high / (rows * 2))
+                    let lead: str = if k == r * 2 { "38" } else { ";48" }
+                    code.push(if depth == .All { "$lead;2;$red;$green;$blue" } else { "$lead;5;${close_color(red, green, blue)}" })
+                }
+                if code != last { line.push("\u{1b}[${code}m") }
+                line.push("▀")
+                last = code
+            }
+        }
+        out.push("$line$PLAIN")
+    }
+    out
+}
+
+/// What to write for the terminal to have the image for that many cells, if it has not. `view` is the
+/// screen with columns.
+fn Thumb.sent(mut t: Thumb, size: (u64, u64), view: bool) -> str {
+    let k: u64 = if view { 1 } else { 0 }
+    if t.png.len() == 0 || size.0 == 0 || t.there[k] == size { return "" }
+    let had: bool = t.there[k].0 > 0
+    t.there[k] = size
+    let what: str = "i=${t.id},p=1,U=1,c=${size.0},r=${size.1},q=2"
+    if had { return "\u{1b}_Ga=p,$what\u{1b}\\" }
+    let out: str = ""
+    let at: u64 = 0
+    while at < t.png.len() {
+        let end: u64 = if at + PIECE < t.png.len() { at + PIECE } else { t.png.len() }
+        out.push("\u{1b}_G${if at == 0 { "a=T,f=100,$what," } else { "q=2," }}m=${if end < t.png.len() { "1" } else { "0" }};${t.png[at..end]}\u{1b}\\")
+        at = end
+    }
+    out
+}
+
+/// What to write for the terminal to forget it.
+fn Thumb.gone(mut t: Thumb, view: bool) -> str {
+    let k: u64 = if view { 1 } else { 0 }
+    if t.there[k].0 == 0 { return "" }
+    t.there[k] = (0, 0)
+    "\u{1b}_Ga=d,d=I,i=${t.id},q=2\u{1b}\\"
+}
+
+// ---------------------------------------------------------------------------------------------
+// Which one is seen
+
+/// Whether this terminal, and the user, want them.
+fn shows_thumbs(ui: Ui) -> bool { ui.settings.show_images && !ui.theme.simple && (ui.theme.depth == .All || ui.theme.depth == .Many) }
+
+/// The image to show now and the most room for it: that of the menu of `@`, or of what was dropped the
+/// one just before the cursor.
+priv fn wanted_thumb(ui: Ui) -> Option<(str, u64, u64)> {
+    if !shows_thumbs(ui) || ui.picker is .Some(_) { return .None }
+    if ui.menu is .Some(m) { return if m.image.len() > 0 { .Some((m.image.clone(), peek_room(ui.width), menu_rows(ui, m))) } else { .None } }
+    if ui.pictures.len() == 0 || ui.height < 20 || ui.width < 30 { return .None }
+    let path: str = ""
+    for d in ui.editor.enclosed() {
+        let here: bool = false
+        for (p, _) in ui.pictures { here = here || p == d.path }
+        if !here { continue }
+        if path.len() > 0 && (find_at(ui.editor.text, d.label, 0) ?? 0) >= ui.editor.cursor { break }
+        path = d.path.clone()
+    }
+    if path.len() == 0 { return .None }
+    let rows: u64 = ui.height / 3
+    .Some((path, if ui.width < THUMB_COLUMNS + 4 { ui.width - 4 } else { THUMB_COLUMNS }, if rows > THUMB_ROWS { THUMB_ROWS } else { rows }))
+}
+
+/// The one to draw now, by its place in `ui.thumbs`, and its size in cells.
+priv fn shown_thumb(ui: Ui) -> Option<(u64, (u64, u64))> {
+    let (path, columns, rows) = wanted_thumb(ui) ?? return .None
+    for k in 0..ui.thumbs.len() {
+        if ui.thumbs[k].path == path && ui.thumbs[k].wide > 0 { return .Some((k, ui.thumbs[k].room(columns, rows))) }
+    }
+    .None
+}
+
+fn thumb_lines(ui: Ui) -> Vec<str> {
+    let (k, size) = shown_thumb(ui) ?? return []
+    ui.thumbs[k].lines(size, ui.theme.depth)
+}
+
+/// What the terminal needs before the next frame: the image that is going to be seen, and to forget
+/// those of a message that is gone.
+fn thumb_orders(mut ui: Ui, view: bool) -> str {
+    if ui.thumbs.len() == 0 { return "" }
+    let out: str = ""
+    let kept: Vec<Thumb> = []
+    let browsed: u64 = ui.thumbs.len()
+    for t in std.mem.replace(mut ui.thumbs, []) {
+        let dropped: bool = false
+        for (p, _) in ui.pictures { dropped = dropped || p == t.path }
+        // The last ones looked at are at the end.
+        browsed -= 1
+        let stays: bool = dropped || ui.menu is .Some(_) && browsed < THUMBS_KEPT
+        let same: Thumb = t.clone()
+        if !stays { out.push(same.gone(view)) }
+        // The other screen can't be told now.
+        if stays || same.there[if view { 0 } else { 1 }].0 > 0 { kept.push(same) }
+    }
+    ui.thumbs = kept
+    if shown_thumb(ui) is .Some(now) { out.push(ui.thumbs[now.0].sent(now.1, view)) }
+    out
+}
+
+/// The screen with the images goes, or is about to be another's.
+fn forget_thumbs(mut ui: Ui, view: bool) -> str {
+    let out: str = ""
+    for t in mut ui.thumbs { out.push(t.gone(view)) }
+    out
+}
+
+/// The picture of the image just dropped, at once: macOS deletes the one of a screenshot soon after.
+fn thumb_of_drop(mut ui: Ui) needs { Sys } {
+    let (path, _, _) = wanted_thumb(ui) ?? return
+    if !has_thumb(ui, path) { ui.thumbs.push(make_thumb(path, ui.sharp)) }
+}
+
+priv fn has_thumb(ui: Ui, path: str) -> bool {
+    for t in ui.thumbs { if t.path == path { return true } }
+    false
+}
+
+/// What makes the others, one at a time, while the user goes on.
+struct Easel {
+    job: Option<std.sys.IoChild> = .None
+    path: str = ""
+    file: str = ""
+    until: u64 = 0
+}
+
+fn Easel.busy(e: Easel) -> bool { e.job is .Some(_) }
+
+priv fn Easel.keep(mut e: Easel, move child: std.sys.IoChild) needs { Sys } {
+    match move std.mem.replace(mut e.job, .Some(move child)) {
+        .Some(old) => old.abort(),
+        .None => {},
+    }
+}
+
+fn follow_thumbs(mut e: Easel, mut ui: Ui) needs { Sys } {
+    match move std.mem.replace(mut e.job, .None) {
+        .Some(child) => {
+            let (done, made): (bool, bool) = try {
+                match child.wait_within(0)? {
+                    .Some(exit) => (true, if exit is .Code { code } { code == 0 } else { false }),
+                    .None => (false, false),
+                }
+            } catch {
+                std.sys.IoError { .. } => (true, false),
+            }
+            if !done && mono_ms() < e.until {
+                e.keep(move child)
+                return
+            }
+            child.abort()
+            ui.thumbs.push(thumb_from(e.path, e.file, made, ui.sharp))
+            ui.dirty = true
+        },
+        .None => {},
+    }
+    let (path, _, _) = wanted_thumb(ui) ?? return
+    if has_thumb(ui, path) { return }
+    e.path = path
+    e.file = copy_place()
+    e.until = mono_ms() + MAKING_MS
+    let call: std.sys.Command = std.sys.command("sh")
+    for a in copy_args(e.path, e.file, ui.sharp) { std.sys.arg(mut call, a) }
+    try {
+        let child: std.sys.IoChild = std.sys.spawn_io(call, std.sys.SpawnOptions.piped())?
+        e.keep(move child)
+    } catch {
+        std.sys.IoError { .. } => ui.thumbs.push(new_thumb(e.path)),
+    }
+}
+
+/// pib ends: nothing of this stays on the disk.
+fn Easel.close(move e: Easel) needs { Sys } {
+    let Easel { job, path: _, file, until: _ } = move e
+    match move job {
+        .Some(child) => {
+            child.abort()
+            forget_file(file)
+        },
+        .None => {},
+    }
+}
+
+priv fn test_bmp(tall: u64, bits: u64, rows: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..54 { out.push(0) }
+    out[0] = 'B'
+    out[1] = 'M'
+    out[10] = 54
+    out[18] = 2
+    for k in 0..4 { out[22 + k] = (tall >> (k * 8).to_u32() & 255).to_u8() }
+    out[28] = bits.to_u8()
+    for b in rows { out.push(b) }
+    out
+}
+
+test "the dots of a BMP come from the top, in red, green and blue" {
+    // Two lines of two dots, each with two bytes more up to a multiple of four.
+    let rows: Vec<u8> = [1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0]
+    let up: (u64, u64, Vec<u8>) = bmp_dots(test_bmp(2, 24, rows)) ?? (0, 0, [])
+    assert up.0 == 2 && up.1 == 2 && up.2 == [9, 8, 7, 12, 11, 10, 3, 2, 1, 6, 5, 4]
+    let down: (u64, u64, Vec<u8>) = bmp_dots(test_bmp(4294967294, 24, rows)) ?? (0, 0, [])
+    assert down.1 == 2 && down.2 == [3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]
+    let more: (u64, u64, Vec<u8>) = bmp_dots(test_bmp(1, 32, [1, 2, 3, 255, 4, 5, 6, 255])) ?? (0, 0, [])
+    assert more.2 == [3, 2, 1, 6, 5, 4]
+    // One that is cut, one of 8 bits, and what is none.
+    assert bmp_dots(test_bmp(3, 24, rows)) is .None && bmp_dots(test_bmp(2, 8, rows)) is .None && bmp_dots([66, 77]) is .None
+}
+
+test "a picture keeps its shape, and becomes blocks or cells of an image" {
+    let of: fn(u64, u64) -> Thumb = { wide, high =>
+        let t: Thumb = new_thumb("a")
+        t.wide = wide
+        t.high = high
+        t
+    }
+    let t: Thumb = of(2, 2)
+    t.dots = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 255, 0]
+    assert t.room(40, 10) == (20, 10) && t.room(8, 10) == (8, 4)
+    assert of(160, 100).room(40, 10) == (32, 10) && of(3000, 2).room(40, 10) == (40, 1)
+    assert of(0, 0).room(40, 10) == (0, 0) && of(0, 0).lines((0, 0), .All).len() == 0
+    // The color is said again only when it changes.
+    assert t.lines((2, 1), .All) == ["\u{1b}[38;2;255;0;0;48;2;0;0;255m▀\u{1b}[38;2;255;0;0;48;2;0;255;0m▀$PLAIN"]
+    assert t.lines((2, 1), .Many) == ["\u{1b}[38;5;196;48;5;21m▀\u{1b}[38;5;196;48;5;46m▀$PLAIN"]
+    let one: Thumb = of(1, 1)
+    one.dots = [1, 2, 3]
+    assert one.lines((3, 1), .All) == ["\u{1b}[38;2;1;2;3;48;2;1;2;3m▀▀▀$PLAIN"]
+    let sharp: Thumb = of(20, 20)
+    sharp.png = std.text.repeat("A", 5000)
+    sharp.id = 0x0B0C0D
+    assert sharp.lines((2, 2), .All) == ["\u{1b}[38;2;11;12;13m\u{10EEEE}\u{305}\u{305}\u{10EEEE}$PLAIN", "\u{1b}[38;2;11;12;13m\u{10EEEE}\u{30D}\u{305}\u{10EEEE}$PLAIN"]
+    // The image goes once to each screen; for another size only that is said.
+    let first: str = sharp.sent((2, 2), false)
+    assert first.starts_with("\u{1b}_Ga=T,f=100,i=723981,p=1,U=1,c=2,r=2,q=2,m=1;AAAA") && first.contains("\u{1b}\\\u{1b}_Gq=2,m=0;AAAA") && first.ends_with("A\u{1b}\\")
+    assert sharp.sent((2, 2), false) == "" && sharp.sent((4, 4), false) == "\u{1b}_Ga=p,i=723981,p=1,U=1,c=4,r=4,q=2\u{1b}\\"
+    assert sharp.sent((4, 4), true).len() > 5000
+    assert sharp.gone(false) == "\u{1b}_Ga=d,d=I,i=723981,q=2\u{1b}\\" && sharp.gone(false) == "" && sharp.gone(true).len() > 0
+}

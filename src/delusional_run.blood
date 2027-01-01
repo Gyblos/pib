@@ -466,8 +466,7 @@ priv fn unpick(mut h: Hub, n: u64) {
 /// The session waits for the answer to this call.
 priv fn hold_session(mut h: Hub, call_id: str) needs { Sys } {
     // A month: it has reasons of its own to end.
-    h.threads[0].wait = .Some(Wait { call_id: call_id.clone(), ids: [DELUSION_ID], deadline_ms: mono_ms() + 30 * 86400000 })
-    h.threads[0].status = .Waiting
+    h.threads[0].wait_for(move Wait { call_id: call_id.clone(), ids: [DELUSION_ID], deadline_ms: mono_ms() + 30 * 86400000 })
     announce(mut h, 0, "waiting")
 }
 
@@ -481,8 +480,7 @@ priv fn tell_session(mut h: Hub, text: str, wrong: bool) needs { Sys } {
         if h.threads[0].paused && h.threads[0].status == .Waiting { finish(mut h, 0, .Done) }
         if h.capped.len() > 0 { record_kept(mut h, 0) }
     } else if wrong {
-        h.threads[0].wait = .None
-        h.threads[0].status = .Running
+        let _ = h.threads[0].wait_over()
         answer(mut h, 0, call_id, text, true)
     } else {
         check_wait(mut h, 0, false)
@@ -558,7 +556,7 @@ priv fn start_part(mut h: Hub, n: u64, part: str, name: str, task: str, amount: 
 /// Whether an agent has ended, with its process, which may still have something at work in its folder.
 priv fn part_over(mut h: Hub, id: str) -> bool needs { std.sys.Process, std.sys.Clock } {
     let i: u64 = h.find(id) ?? return true
-    if h.threads[i].status.unfinished() || h.threads[i].on_hold() || h.threads[i].preparing { return false }
+    if h.threads[i].has_work() || h.threads[i].preparing { return false }
     if h.workers[i] is .None { return true }
     if !h.threads[i].closing { shut_down(mut h, i) }
     false
@@ -1128,7 +1126,7 @@ priv fn end_parts(mut h: Hub, n: u64) needs { Sys } {
     let threads: Vec<str> = h.delusions[n].at_work()
     let waiting: bool = false
     for id in threads {
-        if h.find(id) is .Some(i) && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) { let _ = h.stop(id) }
+        if h.find(id) is .Some(i) && h.threads[i].has_work() { let _ = h.stop(id) }
         waiting = !part_over(mut h, id) || waiting
     }
     if waiting { return }
@@ -1235,4 +1233,105 @@ fn park_delusion(mut h: Hub, why: str) needs { Sys } {
     let text: str = h.delusions[h.delusions.len() - 1].report()
     h.threads[0].inbox.push(Note { from: DELUSION_ID, text: "[Message from pib]\n$text" })
     record_kept(mut h, 0)
+}
+
+/// What came of the doubts about a prototype.
+fn Prototype.doubt_text(p: Prototype) -> str {
+    match p.verdict {
+        .Unknown => "nobody doubted it: ${p.doubt}",
+        .Stands => "it stands${if p.doubt.len() > 0 { ", after ${p.doubt}" } else { "" }}",
+        .Unproven => "a doubt that was not proven: ${p.doubt}",
+        .Broken => "broken, and pib has seen it: ${p.doubt}",
+    }
+}
+
+/// How an idea ended, in a word or two, and why.
+fn Delusion.fate_of(d: Delusion, i: Idea) -> (str, str) {
+    if i.pick == 0 { return ("not picked", if i.why.len() > 0 { i.why } else if d.picks.len() == 0 { d.ending.clone() } else { "" }) }
+    let p: view Prototype = d.picks[i.pick - 1]
+    if p.survives() { return ("survived", p.gained()) }
+    if p.works { ("broken", p.reason.clone()) } else { ("did not work", p.reason.clone()) }
+}
+
+/// `2 of 6 prototypes survived, from 30 ideas`.
+fn Delusion.outcome(d: Delusion) -> str {
+    let from: str = "from ${how_many_of(d.ideas.len(), "idea", "ideas")}"
+    if d.ideas.len() == 0 { return "It ended before there were any ideas" }
+    if d.picks.len() == 0 { return "It ended before anything was built, $from" }
+    if d.survivors() == 0 { return "Nothing survived: 0 of ${how_many_of(d.picks.len(), "prototype", "prototypes")}, $from" }
+    "${d.survivors()} of ${how_many_of(d.picks.len(), "prototype", "prototypes")} survived, $from"
+}
+
+/// With a capital and a full stop.
+priv fn sentence(text: str) -> str {
+    if text.len() == 0 || !text.is_char_boundary(1) { return text.clone() }
+    "${std.text.upper(text[0..1])}${text[1..]}${if text.ends_with(".") { "" } else { "." }}"
+}
+
+/// How it went, for the session that started it.
+fn Delusion.report(d: Delusion) -> str {
+    if d.refused.len() > 0 && d.ending.len() == 0 { return "Nothing was started. ${d.refused}" }
+    if !d.begun { return "It ended before the check had passed: ${d.ending}. Nothing was changed." }
+    let out: str = if d.complete { "It is over: ${d.outcome()}." } else { "It ended before its time: ${d.ending}. This is what was found so far. ${d.outcome()}." }
+    out.push(" It took ${elapsed_text(d.ended_ms - d.began_ms)}${if d.spent >= 0.0005 { " and cost ${cost_in_full(d.spent, d.paid)}, with what this session spent on it" } else { "" }}.")
+    if d.dirty { out.push("\nIt was all done from the last commit: the changes that the user has not committed are not part of it.") }
+    if d.survivors() > 0 {
+        out.push("\n\nSurvived, each on a branch of its own. The check passes with all of them:")
+        for p in d.picks {
+            if !p.survives() { continue }
+            let gained: str = p.gained()
+            out.push("\n- ${p.name}: ${if gained.len() > 0 { "$gained, measured by pib" } else { "it has no number, so how much it gains was not measured" }}. Branch ${p.branch}. ${sentence(p.doubt_text())}")
+            if p.kept > 0 { out.push(" grind it took it further, and what that added was checked and measured but not doubted.") }
+            if p.gives_up.len() > 0 { out.push(" It gives up on purpose: ${p.gives_up}") }
+            if p.claim.len() > 0 { out.push(" Its agent says: ${p.claim}") }
+        }
+        out.push("\nTo see one: git diff ${short_commit(d.from)} and its branch.")
+    } else if d.picks.len() > 0 {
+        out.push("\n\nNothing survived, so there is no branch. Say so plainly.")
+    }
+    let lost: Vec<str> = []
+    for p in d.picks {
+        if !p.survives() { lost.push("\n- ${p.name}: ${if p.works { "worked${if p.gained().len() > 0 { " (${p.gained()})" } else { "" }}, but ${p.doubt_text()}" } else { p.reason }}") }
+    }
+    if lost.len() > 0 { out.push("\n\nDiscarded, with their worktrees and branches:${std.text.join(lost, "")}") }
+    let left: u64 = 0
+    let best: Vec<str> = []
+    for i in d.ideas {
+        if i.pick > 0 { continue }
+        left += 1
+        // Cut short, the ideas are all there is.
+        if d.picks.len() == 0 { best.push("\n- ${i.text}${if i.gain.len() > 0 { " (hoped for: ${i.gain})" } else { "" }}") }
+    }
+    if best.len() > 0 { out.push("\n\nThe ideas, none of them tried:${std.text.join(best, "")}") } else if left > 0 { out.push("\n\n${how_many_of(left, "idea was", "ideas were")} not tried.") }
+    if d.ledger.len() > 0 { out.push("\nEvery idea and what became of it is in ${d.ledger}") }
+    out.push("\n\nNothing was merged and the user's files are as they were. Tell the user in a short list what survived with before and after, what was discarded and why, the branches and the cost, with these numbers and no others. Do not merge anything.")
+    out
+}
+
+/// Where the session is told when it asks, or is asked for something else, meanwhile.
+fn Hub.delusion_state(h: Hub) -> str {
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Over { return d.summary.clone() }
+    if d.stage == .Choosing { return d.offer() }
+    "pib is still at it: ${h.delusion_doing()}. What comes next will come as a message. thread_stop with the id \"$DELUSION_ID\" ends it."
+}
+
+/// What it does right now, in few words.
+fn Hub.delusion_doing(h: Hub) -> str {
+    if h.delusions.len() == 0 { return "" }
+    let d: view Delusion = h.delusions[h.delusions.len() - 1]
+    if d.stage == .Closing || d.ending.len() > 0 { return "Putting the prototypes away" }
+    let name: str = if d.running.pick > 0 && d.running.pick <= d.picks.len() { d.picks[d.running.pick - 1].name.clone() } else { "" }
+    match d.stage {
+        .Opening => if d.running.kind == .Check { "Checking the project as it is" } else { "Getting ready to dream" },
+        .Dreaming => "Dreaming",
+        .Choosing => "Choosing among the ideas",
+        .Gauging => if name.len() > 0 { "Measuring the start for $name" } else { "Checking the project as it is" },
+        .Building => "Building prototypes",
+        .Judging => if d.running.kind == .Measure { "Measuring $name" } else if name.len() > 0 { "Checking $name" } else { "Looking at the prototypes" },
+        .Doubting => "Doubting what works",
+        .Proving => if name.len() > 0 { "Trying the proof against $name" } else { "Looking at the doubts" },
+        .Grinding => "Grinding the survivors",
+        _ => "",
+    }
 }

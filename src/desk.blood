@@ -12,14 +12,6 @@ fn private_folder() -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Rand
     .Some(path)
 }
 
-fn drop_folder(path: str) needs { std.sys.Fs } {
-    try {
-        std.sys.Fs.remove_tree(path)?
-    } catch {
-        std.sys.IoError { .. } => {},
-    }
-}
-
 /// `(exit code, stdout, stderr)`, or nothing when it can't be run or takes too long.
 fn run_quietly(program: str, args: Vec<str>, seconds: u64) -> Option<(i64, str, str)> needs { std.sys.Process } {
     try {

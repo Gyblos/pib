@@ -83,14 +83,6 @@ fn Session.write_whole(s: Session, path: str) needs { std.sys.Fs, std.sys.Stdio,
     append_lines(path, out.to_str() ?? "")
 }
 
-/// The directory holding `path` ("." for a bare name).
-pub fn parent_dir(path: str) -> str {
-    let b: [u8] = path
-    let i: u64 = b.len()
-    while i > 0 && b[i - 1] != '/' { i -= 1 }
-    if i == 0 { "." } else if i == 1 { "/" } else { path[0..i - 1].clone() }
-}
-
 pub struct SessionError {
     pub message: str
 }

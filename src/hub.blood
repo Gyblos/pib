@@ -36,48 +36,6 @@ struct Note {
     overdue: bool = false
 }
 
-/// A `thread_wait` call that has not been answered.
-struct Wait {
-    call_id: str
-    ids: Vec<str>
-    deadline_ms: u64
-    /// It ends with the first of them that finishes, not with the last.
-    first: bool = false
-}
-
-/// Where a session is.
-@derive(Copy, Eq)
-pub enum ThreadStatus {
-    /// Not started yet.
-    Queued,
-    Running,
-    /// Stopped working until its threads finish.
-    Waiting,
-    Done,
-    Failed,
-    Stopped,
-}
-
-pub fn ThreadStatus.text(s: ThreadStatus) -> str {
-    match s {
-        .Queued => "queued",
-        .Running => "running",
-        .Waiting => "waiting",
-        .Done => "done",
-        .Failed => "failed",
-        .Stopped => "stopped",
-    }
-}
-
-fn ThreadStatus.unfinished(s: ThreadStatus) -> bool {
-    s == .Queued || s == .Running || s == .Waiting
-}
-
-/// The status a record gives; whatever was not finished then has stopped.
-fn recorded_status(text: str) -> ThreadStatus {
-    if text == "done" { .Done } else if text == "failed" { .Failed } else { .Stopped }
-}
-
 /// One session under the hub. The first one is the main session.
 pub struct Thread {
     pub id: str
@@ -144,6 +102,12 @@ pub struct Thread {
     priv quota: Option<f64> = .None
     /// The commit its worktree starts from, or "" for the last one.
     priv base: str = ""
+    /// The folder that the thread was made from: where its changes go back to.
+    pub origin: str = ""
+    /// What its report says of its work: whether that is committed. Set when it ends.
+    pub work: str = ""
+    /// What its work changes, in a few words, when it is one of several candidates; "" when not known.
+    pub changed: str = ""
     /// Whether to read from its process without having been told to.
     priv due: bool = false
     /// Its process has been asked to end.
@@ -165,6 +129,8 @@ pub struct Thread {
     /// What the user told it without going through the main session since it last finished, and whether
     /// it was at work on something else then.
     priv direct: Vec<str> = []
+    /// The images of its first message, when the user started it.
+    priv pictures: Vec<Block> = []
     priv owes: bool = false
 }
 
@@ -234,6 +200,10 @@ pub struct Hub {
     pub delusions: Vec<Delusion> = []
     /// Its command at work: `git`, the check or the measurement, never two at once.
     priv judge: Option<BashJob> = .None
+    /// The work on what threads changed, one step at a time: the first run is the one whose step is at work.
+    priv works: Vec<WorkRun> = []
+    priv work_job: Option<BashJob> = .None
+    priv work_now: Option<WorkRun> = .None
     priv workers: Vec<Option<Worker>> = []
     priv jobs: Vec<SideJob> = []
     /// `git`, at work on the first of `jobs`.
@@ -301,15 +271,6 @@ pub struct Hub {
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 
-/// `text` on one line, cut to about `limit` bytes.
-pub fn brief(text: str, limit: u64) -> str {
-    let flat: str = std.text.replace(std.text.replace(text, "\r", ""), "\n", " ").trim()
-    if flat.len() <= limit { return flat.clone() }
-    let end: u64 = limit
-    while end > 0 && !flat.is_char_boundary(end) { end -= 1 }
-    "${flat[0..end]}..."
-}
-
 /// `1.2s`, `45s` or `3m05s`.
 pub fn elapsed_text(ms: u64) -> str {
     if ms < 10000 { return "${ms / 1000}.${(ms % 1000) / 100}s" }
@@ -317,31 +278,6 @@ pub fn elapsed_text(ms: u64) -> str {
     if secs < 60 { return "${secs}s" }
     let rest: u64 = secs % 60
     "${secs / 60}m${if rest < 10 { "0" } else { "" }}${rest}s"
-}
-
-/// What a tool call is about, for status lines.
-pub fn tool_summary(name: str, args: std.json.Value) -> str {
-    if name == "bash" { return brief(j_str_or(args, "command", ""), 80) }
-    if name == "read" || name == "write" || name == "edit" { return brief(j_str_or(args, "path", ""), 80) }
-    if name == "ls" { return brief(j_str_or(args, "path", "."), 80) }
-    if name == "grep" || name == "find" {
-        let pattern: str = j_str_or(args, "pattern", "")
-        let glob: str = j_str_or(args, "glob", "")
-        return brief("${if name == "grep" { "/$pattern/" } else { pattern }} in ${j_str_or(args, "path", ".")}${if glob.len() > 0 { " ($glob)" } else { "" }}", 80)
-    }
-    if name == "thread_spawn" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
-    if name == "thread_swarm" {
-        let n: u64 = match args.get_view("agents") {
-            .Some(list) => list.len(),
-            .None => 0,
-        }
-        return "$n agents"
-    }
-    if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
-    if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
-    if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
-    if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
-    ""
 }
 
 fn listed(ids: Vec<str>, id: str) -> bool {
@@ -560,7 +496,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
         return
     }
     if kind == "agent_start" {
-        if h.threads[i].wait is .None && !(i > 0 && h.threads[i].on_hold()) { h.threads[i].status = .Running }
+        h.threads[i].turn_began()
     } else if kind == "message_end" {
         if doc.get_view("message") is .Some(m) { session_message(mut h, i, parse_message(m)) }
     } else if kind == "tool_execution_start" {
@@ -665,7 +601,7 @@ fn read_worker(mut h: Hub, i: u64) needs { Sys } {
 /// Reads the sessions, waiting at most about `wait_ns` for output, and returns what happened.
 pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     let wait: u64 = if h.events.len() > 0 { 0 } else { wait_ns }
-    let blind: bool = h.jobs.len() > 0 || h.judge is .Some(_)
+    let blind: bool = h.jobs.len() > 0 || h.judge is .Some(_) || h.work_job is .Some(_) || h.works.len() > 0 || h.work_now is .Some(_)
     for i in 0..h.workers.len() {
         if h.workers[i] is .None { continue }
         if h.threads[i].due { wait = 0 }
@@ -685,6 +621,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     step_jobs(mut h)
     step_grind(mut h)
     step_delusion(mut h)
+    step_works(mut h)
     let now: u64 = mono_ms()
     for p in 0..h.threads.len() {
         let due: bool = match h.threads[p].wait {
@@ -716,7 +653,7 @@ pub fn Hub.watch_user(mut h: Hub, alarms: Vec<i32>) -> bool needs { std.sys.Poll
 /// end, a key or a signal. Nothing when it can't be left alone at all.
 fn Hub.rests_until(h: Hub, now: u64) -> Option<u64> needs { std.sys.Clock } {
     if !h.wakes_up || !h.idle() || h.listening() || h.events.len() > 0 || h.plugin_questions.len() > 0 { return .None }
-    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) { return .None }
+    if h.jobs.len() > 0 || h.judge is .Some(_) || h.making is .Some(_) || h.work_job is .Some(_) || h.works.len() > 0 { return .None }
     let until: u64 = now + LONG_SLEEP_NS / 1000000
     for i in 0..h.threads.len() {
         if h.workers[i] is .None { continue }
@@ -776,10 +713,14 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     park_delusion(mut h, "pib was closed")
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
         crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h
     match move making {
+        .Some(job) => { let _ = job.into_result() },
+        .None => {},
+    }
+    match move work_job {
         .Some(job) => { let _ = job.into_result() },
         .None => {},
     }
@@ -868,4 +809,10 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
         fail SetupError { message: why }
     }
     h
+}
+
+fn ran_for(t: Thread, now: u64) -> u64 {
+    if t.started_ms == 0 { return 0 }
+    let end: u64 = if t.ended_ms > t.started_ms { t.ended_ms } else { now }
+    if end > t.started_ms { end - t.started_ms } else { 0 }
 }
