@@ -163,7 +163,7 @@ priv fn image_from(path: str) -> Option<Block> needs { std.sys.Fs } {
     if mime.len() == 0 { .None } else { .Some(image_block(base64_text(bytes), mime)) }
 }
 
-priv fn is_picture(path: str) -> bool needs { std.sys.Fs } {
+fn is_picture(path: str) -> bool needs { std.sys.Fs } {
     if image_mime(head_of(path)).len() > 0 { return true }
     let name: str = std.text.lower(path)
     for ending in [".heic", ".heif", ".tiff", ".tif"] { if name.ends_with(ending) { return true } }

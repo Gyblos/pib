@@ -540,6 +540,7 @@ priv fn ui_drop(mut ui: Ui, h: Hub, paths: Vec<str>) -> bool needs { Sys } {
     for p in pictures { ui.pictures.push(p.clone()) }
     ui.editor.enclose(drops)
     ui.menu = .None
+    thumb_of_drop(mut ui)
     true
 }
 

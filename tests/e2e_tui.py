@@ -1,5 +1,5 @@
 """The interface: its lists, commands and keys, in a terminal of its own. `e2e.py` runs these too."""
-import glob, json, os, re, shutil, stat, struct, subprocess, time
+import base64, glob, json, os, re, shutil, stat, struct, subprocess, time, zlib
 
 from e2e import call, say, scn, settings, thinking_models
 
@@ -619,6 +619,104 @@ def test_tui_drop_big_image(box):
     q = box.mock.requests()[-1]
     assert q["images"] == able and q["lastUser"].endswith("big.bmp look"), q
     assert not [f for f in os.listdir(tmp) if f.startswith("pib-smaller")], "it left a copy"
+    ui.leave()
+
+
+def stripes(wide=400, high=200):
+    """A PNG whose left half is red and the right one blue."""
+    part = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    line = b"\0" + b"\xff\0\0" * (wide // 2) + b"\0\0\xff" * (wide - wide // 2)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(line * high)) + part(b"IEND", b"")
+
+
+def pictures_in(raw):
+    """The orders for images in what a terminal got: the keys of each and the image, if it is in them."""
+    out = []
+    for keys, data in re.findall(rb"\x1b_G([^;\x1b]*);?([^\x1b]*)\x1b\\", raw):
+        keys = dict(k.split("=") for k in keys.decode().split(","))
+        if out and out[-1][0].get("m") == "1":
+            out[-1][0]["m"] = keys["m"]
+            out[-1][1] += data
+        else:
+            out.append([keys, data])
+    return [(keys, base64.b64decode(data)) for keys, data in out]
+
+
+ABLE = any(shutil.which(tool) for tool in ("sips", "magick", "convert"))
+
+
+def test_tui_image_preview(box):
+    """An image that is dropped, or that `@` is on, is seen in blocks of color where there are enough colors."""
+    shot = box.write("two.png", stripes())
+    box.write("a.txt", "plain\n")
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env.update(TMPDIR=tmp, COLORTERM="truecolor")
+    # Twice as wide as it is high, in cells that are twice as high.
+    lines = r"the model sees it" + r"\n  ▀{40}" * 10 + r"(?!\n  ▀)"
+    ui = Ui(box, cols=120, rows=40)
+    ui.do("like " + drop(shot), lines if ABLE else r"the model sees it")
+    if ABLE:
+        red, blue = re.search(rb"38;2;(\d+);(\d+);(\d+);48;[\d;]+m\xe2\x96\x80", ui.t.raw), re.search(rb"38;2;(\d+);(\d+);(\d+);48;[\d;]+m(?:\xe2\x96\x80)+\x1b\[0m", ui.t.raw)
+        (r, _, b), (r2, _, b2) = [int(v) for v in red.groups()], [int(v) for v in blue.groups()]
+        assert r > 200 > 100 > b and b2 > 200 > 100 > r2, (red, blue)
+    ui.do(ENTER, r"noted: like")
+    ui.do("x", r"\n▌ x\n")
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    ui.do(CTRL_C + "see @", r"❯ a\.txt [^\n]*│ plain")
+    ui.do(DOWN, r"❯ two\.png +\S+ +│ ▀+(\n +│ ▀+)+" if ABLE else r"│ an image")
+    ui.do(UP, r"❯ a\.txt [^\n]*│ plain")
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    assert not pictures_in(ui.t.raw) and not os.listdir(tmp), os.listdir(tmp)
+    # It can be turned off, and a terminal without the colors has none.
+    ui.do(CTRL_C + "/settings" + ENTER, r"Settings")
+    ui.do("Show images", r"Show images in the terminal +true")
+    ui.do(ENTER, r"Show images in the terminal +false")
+    ui.do(ESC)
+    ui.do(drop(shot), r"two\.png  image[^\n]*the model sees it")
+    time.sleep(0.3), ui.t.pump(0.2)
+    assert "▀▀▀" not in ui.t.screen.text(14), ui.t.screen.text()
+    assert json.loads(read(box.agent, "settings.json"))["terminal"] == {"showImages": False}
+    ui.do(CTRL_C)
+    ui.leave()
+
+
+def test_tui_image_sharp(box):
+    """Ghostty and Kitty get the image itself, once, and forget it when the message goes."""
+    from e2e_columns import COLUMNS
+    shot, other = box.write("two.png", stripes()), box.write("wide.png", stripes(800, 100))
+    tmp = os.path.join(box.root, "tmp")
+    os.makedirs(tmp)
+    box.env.update(TMPDIR=tmp, TERM_PROGRAM="ghostty", TMUX="")
+    cells = lambda rows: r"(\n  (\U0010EEEE[\u0300-\u036f]*){40}){%d}(?!\n  \U0010EEEE)" % rows
+    ui = Ui(box, cols=120, rows=40)
+    ui.do("like " + drop(shot), r"the model sees it" + cells(10))
+    (keys, png), = pictures_in(ui.t.raw)
+    assert (keys["a"], keys["U"], keys["c"], keys["r"], keys["q"]) == ("T", "1", "40", "10", "2") and png[:4] == b"\x89PNG", keys
+    number = int(keys["i"])
+    assert f"\x1b[38;2;{number >> 16};{number >> 8 & 255};{number & 255}m\U0010EEEE\u0305\u0305\U0010EEEE".encode() in ui.t.raw
+    ui.do(" and", r"and\n")
+    assert len(pictures_in(ui.t.raw)) == 1, "it was sent again"
+    # The one before the cursor is the one that is seen.
+    ui.do(drop(other), r"wide\.png  image[^\n]*" + cells(3))
+    assert [k["a"] for k, _ in pictures_in(ui.t.raw)] == ["T", "T"]
+    ui.do("\x1b[D" * 3, r"wide\.png  image[^\n]*" + cells(10))
+    ui.do(ENTER, r"noted: like")
+    gone = [k for k, _ in pictures_in(ui.t.raw) if k["a"] == "d"]
+    assert {k["i"] for k in gone} == {k["i"] for k, _ in pictures_in(ui.t.raw)} and len(gone) == 2 and gone[0]["d"] == "I", gone
+    # The view with columns is another screen, which has to get it too.
+    ui.do(drop(shot), cells(10))
+    before = len(ui.t.raw)
+    ui.do(COLUMNS, r"Ctrl\+N closes")
+    ui.leave()
+    last = [k["a"] for k, _ in pictures_in(ui.t.raw[before:])]
+    assert last.count("T") == 1 and last.count("d") == 2, last
+    assert not os.listdir(tmp), os.listdir(tmp)
+    # Within tmux they would not get through.
+    box.env["TMUX"] = "/tmp/tmux-1/default,1,0"
+    ui = Ui(box, cols=120, rows=40)
+    ui.do(drop(shot), r"▀{40}" if ABLE else r"the model sees it")
+    assert not pictures_in(ui.t.raw)
     ui.leave()
 
 

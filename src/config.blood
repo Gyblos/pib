@@ -131,6 +131,8 @@ pub struct Settings {
     pub editor_padding: u64 = 0
     /// The most suggestions to show at once.
     pub menu_rows: u64 = 5
+    /// Whether the terminal shows a small picture of the images you drop or look at.
+    pub show_images: bool = true
     /// What Escape does twice in an empty box: `tree`, `fork` or `none`.
     pub double_escape: str = "tree"
     pub tree_filter: str = "default"
@@ -728,6 +730,7 @@ priv fn apply_settings(mut s: Settings, path: str, scope: str) needs { std.sys.F
         }
     }
     if text_list(doc, "enabledModels") is .Some(list) { s.enabled_models = list }
+    if doc.get_view("terminal") is .Some(t) { s.show_images = j_bool_or(t, "showImages", s.show_images) }
     if doc.get_view("images") is .Some(i) { s.tuning.no_images = j_bool_or(i, "blockImages", s.tuning.no_images) }
     if time_limit(doc, "httpIdleTimeoutMs") is .Some(ms) { s.network.idle_ms = ms }
     if j_str(doc, "shellPath") is .Some(v) { s.shell_path = v }
