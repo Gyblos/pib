@@ -9,10 +9,10 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - **Drop files on the terminal.** The box shows a short name instead of a long path, and the model sees the images. Those that are too big go smaller. ([#73](https://github.com/gilbertsahumada/pib/pull/73))
 - **See the images you drop.** Small under the box, and beside the list of `@`. Sharp in Ghostty and Kitty, in blocks of color in other terminals. ([#77](https://github.com/gilbertsahumada/pib/pull/77))
 - **Another program can drive the threads.** `pib --mode rpc --threads` [speaks JSON](rpc.md): threads, questions and limits, for an app or a script. ([#64](https://github.com/gilbertsahumada/pib/pull/64))
-- Fixed: a thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
 
 ### Fixed
 
+- A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
 - A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 - A folder could never be cleaned if pib was killed while it saved the work in it. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 
