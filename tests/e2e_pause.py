@@ -14,9 +14,12 @@ def step(name):
 
 
 def crew(box, last="ALL DONE"):
-    """A main session with a thread that ends at once and one that takes longer."""
-    quick = scn(step("quick"), say("quick-report"))
-    slow = scn(step("slow1"), call("bash", command="sleep 0.6; echo slow2 >>steps.txt"), step("slow3"), step("slow4"), say("slow-report"))
+    """A main session with a thread that ends at once and one that takes longer. Both let it get to its wait
+    first: what each one asks of the model counts for the limit, so a slow main session would be cut before."""
+    asked = f"$(grep -c '{last}' '{box.mock.raw}')"
+    waits = f"for i in $(seq 200); do [ {asked} -ge 2 ] && break; sleep 0.05; done; sleep 0.2; "
+    quick = scn(call("bash", command=waits + "echo quick >>steps.txt"), say("quick-report"))
+    slow = scn(call("bash", command=waits + "echo slow1 >>steps.txt"), call("bash", command="sleep 0.6; echo slow2 >>steps.txt"), step("slow3"), step("slow4"), say("slow-report"))
     return scn({"parallel": [call("thread_spawn", task=quick, name="quick"), call("thread_spawn", task=slow, name="slow")]}, call("thread_wait"), say(last))
 
 
