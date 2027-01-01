@@ -13,6 +13,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ### Fixed
 
+- A thread that was stopped just as it began to answer could stay at work for ever. ([#75](https://github.com/gilbertsahumada/pib/pull/75))
 - A thread could be left without its folder, and with a branch too many, when another pib was cleaning. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 - A folder could never be cleaned if pib was killed while it saved the work in it. ([#68](https://github.com/gilbertsahumada/pib/pull/68))
 

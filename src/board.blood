@@ -383,7 +383,7 @@ fn board_key(mut ui: Ui, mut h: Hub, key: Press) -> Option<u64> needs { Sys } {
     } else if key.text == "m" {
         b.asking = "message"
         b.answer = Editor {}
-    } else if key.text == "s" && i > 0 && (h.threads[i].status.unfinished() || h.threads[i].on_hold()) {
+    } else if key.text == "s" && i > 0 && h.threads[i].has_work() {
         b.asking = "stop"
     }
     ui.board = .Some(b)
