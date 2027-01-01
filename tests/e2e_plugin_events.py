@@ -30,6 +30,11 @@ done
     return path
 
 
+def wait_in(t, what, check, seconds=15):
+    """Waits for `check` while it goes on reading the terminal, which pib could not write to otherwise."""
+    until(what, lambda: check() or t.pump(0.05) and None, seconds)
+
+
 def pids_of(box, name):
     path = os.path.join(box.root, name + ".pids")
     return [int(n) for n in open(path).read().split()] if os.path.exists(path) else []
@@ -415,27 +420,38 @@ def test_plugin_stays_and_wakes_pib(box):
     """With nothing at work pib sleeps, whatever plugins stay. What one says or shows is there at once all the same,
     also after it has started again, and a `tick` comes in time."""
     os.mkfifo(os.path.join(box.root, "bell"))
-    first = f"{{ (while read -r word < {box.root}/bell; do echo \"{{\\\"status\\\":\\\"$word\\\"}}\"; done) & }}"
-    path = stays(box, "crier", hears("session_start"), "case $q in *hello*) exit 3;; esac; echo \"{\\\"id\\\":$id}\"", first)
+    # It holds both ends of the pipe. Opening it again for each word would sometimes end it: if who wrote the last one had not closed it yet.
+    first = f"{{ (while read -r word; do echo \"{{\\\"status\\\":\\\"$word\\\"}}\"; done <> {box.root}/bell) & }}"
+    path = stays(box, "crier", hears("session_start", "agent_settled"), "case $q in *hello*) exit 3;; esac; echo \"{\\\"id\\\":$id}\"", first)
     allow(box, path)
     t = box.term()
     assert t.wait_for(r"/help", 10), t.screen.text()
 
     def ring(word):
-        with open(os.path.join(box.root, "bell"), "w") as f:
-            f.write(word + "\n")
+        def heard():
+            try:
+                # Without waiting for somebody to listen: that would be for ever if nobody did.
+                bell = os.open(os.path.join(box.root, "bell"), os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                return False
+            os.write(bell, f"{word}\n".encode())
+            os.close(bell)
+            return True
 
-    until("it to start", lambda: pids_of(box, "crier") or t.pump(0.05))
+        wait_in(t, "somebody to hear the bell", heard)
+
     ring("ready")
     soon(t, r"\n *ready\b")
     asleep(t)
     ring("later")
     soon(t, r"\n *later\b")
     asleep(t)
-    # Another process with other numbers. What the first had started has to be gone too: it would take the next word, and nobody hears it.
-    was = set(pids_of(box, "crier"))
-    os.kill(pids_of(box, "crier")[0], signal.SIGKILL)
-    until("it to start again", lambda: len(set(pids_of(box, "crier")) - was) == 2 and not was & set(pids_of(box, "crier")) or t.pump(0.05))
+    # Another process, with other numbers. All that the first had started goes with it: what is left would take the next word.
+    # It begins to listen to the bell when it is told something.
+    os.killpg(pids_of(box, "crier")[0], signal.SIGKILL)
+    assert t.wait_for(r"it crashed with signal 9", 5), t.screen.text()
+    t.send(scn(say("hi there")) + ENTER)
+    wait_in(t, "it to start again", lambda: len(pids_of(box, "crier")) == 2)
     asleep(t)
     ring("again")
     soon(t, r"\n *again\b")
@@ -490,7 +506,7 @@ case $q in *secret*) echo '{{"block":"that is a secret"}}';; *blue*) echo '{{"te
     t.send("\t")
     assert t.wait_for(r"to a new thread", 5), t.screen.text()
     t.send("paint it blue" + ENTER)
-    until("the thread", lambda: len(box.mock.requests()) > before or t.pump(0.05))
+    wait_in(t, "the thread", lambda: len(box.mock.requests()) > before)
     asked = json.dumps(box.mock.body(before)["messages"][-1])
     assert "forked from the conversation" in asked and "red" in asked and "paint it blue" not in asked, asked
     assert written() == ["blue", "a secret", "another secret", "/twice time", "paint it blue"], written()
