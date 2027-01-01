@@ -20,6 +20,8 @@ pub struct HubEvent {
     pub kind: str
     pub data: std.json.Value = .Null
     pub text: str = ""
+    /// For `batch`: the threads that were at work, as they were when the last one ended.
+    pub batch: Option<Crew> = .None
 }
 
 /// A report or message waiting for a session to stop working.
@@ -279,6 +281,15 @@ pub struct Hub {
     priv answering: bool = false
     /// What it has to know with its next message.
     priv asides: Vec<str> = []
+    /// The threads at work, and the tries of a grind at work, which are told apart: the view of a grind says
+    /// what came of each one.
+    pub crew: Crew = Crew {}
+    pub tries: Crew = Crew {}
+    /// What each session has been doing.
+    pub pulses: Vec<Pulse> = []
+    /// The threads that ended and nobody has looked at, and those whose question the user has left.
+    pub unread: Vec<str> = []
+    pub left: Vec<str> = []
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -372,12 +383,21 @@ fn is_ancestor(h: Hub, above: u64, below: u64) -> bool {
     false
 }
 
-fn announce(mut h: Hub, i: u64, text: str) {
-    h.events.push(HubEvent { thread: h.threads[i].id.clone(), kind: "status", text: text.clone() })
+/// Puts an event on its way to the front end. What the threads at work are is kept as the event is made,
+/// so it is the same whichever view reads it.
+fn emit(mut h: Hub, move e: HubEvent) needs { std.sys.Clock } {
+    if h.find(e.thread) is .Some(i) { h.track(i, e.kind, e.data, e.text, mono_ms()) }
+    let status: bool = e.kind == "status"
+    h.events.push(move e)
+    if status { settle_batch(mut h) }
 }
 
-fn warn(mut h: Hub, i: u64, text: str) {
-    h.events.push(HubEvent { thread: h.threads[i].id.clone(), kind: "notice", text: text.clone() })
+fn announce(mut h: Hub, i: u64, text: str) needs { std.sys.Clock } {
+    emit(mut h, HubEvent { thread: h.threads[i].id.clone(), kind: "status", text: text.clone() })
+}
+
+fn warn(mut h: Hub, i: u64, text: str) needs { std.sys.Clock } {
+    emit(mut h, HubEvent { thread: h.threads[i].id.clone(), kind: "notice", text: text.clone() })
 }
 
 fn hub_log(mut h: Hub, i: u64, line: str) {
@@ -485,7 +505,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
     }
     if j_str_or(doc, "command", "") == "aside" && doc.get_view("data") is .Some(data) { charge(mut h, i, j_f64(data, "cost") ?? 0.0, j_f64(data, "planCost") ?? 0.0) }
     let thread: str = h.threads[i].id.clone()
-    h.events.push(HubEvent { thread, kind: "response", data: doc })
+    emit(mut h, HubEvent { thread, kind: "response", data: doc })
 }
 
 /// What a summary cost, and how much of it a plan paid: its usage is in the result, or beside it when
@@ -556,7 +576,7 @@ fn session_line(mut h: Hub, i: u64, line: str) needs { Sys } {
     let thread: str = h.threads[i].id.clone()
     let settled: bool = kind == "agent_settled"
     let aborted: bool = j_bool_or(doc, "aborted", false)
-    h.events.push(HubEvent { thread, kind, data: doc })
+    emit(mut h, HubEvent { thread, kind, data: doc })
     if settled { session_settled(mut h, i, aborted) }
 }
 
@@ -665,6 +685,7 @@ pub fn Hub.step(mut h: Hub, wait_ns: u64) -> Vec<HubEvent> needs { Sys } {
     start_queued(mut h)
     close_finished(mut h, now)
     clear_kept(mut h)
+    tend_crew(mut h, now)
     std.mem.replace(mut h.events, [])
 }
 
@@ -743,6 +764,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
+        crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h
     match move making {
         .Some(job) => { let _ = job.into_result() },
@@ -799,6 +821,9 @@ fn hold_for_pi(mut h: Hub) needs { Sys } {
     }
 }
 
+/// After how long without news a thread is said to be quiet, as `PIB_QUIET_MS` says.
+priv fn quiet_wait() -> u64 needs { std.sys.Env } { std.text.parse_u64((env_get("PIB_QUIET_MS") ?? "").trim().clone()) ?? 120000 }
+
 pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fails { SetupError } {
     let program: str = if o.engine == "pib" {
         try {
@@ -816,7 +841,12 @@ pub fn start_hub(o: Options, config: Config, cwd: str) -> Hub needs { Sys } fail
         .Ok(got) => move got,
         .Err(why) => fail SetupError { message: why },
     }
-    let h: Hub = Hub { options: o.clone(), config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd) }
+    // Every hub counts what its threads change, for the view and for --mode json. Only a -p that prints
+    // text shows none of it, so it does not count.
+    let options: Options = o.clone()
+    options.counts_changes = !(o.print && o.mode != "json")
+    let quiet: u64 = quiet_wait()
+    let h: Hub = Hub { options, config: config.clone(), program, folder, extension, held: move held, limit: spending_limit(o, config), step: spending_limit(o, config) ?? 0.0, watch: open_watch(), project_threads: read_projects(config.dir).threads_in(cwd), crew: Crew { quiet_ms: quiet }, tries: Crew { quiet_ms: quiet }, patience_ms: quiet }
     h.threads.push(Thread { id: "main", name: "main", status: .Done, cwd: cwd.clone(), trust: config.trust.clone() })
     h.workers.push(.None)
     if !launch(mut h, 0) {

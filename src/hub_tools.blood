@@ -111,6 +111,12 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)
     }
+    // What the block and the view knew of them goes with them.
+    h.pulses = []
+    h.crew = Crew { quiet_ms: h.crew.quiet_ms }
+    h.tries = Crew { quiet_ms: h.tries.quiet_ms }
+    h.unread = []
+    h.left = []
     while h.workers.len() > 1 {
         match move std.mem.replace(mut h.workers[h.workers.len() - 1], .None) {
             .Some(w) => drop_worker(move w),
