@@ -1,7 +1,7 @@
 """A session is for one pib at a time. Run by tests/e2e.py."""
 import glob, json, os, signal, subprocess, sys, time
 
-from e2e import PIB, alive, call, say, scn
+from e2e import PI, PIB, alive, call, say, scn
 from e2e_leaders import do, end, start
 from e2e_projects import folder, keep, talk
 from e2e_tui import CTRL_D, DOWN, ENTER, ESC, KEY, Ui, desk, last_messages
@@ -297,3 +297,17 @@ def test_session_busy_in_a_project(box):
         assert "hello" not in f.read()
     assert first.close() == 0
     end(t)
+
+
+def test_pi_engine_session_lock(box):
+    """The same with a real pi: from its first reply, and when it goes on with a session."""
+    for args in ([], ["-c"]):
+        t = start(box, "--engine", PI, *args)
+        t.send("plant beans\r")
+        assert t.wait_for(r"noted:\s*plant beans", 20), t.screen.text()
+        t.pump(0.5)
+        refused(box, "-p", "-c")
+        refused(box, "-p", "--engine", PI, "-c")
+        end(t)
+    box.pib("-p", "-c", "free again")
+    assert last_messages(box)[::2] == ["plant beans", "plant beans", "free again"], last_messages(box)
