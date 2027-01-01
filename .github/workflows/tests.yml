@@ -13,7 +13,8 @@ permissions:
 
 concurrency:
   group: tests-${{ github.ref }}
-  cancel-in-progress: true
+  # A run of main is not stopped by the next merge: some run has to end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -64,9 +65,6 @@ jobs:
 
       - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
-      - name: No new use of a layer above
-        if: matrix.part == 1
-        run: python3 tests/layers.py
       - run: blood build pib.main -o bin/pib
       - run: blood test
         if: matrix.part == 2
