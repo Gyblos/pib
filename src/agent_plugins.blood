@@ -226,6 +226,11 @@ fn step_asks(mut a: Agent, share: u64) needs { Sys } {
             looked_at(mut a, i, plugin, index, reply)
             continue
         }
+        if event == "tool" && reply is .Allow {
+            // It leaves this one to pib.
+            run_own(mut a, i)
+            continue
+        }
         match reply {
             .Allow => ask_next(mut a, i, index + 1),
             .Change { args } => {

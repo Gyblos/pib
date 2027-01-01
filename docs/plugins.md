@@ -141,6 +141,22 @@ Change `SEARCH`, `READ`, the name of the key, the body that `answer` writes, and
 
 They take the key in the same header, but **they answer in JSON, not in text**. The model can read that as it comes; taking only the fields that matter costs fewer tokens. What `refusal` knows of errors is Context.dev's: with the others it still tells a limit (429) and a wrong key (401) by their number. Have one of them at a time: each adds its tools to every request.
 
+## Do the work of pib's tools
+
+A plugin can offer a tool called `read`, `bash`, `edit`, `write`, `grep`, `find` or `ls`. Then it does that work in pib's place: in a container, on another computer, or with a check of its own. The model is told nothing new: it has the same tool, with the same description.
+
+```python
+elif q["event"] == "tool":     # {"event": "tool", "name": "read", "args": {"path": "a.txt"}, "cwd": ..., "thread": ...}
+    a = {"text": from_elsewhere(q)} if q.get("thread") else {}    # {} leaves this call to pib
+```
+
+- **The question says it**: "Let the plugin x run, and do the work of read, bash in the place of pib?". One plugin for each tool.
+- **The others still have their say.** Those that look at calls are asked before it, and those that look at results see what it gave.
+- **If it fails, pib does not do the call itself.** The model is told that it failed.
+- **It answers with text.** Images can't come back this way, and the output of a command shows when it ends, not as it comes.
+- **It is for the calls of the model.** What you run with `!`, and [the commands that pib runs by itself](#what-keeps-you-safe), still run here. `/diff` and `/apply` look at the folders here too.
+- **Esc stops the plugin at once**, without telling it. If it started something elsewhere, something of its own has to notice and stop that.
+
 ## What it can hear of
 
 The names are pi's, but for `tick`. On the first four pib waits for the answer:
@@ -179,7 +195,7 @@ Most plugins are started for each question. One that offers `stay()` is started 
 - **What runs is what you allowed.** pib keeps its own copy. If the file changes, pib tells you and goes on with the old one. That is of the file alone, not of [what it imports](#in-typescript).
 - **The plugins of a project**, in `.pib/plugins/`, need two things: that you [trust the folder](usage.md#project-trust), and that you allow each one. Until you trust it, nothing runs or compiles them, `check` and `try` included. Then they also go with the threads that it starts, even in another folder.
 - **You see what it can reach.** One in Blood has to name the files, network or programs that it uses, or it does not compile. One in another language can do anything that you can.
-- **Reading the whole conversation, or changing what the model is told, is in the question itself**: "Let the plugin x run, and read the whole conversation?". The first is `message_end`; the second, `tool_result`, `input` and `before_agent_start`. When one in another language turns out to want that, pib asks you again.
+- **Reading the whole conversation, changing what the model is told, or doing the work of pib's tools, is in the question itself**: "Let the plugin x run, and read the whole conversation?". The first is `message_end`; the second, `tool_result`, `input` and `before_agent_start`; the third, a tool with the name of one of pib's. When one in another language turns out to want any of that, pib asks you again.
 - **It gets no keys** of the model providers, nor your sign-ins, neither in its environment nor in what it is asked. But one that can use your files or run programs could read them in `auth.json`: pib says so before you allow it. The variables that you hide from commands with `bashHiddenEnv` [do reach it](usage.md#who-sees-your-keys).
 - **If one with a say fails, what it had to decide on does not go on.** The call does not run, the model does not get what the tool gave, your message is not sent, or the reply does not start, and you are told why. That goes for a crash, an answer that makes no sense, and one that takes too long: 5 seconds, or 60 for a tool or a command, unless the plugin asks for more, up to 10 minutes. The screen goes on meanwhile, and Esc stops it. Only your own answer has no limit of time, except for [those agents](#write-one).
 - **If one that only looks on fails**, you are told and all goes on. After three times it is told nothing more in that session.

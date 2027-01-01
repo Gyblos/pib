@@ -4,6 +4,10 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 ## Unreleased
 
+### New
+
+- **A plugin can do the work of pib's tools.** `read`, `bash`, `edit` and the rest can run in a container or on another computer, and the model notices nothing. ([#96](https://github.com/gilbertsahumada/pib/pull/96))
+
 ### Better
 
 - A very fast answer shows sooner, with less than half of the processor time. ([#83](https://github.com/gilbertsahumada/pib/pull/83))

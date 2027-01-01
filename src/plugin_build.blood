@@ -167,10 +167,10 @@ priv fn tail_start(text: str, limit: u64) -> str {
     if text.len() <= limit { text.trim() } else { "${text[0..text.floor_char_boundary(limit)]}..." }
 }
 
-/// Whether what a plugin offers can be: names that pib or another plugin has are taken.
+/// Whether what a plugin offers can be: names that pib or another plugin has are taken. The tools for
+/// threads are the hub's; the others of pib a plugin may do in its place, one plugin each.
 priv fn offers_problem(p: Plugin, config: Config, cwd: str) -> str needs { std.sys.Fs, std.sys.Env } {
     let taken: Vec<str> = thread_tool_names()
-    for name in ["read", "bash", "edit", "write", "grep", "find", "ls"] { taken.push(name.clone()) }
     let others: PluginSet = plugins_for(config, cwd)
     for o in p.offers {
         if is_event(o.kind) { continue }
@@ -289,12 +289,18 @@ pub fn allow_plugin(config: Config, check: PluginCheck) -> str needs { std.sys.F
     why
 }
 
-/// What it may do that is more than to look at what the agent does: to read all that is said, or to
-/// change what the model gets to read. "" when it is neither. The user is asked about it by name.
+/// What it may do that is more than to look at what the agent does: to read all that is said, to
+/// change what the model gets to read, or to do the work of pib's own tools. "" when it is none. The
+/// user is asked about it by name.
 pub fn Plugin.powers(p: Plugin) -> str {
     let out: Vec<str> = []
     if p.offers.any({ o => o.kind == "message_end" }) { out.push("read the whole conversation") }
     if p.offers.any({ o => o.kind == "tool_result" || o.kind == "input" || o.kind == "before_agent_start" }) { out.push("change what the model is told") }
+    let does: Vec<str> = []
+    for o in p.offers {
+        if o.kind == "tool" && is_own_tool(o.name) { does.push(o.name.clone()) }
+    }
+    if does.len() > 0 { out.push("do the work of ${std.text.join(does, ", ")} in the place of pib") }
     std.text.join(out, " and ")
 }
 
@@ -318,7 +324,7 @@ pub fn Plugin.describe(p: Plugin) -> Vec<str> {
         if o.kind == "message_end" { out.push("reads every message of the conversation") }
         if o.kind == "tick" { out.push("does something every ${o.every_ms / 1000} seconds") }
         if is_event(o.kind) && !has_say(o.kind) && o.kind != "message_end" && o.kind != "tick" { told.push(std.text.replace(o.kind, "_", " ")) }
-        if o.kind == "tool" { out.push("gives the model the tool ${o.name}: ${brief(plain_text(o.about), 100)}") }
+        if o.kind == "tool" && is_own_tool(o.name) { out.push("does what ${o.name} does, in the place of pib") } else if o.kind == "tool" { out.push("gives the model the tool ${o.name}: ${brief(plain_text(o.about), 100)}") }
         if o.kind == "command" { out.push("gives you /${o.name}: ${brief(plain_text(o.about), 100)}") }
     }
     if told.len() > 0 { out.push("is told of: ${std.text.join(told, ", ")}") }

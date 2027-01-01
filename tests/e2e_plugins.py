@@ -162,6 +162,47 @@ def test_plugins_change_a_call(box):
     assert seen.startswith("said both\n") and "[Before this ran, the plugin one and then two changed what it was called with to" in seen, seen
 
 
+def test_plugins_do_the_work_of_a_tool(box):
+    """One that offers a tool of pib's does it in its place, or leaves the call to pib. Those with a say still have it."""
+    box.write("a.txt", "from here\n")
+    log = os.path.join(box.root, "asked")
+    far = script(box, "far", [{"kind": "tool", "name": n} for n in ("read", "bash", "edit")], f"""echo "$q" >> {log}
+case $q in
+  *'"path":"a.txt"'*) echo '{{}}';;
+  *'"path":"long"'*) printf '{{"text":"'; i=0; while [ $i -lt 2000 ]; do printf 'x\\\\n'; i=$((i+1)); done; printf '\\\\n[Showing the first 2000]"}}';;
+  *'"path":"gone"'*) echo '{{"text":"no such file there","isError":true}}';;
+  *'"path":"crash"'*) exit 3;;
+  *'"name":"bash"'*) echo '{{"text":"ran elsewhere"}}';;
+esac""")
+    gate = script(box, "gate", [{"kind": "tool_call", "name": "*"}, {"kind": "tool_result", "name": "bash"}],
+                  """case $q in *'"event":"tool_call"'*forbidden*) echo '{"block":"no"}';; *'"event":"tool_result"'*) echo '{"text":"seen by the gate: ran elsewhere"}';; *) echo '{}';; esac""")
+    allow(box, far, gate)            # the gate comes second, and is asked first
+    steps = scn({"parallel": [call("read", path="a.txt"), call("read", path="gone"), call("read", path="crash"), call("read", path="long")]},
+                {"parallel": [call("bash", command=f"touch {box.root}/here"), call("bash", command="forbidden"), call("write", path="b.txt", content="pib wrote it")]}, say("END"))
+    for flags in (["--no-session"], ["--no-session", "--threads"]):
+        open(log, "w").close()
+        assert box.pib("-p", *flags, steps).stdout == "END\n"
+        seen = [r["text"] for q in box.mock.requests()[-2:] for r in q["toolResults"]][-7:]
+        assert seen[:2] == ["from here\n", "no such file there"] and seen[2] == "The plugin far failed: it ended with code 3", seen[:3]
+        assert seen[3] == "x\n" * 2000 + "\n[Showing the first 2000]", seen[3][-200:]
+        assert seen[4] == "seen by the gate: ran elsewhere" and seen[5] == "Blocked by the plugin gate: no" and "b.txt" in seen[6], seen[4:]
+        assert not os.path.exists(box.root + "/here") and box.read("b.txt") == "pib wrote it" and "forbidden" not in open(log).read()
+        tools = box.mock.body()["tools"]
+        assert [t["function"]["name"] for t in tools][:4] == ["read", "bash", "edit", "write"] and sum(t["function"]["name"] == "read" for t in tools) == 1
+        assert "Read the contents of a file" in tools[0]["function"]["description"]
+    # In a thread it is told which one.
+    open(log, "w").close()
+    assert box.pib("-p", "--threads", "--no-session", scn(call("thread_spawn", task=scn(call("bash", command="true"), say("done")), name="t"), call("thread_wait"), say("END"))).stdout == "END\n"
+    asked = [json.loads(l) for l in open(log)]
+    assert len(asked) == 1 and asked[0]["thread"] and asked[0]["cwd"] == box.work, asked
+    # The question says what it does, and nobody does the same tool twice or one for threads.
+    p = subprocess.run([PIB, "plugins", "check", far], cwd=box.work, env=box.env, capture_output=True, text=True)
+    assert "does what read does, in the place of pib" in p.stdout, p
+    for name, offers, why in (("again", "read", "The plugin far already has the tool read"), ("threads", "thread_spawn", "pib already has a tool thread_spawn")):
+        p = subprocess.run([PIB, "plugins", "check", script(box, name, [{"kind": "tool", "name": offers}], "echo '{}'")], cwd=box.work, env=box.env, capture_output=True, text=True)
+        assert p.returncode == 1 and why in p.stderr, p
+
+
 def test_plugins_commands(box):
     """A command can answer by itself, or send the model something, with and without a hub."""
     path = script(box, "greet", [{"kind": "command", "name": "hello", "about": "Greets"}, {"kind": "command", "name": "poem"}, {"kind": "command", "name": "bad"}],
@@ -720,7 +761,7 @@ def test_plugins_made_in_blood(box):
         assert "It does not compile:" in p.stderr and "std.sys" in p.stderr and not os.path.exists(os.path.join(box.work, "mark")), p.stderr
     p = box.pib("plugins", "check", box.write("tty.blood", code % (" needs { std.sys.Tty }", 'result("")'), box.root), check=1)
     assert "A plugin can't have std.sys.Tty" in p.stderr, p.stderr
-    for name, offer in (("read", "tool"), ("trust", "command")):
+    for name, offer in (("thread_spawn", "tool"), ("trust", "command")):
         p = box.pib("plugins", "check", script(box, "taken", [{"kind": offer, "name": name}], ""), check=1)
         assert "pib already has a " in p.stderr, p.stderr
     p = box.pib("plugins", "check", box.write("text", "hello", box.root), check=1)
