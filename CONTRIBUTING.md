@@ -44,6 +44,7 @@ It answers `noted:` and your message, unless the message carries a script with t
 blood test                              # unit tests, next to the code they test
 python3 tests/e2e.py                    # the real binary against the mock model
 python3 tests/e2e.py threads tui_chat   # only some of them
+python3 tests/layers.py                 # no file uses a layer above its own; see docs/architecture.md
 python3 tests/cleanup.py                # what /clean may never lose, without pib or a model
 python3 tests/install.py                # install.sh, against a stand-in for the releases
 ```
