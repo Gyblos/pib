@@ -244,9 +244,14 @@ def test_tui_work_other_branch(box):
 def test_tui_work_forced_file(box):
     """A file the thread added with `git add -f` is in what `/discard` names, and `/apply` puts it in the folder."""
     repo(box)
+    # `dist/` is ignored, so only a forced add puts its files in the repository.
+    box.write(".gitignore", "dist/\n")
+    git(box, "add", ".gitignore")
+    git(box, "commit", "-qm", "ignore dist")
     t = thread_in(box, "mkdir dist && echo built >dist/out && git add -f dist/out && git commit -qm built")
     t.send("/discard t1\r")
-    assert t.wait_for(r"dist/out", 15), t.screen.text()
+    # The plan names it among the changed files, not only the command that the thread ran.
+    assert t.wait_for(r"since it started \(\+1 -0\): dist/out", 15), t.screen.text()
     t.send("/apply t1\r")
     assert t.wait_for(r"Applied 1 file to your folder \(dist/out\)", 15), t.screen.text()
     assert box.read("dist/out") == "built\n"
