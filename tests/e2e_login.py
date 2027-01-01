@@ -515,7 +515,7 @@ def test_tui_login_with_a_key(box):
     models["providers"]["azure"] = {"baseUrl": ""}
     box.write("models.json", models, box.agent)
     ui = Screen(box)
-    ui.do("/login\r", r"Connect a provider[\s\S]*OpenAI\s+ChatGPT plan, or a key")
+    ui.do("/login\r", r"Connect a provider[\s\S]*❯ Anthropic +Claude · key\n  OpenAI +GPT · ChatGPT plan, or a key\n  Google +Gemini · key\n  OpenRouter +models of many providers · sign-in, or a key\n")
     ui.do("coding plan", r"Z\.AI\s+key, or GLM Coding Plan")
     ui.do("\x15plan", r"Kimi")
     ui.do("\x15deepseek", r"❯ DeepSeek")

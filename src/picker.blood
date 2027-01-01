@@ -36,7 +36,7 @@ struct Picker {
     secret: bool = false
     /// What was chosen before this list.
     before: str = ""
-    /// A question with its answers: there is nothing to search, and a number chooses. What it is about goes in `body`.
+    /// A question with its answers: there is nothing to search, and a number goes to an answer. What it is about goes in `body`.
     question: bool = false
     body: Vec<str> = []
     /// The notes are values, which go one under the other.
@@ -165,8 +165,9 @@ fn Picker.press(mut p: Picker, b: Bindings, key: Press) -> Pick {
     if p.question {
         let k: u64 = if key.pasted { 0 } else { std.text.parse_u64(key.text) ?? 0 }
         if k == 0 || k > n { return .Nothing }
+        // Enter answers, so that a stray key doesn't.
         p.at = k - 1
-        return .Chosen
+        return .Nothing
     }
     let before: str = p.search.text.clone()
     let _ = p.search.field_key(b, key)
@@ -249,7 +250,7 @@ fn Picker.lines(p: Picker, width: u64, height: u64) -> (Vec<str>, u64, u64) {
         if p.kind == "tree" { text = spans_text(inline_spans(text, "", false)) }
         // The text goes first; the note has what is left.
         let text_room: u64 = if note.len() > 0 && text_width(text) + text_width(note) + 2 > left && left > 40 { left - (if text_width(note) + 2 < left / 3 { text_width(note) + 2 } else { left / 3 }) } else { left }
-        text = if p.table { table_name(text, note, notes_at, left) } else { cut_text(text, text_room) }
+        text = if p.table { table_name(text, note, if notes_at > text_width(mark) { notes_at - text_width(mark) } else { 0 }, left) } else { cut_text(text, text_room) }
         let line: str = if chosen { "$ACCENT❯$PLAIN " } else { "  " }
         line.push("$DIM$lead$PLAIN$WARN$mark$PLAIN${if chosen { BOLD } else { "" }}${c.style}$text$PLAIN")
         let rest: u64 = if left > text_width(text) + 3 { left - text_width(text) - 2 } else { 0 }
@@ -292,7 +293,7 @@ test "the values of a table go one under the other, and a long name leaves room 
     }
 }
 
-test "a question has nothing to search, and a number answers it" {
+test "a question has nothing to search, and a number goes to its answer" {
     let b: Bindings = usual_bindings()
     let p: Picker = new_picker("discard", "Sure?", [Choice { id: "no", text: "No" }, Choice { id: "yes", text: "Yes" }], "no")
     p.question = true
@@ -301,5 +302,5 @@ test "a question has nothing to search, and a number answers it" {
     let (lines, row, _) = p.lines(40, 24)
     assert without_codes(lines[1], "") == "  One file goes." && lines[2] == "" && row == 3 && without_codes(lines[row], "").starts_with("❯ No") && without_codes(lines[5], "") == "  Enter"
     assert p.press(b, Press { key: "y", text: "y" }) is .Nothing && p.press(b, Press { key: "3", text: "3" }) is .Nothing && p.selected_id() == "no"
-    assert p.press(b, Press { key: "2", text: "2" }) is .Chosen && p.selected_id() == "yes"
+    assert p.press(b, Press { key: "2", text: "2" }) is .Nothing && p.selected_id() == "yes" && p.press(b, Press { key: "enter" }) is .Chosen
 }

@@ -190,6 +190,14 @@ fn trust_answers(config: Config, cwd: str) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
+/// The answers in the order that a person sees them, each with its number: the one that risks nothing goes first.
+fn trust_choices(config: Config, cwd: str) -> Vec<(u64, str)> needs { std.sys.Fs } {
+    let out: Vec<(u64, str)> = [(4, "Leave those files out, this time only"), (1, "Trust it"), (2, "Trust it, this time only"), (3, "Never trust it")]
+    let answers: Vec<str> = trust_answers(config, cwd)
+    if answers.len() > 4 { out.push((5, answers[4].clone())) }
+    out
+}
+
 /// Saves the answer number `choice` if it is for later. Returns `yes` or `no`, and why it could not
 /// be saved, or "".
 fn settle_trust(config: Config, cwd: str, choice: u64) -> (str, str) needs { std.sys.Fs } {
@@ -221,15 +229,15 @@ fn ask_number(count: u64) -> u64 needs { std.os.Libc, std.sys.Stdio } {
     }
 }
 
-/// Asks the user on the terminal, saves the answer, and returns `yes` or `no`.
+/// Asks the user on a terminal that shows only text, saves the answer, and returns `yes` or `no`.
 pub fn ask_trust(o: Options, config: Config, cwd: str) -> str needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
-    let answers: Vec<str> = trust_answers(config, cwd)
+    let answers: Vec<(u64, str)> = trust_choices(config, cwd)
     let text: str = "${trust_question(o, config, cwd)}\n"
-    for k in 0..answers.len() { text.push("  ${k + 1}  ${answers[k]}\n") }
+    for k in 0..answers.len() { text.push("  ${k + 1}  ${answers[k].1}\n") }
     let _ = out_text(text)
     let choice: u64 = ask_number(answers.len())
     if choice == 0 { return "no" }
-    let (answer, problem) = settle_trust(config, cwd, choice)
+    let (answer, problem) = settle_trust(config, cwd, answers[choice - 1].0)
     if problem.len() > 0 { std.sys.Stdio.eprintln("Your answer was not saved. $problem") }
     answer
 }

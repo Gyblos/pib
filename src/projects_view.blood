@@ -332,7 +332,7 @@ priv fn question_lines(ui: Ui, s: Shelf, width: u64, height: u64) -> (Vec<str>, 
 }
 
 /// Asks whether to trust the folder of project `id`, to open `chat` afterwards.
-fn ask_on_shelf(mut ui: Ui, id: str, chat: str, question: str, answers: Vec<str>) needs { std.sys.Stdio } {
+fn ask_on_shelf(mut ui: Ui, id: str, chat: str, question: str, answers: Vec<(u64, str)>) needs { std.sys.Stdio } {
     let alone: bool = ui.shelf is .None
     if alone { open_shelf(mut ui, "") }
     let s: Shelf = std.mem.replace(mut ui.shelf, .None) ?? return
@@ -341,7 +341,8 @@ fn ask_on_shelf(mut ui: Ui, id: str, chat: str, question: str, answers: Vec<str>
     s.about = id.clone()
     s.then = chat.clone()
     s.question = question.trim().clone()
-    s.answers = answers.clone()
+    s.answers = []
+    for a in answers { s.answers.push(a.1.clone()) }
     s.answer = 0
     s.form = .None
     ui.shelf = .Some(s)
@@ -392,7 +393,7 @@ priv fn answer_question(mut ui: Ui, h: Hub, move s: Shelf, choice: u64) needs { 
     for p in read_projects(h.config.dir).all {
         if p.id == s.about { folder = p.folder.clone() }
     }
-    let (trust, problem) = settle_trust(h.config, folder, choice + 1)
+    let (trust, problem) = settle_trust(h.config, folder, if choice < 5 { trust_choices(h.config, folder)[choice].0 } else { 0 })
     if problem.len() > 0 { ui_say(mut ui, BAD, "", "Your answer was not saved. $problem") }
     ui.wish = "project ${s.about} $trust${if s.then.len() > 0 { " ${s.then}" } else { "" }}"
     s.asking = ""

@@ -12,6 +12,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - In a narrow window, or with a long path, the first lines no longer break in pieces. ([#91](https://github.com/gilbertsahumada/pib/pull/91))
 - While a request is sent again there is one line that says when and why, and an error is said once. A message that got no answer goes back to the box. ([#88](https://github.com/gilbertsahumada/pib/pull/88))
 - `/diff` shows what a thread did as the edits of a chat, with colors, line numbers and its name. `/discard` asks with a list that starts at "No, keep it", instead of a second command. ([#92](https://github.com/gilbertsahumada/pib/pull/92))
+- The first start is easier: the question about trusting a folder has colors and arrows and starts at the answer that risks nothing, and `/login` begins with Claude, GPT, Gemini and OpenRouter. The question about a session that is open elsewhere looks the same. ([#93](https://github.com/gilbertsahumada/pib/pull/93))
 
 ### Fixed
 

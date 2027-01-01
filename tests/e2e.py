@@ -1286,7 +1286,7 @@ def test_trust_unusable_decisions_in_the_terminal(box):
     box.write("trust.json", '{"broken', box.agent)
     t = box.term()
     assert t.wait_for(r"/help", 10), t.screen.text()
-    assert "not valid" in t.screen.text() and "Choose" not in t.screen.text(), t.screen.text()
+    assert "not valid" in t.screen.text() and "Do you trust" not in t.screen.text(), t.screen.text()
     t.send("/trust yes\r")
     assert t.wait_for(r"fix\s+or\s+remove\s+it\s+first", 10), t.screen.text()
     t.send("\x04")
@@ -1298,11 +1298,15 @@ def test_trust_unusable_decisions_in_the_terminal(box):
 def test_trust_question(box):
     project(box)
     t = box.term()
-    assert t.wait_for(r"Choose 1-\d", 10), t.screen.text()
+    assert t.wait_for(r"Do you trust this folder\? ─[\s\S]*❯ Leave those files out, this time only\n  Trust it\n", 10), t.screen.text()
     assert "AGENTS.md" in t.screen.text() and ".pib/skills" in t.screen.text(), t.screen.text()
-    t.send("9\r")
-    assert t.wait_for(r"(?s)Choose.*Choose", 10), t.screen.text()
-    t.send("4\r")
+    # A number only goes to its answer, and Enter on the first one risks nothing.
+    t.send("9", 0.2)
+    t.send("2", 0.2)
+    assert t.wait_for(r"❯ Trust it\n", 5), t.screen.text()
+    t.send("\x1b[A", 0.3)
+    assert t.wait_for(r"❯ Leave those files out", 5), t.screen.text()
+    t.send("\r")
     assert t.wait_for(r"/help", 10) and "is not trusted" in t.screen.text(), t.screen.text()
     t.send(scn(say("left out")) + "\r")
     assert t.wait_for(r"left out\s*\n", 10), t.screen.text()
@@ -1314,7 +1318,7 @@ def test_trust_question(box):
     with open(os.path.join(box.agent, "trust.json")) as f:
         assert json.load(f) == {box.work: True}
     t = box.term()
-    assert t.wait_for(r"/help", 10) and "Choose" not in t.screen.text(), t.screen.text()
+    assert t.wait_for(r"/help", 10) and "Do you trust" not in t.screen.text(), t.screen.text()
     t.send(scn(say("all in")) + "\r")
     assert t.wait_for(r"all in\s*\n", 10), t.screen.text()
     assert loaded(box)
@@ -1322,12 +1326,37 @@ def test_trust_question(box):
     assert t.close() == 0, t.status
 
 
+def test_trust_question_left(box):
+    """Ctrl+C leaves pib and the terminal as they were; Esc goes on without the files. A plain terminal gets the numbers."""
+    project(box)
+    t = box.term()
+    assert t.wait_for(r"❯ Leave those files out", 10), t.screen.text()
+    t.send("\x03")
+    assert t.close() == 130, t.status
+    assert t.raw.count(b"\x1b[?1049h") == t.raw.count(b"\x1b[?1049l") == 1 and b"/help" not in t.raw, t.raw
+    t = box.term()
+    assert t.wait_for(r"❯ Leave those files out", 10), t.screen.text()
+    t.send("\x1b")
+    assert t.wait_for(r"/help", 10) and "is not trusted" in t.screen.text(), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0, t.status
+    box.env["PIB_ASCII"] = "1"
+    t = box.term()
+    assert t.wait_for(r"1  Leave those files out[\s\S]*2  Trust it\n[\s\S]*Choose 1-\d", 10), t.screen.text()
+    t.send("9\r")
+    assert t.wait_for(r"(?s)Choose.*Choose", 10), t.screen.text()
+    t.send("1\r")
+    assert t.wait_for(r"/help", 10) and "is not trusted" in t.screen.text(), t.screen.text()
+    t.send("\x04")
+    assert t.close() == 0 and not os.path.exists(os.path.join(box.agent, "trust.json"))
+
+
 def test_trust_question_saves(box):
     project(box)
     box.write("trust.json", {"/elsewhere": False}, box.agent)
     t = box.term()
-    assert t.wait_for(r"Choose 1-\d", 10), t.screen.text()
-    t.send("1\r")
+    assert t.wait_for(r"❯ Leave those files out", 10), t.screen.text()
+    t.send("\x1b[B\r")
     assert t.wait_for(r"/help", 10), t.screen.text()
     t.send("\x04")
     assert t.close() == 0, t.status
