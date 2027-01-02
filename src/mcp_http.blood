@@ -1,0 +1,136 @@
+/// Talking to an MCP server at an address. Each message is a request of its own, and its answer is
+/// either a JSON object or a stream of events, in which the server may say other things first.
+namespace pib;
+
+/// How long a message that wants no answer may take to be delivered.
+priv const MCP_NOTE_MS: u64 = 15000
+
+struct McpPost {
+    priv http: HttpStream
+    /// The number of the message, or 0 for one that wants no answer.
+    id: u64
+    until_ms: u64
+    /// Of the stream of events: how much has been looked through, and the data of the event that is coming.
+    priv seen: u64 = 0
+    priv data: str = ""
+}
+
+/// What has come of a request.
+struct McpNews {
+    /// The messages of the server.
+    lines: Vec<str> = []
+    /// Nothing more comes, or nothing more is needed.
+    over: bool = false
+    session: str = ""
+    status: u64 = 0
+    /// Why there is no answer, when it is over and had to have one.
+    problem: str = ""
+}
+
+/// How the messages to one server go: what its greeting settled.
+struct McpWay {
+    url: str
+    headers: Vec<(str, str)>
+    session: str
+    /// The version that it speaks, or "" before the greeting.
+    version: str
+    stateless: bool
+    proxy: str
+}
+
+/// A value for a header, which can't end its line.
+priv fn header_text(value: str) -> str { std.text.replace(std.text.replace(value, "\r", ""), "\n", "").trim().clone() }
+
+/// Sends `line`, over the connection of `spare` if it can. The request starts with the first `read`.
+fn post_mcp(way: McpWay, line: str, move spare: Option<HttpStream>) -> McpPost needs { Sys } {
+    let doc: std.json.Value = j_parse(line) ?? .Null
+    let method: str = j_str_or(doc, "method", "")
+    let headers: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("user-agent", "pib/$VERSION")]
+    if way.version.len() > 0 { headers.push(("mcp-protocol-version", header_text(way.version))) }
+    if way.session.len() > 0 { headers.push(("mcp-session-id", header_text(way.session))) }
+    if way.stateless && method.len() > 0 {
+        headers.push(("mcp-method", method.clone()))
+        if method == "tools/call" && doc.get_view("params") is .Some(params) { headers.push(("mcp-name", header_text(j_str_or(params, "name", "")))) }
+    }
+    for h in way.headers { headers.push((h.0.clone(), header_text(h.1))) }
+    McpPost {
+        http: http_post(way.url, headers, line, move spare, way.proxy),
+        id: if method.len() > 0 { j_u64_or(doc, "id", 0) } else { 0 },
+        until_ms: mono_ms() + MCP_NOTE_MS,
+    }
+}
+
+/// Reads what there is, waiting at most `wait_ns`.
+fn McpPost.read(mut p: McpPost, wait_ns: u64) -> McpNews needs { Sys } {
+    let _ = p.http.poll(wait_ns)
+    let news: McpNews = McpNews { session: p.http.session.clone(), status: p.http.status }
+    let good: bool = p.http.status >= 200 && p.http.status < 300
+    if good && p.http.kind.starts_with("text/event-stream") {
+        loop {
+            match take_line_from(mut p.http.body, mut p.seen) {
+                .Some(line) => p.event_line(line, mut news),
+                .None => break,
+            }
+        }
+        if p.http.done {
+            p.event_line(std.text.from_utf8_lossy(p.http.body.view_of()), mut news)
+            p.event_line("", mut news)
+        }
+    } else if p.http.done && p.http.body.len() > 0 {
+        let text: str = std.text.from_utf8_lossy(p.http.body.view_of()).trim().clone()
+        if (j_parse(text) ?? .Null).is_object() && p.id > 0 { p.told(text, mut news) } else if !good { news.problem = brief(one_line(plain_text(text)), 300) }
+    }
+    if p.http.body.len() > ANSWER_LIMIT {
+        news.problem = "it wrote more than ${format_size(ANSWER_LIMIT)} at once"
+        news.over = true
+        return news
+    }
+    if news.over || !p.http.done { return news }
+    news.over = true
+    if p.http.error.len() > 0 { news.problem = p.http.error.clone() } else if !good { news.problem = refusal(p.http.status, news.problem) } else if news.problem.len() == 0 { news.problem = "it ended without an answer" }
+    news
+}
+
+/// Why a server that answered with `status` and `said` did not do what it was asked.
+priv fn refusal(status: u64, said: str) -> str {
+    let why: str = match status {
+        401 => "it wants to know who you are, with a key in its headers or by signing in, which pib can't do yet",
+        403 => "it does not let you in",
+        404 => "there is no MCP server at that address",
+        405 => "there is no MCP server at that address",
+        429 => "it has had too many requests",
+        _ => if status >= 300 && status < 400 { "it has moved to another address" } else { "it failed" },
+    }
+    "$why (HTTP $status)${if said.len() > 0 && !said.starts_with("<") { ": $said" } else { "" }}"
+}
+
+priv fn McpPost.event_line(mut p: McpPost, line: str, mut news: McpNews) {
+    if line.starts_with("data:") {
+        if p.data.len() > 0 { p.data.push("\n") }
+        p.data.push(line[(if line.starts_with("data: ") { 6 } else { 5 })..])
+    } else if line.len() == 0 && p.data.len() > 0 {
+        let data: str = std.mem.replace(mut p.data, "")
+        p.told(data, mut news)
+    }
+}
+
+/// Takes a message of the server. The one that answers is the last that matters.
+priv fn McpPost.told(p: McpPost, text: str, mut news: McpNews) {
+    let doc: std.json.Value = j_parse(text) ?? return
+    let failed: bool = doc.get_view("error") is .Some(_)
+    // What it says of a request that it did not take may come without its number.
+    let answers: bool = p.id > 0 && j_str(doc, "method") is .None && (j_u64_or(doc, "id", 0) == p.id || failed && j_u64_or(doc, "id", 0) == 0)
+    if answers && p.http.status >= 400 {
+        // The status says more than most of these messages do.
+        news.problem = if doc.get_view("error") is .Some(e) { brief(one_line(j_str_or(e, "message", "")), 300) } else { "" }
+        return
+    }
+    if answers { news.over = true }
+    news.lines.push(text.clone())
+}
+
+/// The connection, if it can take another request.
+fn McpPost.end(move p: McpPost, answered: bool) -> Option<HttpStream> needs { Sys } {
+    let McpPost { http, id: _, until_ms: _, seen: _, data: _ } = move p
+    http.keep(answered)
+}

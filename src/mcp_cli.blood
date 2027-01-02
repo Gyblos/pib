@@ -5,13 +5,16 @@ namespace pib;
 priv const MCP_VERBS: [str; 8] = ["list", "add", "allow", "check", "remove", "on", "off", "help"]
 priv const MCP_USAGE: str = "usage: pib mcp                                   the servers you have
        pib mcp add <name> -- <command> [args]    adds one that pib starts on this computer
+       pib mcp add <name> <https://...>          adds one at an address
        pib mcp allow <name>                      shows what it runs, asks you, and has it run from then on
        pib mcp check [name]                      starts it, and says which tools it has
        pib mcp off <name>, pib mcp on <name>     leaves it out for a while
        pib mcp remove <name>                     takes it off
 
-For add, before the --:
+For add, before the command or the address:
   --env NAME=value     a variable for it; --env 'NAME=$${OTHER}' takes the value of one of yours, and keeps it out of the file
+  --header 'Name: value'
+                       for one at an address, such as --header 'Authorization: Bearer $${EXA_API_KEY}'
   --about <text>       what it is for, which tells the model when to use it
   -l, --local          only for this project, in its .pib/mcp.json
 
@@ -35,6 +38,7 @@ priv struct McpWords {
     words: Vec<str> = []
     command: Vec<str> = []
     env: Vec<(str, str)> = []
+    headers: Vec<(str, str)> = []
     about: str = ""
     here: bool = false
     yes: bool = false
@@ -51,12 +55,17 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
         i += 1
         // What comes after the name is the command, with its own options.
         let named: bool = out.words.len() == 2 && out.words[0] == "add"
+        // An address is all there is of it.
+        if named && out.command.len() == 0 && is_address(arg) {
+            out.command = [arg]
+            continue
+        }
         if arg == "--" || named && !arg.starts_with("-") {
             if arg != "--" { out.command.push(arg) }
             for k in i..args.len() { out.command.push(args[k].clone()) }
             return out
         }
-        if arg == "--env" || arg == "-e" || arg == "--about" || arg == "--description" {
+        if arg == "--env" || arg == "-e" || arg == "--header" || arg == "-H" || arg == "--url" || arg == "--about" || arg == "--description" {
             if i >= args.len() {
                 out.problem = "$arg needs a value"
                 return out
@@ -65,6 +74,19 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
             i += 1
             if arg.ends_with("about") || arg.ends_with("description") {
                 out.about = value
+                continue
+            }
+            if arg == "--url" {
+                out.command = [value]
+                continue
+            }
+            if arg == "--header" || arg == "-H" {
+                let colon: u64 = find_at(value, ":", 0) ?? 0
+                if colon == 0 {
+                    out.problem = "$arg is written as 'Name: value'"
+                    return out
+                }
+                out.headers.push((value[0..colon].trim().clone(), value[colon + 1..].trim().clone()))
                 continue
             }
             let at: u64 = find_at(value, "=", 0) ?? 0
@@ -141,7 +163,10 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs { Sys } {
     if w.here && !config.trusted() { return complain("This folder is not trusted, so its servers don't count. --approve trusts it this time, and /trust yes from now on") }
-    let m: McpServer = match new_mcp(config.dir, if w.here { cwd } else { "" }, w.words[1], w.command, w.env, w.about, cwd) {
+    let far: bool = is_address(w.command[0])
+    if far && w.env.len() > 0 { return complain("--env is for one that runs on this computer. One at an address has --header") }
+    if !far && w.headers.len() > 0 { return complain("--header is for one at an address. One that runs on this computer has --env") }
+    let m: McpServer = match new_mcp(config.dir, if w.here { cwd } else { "" }, w.words[1], w.command, if far { w.headers } else { w.env }, w.about, cwd) {
         .Ok(one) => one,
         .Err(why) => return complain(why),
     }
@@ -158,7 +183,6 @@ priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs
 
 priv fn allow_mcp_here(config: Config, m: McpServer, yes: bool) -> u8 needs { Sys } {
     if m.state == .Wrong { return complain("${m.name} can't run: ${m.problem}") }
-    if m.state == .Remote { return complain("pib can't use servers at an address yet, only programs that it starts here") }
     let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
     if !yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
         let _ = out_line("It stays out, and has not run")
@@ -189,7 +213,7 @@ priv fn check_mcp(config: Config, set: McpSet, name: str) -> u8 needs { Sys } {
             .None => "There is no MCP server called ${plain_text(name)}. pib mcp lists them",
         })
     }
-    let servers: McpServers = McpServers { secrets: config.settings.secret_env.clone() }
+    let servers: McpServers = McpServers { secrets: config.settings.secret_env.clone(), proxy: config.settings.network.proxy.clone() }
     for m in which {
         let args: std.json.Value = j_parse("{\"server\":${j_quote(m.name)},\"search\":\"\"}") ?? .Null
         servers.ask(set, "", m.name, MCP_LOOK, args)
@@ -225,7 +249,6 @@ fn mcp_state_text(m: McpServer) -> str {
         .New => "not allowed yet",
         .Changed => "changed since you allowed it",
         .Off => "off",
-        .Remote => "at an address, which pib can't use yet",
         .Wrong => m.problem.clone(),
     }
 }
@@ -252,7 +275,9 @@ test "what follows the name of a server is its command" {
     let w: McpWords = mcp_words(words("mcp add -l --env A=b=c files -- npx -y @x/y --env no"))
     assert w.here && w.words == ["add", "files"] && std.text.join(w.command, " ") == "npx -y @x/y --env no"
     assert w.env.len() == 1 && w.env[0].0 == "A" && w.env[0].1 == "b=c"
+    let far: McpWords = mcp_words(words("mcp add exa https://e.dev/mcp --header K:v:w --yes"))
+    assert far.command == ["https://e.dev/mcp"] && far.headers.len() == 1 && far.headers[0].1 == "v:w" && far.yes
     assert std.text.join(mcp_words(words("mcp add files npx -y --yes")).command, " ") == "npx -y --yes"
-    assert mcp_words(words("mcp add files --env A")).problem.len() > 0 && mcp_words(words("mcp add --url x")).problem.len() > 0
+    assert mcp_words(words("mcp add files --env A")).problem.len() > 0 && mcp_words(words("mcp add --odd x")).problem.len() > 0
     assert mcp_arguments(words("mcp")) && mcp_arguments(words("mcp add x")) && !mcp_arguments(words("mcp servers are what?")) && !mcp_arguments(words("explain mcp"))
 }

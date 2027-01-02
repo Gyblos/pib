@@ -74,7 +74,7 @@ The magic words are optional: ask for threads, and the model decides how to spli
 - **Careful with your money and your computer.** `--max-cost 5` pauses everything once about 5 dollars are spent, and pib [asks](docs/usage.md#project-trust) before it follows the instructions of a folder that is new to you.
 - **Yours to change.** Ask for a plugin, "make me a plugin that stops forced pushes", and allow it after seeing what it can reach ([how](docs/plugins.md)). pib also carries its own source, and [builds a changed copy of itself](docs/usage.md#its-own-documentation-and-source).
 
-It comes from [pi](https://github.com/earendil-works/pi): it keeps pi's session files, settings, skills and prompt templates, and can run your installed pi in every thread. If you want a mature agent with MCP servers at an address, a GitHub Copilot login or extensions that change the screen, use pi. See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
+It comes from [pi](https://github.com/earendil-works/pi): it keeps pi's session files, settings, skills and prompt templates, and can run your installed pi in every thread. If you want a mature agent with MCP servers that you sign in to, a GitHub Copilot login or extensions that change the screen, use pi. See [what pib does not have](docs/pi-compatibility.md#not-ported-yet).
 
 ## Documentation
 

@@ -36,6 +36,9 @@ pub struct HttpStream {
     pub retry_after_ms: u64 = 0
     /// The kind of error, which AWS says in a header.
     pub error_type: str = ""
+    /// What the body is, in lower case, and the session that an MCP server gives.
+    pub kind: str = ""
+    pub session: str = ""
 }
 
 /// Servers and routers drop idle connections, some without telling, so an older one is not trusted.
@@ -361,6 +364,8 @@ priv fn parse_head(mut s: HttpStream) {
                 s.length_left = try { Option.Some(std.text.parse_u64(v)?) } catch { _ => .None }
             }
             if header_value(line, "x-amzn-errortype") is .Some(v) { s.error_type = std.text.split(v, ":")[0].clone() }
+            if header_value(line, "content-type") is .Some(v) { s.kind = std.text.ascii_lower_str(v) }
+            if header_value(line, "mcp-session-id") is .Some(v) { s.session = v }
             if header_value(line, "retry-after-ms") is .Some(v) {
                 s.retry_after_ms = std.text.parse_u64(v) ?? s.retry_after_ms
             }

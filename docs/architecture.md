@@ -39,7 +39,7 @@ flowchart LR
 | Hub | Threads and their tools, and what the threads at work are: the block, who needs the user, what each did | `hub` `hub_pool` `hub_mail` `hub_ledger` `pause` `hub_tools` `hub_route` `watch` `bell` `thread_life` `orders` `swarm` `grind*` `delusional*` `thread_tools` `word_tools` `pi_engine` `hub_state` `crew_state` `crew_ledger` `pulse` |
 | Session | The agent loop, the saved conversation, summaries, settings, trust | `rpc` `agent` `session*` `compaction` `prompt` `skills` `references` `trust` `config` `message` `events` `aside` |
 | Plugins | [What the user adds](plugins.md): what is allowed, compiling it, one program for each question, and those that stay | `plugins` `plugin_*` `agent_plugins` `hub_plugins` `plugins_tui` |
-| MCP | [Servers](mcp.md) that the user allows, and talking to them. Under a hub it has them, one of each for all its sessions | `mcp` `mcp_run` `agent_mcp` `hub_mcp` `mcp_cli` `mcp_view` |
+| MCP | [Servers](mcp.md) that the user allows, and talking to them. Under a hub it has them, one of each for all its sessions | `mcp` `mcp_run` `mcp_http` `agent_mcp` `hub_mcp` `mcp_cli` `mcp_view` |
 | Tools | `bash` `read` `write` `edit` `grep` `find` `ls` | `tools` `guard` `bash` `edit` `search` `diff` `truncate` `ignore` |
 | Models | One request format for each API, over one HTTP client | `llm` `anthropic` `openai_chat` `responses` `google` `mistral` `bedrock` `http` `curl` `catalog_data` `accounts` `plans` `signin` `chatgpt` `rsa` |
 

@@ -16,6 +16,7 @@ fn Hub.mcp_now(mut h: Hub) -> McpSet needs { Sys } {
     if h.mcp.dir.len() == 0 || h.mcp.place != place {
         h.mcp = mcp_set(h.config.dir, h.config.home, place)
         h.servers.secrets = h.config.settings.secret_env.clone()
+        h.servers.proxy = h.config.settings.network.proxy.clone()
         h.servers.keep(h.mcp)
     } else if h.mcp.refresh() { h.servers.keep(h.mcp) }
     h.watch_mcps()
@@ -39,19 +40,19 @@ fn Hub.look_at_mcp(mut h: Hub, name: str) needs { Sys } {
 }
 
 /// Ends server `name`, which starts again the next time that somebody needs it.
-fn Hub.stop_mcp(mut h: Hub, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Poll } {
+fn Hub.stop_mcp(mut h: Hub, name: str) needs { Sys } {
     h.servers.stop(name)
     h.watch_mcps()
 }
 
 /// The call `call_id` of session `i` is over, whoever ended it.
-fn end_mcp_call(mut h: Hub, i: u64, call_id: str) needs { std.sys.Process } {
+fn end_mcp_call(mut h: Hub, i: u64, call_id: str) needs { Sys } {
     if h.servers.idle() { return }
     h.servers.drop(mcp_key(h.threads[i].id, call_id))
 }
 
 /// Session `i` is gone, and nobody waits for what it asked.
-fn forget_mcp(mut h: Hub, i: u64) needs { std.sys.Process } { h.servers.drop_all("${h.threads[i].id}\n") }
+fn forget_mcp(mut h: Hub, i: u64) needs { Sys } { h.servers.drop_all("${h.threads[i].id}\n") }
 
 /// Goes on with the servers, and takes their answers to whoever asked.
 fn step_mcps(mut h: Hub) needs { Sys } {
