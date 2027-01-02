@@ -2,6 +2,10 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
+## Unreleased
+
+- **Delegate an investigation or review.** A read-only specialist can share evidence for other threads to watch. The parent can accept a finding or ask for a revision. [How to use the shared pool](threads.md#the-conductor-and-the-shared-pool)
+
 ## 0.1.4-alpha (2027-01-02)
 
 ### New

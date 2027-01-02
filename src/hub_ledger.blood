@@ -284,6 +284,7 @@ fn hub_record(mut h: Hub, i: u64) needs { std.sys.Fs, std.sys.Stdio } {
     w.field_str("parent", t.parent)
     w.field_u64("depth", t.depth)
     w.field_str("task", t.task)
+    if t.specialist.len() > 0 { w.field_str("specialist", t.specialist) }
     w.field_str("status", t.status.text())
     if t.of_grind { w.field_bool("grind", true) }
     if t.part.len() > 0 { w.field_str("part", t.part) }
@@ -376,6 +377,7 @@ fn load_record(mut h: Hub) needs { Sys } {
         }
         let id: str = j_str_or(doc, "id", "")
         if id == "main" { read_kept(mut h.threads[0], doc) }
+        if id == "publication" { restore_publication(mut h, doc) }
         if id == "notes" { h.asides = text_list(doc, "notes") ?? [] }
         if !id.starts_with("t") { continue }
         let thread: Thread = Thread {
@@ -384,6 +386,7 @@ fn load_record(mut h: Hub) needs { Sys } {
             parent: j_str_or(doc, "parent", "main"),
             depth: j_u64_or(doc, "depth", 1),
             task: j_str_or(doc, "task", ""),
+            specialist: j_str_or(doc, "specialist", ""),
             status: recorded_status(j_str_or(doc, "status", "")),
             of_grind: j_bool_or(doc, "grind", false),
             part: j_str_or(doc, "part", ""),

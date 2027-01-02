@@ -27,6 +27,29 @@ fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
         answer(mut h, i, call_id, why, true)
         return
     }
+    if h.threads[i].specialist.len() > 0 && !specialist_tool(tool) {
+        answer(mut h, i, call_id, "Specialists can only inspect and publish.", true)
+        return
+    }
+    if tool == POOL_GATE {
+        let problem: str = pending_publication(h, i)
+        answer(mut h, i, call_id, problem, problem.len() > 0)
+        return
+    }
+    let blocking: bool = tool == "thread_wait" || starts_work(tool) || tool == "thread_pool" && j_str_or(args, "op", "") == "watch"
+    if blocking && h.threads[i].wait is .Some(_) {
+        answer(mut h, i, call_id, "A wait is already pending. Use its result before waiting again.", true)
+        return
+    }
+    if tool == "thread_pool" { return tool_pool(mut h, i, call_id, args) }
+    if tool == "thread_delegate" {
+        let role: str = j_str_or(args, "role", "")
+        if runs_pi(h.options) || role != "research" && role != "verify" || !h.can_swarm("thread_spawn") {
+            answer(mut h, i, call_id, "A native thread with role research or verify is required.", true)
+            return
+        }
+        return delegate_specialist(mut h, i, call_id, role, args)
+    }
     if is_mcp_tool(tool) { return tool_mcp(mut h, i, call_id, tool, args) }
     if tool == "thread_spawn" {
         tool_spawn(mut h, i, call_id, args)
@@ -91,6 +114,7 @@ pub fn Hub.session_files(h: Hub) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
 
 /// Ends every thread, before the main session moves to another conversation.
 pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
+    h.publications = []
     h.swarm = .None
     if h.capped.len() > 0 {
         park_grind(mut h, "the session was left")
@@ -153,6 +177,7 @@ pub fn Hub.describe_threads(h: Hub) -> str {
         let t: view Thread = h.threads[i]
         let line: str = std.text.repeat("  ", if t.depth > 0 { t.depth - 1 } else { 0 })
         line.push("${t.id} \"${t.name}\" [${t.state()}]")
+        if t.specialist.len() > 0 { line.push(" [${t.specialist}, read only]") }
         if t.activity.len() > 0 { line.push(" ${t.activity}") }
         line.push(" - ${brief(t.task, 100)}")
         lines.push(line)
@@ -310,6 +335,10 @@ fn step_jobs(mut h: Hub) needs { Sys } {
 }
 
 fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    start_assignment(mut h, i, call_id, args, "")
+}
+
+fn start_assignment(mut h: Hub, i: u64, call_id: str, args: std.json.Value, role: str) needs { Sys } {
     if i == 0 && h.order is .Some(_) {
         let way: SwarmWay = if h.order is .Some(o) { o.way } else { .Swarm }
         answer(mut h, i, call_id, match way {
@@ -325,6 +354,7 @@ fn tool_spawn(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sy
         return
     }
     let k: u64 = enlist_thread(mut h, i, args)
+    h.threads[k].specialist = role.clone()
     if i == 0 { question_taken(mut h, k, true, j_str_or(args, "question", "")) }
     settle_thread(mut h, k, i, call_id, j_str_or(args, "context", "fresh") == "fork")
 }
@@ -494,14 +524,23 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         answer(mut h, i, call_id, "That is this session", true)
         return
     }
+    if !can_deliver(mut h, i, t, call_id) { return }
+    send_to_thread(mut h, i, t, call_id, message, j_str_or(args, "question", ""), j_str_or(args, "mode", "steer"))
+}
+
+fn can_deliver(mut h: Hub, i: u64, t: u64, call_id: str) -> bool needs { Sys } {
     if h.tried(t) {
         answer(mut h, i, call_id, "That try is over and its folder is gone. thread_read tells what it did.", true)
-        return
+        return false
     }
     if h.homeless(t) {
         answer(mut h, i, call_id, "Not sent: $HOMELESS", true)
-        return
+        return false
     }
+    true
+}
+
+fn send_to_thread(mut h: Hub, i: u64, t: u64, call_id: str, message: str, question: str, mode: str) needs { Sys } {
     let sender: str = if h.threads[t].id == h.threads[i].parent {
         "your thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     } else if h.threads[i].id == h.threads[t].parent {
@@ -509,11 +548,11 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     } else {
         "thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     }
-    if i == 0 { question_taken(mut h, t, false, j_str_or(args, "question", "")) }
+    if i == 0 { question_taken(mut h, t, false, question) }
     // Whoever sent it waits for an answer, whatever the user is talking about with it.
     h.threads[t].owes = true
     let body: str = "[Message from $sender]\n$message"
-    let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
+    let behavior: str = if mode == "follow_up" { "followUp" } else { "steer" }
     let later: str = ""
     if h.threads[t].wait is .Some(_) {
         session_prompt(mut h, t, body, "steer")
@@ -545,7 +584,7 @@ fn tool_read(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { std
 }
 
 /// Whether session `k` can't finish before session `i` does: it waits for it, or has a thread that does.
-priv fn ends_after(h: Hub, k: u64, i: u64, mut seen: Vec<u64>) -> bool {
+fn ends_after(h: Hub, k: u64, i: u64, mut seen: Vec<u64>) -> bool {
     if k == i || is_ancestor(h, k, i) { return true }
     if seen.contains(k) || !h.threads[k].status.unfinished() { return false }
     seen.push(k)

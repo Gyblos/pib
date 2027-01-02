@@ -1,0 +1,43 @@
+cell,task,client,arm,group,result,green,passed,failed,missing,exit,error,seconds,usd,calls,responses,tools,files,spawn_requests,finish_requests,warp_calls,pool_calls,pib_sessions,visible_river_threads
+"[0, 'pib', 'delegate']",django__django-11885,pib,delegate,Verified,fail,0,42,2,0,0,,68.29,0.00820052,15,15,17,1,1,,0,2,2,
+"[0, 'pib', 'solo']",django__django-11885,pib,solo,Verified,pass,1,44,0,0,0,,65.57,0.01138261,12,12,11,1,0,,0,0,1,
+"[0, 'pib', 'team']",django__django-11885,pib,team,Verified,no patch,0,,,,0,,109.59,0.01903669,25,25,29,0,2,,0,10,3,
+"[0, 'river', 'delegate']",django__django-11885,river,delegate,Verified,pass,1,44,0,0,0,,113.03,0.0211391,17,17,18,1,2,1,6,0,,1
+"[0, 'river', 'solo']",django__django-11885,river,solo,Verified,pass,1,44,0,0,0,,55.05,0.01288902,9,9,8,2,0,0,0,0,,1
+"[0, 'river', 'team']",django__django-11885,river,team,Verified,fail,0,42,2,0,0,,120.95,0.02996796,29,29,33,1,8,2,14,0,,1
+"[1, 'pib', 'delegate']",django__django-14631,pib,delegate,Verified,fail,0,117,2,0,0,,77.14,0.0084778,13,13,17,2,1,,0,2,,
+"[1, 'pib', 'solo']",django__django-14631,pib,solo,Verified,pass,1,119,0,0,0,,26.74,0.00300142,6,6,8,2,0,,0,0,,
+"[1, 'pib', 'team']",django__django-14631,pib,team,Verified,fail,0,117,2,0,0,,109.29,0.01414083,23,23,29,2,2,,0,9,,
+"[1, 'river', 'delegate']",django__django-14631,river,delegate,Verified,pass,1,119,0,0,2,,85.51,0.01856825,22,22,22,2,,,7,0,,1
+"[1, 'river', 'solo']",django__django-14631,river,solo,Verified,fail,0,117,2,0,0,,32.23,0.01142513,6,6,8,2,,,0,0,,1
+"[1, 'river', 'team']",django__django-14631,river,team,Verified,fail,0,117,2,0,0,,104.75,0.02563395,25,25,29,2,,,9,0,,1
+"[2, 'pib', 'delegate']",django__django-15629,pib,delegate,Verified,fail,0,116,1,0,0,,38.24,0.01169686,9,9,12,1,1,,0,2,2,
+"[2, 'pib', 'solo']",django__django-15629,pib,solo,Verified,fail,0,116,1,0,0,,27.27,0.00307832,7,7,6,1,0,,0,0,1,
+"[2, 'pib', 'team']",django__django-15629,pib,team,Verified,fail,0,116,1,0,0,,87.32,0.01021788,25,25,34,1,2,,0,13,3,
+"[2, 'river', 'delegate']",django__django-15629,river,delegate,Verified,fail,0,115,2,0,0,,128.48,0.02635471,26,26,27,1,2,1,8,0,,1
+"[2, 'river', 'solo']",django__django-15629,river,solo,Verified,fail,0,116,1,0,0,,52.82,0.01054084,11,11,10,2,0,0,0,0,,1
+"[2, 'river', 'team']",django__django-15629,river,team,Verified,fail,0,115,2,0,0,,201.23,0.04655221,43,43,46,1,4,2,13,0,,1
+"[5, 'pib', 'delegate']",django__django-16560,pib,delegate,Verified,fail,0,70,4,0,0,,60.18,0.00887969,14,14,14,2,1,,0,2,2,
+"[5, 'pib', 'solo']",django__django-16560,pib,solo,Verified,fail,0,72,2,0,0,,15.56,0.00277292,3,3,3,1,0,,0,0,1,
+"[5, 'pib', 'team']",django__django-16560,pib,team,Verified,fail,0,70,4,0,0,,79.19,0.01488056,18,18,21,2,2,,0,7,3,
+"[5, 'river', 'delegate']",django__django-16560,river,delegate,Verified,pass,1,74,0,0,0,,102.96,0.02488674,23,23,24,2,2,1,7,0,,1
+"[5, 'river', 'solo']",django__django-16560,river,solo,Verified,fail,0,72,2,0,0,,28.91,0.00541393,5,5,4,1,0,0,0,0,,1
+"[5, 'river', 'team']",django__django-16560,river,team,Verified,fail,0,72,2,0,0,,112.58,0.02555107,22,22,27,2,6,2,10,0,,1
+"[10, 'pib', 'delegate']",custom-django-10,pib,delegate,5-6 modules,pass,1,13,0,0,0,,47.55,0.00920447,10,10,16,5,1,,0,2,2,
+"[10, 'pib', 'solo']",custom-django-10,pib,solo,5-6 modules,pass,1,13,0,0,0,,18.7,0.00311335,4,4,3,5,0,,0,0,1,
+"[10, 'pib', 'team']",custom-django-10,pib,team,5-6 modules,pass,1,13,0,0,0,,96.46,0.01470131,30,30,46,5,2,,0,15,3,
+"[10, 'river', 'delegate']",custom-django-10,river,delegate,5-6 modules,pass,1,13,0,0,0,,82.72,0.02056425,20,20,26,5,3,1,8,0,,1
+"[10, 'river', 'solo']",custom-django-10,river,solo,5-6 modules,pass,1,13,0,0,0,,28.75,0.00575288,5,5,4,5,0,0,0,0,,1
+"[10, 'river', 'team']",custom-django-10,river,team,5-6 modules,pass,1,13,0,0,0,,109.26,0.02512858,22,22,27,5,4,2,10,0,,1
+"[11, 'pib', 'delegate']",custom-django-11,pib,delegate,5-6 modules,pass,1,10,0,0,0,,46.08,0.00903684,10,10,20,6,1,,0,3,2,
+"[11, 'pib', 'solo']",custom-django-11,pib,solo,5-6 modules,pass,1,10,0,0,0,,21.97,0.00259965,4,4,3,6,0,,0,0,1,
+"[11, 'pib', 'team']",custom-django-11,pib,team,5-6 modules,pass,1,10,0,0,0,,83.32,0.01914147,22,22,37,6,2,,0,15,3,
+"[11, 'river', 'delegate']",custom-django-11,river,delegate,5-6 modules,pass,1,10,0,0,0,,58.69,0.01339695,17,17,18,6,2,1,7,0,,1
+"[11, 'river', 'solo']",custom-django-11,river,solo,5-6 modules,pass,1,10,0,0,0,,89.72,0.00600742,7,7,5,6,0,0,0,0,,1
+"[11, 'river', 'team']",custom-django-11,river,team,5-6 modules,pass,1,10,0,0,0,,85.09,0.01997284,20,20,24,6,4,2,10,0,,1
+"[12, 'pib', 'delegate']",custom-django-12,pib,delegate,15 modules,pass,1,16,0,0,0,,43.69,0.01153075,7,7,21,15,1,,0,2,2,
+"[12, 'pib', 'solo']",custom-django-12,pib,solo,15 modules,pass,1,16,0,0,0,,53.99,0.00721749,11,11,10,15,0,,0,0,1,
+"[12, 'pib', 'team']",custom-django-12,pib,team,15 modules,pass,1,16,0,0,0,,72.99,0.00994371,16,16,28,15,2,,0,0,3,
+"[12, 'river', 'delegate']",custom-django-12,river,delegate,15 modules,pass,1,16,0,0,0,,108.98,0.02440902,18,18,19,15,2,1,7,0,,1
+"[12, 'river', 'solo']",custom-django-12,river,solo,15 modules,pass,1,16,0,0,0,,63.01,0.01420336,11,11,11,15,0,0,0,0,,1
+"[12, 'river', 'team']",custom-django-12,river,team,15 modules,pass,1,16,0,0,0,,126.93,0.03027489,31,31,31,15,4,2,10,0,,1

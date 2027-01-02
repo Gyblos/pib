@@ -42,6 +42,8 @@ fn recorded_status(text: str) -> ThreadStatus {
 
 /// A `thread_wait` call that has not been answered.
 struct Wait {
+    publication: bool = false
+    after: u64 = 0
     call_id: str
     ids: Vec<str>
     deadline_ms: u64

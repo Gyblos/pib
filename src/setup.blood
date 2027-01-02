@@ -565,6 +565,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     plugins.wants = wished_tools(o, config.settings)
     let tools: Vec<ToolSpec> = chosen_tools(o, config.settings, plugins)?
     let under_hub: bool = o.mode == "rpc" && env_get("PIB_HUB") is .Some(_)
+    let role: str = if under_hub { env_get("PIB_SPECIALIST") ?? "" } else { "" }
     let can_spawn: bool = under_hub && hub_depth("PIB_DEPTH", 0) < hub_depth("PIB_MAX_DEPTH", 2)
     // Only the user asks for these, with a word, and does so in the main session. They are not in the
     // system prompt, which stays the same when they come.
@@ -573,17 +574,26 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
         for t in thread_specs() {
             let word: bool = starts_work(t.name)
             if word && hub_depth("PIB_DEPTH", 0) > 0 || names_tool(comma_list(o.exclude_tools), t.name) { continue }
+            if t.name == "thread_delegate" && (!can_spawn || names_tool(comma_list(o.exclude_tools), "thread_spawn") || names_tool(comma_list(o.exclude_tools), "thread_pool")) { continue }
             if !can_spawn && (word || t.name == "thread_spawn") { continue }
             if word { kept.push(t.clone()) } else { tools.push(if hub_depth("PIB_DEPTH", 0) > 0 { t.for_thread() } else { t.clone() }) }
         }
     }
+    if role.len() > 0 { tools.retain({ t => specialist_tool(t.name) }) }
     let system: str = build_system_prompt(o, config, cwd, tools)
+    if role.len() > 0 {
+        system.push("\nYour role is read-only $role. Inspect source independently. Before reporting, use thread_pool op evidence, empty author and receipt, revision 1 then increment. Body is a JSON object encoded as text with nonempty strings: cause (against the requirement), references (file and symbol), callers, input (distinguishing case), expected, uncertainty. Mark unknowns explicitly. Never claim to have run tests.")
+    }
     let settings: Settings = config.settings.clone()
     // A request already says what they do, and the prompt stays the same without them.
     for t in plugins.tools() { tools.push(t.clone()) }
     let mcp: McpSet = if o.no_mcp { McpSet {} } else { mcp_for(config, cwd) }
     for t in mcp.specs(plugins.wants) { tools.push(t.clone()) }
+    if role.len() > 0 { tools.retain({ t => specialist_tool(t.name) }) }
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
+    agent.specialist = role.len() > 0
+    // A resumed session may already have dependencies in the hub ledger.
+    agent.pool_gate = under_hub && agent.session.context_count() > 0 && env_get("PIB_POOL_GATE") is .Some(_)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
     if agent.model.is_missing() { agent.thinking = thinking } else if agent.session.context_count() == 0 { agent.session.append_model_change(agent.model.provider, agent.model.id) }
