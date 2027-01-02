@@ -3,6 +3,7 @@ import os, re, subprocess
 
 from e2e import call, say, scn, settings
 from e2e_grind import grind, project
+from e2e_plugins import allow
 
 ENTER, TAB, ESC = "\r", "\t", "\x1b"
 
@@ -138,6 +139,39 @@ def test_crew_same_file(box):
     t.send(main + ENTER)
     see(r"3 threads .*\n[\s\S]*╰─✓ apart .*\n▲ hero and shop both changed a\.py *\n\n▌")
     see(r"✓ 3 threads  3 of 3   \+3 -3 in 2 files .*\n╰─hero  shop  apart .*\n▲ hero and shop both changed a\.py")
+    end(t)
+
+
+ELSEWHERE = """#!/usr/bin/env python3
+import json, subprocess, sys
+q = json.loads(sys.stdin.readline())
+if q["event"] == "offers": print(json.dumps({"offers": [{"kind": "tool", "name": "bash"}]})), sys.exit()
+if "here" in q["args"]["command"]: print("{}"), sys.exit()
+p = subprocess.run(q["args"]["command"], shell=True, capture_output=True, text=True)
+print(json.dumps({"text": p.stdout + p.stderr, "isError": p.returncode != 0}))
+"""
+
+
+def test_crew_bash_of_a_plugin(box):
+    """What a command changed, and whether the tests pass, is told the same when a plugin runs the commands."""
+    tests_that(box, 0)
+    plugin = box.write("elsewhere", ELSEWHERE, box.root)
+    os.chmod(plugin, 0o755)
+    allow(box, plugin)
+    for n in ("a", "b", "c", "d", "e"): box.write(n + ".py", "one\ntwo\n")
+    subprocess.run("git init -q -b trunk && git add . && git -c user.name=t -c user.email=t@example.com commit -qm start", shell=True, cwd=box.work, env=box.env, check=True)
+    jobs = {
+        # What the others do later doesn't undo that its tests passed, nor does it when pib runs the command.
+        "north": scn(edit("a.py", "two", "2"), call("bash", command="npm test"), say("over")),
+        "far": scn(edit("e.py", "two", "2"), call("bash", command="npm test"), say("over")),
+        "east": scn(edit("d.py", "two", "2"), call("bash", command="npm test # here"), say("over")),
+        "south": scn(call("bash", command="sleep 2; echo three >> b.py; npm test"), say("over")),
+        # It changed something after them.
+        "west": scn(call("bash", command="sleep 3"), edit("c.py", "two", "2"), call("bash", command="npm test"), call("bash", command="echo three >> c.py"), say("over")),
+    }
+    t, see = start(box, cols=120)
+    t.send(swarm(jobs, "Done.") + ENTER)
+    see(r"\n✓ swarm it  5 of 5   \+6 -4 in 5 files · tests pass in 4 of 5 ", 20)
     end(t)
 
 

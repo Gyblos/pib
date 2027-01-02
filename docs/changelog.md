@@ -15,6 +15,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - With `grep`, `find` and `ls` on, or plugins with many optional parameters, Claude models up to 5.5 refused the first request of each session, and after that no tool had its arguments checked. Now the request fits, and only the tools that are too many go unchecked. ([#101](https://github.com/gilbertsahumada/pib/pull/101))
 - A swarm with a file as the folder of one agent started the others and lost that one. Now none starts, and the model is told why. ([#101](https://github.com/gilbertsahumada/pib/pull/101))
 - `/max-cost` written as soon as pib opens was accepted for a model whose price is not known, and could not be kept. Now pib says so and goes back to the limit there was. ([#102](https://github.com/gilbertsahumada/pib/pull/102))
+- With a plugin that runs the commands, such as `sandbox`, a swarm said "tests pass in 2 of 8" when all eight had passed, and left out the files that their commands changed. ([#106](https://github.com/gilbertsahumada/pib/pull/106))
 
 ## 0.1.3-alpha (2027-01-01)
 
