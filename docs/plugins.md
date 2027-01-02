@@ -58,6 +58,7 @@ With it, pib asks you and shows the command. In a thread it is the same: the thr
 | [`branch`](../examples/plugins/branch.blood) | Shows the branch and how many files changed under the box, and stays running |
 | [`todo`](../examples/plugins/todo.blood) | A list for the model, and `/todos` for you |
 | [`web`](../examples/plugins/web.blood) | [Searches the web](#search-the-web) and reads its pages |
+| [`sandbox`](../examples/plugins/sandbox.py) | Runs the commands of the model [in a sandbox](#run-commands-in-a-sandbox): Docker, InstaBox or Daytona |
 | [`package-manager`](../examples/plugins/package-manager.ts) | Stops `npm install` in a project of pnpm, Yarn or Bun. It is [in TypeScript](#in-typescript) |
 
 ```sh
@@ -141,6 +142,42 @@ Change `SEARCH`, `READ`, the name of the key, the body that `answer` writes, and
 
 They take the key in the same header, but **they answer in JSON, not in text**. The model can read that as it comes; taking only the fields that matter costs fewer tokens. What `refusal` knows of errors is Context.dev's: with the others it still tells a limit (429) and a wrong key (401) by their number. Have one of them at a time: each adds its tools to every request.
 
+## Run commands in a sandbox
+
+With [`sandbox`](../examples/plugins/sandbox.py) the commands of the model, in the main session and in every thread, run in a container or on another machine, and not on your computer. It needs `python3` and `git`:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/gilbertsahumada/pib/main/examples/plugins/sandbox.py
+chmod +x sandbox.py
+pib plugins allow sandbox.py
+docker pull node:24
+```
+
+Set where they run before you start pib:
+
+| `PIB_SANDBOX` | Needs | The first command | Each one after it adds about |
+|---|---|---|---|
+| `docker`, or nothing | Docker, and an image with `bash` and `git`: `node:24`, or yours in `PIB_SANDBOX_IMAGE` | 6 s | 0.8 s |
+| `daytona` | `DAYTONA_API_KEY`, of [Daytona](https://www.daytona.io) | 13 s | 1 s |
+| `instabox` | `INSTABOX_API_KEY`, of [InstaBox](https://instabox.sh) | 23 s | 2.5 s |
+
+Those times are of one run with this repository, 364 files, from a Mac on 1 January 2027.
+
+**Your files stay in your folder.** pib reads and edits them there, as always. Before each command, what changed in the folder goes to the sandbox, and after it, what changed in the sandbox comes back. So `/diff`, `/apply` and your editor work as before.
+
+- **What git ignores goes neither way**, such as `.env` or `node_modules`: the agent installs its own there, and can't read yours here. Everything else in the project goes, so with a service it leaves your computer, and so do its last 50 commits.
+- **The model reads nothing outside of the project here**, but for your skills and the folders that you name in `PIB_SANDBOX_READ`, with `:` between them. Put [saved references](usage.md#references) there too if it has to read them.
+- **A commit made there stays there.** Its files come back without the commit, and the model is told.
+- **A command that deletes most of the project** does not delete it here.
+- **Each project has one sandbox**, for all its threads and worktrees. They don't get in each other's files, but it does not keep one thread from another.
+- **It goes by itself** when nobody has used it for half an hour; on InstaBox it is paused then, and deleted after two hours. `/sandbox` says which one there is, and `/sandbox stop` deletes it. The next command makes another.
+- **A command can take ten minutes at most.** A server can stay in the background.
+- **Its network is open.** With Docker, `PIB_SANDBOX_DOCKER="--network none"` closes it. Any other option of `docker run` can go there too.
+
+**What it does not do.** What comes back is code that an agent wrote: look at it before you run it on your computer. Your own commands with `!`, and [those that pib runs by itself](#what-keeps-you-safe), still run here. And a container shares the kernel of its computer, so for code that you distrust a machine of a service keeps it further away.
+
+For another provider, add a class with `create`, `run` and `delete` to the file. `Docker` is the shortest one.
+
 ## Do the work of pib's tools
 
 A plugin can offer a tool called `read`, `bash`, `edit`, `write`, `grep`, `find` or `ls`. Then it does that work in pib's place: in a container, on another computer, or with a check of its own. The model is told nothing new: it has the same tool, with the same description.
@@ -202,7 +239,7 @@ Most plugins are started for each question. One that offers `stay()` is started 
 
 **It sees the calls of the model, not what pib runs by itself.** Those include the tools for threads: a look at `thread_spawn` or at `*` sees them. But the check and the measurement of `grind it` and `delusional`, and the proof of a doubter, are commands that a model wrote and pib runs. Of these a plugin only sees what is in the calls to `thread_grind`, `thread_delusional` and `thread_pick`, and never a proof.
 
-**None of this is a sandbox.** `bash` can write any of your files, those of plugins included. And a plugin that looks for words in a command stops mistakes, not someone who wants to get around it.
+**None of this is a sandbox**: that is [another plugin](#run-commands-in-a-sandbox). `bash` can write any of your files, those of plugins included. And a plugin that looks for words in a command stops mistakes, not someone who wants to get around it.
 
 ## What it costs
 

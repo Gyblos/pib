@@ -81,6 +81,10 @@ jobs:
           npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@$PI_VERSION"
           echo "PI=$RUNNER_TEMP/pi/node_modules/.bin/pi" >> "$GITHUB_ENV"
 
+      - name: Get what the sandbox of the tests is made of
+        if: matrix.part && runner.os == 'Linux'
+        run: docker pull -q buildpack-deps:bookworm-scm && echo "PIB_SANDBOX_IMAGE=buildpack-deps:bookworm-scm" >> "$GITHUB_ENV"
+
       - name: End-to-end tests
         if: matrix.part
         env:

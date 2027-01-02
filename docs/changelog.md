@@ -7,6 +7,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 ### New
 
 - **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#99](https://github.com/gilbertsahumada/pib/pull/99))
+- **Your agents can work in a sandbox.** With the plugin `sandbox`, their commands run in Docker, InstaBox or Daytona instead of on your computer, and the files come back to your folder. ([#PR](https://github.com/gilbertsahumada/pib/pull/PR))
 
 ### Fixed
 
