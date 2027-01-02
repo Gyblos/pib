@@ -13,6 +13,8 @@ struct McpPost {
     /// Of the stream of events: how much has been looked through, and the data of the event that is coming.
     priv seen: u64 = 0
     priv data: str = ""
+    /// The session that it was sent in.
+    session: str = ""
 }
 
 /// What has come of a request.
@@ -42,6 +44,9 @@ struct McpWay {
 priv fn header_text(value: str) -> str { std.text.replace(std.text.replace(value, "\r", ""), "\n", "").trim().clone() }
 
 /// Sends `line`, over the connection of `spare` if it can. The request starts with the first `read`.
+///
+/// A connection that closes before it answers is opened again with the same request, when it was used
+/// before. A call of a tool may have been done by then, so it is not sent over one of those.
 fn post_mcp(way: McpWay, line: str, move spare: Option<HttpStream>) -> McpPost needs { Sys } {
     let doc: std.json.Value = j_parse(line) ?? .Null
     let method: str = j_str_or(doc, "method", "")
@@ -54,9 +59,10 @@ fn post_mcp(way: McpWay, line: str, move spare: Option<HttpStream>) -> McpPost n
     }
     for h in way.headers { headers.push((h.0.clone(), header_text(h.1))) }
     McpPost {
-        http: http_post(way.url, headers, line, move spare, way.proxy),
+        http: http_post_later(way.url, headers, line, move spare, way.proxy),
         id: if method.len() > 0 { j_u64_or(doc, "id", 0) } else { 0 },
         until_ms: mono_ms() + MCP_NOTE_MS,
+        session: way.session.clone(),
     }
 }
 
@@ -80,14 +86,14 @@ fn McpPost.read(mut p: McpPost, wait_ns: u64) -> McpNews needs { Sys } {
         let text: str = std.text.from_utf8_lossy(p.http.body.view_of()).trim().clone()
         if (j_parse(text) ?? .Null).is_object() && p.id > 0 { p.told(text, mut news) } else if !good { news.problem = brief(one_line(plain_text(text)), 300) }
     }
-    if p.http.body.len() > ANSWER_LIMIT {
+    if p.http.body.len() + p.data.len() > ANSWER_LIMIT {
         news.problem = "it wrote more than ${format_size(ANSWER_LIMIT)} at once"
         news.over = true
         return news
     }
     if news.over || !p.http.done { return news }
     news.over = true
-    if p.http.error.len() > 0 { news.problem = p.http.error.clone() } else if !good { news.problem = refusal(p.http.status, news.problem) } else if news.problem.len() == 0 { news.problem = "it ended without an answer" }
+    if p.http.error.len() > 0 { news.problem = "${p.http.error}${if p.http.error.starts_with("Connection closed") { ". It may have done what it was asked" } else { "" }}" } else if !good { news.problem = refusal(p.http.status, news.problem) } else if news.problem.len() == 0 { news.problem = "it ended without an answer" }
     news
 }
 
@@ -126,11 +132,15 @@ priv fn McpPost.told(p: McpPost, text: str, mut news: McpNews) {
         return
     }
     if answers { news.over = true }
+    if answers && j_u64_or(doc, "id", 0) == 0 {
+        news.problem = if doc.get_view("error") is .Some(e) { brief(one_line(j_str_or(e, "message", "it gave an error")), 1000) } else { "" }
+        return
+    }
     news.lines.push(text.clone())
 }
 
 /// The connection, if it can take another request.
 fn McpPost.end(move p: McpPost, answered: bool) -> Option<HttpStream> needs { Sys } {
-    let McpPost { http, id: _, until_ms: _, seen: _, data: _ } = move p
+    let McpPost { http, id: _, until_ms: _, seen: _, data: _, session: _ } = move p
     http.keep(answered)
 }

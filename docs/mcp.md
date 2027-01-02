@@ -48,7 +48,7 @@ Without servers, pib sends and weighs the same as before.
 
 ## The file
 
-`~/.pib/agent/mcp.json` is in the format of pi, Claude and others, so you can copy their entries into it:
+`~/.pib/mcp.json` is in the format of pi, Claude and others, so you can copy their entries into it:
 
 ```json
 {

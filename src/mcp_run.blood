@@ -12,6 +12,8 @@ priv const MCP_STATELESS: str = "2026-07-28"
 priv const MCP_START_MS: u64 = 120000
 /// How long it has for the second way of speaking to it, after it has answered the first.
 priv const MCP_SECOND_MS: u64 = 10000
+/// How many messages that want no answer may be on their way to a server at an address.
+priv const MCP_MOST_NOTES: u64 = 32
 /// Up to here, all the tools of a server are told with their arguments.
 priv const MCP_ALL_BYTES: u64 = 10000
 priv const MCP_MOST_BYTES: u64 = 40000
@@ -401,7 +403,12 @@ priv fn McpServers.post(mut c: McpServers, k: u64) needs { Sys } {
     loop {
         match take_line_from(mut c.all[k].input, mut seen) {
             .Some(line) => {
-                let spare: Option<HttpStream> = move std.mem.replace(mut c.all[k].spare, .None)
+                let doc: std.json.Value = j_parse(line) ?? .Null
+                let notes: u64 = 0
+                for p in c.all[k].posts { if p.id == 0 { notes += 1 } }
+                // A server that asks without end doesn't get an answer each time.
+                if notes >= MCP_MOST_NOTES && j_u64_or(doc, "id", 0) == 0 { continue }
+                let spare: Option<HttpStream> = if j_str_or(doc, "method", "") == "tools/call" { .None } else { move std.mem.replace(mut c.all[k].spare, .None) }
                 c.all[k].posts.push(post_mcp(way, line, move spare))
             },
             .None => break,
@@ -428,38 +435,40 @@ priv fn McpServers.hang_up(mut c: McpServers, k: u64, id: u64) -> bool needs { S
 priv fn McpServers.read_posts(mut c: McpServers, k: u64, wait_ns: u64) needs { Sys } {
     let posts: Vec<McpPost> = move std.mem.replace(mut c.all[k].posts, [])
     let count: u64 = posts.len()
-    let all: Vec<(u64, McpNews)> = []
+    let all: Vec<(u64, str, McpNews)> = []
     for p in move posts {
         let one: McpPost = move p
         let news: McpNews = one.read(if all.len() == 0 { wait_ns / count } else { 0 })
         if news.session.len() > 0 && c.all[k].phase == .Greeting { c.all[k].session = news.session.clone() }
         let over: bool = news.over || one.id == 0 && mono_ms() >= one.until_ms
-        let id: u64 = one.id
+        let (id, session) = (one.id, one.session.clone())
         if over {
             let free: Option<HttpStream> = one.end(news.over && news.problem.len() == 0)
             if free is .Some(_) { close_spare(move std.mem.replace(mut c.all[k].spare, move free)) } else { close_spare(move free) }
         } else { c.all[k].posts.push(move one) }
-        all.push((id, news))
+        all.push((id, session, news))
     }
-    for (id, news) in all {
+    for (id, session, news) in all {
         for line in news.lines { c.heard(k, line) }
         if id == 0 || !news.over || news.problem.len() == 0 { continue }
-        if news.status == 404 && c.forgotten(k, id) { continue }
+        if news.status == 404 && c.forgotten(k, id, session) { continue }
         c.heard(k, "{\"id\":$id,\"error\":{\"code\":-32000,\"message\":${j_quote(news.problem)}}}")
     }
 }
 
-/// Server `k` does not know the session of message `id`: that one is sent again in a new one. Returns
-/// whether that is what happened.
-priv fn McpServers.forgotten(mut c: McpServers, k: u64, id: u64) -> bool needs { std.sys.Clock } {
+/// Server `k` did not take message `id`, because it does not know `session` any more: that one is sent
+/// again in a new one. Returns whether that is what happened.
+priv fn McpServers.forgotten(mut c: McpServers, k: u64, id: u64, session: str) -> bool needs { std.sys.Clock } {
+    if session.len() == 0 { return false }
     let found: bool = false
     for i in 0..c.all[k].asks.len() {
-        if c.all[k].asks[i].id != id || c.all[k].asks[i].again || c.all[k].version.len() == 0 { continue }
+        if c.all[k].asks[i].id != id || c.all[k].asks[i].again { continue }
         c.all[k].asks[i].id = 0
         c.all[k].asks[i].again = true
         found = true
     }
-    if found && c.all[k].phase == .Ready {
+    // Others of the same session may have had it renewed by now.
+    if found && c.all[k].phase == .Ready && c.all[k].session == session {
         c.all[k].session = ""
         c.all[k].version = ""
         c.greet(k)

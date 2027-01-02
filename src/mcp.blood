@@ -196,8 +196,11 @@ priv fn header_name(name: str) -> bool { name.len() > 0 && std.text.skip_bytes(n
 /// Why a server can't be at `url`, if it can't.
 priv fn address_problem(url: str) -> Option<str> {
     let at: Url = parse_url(url) ?? return .Some("its address has to start with https://")
+    let from: u64 = (find_at(url, "://", 0) ?? 0) + 3
+    let place: str = url[from..find_at(url, "/", from) ?? url.len()].clone()
+    if place.contains("?") || place.contains("#") { return .Some("its address needs a / before the ?") }
     if at.host.len() == 0 || one_line(url) != url || url.contains(" ") { return .Some("its address is not valid") }
-    if at.host.contains("@") || url.contains("@") && (find_at(url, "@", 0) ?? 0) < (find_at(url, "/", 8) ?? url.len()) { return .Some("its address has a name or a key before the @: put it in \"headers\"") }
+    if place.contains("@") { return .Some("its address has a name or a key before the @: put it in \"headers\"") }
     if !at.secure && !is_loopback(at.host) { return .Some("its address has to start with https://, or all that goes there could be read on the way") }
     .None
 }
@@ -279,7 +282,7 @@ priv fn McpServer.what_runs(m: McpServer) -> str {
 
 /// Its command on one line, as it would be written in a shell.
 pub fn McpServer.command_line(m: McpServer) -> str {
-    if m.url.len() > 0 { return one_line(m.url) }
+    if m.url.len() > 0 { return shown_address(m.url) }
     let parts: Vec<str> = []
     for a in m.args { parts.push(shown_word(a)) }
     "${shown_word(m.command)}${if parts.len() > 0 { " " } else { "" }}${std.text.join(parts, " ")}"
@@ -301,7 +304,7 @@ pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str>
     let given: view Vec<(str, str)> = if m.url.len() > 0 { m.headers } else { m.env }
     if given.len() > 0 {
         let parts: Vec<str> = []
-        for e in given { parts.push(shown_variable(e.0, e.1)) }
+        for e in given { parts.push(shown_variable(e.0, e.1, m.url.len() > 0 || sounds_secret(e.0))) }
         out.push("With: ${std.text.join(parts, ", ")}")
     }
     let taken: Vec<str> = []
@@ -315,13 +318,37 @@ pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str>
     out
 }
 
-/// A variable that a server gets, with its value as it is written, unless that looks like a key.
-priv fn shown_variable(name: str, value: str) -> str {
+priv fn sounds_secret(name: str) -> bool {
     let upper: str = std.text.upper(name)
-    let hidden: bool = false
-    for word in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL", "COOKIE"] { if upper.contains(word) { hidden = true } }
-    if hidden && !value.contains("$${") { return "${one_line(name)} (its value is in the file)" }
+    for word in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL", "COOKIE"] { if upper.contains(word) { return true } }
+    false
+}
+
+/// A variable or a header that a server gets, with its value as it is written. What may be a `secret` is
+/// not shown, but for the names of variables.
+priv fn shown_variable(name: str, value: str, secret: bool) -> str {
+    if secret && !only_names(value) { return "${one_line(name)} (its value is in the file)" }
     "${one_line(name)}=${shown_word(value)}"
+}
+
+/// Whether `value` is the name of a variable, with at most the word that says how it is a key.
+priv fn only_names(value: str) -> bool {
+    let rest: str = std.text.lower(value).trim().clone()
+    for word in ["bearer ", "basic ", "token "] { if rest.starts_with(word) { rest = rest[word.len()..].trim().clone() } }
+    rest.starts_with("$${") && find_at(rest, "}", 0) == .Some(rest.len() - 1) && !rest.contains(":-")
+}
+
+/// An address, without the keys that may be written in it.
+priv fn shown_address(url: str) -> str {
+    let flat: str = one_line(url)
+    let at: u64 = find_at(flat, "?", 0) ?? return flat
+    let parts: Vec<str> = []
+    let query: str = flat[at + 1..].clone()
+    for part in std.text.split(query, "&") {
+        let cut: u64 = find_at(part, "=", 0) ?? part.len()
+        parts.push(if cut < part.len() && sounds_secret(part[0..cut]) && !only_names(part[cut + 1..]) { "${part[0..cut]}=..." } else { part.clone() })
+    }
+    "${flat[0..at]}?${std.text.join(parts, "&")}"
 }
 
 /// The variables of the user that it names.
@@ -751,6 +778,14 @@ test "the file of servers keeps all that is not the one that changes" {
     let text: str = mcp_file_text(old, "b", r#"{"command":"new"}"#)
     assert text == "{\n  \"x\": 1,\n  \"mcpServers\": {\n    \"a\": {\n      \"command\": \"a\",\n      \"odd\": [\n        1\n      ]\n    },\n    \"b\": {\n      \"command\": \"new\"\n    }\n  }\n}\n"
     assert !mcp_file_text(old, "a", "").contains("odd") && mcp_file_text(old, "c", "{}").contains("\"c\": {}")
+}
+
+test "what may be a key is not shown" {
+    for (value, shown) in [("Bearer $${A}", "h='Bearer $${A}'"), ("$${A}", "h=$${A}"), ("abc", "h (its value is in the file)"), ("abc$${A}", "h (its value is in the file)"), ("$${A:-abc}", "h (its value is in the file)")] {
+        assert shown_variable("h", value, true) == shown
+    }
+    assert shown_variable("NODE_OPTIONS", "x", sounds_secret("NODE_OPTIONS")) == "NODE_OPTIONS=x"
+    assert shown_address("https://a.dev/mcp?tools=x&exaApiKey=abc&k_token=$${T}") == "https://a.dev/mcp?tools=x&exaApiKey=...&k_token=$${T}"
 }
 
 test "a command is split as a shell would" {

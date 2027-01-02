@@ -1,5 +1,5 @@
 """MCP servers: none runs before the user allows it, and all the sessions share one of each. `e2e.py` runs these too."""
-import json, os, re, shutil, signal, subprocess, sys
+import json, os, re, shutil, signal, socket, subprocess, sys, time
 
 from e2e import PIB, ROOT, alive, call, results, say, scn
 from e2e_swarm import spawn, start, until
@@ -256,13 +256,13 @@ def test_mcp_address(box):
         box.write("mcp.json", {"mcpServers": {**kept["mcpServers"], "plain": configure_far}}, box.agent)
         assert re.search(r"plain +changed since you allowed it", box.pib("mcp").stdout)
         box.write("mcp.json", kept, box.agent)
-        steps = scn({"parallel": [use("echo", name, text=f"from {name}") for name in ("events", "plain", "modern")]}, use("echo", "plain", text="after it forgot"), use("echo", "events", txet="typo"), use("crash_not", "events"),
+        steps = scn({"parallel": [use("echo", name, text=f"from {name}") for name in ("events", "plain", "modern")]}, {"parallel": [use("echo", "plain", text=f"after it forgot {n}") for n in range(3)]}, use("echo", "events", txet="typo"), use("crash_not", "events"),
                     {"parallel": [use("slow", "events", seconds=0.5), use("echo", "events", text="meanwhile")]}, say("END"))
         for flags in ("--no-threads", "--threads"):
             p = box.pib("-p", flags, "--no-session", steps)
             seen = results(box.mock.requests())
             assert p.stdout == "END\n" and p.stderr == "", p
-            for wanted in ("from events", "from plain", "from modern", "after it forgot", "text is required", 'no tool called "crash_not"', "slept 0.5", "meanwhile"):
+            for wanted in ("from events", "from plain", "from modern", "after it forgot 0", "after it forgot 1", "after it forgot 2", "text is required", 'no tool called "crash_not"', "slept 0.5", "meanwhile"):
                 assert wanted in seen, (flags, wanted, seen)
         assert "advertisement" not in json.dumps(box.mock.body())
         last = [m for m in heard(box, "modern") if m.get("method") == "tools/call"][-1]["headers"]
@@ -279,8 +279,31 @@ def test_mcp_address(box):
     # Nobody is there any more.
     p = box.pib("mcp", "check", "plain", check=1)
     assert "plain can't be used: Connection error" in p.stderr, p
-    for url, why in (("http://example.com/mcp", "has to start with https://"), ("https://me:pass@example.com/mcp", "before the @"), ("https://a b", "is not valid")):
+    for url, why in (("http://example.com/mcp", "has to start with https://"), ("https://me:pass@example.com/mcp", "before the @"), ("https://a b", "is not valid"), ("https://a.dev?k=1", "needs a / before the ?")):
         assert why in box.pib("mcp", "add", "odd", url, "--yes", check=1).stderr, url
+
+
+def test_mcp_address_odd(box):
+    """What a server should not answer is an error of that call, and soon: pib goes on. One that takes no more connections doesn't hold up the rest."""
+    box.env.pop("AI_AGENT", None)
+    with Far(box, "odd", "http", "odd") as odd, socket.socket() as full:
+        box.pib("mcp", "add", "odd", odd.url, "--yes")
+        for flags in ("--no-threads", "--threads"):
+            start = time.time()
+            p = box.pib("-p", flags, "--no-session", scn(*[use("echo", "odd", text=how) for how in ("nameless", "retry", "chunk", "endless")], say("END")), timeout=20)
+            seen = results(box.mock.requests())
+            assert p.stdout == "END\n" and time.time() - start < 10, (time.time() - start, p)
+            for wanted in ("not in the mood", "it failed (HTTP 503)", "Invalid HTTP response", "it wrote more than"):
+                assert wanted in seen, (wanted, seen)
+        full.bind(("127.0.0.1", 0)), full.listen(0)
+        waiting = [socket.socket() for _ in range(8)]
+        for s in waiting:
+            s.setblocking(False), s.connect_ex(full.getsockname())
+        box.write("mcp.json", {"mcpServers": {"full": {"url": f"http://127.0.0.1:{full.getsockname()[1]}/mcp", "timeout": 1}}}, box.agent)
+        start = time.time()
+        assert "full" in box.pib("mcp", "allow", "full", "--yes", check=1).stderr and time.time() - start < 5, time.time() - start
+        for s in waiting:
+            s.close()
 
 
 def test_mcp_address_screen(box):

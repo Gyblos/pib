@@ -7,8 +7,9 @@ namespace pib;
 pub struct HttpStream {
     /// The socket, when this stream speaks HTTP itself.
     pub fd: Option<std.os.Fd>
-    /// The TLS connection, for `https://`.
+    /// The connection of libcurl, for `https://` and for who can't wait.
     priv link: Option<TlsLink>
+    priv secure: bool = true
     /// The request, until the response starts: a reused connection may turn out to be closed.
     priv request: std.bytes.Bytes
     priv sent: u64 = 0
@@ -43,6 +44,8 @@ pub struct HttpStream {
 
 /// Servers and routers drop idle connections, some without telling, so an older one is not trusted.
 priv const IDLE_LINK_MS: u64 = 60000
+/// The most that may come without an end to it: the headers, or a line between the pieces of a body.
+priv const HEAD_LIMIT: u64 = 1000000
 /// How long the next request waits for the last bytes of the previous response.
 priv const DRAIN_LIMIT_NS: u64 = 20_000_000
 
@@ -125,7 +128,7 @@ priv fn connect_to(url: Url) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fai
     fail std.sys.io(std.sys.IoKind.NotFound, url.host)
 }
 
-priv fn request_head(method: str, url: Url, headers: Vec<(str, str)>, length: u64) -> str {
+priv fn request_head(method: str, url: Url, headers: Vec<(str, str)>, length: u64, stays: bool) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("$method ${url.path} HTTP/1.1\r\n")
     let name: str = if url.host.contains(":") { "[${url.host}]" } else { url.host.clone() }
@@ -133,7 +136,7 @@ priv fn request_head(method: str, url: Url, headers: Vec<(str, str)>, length: u6
     let host_header: str = if url.port == usual { name } else { "$name:${url.port}" }
     out.push_str("Host: $host_header\r\n")
     for h in headers { out.push_str("${h.0}: ${h.1}\r\n") }
-    let after: str = if url.secure { "keep-alive" } else { "close" }
+    let after: str = if stays { "keep-alive" } else { "close" }
     out.push_str("Content-Length: $length\r\nConnection: $after\r\n\r\n")
     out.to_str() ?? ""
 }
@@ -144,7 +147,7 @@ priv fn open_socket(method: str, url: Url, headers: Vec<(str, str)>, body: str) 
         let s: HttpStream = empty_stream()
         // Head and body go in one write: two would stall on Nagle's algorithm and delayed ACKs.
         let request: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 1024)
-        request.push_str(request_head(method, url, headers, body.len()))
+        request.push_str(request_head(method, url, headers, body.len(), false))
         request.push_str(body)
         try {
             std.sys.Net.send(fd, request.view_of())?
@@ -188,10 +191,10 @@ priv fn drop_link(mut s: HttpStream) needs { Libcurl } {
 priv fn dial(mut s: HttpStream) needs { Libcurl, std.sys.Env } {
     s.sent = 0
     s.reused = false
-    match move open_link(s.host, s.port, s.proxy) {
+    match move open_link(s.host, s.port, s.proxy, s.secure) {
         .Some(link) => put_link(mut s, move link),
         .None => {
-            s.error = "Connection error: could not set up TLS"
+            s.error = "Connection error: could not set up the connection"
             s.done = true
         },
     }
@@ -209,7 +212,8 @@ priv fn open_tls(
     s.proxy = proxy.clone()
     s.host = url.host.clone()
     s.port = url.port
-    s.request.push_str(request_head(method, url, headers, body.len()))
+    s.secure = url.secure
+    s.request.push_str(request_head(method, url, headers, body.len(), true))
     s.request.push_str(body)
     match move spare {
         .Some(old) => {
@@ -233,7 +237,7 @@ priv fn open_tls(
 priv fn reclaim(move old: HttpStream, url: Url) -> Option<TlsLink> needs { Libcurl, std.sys.Net, std.sys.Clock } {
     let s: HttpStream = move old
     let now: u64 = now_ms()
-    let usable: bool = s.host == url.host && s.port == url.port && now >= s.ended_ms && now < s.ended_ms + IDLE_LINK_MS
+    let usable: bool = s.host == url.host && s.port == url.port && s.secure == url.secure && now >= s.ended_ms && now < s.ended_ms + IDLE_LINK_MS
     let link: Option<TlsLink> = move std.mem.replace(mut s.link, .None)
     match move link {
         .Some(l) => {
@@ -267,6 +271,7 @@ priv fn settle_link(mut s: HttpStream, link: TlsLink) -> bool needs { Libcurl, s
                 if count == 0 || s.complete { return false }
                 decode_body(mut s)
                 s.body.clear()
+                if !s.complete && std.sys.Clock.now() >= deadline { return false }
             },
             .Failed { .. } => return false,
         }
@@ -282,12 +287,23 @@ pub fn http_post(
     move spare: Option<HttpStream>,
     proxy: str,
 ) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
-    send_http("POST", url_text, headers, body, move spare, proxy)
+    send_http("POST", url_text, headers, body, move spare, proxy, false)
+}
+
+/// The same for who can't wait for a connection, not even to this machine.
+pub fn http_post_later(
+    url_text: str,
+    headers: Vec<(str, str)>,
+    body: str,
+    move spare: Option<HttpStream>,
+    proxy: str,
+) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    send_http("POST", url_text, headers, body, move spare, proxy, true)
 }
 
 /// Asks for what is at `url`.
 pub fn http_get(url: str, headers: Vec<(str, str)>, proxy: str) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
-    send_http("GET", url, headers, "", .None, proxy)
+    send_http("GET", url, headers, "", .None, proxy, false)
 }
 
 priv fn send_http(
@@ -297,6 +313,7 @@ priv fn send_http(
     body: str,
     move spare: Option<HttpStream>,
     proxy: str,
+    later: bool,
 ) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
     match parse_url(url_text) {
         .Some(url) => if url.secure {
@@ -305,6 +322,8 @@ priv fn send_http(
             // Keys and prompts must not travel in clear text to another machine.
             close_spare(move spare)
             failed_stream("Refusing plain http to ${url.host}: use https://, or a server on this machine")
+        } else if later {
+            open_tls(method, url, headers, body, move spare, proxy)
         } else {
             close_spare(move spare)
             open_socket(method, url, headers, body)
@@ -370,7 +389,8 @@ priv fn parse_head(mut s: HttpStream) {
                 s.retry_after_ms = std.text.parse_u64(v) ?? s.retry_after_ms
             }
             if header_value(line, "retry-after") is .Some(v) && s.retry_after_ms == 0 {
-                s.retry_after_ms = (std.text.parse_u64(v) ?? 0) * 1000
+                let seconds: u64 = std.text.parse_u64(v) ?? 0
+                s.retry_after_ms = (if seconds < 1000000 { seconds } else { 1000000 }) * 1000
             }
         }
         // Chunks win over a length (RFC 9112).
@@ -434,6 +454,11 @@ priv fn decode_body(mut s: HttpStream) {
             }
             let size: u64 = 0
             for i in s.consumed..nl {
+                if size >= 1 << 50 {
+                    s.error = "Invalid HTTP response"
+                    s.done = true
+                    return
+                }
                 match hex_value(bytes[i]) {
                     .Some(d) => size = size * 16 + d,
                     .None => break,
@@ -595,6 +620,10 @@ pub fn HttpStream.poll(mut s: HttpStream, wait_ns: u64) -> bool needs { Libcurl,
     let got: bool = s.raw.len() > before
     parse_head(mut s)
     decode_body(mut s)
+    if !s.done && s.raw.len() - s.consumed > HEAD_LIMIT {
+        s.error = "Invalid HTTP response"
+        s.done = true
+    }
     if eof && !s.done {
         if !s.headers_done && s.error.len() == 0 { s.error = "Connection closed before a response" }
         if s.headers_done && (s.chunked || (s.length_left is .Some(left) && left > 0)) {
@@ -660,6 +689,17 @@ test "urls split into host, port and path" {
     assert v.secure
     assert v.port == 443
     assert v.path == "/"
+}
+
+test "numbers that are too large don't count" {
+    for head in ["Retry-After: 18446744073709551615\r\nContent-Length: 0\r\n\r\n", "Transfer-Encoding: chunked\r\n\r\n11111111111111111111\r\n"] {
+        let s: HttpStream = empty_stream()
+        s.raw.push_str("HTTP/1.1 200 OK\r\n$head")
+        parse_head(mut s)
+        decode_body(mut s)
+        assert s.done && (s.error.len() > 0) == s.chunked && (s.retry_after_ms == 1000000000) != s.chunked
+        provide { std.sys.Host, Libcurl } { s.close() }
+    }
 }
 
 test "a response is complete only after its trailers" {

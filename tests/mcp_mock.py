@@ -12,7 +12,8 @@ It writes in LOG, one JSON for each line, when it starts, all that it hears, and
   http       is at an address, whose port it writes in LOG, and answers with a stream of events
   json       the same with one JSON object for each answer
   key        and wants a key
-  session    and gives a session, which it forgets after the first call of a tool
+  session    and gives a session, which it forgets once, after the first call of a tool
+  odd        and answers each tool as its name says: nameless, retry, endless or chunk
   deaf       does not end when its input does, nor with SIGTERM
 """
 import json, os, signal, sys, threading, time
@@ -168,6 +169,20 @@ class Request(BaseHTTPRequestHandler):
             self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
             self.wfile.flush()
 
+    def odd(self, how):
+        """What no server should do."""
+        self.close_connection = True
+        if how == "nameless":
+            return self.answer(200, '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"not in the mood"}}', content_type="application/json")
+        if how == "retry":
+            return self.answer(503, "", retry_after=2**64 - 1)
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" + (b"Transfer-Encoding: chunked\r\n\r\n" + b"1" * 20 + b"\r\n" if how == "chunk" else b"\r\n"))
+        try:
+            while how == "endless":
+                self.wfile.write((b"data: " + b"x" * 1000 + b"\n") * 100)
+        except OSError:
+            note({"stopped": how})
+
     def do_POST(self):
         HERE.request, self.begun, self.given = self, False, ""
         message = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -180,11 +195,14 @@ class Request(BaseHTTPRequestHandler):
                 self.sessions.add(self.given)
             elif self.headers.get("mcp-session-id") not in self.sessions:
                 return self.answer(404, "no such session")
+        if "odd" in MODES and message.get("method") == "tools/call":
+            return self.odd(message["params"]["arguments"]["text"])
         if message.get("id") is None or "method" not in message:
             heard(message)
             return self.answer(202)
         heard(message)
-        if message["method"] == "tools/call":
+        if message["method"] == "tools/call" and not stopped:
+            stopped.add("the session")
             self.sessions.clear()
         if self.begun:
             self.wfile.write(b"0\r\n\r\n")
