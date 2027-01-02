@@ -944,8 +944,15 @@ priv fn McpServers.listed(mut c: McpServers, k: u64, result: std.json.Value, pro
     // One that is there twice, and looks only once, doesn't only look.
     let changers: Vec<str> = []
     for t in c.all[k].coming { if !t.looks { changers.push(t.name.clone()) } }
-    for i in 0..c.all[k].coming.len() { if changers.contains(c.all[k].coming[i].name) { c.all[k].coming[i].looks = false } }
-    c.all[k].tools = std.mem.replace(mut c.all[k].coming, [])
+    let names: Vec<str> = []
+    c.all[k].tools = []
+    for t in std.mem.replace(mut c.all[k].coming, []) {
+        if names.contains(t.name) { continue }
+        names.push(t.name.clone())
+        let one: McpTool = t.clone()
+        one.looks = !changers.contains(t.name)
+        c.all[k].tools.push(one)
+    }
     if !c.fresh.contains(c.all[k].server.name) { c.fresh.push(c.all[k].server.name.clone()) }
     c.all[k].phase = .Ready
 }

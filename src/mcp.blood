@@ -454,7 +454,7 @@ fn with_variables(text: str) -> str needs { std.sys.Env } {
 // What is allowed
 
 priv fn read_reach(v: std.json.Value) -> McpReach {
-    if text_list(v, "picked") is .Some(tools) { return .These { tools } }
+    if v.get_view("picked") is .Some(_) { return .These { tools: text_list(v, "picked") ?? [] } }
     if j_bool_or(v, "changes", false) { .All } else if j_bool_or(v, "looks", false) { .Look } else { .Unasked }
 }
 
@@ -528,18 +528,39 @@ priv fn save_private(path: str, text: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// From now on `m` runs, as it is, and the model can use what `reach` says. Returns why that can't be kept, or "".
+/// From now on `m` runs, as it is, and the model can use what `reach` says; `.Unasked` leaves what was
+/// said of it before. Returns why that can't be kept, or "".
 pub fn allow_mcp(dir: str, m: McpServer, reach: McpReach) -> str needs { std.sys.Fs, std.sys.Clock } {
     change_allowed(dir, { mut list =>
-        for k in 0..list.len() {
-            if list[k].name != m.name || list[k].project != m.project || list[k].sha != m.sha { continue }
-            // What it has said of itself since `m` was read stays.
-            list[k].reach = reach.clone()
-            return
-        }
+        let one: McpAllowed = allowed_now(list, m) ?? McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone(), says: m.says.clone(), tools: m.tools.clone(), changers: m.changers.clone(), marked: m.marked }
+        if !(reach is .Unasked) { one.reach = reach.clone() }
         list.retain({ a => a.name != m.name || a.project != m.project })
-        list.push(McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone(), says: m.says.clone(), tools: m.tools.clone(), changers: m.changers.clone(), marked: m.marked, reach: reach.clone() })
+        list.push(one)
     })
+}
+
+/// From now on the model can use what `reach` says of `m`, if it is still allowed as it is. Returns why not, or "".
+pub fn reach_mcp(dir: str, m: McpServer, reach: McpReach) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let why: str = change_allowed(dir, { mut list =>
+        if allowed_now(list, m) is .Some(found) {
+            let one: McpAllowed = found.clone()
+            one.reach = reach.clone()
+            list.retain({ a => a.name != m.name || a.project != m.project })
+            list.push(one)
+        }
+    })
+    if why.len() > 0 { return why }
+    match read_allowed(dir) {
+        .Err(problem) => problem,
+        .Ok(list) => if allowed_now(list, m) is .Some(_) { "" } else { "${m.name} has been changed or taken off meanwhile, so nothing has changed" },
+    }
+}
+
+/// What there is of `m`, as it is, in `list`. The last one counts, as in `look_up`.
+priv fn allowed_now(list: Vec<McpAllowed>, m: McpServer) -> Option<McpAllowed> {
+    let out: Option<McpAllowed> = .None
+    for a in list { if a.name == m.name && a.project == m.project && a.sha == m.sha { out = .Some(a.clone()) } }
+    out
 }
 
 /// Keeps what an allowed server says of itself, for the model to know what it is for before it runs.
@@ -796,7 +817,8 @@ priv fn mcp_line(m: McpServer) -> str {
     if about.ends_with(".") { about = about[0..about.len() - 1].clone() }
     if about.len() > 0 { line.push(": ${brief(about, 200)}") }
     let usable: Vec<str> = []
-    for t in m.tools { if m.reach.lets(t, m.marked && !m.changers.contains(t)) { usable.push(t.clone()) } }
+    // Those that were picked are known by their whole names.
+    if m.reach is .These { tools } { usable = tools.clone() } else { for t in m.tools { if m.reach.lets(t, m.marked && !m.changers.contains(t)) { usable.push(t.clone()) } } }
     if usable.len() == 0 { return line }
     line.push("${if about.len() > 0 { "." } else { ":" }} Tools: ${some_names(usable, 160)}")
     line

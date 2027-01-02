@@ -56,7 +56,7 @@ A server often has tools to look at things and others to change or delete them. 
 | **Read and write** | All of them, and pib doesn't ask you each time |
 | **Choose the tools** | The ones that you pick, one by one. Those that the server gets later stay out |
 
-When all its tools only look, there is nothing to ask. You can change your mind at any time, and it counts at once, for the sessions that are open too: in `/mcp`, inside the server, with **Choose what the model can use**, or with `pib mcp allow <name>`. Without a terminal, `--write` is for all the tools and `--tools 'find_*,get_issue'` for some.
+When all its tools only look, there is nothing to ask. You can change your mind at any time, and it counts at once, for the sessions that are open too: in `/mcp`, inside the server, with **Choose what the model can use**, or with `pib mcp allow <name>`. Without a terminal, `pib mcp add` and `allow` take `--yes --write` for all the tools and `--yes --tools 'find_*,get_issue'` for some.
 
 The model doesn't get the other tools. When it tries one, nothing happens, and it hears that only you can allow it.
 

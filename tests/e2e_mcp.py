@@ -224,7 +224,7 @@ def test_mcp_taken_back(box):
         assert out == "END\n" and called() == [] and "rename may change things" in seen and "erase may change things" in seen and 'No tool of mock has "erase"' not in seen, (flags, seen)
         # What each tool does is written down again.
         kept = json.load(open(path))["servers"][0]
-        assert kept["changers"] == ["erase", "erase", "rename"] and "changes" not in kept, kept
+        assert kept["changers"] == ["erase", "rename"] and "changes" not in kept, kept
         box.pib("-p", flags, "--no-session", "hi")
         assert "erase" not in tools(box)["mcp_tools"]["description"]
     # Of one that runs, the terminal only asks what the model may do.
@@ -232,7 +232,7 @@ def test_mcp_taken_back(box):
     assert t.wait_for(r"What can the model use of mock\?[\s\S]*or Enter for 1:"), t.screen.text()
     assert "run?" not in t.screen.text()
     t.send("\r")
-    assert t.wait_for(r"The model can use 7 of its 10 tools"), t.screen.text()
+    assert t.wait_for(r"The model can use 7 of its 9 tools"), t.screen.text()
     assert "read only" in box.pib("mcp").stdout
 
 
@@ -243,7 +243,7 @@ def test_mcp_choose(box):
     t = None
     for name, modes, answers, wanted in (
         ("one", ["writes"], ["\r"], "9 tools, read only"), ("two", ["writes"], ["2\r"], "9 tools, read and write"), ("bare", [], [], "7 tools, read only"),
-        ("three", ["writes"], ["3\r", "echo, nope\r", "er*, echo\r"], "9 tools, 2 for the model"),
+        ("three", ["writes"], ["3\r", "echo, nope\r", "er*, echo\r"], "9 tools, the model can use 2"),
     ):
         t = box.term("mcp", "add", name, "--", *command(box, name, *modes))
         assert t.wait_for(rf"Let the MCP server {name} run\?"), t.screen.text()
@@ -259,12 +259,12 @@ def test_mcp_choose(box):
         box.pib("-p", flags, "--no-session", scn(use("erase", "three"), use("picture", "three"), look("", "three"), say("END")))
         seen = results(box.mock.requests())
         assert "The user has not let you use picture in three. It has not been used. Only they can" in seen and "Draws a red dot" not in seen and "The user has not let you use these of three: picture, slow" in seen, seen
-        assert "- three: Tools to test pib with. Tools: echo, erase" in tools(box)["mcp_tools"]["description"], tools(box)["mcp_tools"]
+        assert "- three: Tools to test pib with. Tools: erase, echo" in tools(box)["mcp_tools"]["description"], tools(box)["mcp_tools"]
     assert called("three") == ["erase", "erase"], called("three")
     # The same with options. What goes wrong leaves it as it was.
     assert "The model can use 1 of its 9 tools: rename" in box.pib("mcp", "allow", "three", "--yes", "--tools", "ren*").stdout
     p = box.pib("mcp", "allow", "three", "--yes", "--tools", "zebra", check=1)
-    assert 'It has no tool called "zebra". What the model can use has not changed' in p.stderr and "1 for the model" in box.pib("mcp").stdout, p
+    assert 'It has no tool called "zebra". The model can use 1 of its 9 tools: rename' in p.stderr and "the model can use 1" in box.pib("mcp").stdout, p
     assert "use one of them" in box.pib("mcp", "allow", "three", "--yes", "--write", "--tools", "echo", check=2).stderr
     assert "2 of its 9 tools: echo, rename" in box.pib("mcp", "add", "four", "--yes", "--tools", "echo,rename", "--", *command(box, "four", "writes")).stdout
     # On screen: it asks when the server has answered, and a key too many leaves it with those that read.
@@ -287,7 +287,98 @@ def test_mcp_choose(box):
     ui.do(ESC, r"The model can't use any of its tools")
     ui.do(ESC + ESC)
     ui.leave()
-    assert "five   9 tools, 0 for the model" in box.pib("mcp").stdout, box.pib("mcp").stdout
+    assert "five   9 tools, the model can use 0" in box.pib("mcp").stdout, box.pib("mcp").stdout
+
+
+def test_mcp_choice_kept(box):
+    """What the user says counts for the turn that goes on too, only for the server that they mean, and nothing that was open meanwhile undoes it."""
+    box.env.pop("AI_AGENT", None)
+    called = lambda: [m["params"]["name"] for m in heard(box) if m.get("method") == "tools/call"]
+    state = lambda: box.pib("mcp").stdout.splitlines()[0]
+    add(box, "mock", "writes", flags=["--write"])
+    for flags in ("--no-threads", "--threads"):
+        for words, why in ((("allow", "mock", "--yes"), "rename may change things"), (("off", "mock", "--yes"), "has not allowed the MCP server mock|no MCP server called")):
+            box.pib("mcp", "on", "mock", "--yes")
+            box.pib("mcp", "allow", "mock", "--yes", "--write")
+            count, asked = len(called()), len(box.mock.requests())
+            p = start(box, flags, "--no-session", scn(use("erase"), use("rename"), say("END"), delay=200))
+            # The model is at its next answer already.
+            until("it goes on", lambda: len(called()) > count and len(box.mock.requests()) > asked + 1)
+            box.pib("mcp", *words)
+            p.communicate(timeout=20)
+            assert called()[count:] == ["erase"] and re.search(why, results(box.mock.requests())), (flags, words, called()[count:], results(box.mock.requests()))
+    # Another one answers while the question is open.
+    box.pib("mcp", "on", "mock", "--yes")
+    box.pib("mcp", "allow", "mock", "--yes", "--write")
+    asks = r"2  Read and write: all 9[\s\S]*Enter for 2:\s*$"
+    t = box.term("mcp", "allow", "mock")
+    assert t.wait_for(asks), t.screen.text()
+    t.send("all\r")
+    assert t.wait_for(r"Enter for 2: all\n1, 2 or 3"), t.screen.text()
+    box.pib("mcp", "allow", "mock", "--yes")
+    t.send("\r")
+    assert t.wait_for(r"The model can use 7 of its 9 tools") and "read only" in state(), (t.screen.text(), state())
+    t = box.term("mcp", "allow", "mock")
+    assert t.wait_for(r"Enter for 1:\s*$"), t.screen.text()
+    path = os.path.join(box.agent, "mcp.json")
+    kept = read(path)
+    box.pib("mcp", "remove", "mock", "--yes")
+    t.send("2\r")
+    assert t.wait_for(r"taken off meanwhile, so nothing has changed"), t.screen.text()
+    box.write("mcp.json", kept, box.agent)
+    assert "not allowed yet" in state(), state()
+    # What was picked stays when it is allowed again, and is said again only of one that is on.
+    box.pib("mcp", "allow", "mock", "--yes", "--tools", "echo")
+    box.pib("mcp", "off", "mock", "--yes")
+    assert "mock is off, so nobody knows" in box.pib("mcp", "allow", "mock", "--yes", "--tools", "echo", check=1).stderr
+    t = box.term("mcp", "allow", "mock")
+    assert t.wait_for(r"run\?"), t.screen.text()
+    t.send("y\r")
+    assert t.wait_for(r"is allowed\. It is off"), t.screen.text()
+    box.pib("mcp", "on", "mock", "--yes")
+    assert "the model can use 1" in state(), state()
+    # On screen, the list keeps what it shows, and Ctrl+C leaves it as it was.
+    box.pib("mcp", "allow", "mock", "--yes", "--write")
+    ui = Ui(box, "--threads")
+    ui.do("/mcp" + ENTER, r"❯ mock")
+    ui.do(ENTER, r"mock: 9 tools")
+    for keys, wanted in ((CTRL_X, r"0 of 9 tools"), ("", r"9 of 9 tools")):
+        ui.do("choose what" + ENTER, r"❯ 2?\.? ?Read and write")
+        ui.do(DOWN + ENTER, r"9 of 9 tools")
+        ui.do(keys, wanted)
+        ui.do(CTRL_C if keys else ESC, r"The model can use all its tools")
+        assert ("read and write" if keys else "the model can use 9") in state(), state()
+    ui.do(ESC + ESC)
+    ui.leave()
+    # One of a project goes before those of the user: what is said of one is not for the other.
+    folder = os.path.join(box.work, ".pib")
+    os.makedirs(folder)
+    configure(box, "its", folder=folder, modes=["writes"])
+    assert "This project has one called its already" in box.pib("mcp", "add", "its", "--yes", "--approve", "--tools", "*", "--", *command(box, "its", "writes", "x"), check=1).stderr and not starts(box, "its")
+    shutil.rmtree(folder)
+    # A name that isn't there, or a server that doesn't work, gives it nothing.
+    p = box.pib("mcp", "add", "odd", "--yes", "--tools", "echo,typo", "--", *command(box, "odd", "writes"), check=1)
+    assert 'no tool called "typo". The model can\'t use any of its tools' in p.stderr and re.search(r"odd +9 tools, the model can use 0", box.pib("mcp").stdout), p
+    p = box.pib("mcp", "add", "bad", "--yes", "--tools", "echo", "--", *command(box, "bad", "broken"), check=1)
+    assert "can't use any of its tools until it works" in p.stderr and re.search(r"bad +on, the model can use 0", box.pib("mcp").stdout), p
+    # It can still be given less, and more.
+    box.pib("mcp", "allow", "bad", "--yes", "--write", check=1)
+    t = box.term("mcp", "allow", "bad")
+    assert t.wait_for(r"1  Read only\n  2  Read and write\n1 or 2, or Enter for 2:\s*$"), t.screen.text()
+    t.send("1\r")
+    until("it is written", lambda: re.search(r"bad +on, read only", box.pib("mcp").stdout))
+    # An odd file doesn't let it do more.
+    path = os.path.join(box.agent, "mcp-allowed.json")
+    box.pib("mcp", "allow", "mock", "--yes", "--write")
+    doc = json.load(open(path))
+    mine = [s for s in doc["servers"] if s["name"] == "mock"]
+    box.write("mcp-allowed.json", {"servers": mine + mine}, box.agent)
+    box.pib("mcp", "allow", "mock", "--yes")
+    assert "read only" in state() and len(json.load(open(path))["servers"]) == 1, state()
+    box.write("mcp-allowed.json", {"servers": [{**mine[0], "picked": "all"}]}, box.agent)
+    assert "the model can use 0" in state(), state()
+    for words in (("login", "mock", "--write"), ("off", "mock", "--tools", "echo")):
+        assert "go with pib mcp add" in box.pib("mcp", *words, "--yes", check=2).stderr
 
 
 def test_mcp_late(box):
