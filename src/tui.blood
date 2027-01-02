@@ -601,7 +601,7 @@ fn ui_max_cost(mut ui: Ui, mut h: Hub, wanted: str) needs { Sys } {
     if wanted.len() > 0 {
         match parse_cost(wanted) {
             .Some(limit) => {
-                let problem: str = h.set_limit(limit)
+                let problem: str = h.ask_limit(limit)
                 if problem.len() > 0 {
                     ui_say(mut ui, BAD, "", problem)
                     return

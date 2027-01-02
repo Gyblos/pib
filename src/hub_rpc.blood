@@ -356,7 +356,7 @@ priv fn hub_command(mut d: Desk, mut h: Hub, i: u64, command: std.json.Value, ki
         if !h.left_over() { return .Some(.Err("Nothing is left from an earlier run")) }
         h.let_go()
     } else if kind == "set_limit" || kind == "set_max_cost" {
-        let why: str = h.set_limit(j_f64(command, if kind == "set_limit" { "limit" } else { "maxCost" }))
+        let why: str = h.ask_limit(j_f64(command, if kind == "set_limit" { "limit" } else { "maxCost" }))
         if why.len() > 0 { return .Some(.Err(why)) }
     } else if kind == "plan_swarm" {
         return .Some(swarm_plan(h, j_str_or(command, "message", "")))
