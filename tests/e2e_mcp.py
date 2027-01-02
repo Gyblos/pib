@@ -295,8 +295,8 @@ def test_mcp_address_odd(box):
             assert p.stdout == "END\n" and time.time() - start < 10, (time.time() - start, p)
             for wanted in ("not in the mood", "it failed (HTTP 503)", "Invalid HTTP response", "it wrote more than"):
                 assert wanted in seen, (wanted, seen)
-        full.bind(("127.0.0.1", 0)), full.listen(0)
-        waiting = [socket.socket() for _ in range(8)]
+        full.bind(("127.0.0.1", 0)), full.listen(1)
+        waiting = [socket.socket() for _ in range(20)]
         for s in waiting:
             s.setblocking(False), s.connect_ex(full.getsockname())
         box.write("mcp.json", {"mcpServers": {"full": {"url": f"http://127.0.0.1:{full.getsockname()[1]}/mcp", "timeout": 1}}}, box.agent)
