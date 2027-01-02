@@ -2,8 +2,8 @@
 """Does pib solve more when it can search the web, and at what cost? pib as it comes, with the plugin `web` (Context.dev) and with
 the MCP server of Exa.
 
-    set -a; . ./.env; set +a          # MISTRAL_API_KEY, EXA_API_KEY and CONTEXT_DEV_API_KEY
-    python3 bench/web.py --max-cost 1 [--model mistral-5-flash] [--repeat 3] [--only a,b]
+    set -a; . ./.env; set +a          # ANTHROPIC_API_KEY, EXA_API_KEY and CONTEXT_DEV_API_KEY
+    python3 bench/web.py --max-cost 1 [--model claude-haiku-5-5] [--repeat 3] [--only a,b]
     python3 bench/web.py --report bench/results/web-....json      print a saved result again
     python3 bench/web.py --selftest                               check the tasks, free
 
@@ -16,7 +16,7 @@ is what anyone has before adding a service, so it is what the services are compa
 Nothing in the container has a key: the requests go through this program, which puts them, counts what each run uses and stops at
 --max-cost. The searches are paid by the accounts of the keys and are not in that limit; `searches` and `reads` say how many there were.
 """
-import argparse, collections, concurrent.futures, http.client, http.server, json, os, random, secrets, statistics, subprocess, sys, tempfile, threading, time
+import argparse, collections, concurrent.futures, http.client, http.server, json, os, random, secrets, ssl, statistics, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -26,11 +26,21 @@ from web_tasks import TASKS  # noqa: E402
 
 IMAGE, CHECKER, PIB = "pib-bench-web", "python:3.15-slim", "0.1.4-alpha"
 WAYS = ("plain", "context", "exa")
-PRICES = {"mistral-5-flash": (0.21, 0.6, 0.025)}        # dollars per million: input, output, cached input
-PLACES = {"mistral": ("api.mistral.ai", "", "Authorization", "Bearer {}", "MISTRAL_API_KEY"),
-          "exa": ("mcp.exa.ai", "", "x-api-key", "{}", "EXA_API_KEY"),
-          "search": ("s.context.dev", "", "Authorization", "Bearer {}", "CONTEXT_DEV_API_KEY"),
-          "read": ("r.context.dev", "", "Authorization", "Bearer {}", "CONTEXT_DEV_API_KEY")}
+# Dollars per million, as in bench/gateway.mjs: input, output and input from the cache, and the same for a request of over 100,000 tokens.
+PRICES = {"claude-haiku-5-5": ((0.1, 0.5, 0.01), (0.5, 2.5, 0.05))}
+PLACES = {"model": ("api.anthropic.com", "x-api-key", "{}", "ANTHROPIC_API_KEY"),
+          "exa": ("mcp.exa.ai", "x-api-key", "{}", "EXA_API_KEY"),
+          "search": ("s.context.dev", "Authorization", "Bearer {}", "CONTEXT_DEV_API_KEY"),
+          "read": ("r.context.dev", "Authorization", "Bearer {}", "CONTEXT_DEV_API_KEY")}
+
+
+def price(model, u):
+    """What a request cost, from the usage that the API tells."""
+    made = u.get("cache_creation_input_tokens") or 0
+    long = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+    plain, read = u.get("input_tokens") or 0, u.get("cache_read_input_tokens") or 0
+    a, b, c = PRICES[model][plain + made + read > 100_000]
+    return (plain * a + (made - long) * a * 1.25 + long * a * 2 + read * c + (u.get("output_tokens") or 0) * b) / 1e6
 
 # In the container, 127.0.0.1:9000 is this program: pib only talks to a server without TLS when it is on its own machine.
 FORWARD = """
@@ -65,6 +75,16 @@ class Relay(http.server.ThreadingHTTPServer):
         self.few = threading.Semaphore(4)       # the free plan of Context.dev takes five at once
         super().__init__(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
+        # pib asks more of api.anthropic.com than of other addresses, so for the container this is that one.
+        self.cert, key = os.path.join(folder, "cert.pem"), os.path.join(folder, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=api.anthropic.com", "-addext", "subjectAltName=DNS:api.anthropic.com",
+                        "-keyout", key, "-out", self.cert], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.cert, key)
+        self.safe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), type("Safe", (Handler,), {"relay": self}))
+        self.safe.daemon_threads = True
+        self.safe.socket = context.wrap_socket(self.safe.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=self.safe.serve_forever, daemon=True).start()
 
     def note(self, run, **row):
         with self.lock:
@@ -73,7 +93,7 @@ class Relay(http.server.ThreadingHTTPServer):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+    protocol_version, relay = "HTTP/1.1", None
 
     def log_message(self, *_): pass
 
@@ -87,16 +107,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self): self.refuse(405, "only POST")
 
     def do_POST(self):
-        server, raw = self.server, self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        server, raw = self.relay or self.server, self.rfile.read(int(self.headers.get("Content-Length") or 0))
         given = (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").removeprefix("Bearer ")
-        place, _, path = self.path.lstrip("/").partition("/")
+        place, _, path = ("model", "", self.path.lstrip("/")) if self.relay else self.path.lstrip("/").partition("/")
         if not given.startswith(server.token + ".") or place not in PLACES: return self.refuse(401, "unknown benchmark key")
-        run, (host, _, header, form, key) = given[len(server.token) + 1:], PLACES[place]
+        run, (host, header, form, key) = given[len(server.token) + 1:], PLACES[place]
         body, row, hold = json.loads(raw), {"to": place, "start": time.time()}, 0.0
-        if place == "mistral":
-            if body.get("model") != server.model: return self.refuse(400, "another model")
-            price = PRICES[server.model]
-            hold = (len(raw) / 2 * price[0] + 8000 * price[1]) / 1e6
+        if place == "model":
+            if body.get("model") != server.model or path.partition("?")[0] != "v1/messages": return self.refuse(400, "not in this benchmark")
+            hold = price(server.model, {"cache_creation_input_tokens": len(raw) // 3, "output_tokens": body.get("max_tokens", 0)})
             with server.lock:
                 full = server.spent + server.held + hold > server.limit
                 if not full: server.held += hold
@@ -106,9 +125,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif place == "exa":
             row["method"], row["tool"] = body.get("method"), (body.get("params") or {}).get("name")
             if row["tool"] not in (None, "web_search_exa", "web_fetch_exa"): return self.refuse(403, "not in this benchmark")
-        headers = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "accept", "user-agent", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name", "x-timeout")}
+        headers = {k: v for k, v in self.headers.items() if k.lower() in ("content-type", "accept", "user-agent", "mcp-session-id", "mcp-protocol-version", "mcp-method", "mcp-name", "x-timeout") or k.lower().startswith("anthropic-")}
         headers[header] = form.format(os.environ.get(key, ""))
-        cost, tail, answer = hold, b"", None
+        cost, tail, answer, rest, usage, whole = hold, b"", None, b"", {}, False
         if place in ("search", "read"): server.few.acquire()
         try:
             far = http.client.HTTPSConnection(host, timeout=180)
@@ -121,23 +140,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection, size = True, 0
             while data := answer.read1(65536):
                 self.wfile.write(data), self.wfile.flush()
-                size, tail = size + len(data), (tail + data)[-200000:]
+                size, tail = size + len(data), (tail + data)[-2000:]
+                if place == "model":
+                    *lines, rest = (rest + data).split(b"\n")
+                    for e in (json.loads(x[5:]) for x in lines if x.startswith(b"data: {")):
+                        usage.update({k: v for k, v in ((e.get("message") or {}).get("usage") or e.get("usage") or {}).items() if v is not None})
+                        whole = whole or e.get("type") == "message_stop"
             row.update(status=answer.status, bytes=size)
             if answer.status != 200: cost, row["error"] = 0.0, tail[:300].decode("utf8", "replace")
-            elif place == "mistral":
-                for line in reversed(tail.decode("utf8", "replace").splitlines()):
-                    u = (json.loads(line[5:]) if line.startswith("data: {") else {}).get("usage")
-                    if u:
-                        cached = (u.get("prompt_tokens_details") or {}).get("cached_tokens") or u.get("num_cached_tokens") or 0
-                        row.update(input=u["prompt_tokens"], output=u["completion_tokens"], cached=cached)
-                        cost = ((u["prompt_tokens"] - cached) * price[0] + u["completion_tokens"] * price[1] + cached * price[2]) / 1e6
-                        break
+            elif place == "model" and whole:
+                cost, cached = price(server.model, usage), usage.get("cache_read_input_tokens") or 0
+                row.update(input=(usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0) + cached, output=usage.get("output_tokens") or 0, cached=cached)
         except OSError as error:
             row["error"] = repr(error)
             if answer is None: self.refuse(502, "could not reach the service")
         finally:
             if place in ("search", "read"): server.few.release()
-            if place == "mistral":
+            if place == "model":
                 with server.lock: server.held, server.spent = server.held - hold, server.spent + cost
                 row["cost"] = round(cost, 6)
             server.note(run, **row, end=time.time())
@@ -162,16 +181,17 @@ def one_run(relay, name, repeat, way, args, folder):
     run, task = f"{name}-{repeat}-{way}", TASKS[name]
     box, place = f"pib-bench-web-{relay.token[:6]}-{run}", os.path.join(folder, run)
     os.makedirs(place)
-    docker("run", "-d", "--init", "--name", box, "--memory", "2g", "--add-host", "host.docker.internal:host-gateway", "-e", f"MISTRAL_API_KEY={relay.token}.{run}",
-           "-e", f"CONTEXT_DEV_API_KEY={relay.token}.{run}", "-e", "PIB_AGENT_DIR=/home/node/agent", "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE, "sleep", "infinity")
+    docker("run", "-d", "--init", "--name", box, "--memory", "2g", "--add-host", "host.docker.internal:host-gateway", "--add-host", "api.anthropic.com:host-gateway", "-e", f"ANTHROPIC_API_KEY={relay.token}.{run}",
+           "-e", "CURL_CA_BUNDLE=/home/node/certs.pem", "-e", f"CONTEXT_DEV_API_KEY={relay.token}.{run}", "-e", "PIB_AGENT_DIR=/home/node/agent", "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE, "sleep", "infinity")
     try:
         docker("exec", "-d", box, "python3", "-c", FORWARD, str(relay.server_port))
         docker("exec", box, "sh", "-c", "cp -r ~/context ~/agent" if way == "context" else "mkdir ~/agent")
-        put(box, {"/home/node/agent/models.json": json.dumps({"providers": {"mistral": {"baseUrl": "http://127.0.0.1:9000/mistral"}}}), **{"/work/" + k: v for k, v in task["given"].items()}})
+        put(box, {"/home/node/agent/models.json": json.dumps({"providers": {"anthropic": {"baseUrl": f"https://api.anthropic.com:{relay.safe.server_port}"}}}), **{"/work/" + k: v for k, v in task["given"].items()}})
+        with open(relay.cert) as f: docker("exec", "-i", box, "sh", "-c", "cat /etc/ssl/certs/ca-certificates.crt - > ~/certs.pem", input=f.read())
         if way == "exa":
             docker("exec", box, "pib", "mcp", "add", "exa", "--header", f"x-api-key: {relay.token}.{run}", "http://127.0.0.1:9000/exa/mcp", "--yes", "--tools", "web_search_exa,web_fetch_exa")
         start = time.time()
-        p = docker("exec", "-i", box, "timeout", str(args.timeout), "pib", "--mode", "json", "--no-session", "--model", f"mistral/{args.model}", "--thinking", args.thinking, task["prompt"],
+        p = docker("exec", "-i", box, "timeout", str(args.timeout), "pib", "--mode", "json", "--no-session", "--model", f"anthropic/{args.model}", "--thinking", args.thinking, task["prompt"],
                    check=False, timeout=args.timeout + 60, stdin=None, input="")
         wall = time.time() - start
         with open(os.path.join(place, "events.jsonl"), "w") as f: f.write(p.stdout + p.stderr)
@@ -182,13 +202,13 @@ def one_run(relay, name, repeat, way, args, folder):
             if e.get("type") == "tool_execution_start": calls.append((e.get("toolName"), json.dumps(e.get("args"))))
         why = "ran out of time" if p.returncode == 124 else verdict(box, task, place)
         rows = relay.rows[run]
-        asked = [r for r in rows if r["to"] == "mistral"]
+        asked = [r for r in rows if r["to"] == "model"]
         fine = [r for r in asked if r.get("status") == 200]
         tool = lambda n: sum(r.get("tool") == n for r in rows)
         row = {"task": name, "kind": task["kind"], "repeat": repeat, "way": way, "passed": why is None, "why": why and why[-300:], "code": p.returncode, "wall_s": round(wall, 1),
                "cost": round(sum(r.get("cost", 0) for r in asked), 6), "requests": len(fine), "input": sum(r.get("input", 0) for r in fine), "cached": sum(r.get("cached", 0) for r in fine),
                "output": sum(r.get("output", 0) for r in fine), "searches": tool("web_search_exa") + sum(r["to"] == "search" for r in rows), "reads": tool("web_fetch_exa") + sum(r["to"] == "read" for r in rows),
-               "web_failures": sum(r["to"] != "mistral" and r.get("status") not in (200, 202) for r in rows), "web_bytes": sum(r.get("bytes", 0) for r in rows if r["to"] != "mistral" and r.get("tool") != None or r["to"] in ("search", "read")),
+               "web_failures": sum(r["to"] != "model" and r.get("status") not in (200, 202) for r in rows),
                "curl": sum(n == "bash" and "http" in a for n, a in calls), "calls": collections.Counter(n for n, _ in calls)}
         # What the limit or the provider cut short says nothing of pib.
         row["invalid"] = "budget" if any(r.get("refused") for r in asked) else "provider" if why and len(fine) < len(asked) and asked and asked[-1].get("status") != 200 else None if fine else "no requests"
@@ -208,9 +228,9 @@ def report(data):
     for kind in ("question", "code"): print(f"{'solved, ' + kind:28}" + "".join(f"{sum(r['passed'] for r in of(w, kind=kind)):>7}/{len(of(w, kind=kind)):<2}" for w in WAYS))
     say("median seconds", lambda m: statistics.median(r["wall_s"] for r in m))
     say("mean cost of the model", lambda m: statistics.mean(r["cost"] for r in m), "${:.4f}")
-    say("cost for each one solved", lambda m: sum(r["cost"] for r in m) / max(1, sum(r["passed"] for r in m)), "${:.4f}")
+    say("cost for each one solved", lambda m: sum(r["cost"] for r in m) / (sum(r["passed"] for r in m) or float("nan")), "${:.4f}")
     for k in ("input", "output", "requests"): say("median " + k + (" tokens" if k != "requests" else ""), lambda m: statistics.median(r[k] for r in m))
-    for k in ("searches", "reads", "curl", "web_bytes", "web_failures"): say("mean " + k, lambda m: statistics.mean(r[k] for r in m), "{:.1f}")
+    for k in ("searches", "reads", "curl", "web_failures"): say("mean " + k, lambda m: statistics.mean(r[k] for r in m), "{:.1f}")
     for a, b in (("plain", "exa"), ("plain", "context"), ("context", "exa")):
         pairs = collections.defaultdict(dict)
         for r in rows: pairs[r["task"], r["repeat"]][r["way"]] = r["passed"]
@@ -253,7 +273,7 @@ def selftest():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--max-cost", type=float, help="dollars that the model may cost")
-    parser.add_argument("--model", default="mistral-5-flash", choices=list(PRICES))
+    parser.add_argument("--model", default="claude-haiku-5-5", choices=list(PRICES))
     parser.add_argument("--thinking", default="medium")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--only", default="")
@@ -268,7 +288,7 @@ def main():
     build()
     if args.selftest: sys.exit(not selftest())
     if args.max_cost is None: parser.error("--max-cost is required: this calls a real model")
-    for _, _, _, _, key in PLACES.values():
+    for _, _, _, key in PLACES.values():
         if not os.environ.get(key): parser.error(key + " is not set")
     names = [n for n in TASKS if not args.only or n in args.only.split(",")]
     folder = os.path.realpath(tempfile.mkdtemp(prefix="pib-web-"))
