@@ -198,7 +198,8 @@ priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs
 priv fn allow_mcp_here(config: Config, m: McpServer, w: McpWords) -> u8 needs { Sys, std.sys.Tty } {
     if m.state == .Wrong { return complain("${m.name} can't run: ${m.problem}") }
     let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
-    if !w.yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
+    // One that runs already is only asked about for what the model may do.
+    if m.state != .On && !w.yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
         let _ = out_line("It stays out, and has not run")
         return 1
     }

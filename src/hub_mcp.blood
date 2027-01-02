@@ -58,11 +58,12 @@ fn forget_mcp(mut h: Hub, i: u64) needs { Sys } { h.servers.drop_all("${h.thread
 /// Goes on with the servers, and takes their answers to whoever asked.
 fn step_mcps(mut h: Hub) needs { Sys } {
     if h.mcp.dir.len() == 0 { return }
+    if h.servers.holds() { let _ = h.mcp_now() }
     h.servers.step(0)
+    h.servers.note_fresh(h.config.dir)
     for r in h.servers.take() {
         if r.key.starts_with(MCP_FRONT) {
             let name: str = r.key[MCP_FRONT.len()..].clone()
-            if !r.failed { h.note_server(name) }
             emit(mut h, HubEvent { thread: "main", kind: "mcp", data: j_parse("{\"failed\":${if r.failed { "true" } else { "false" }},\"text\":${j_quote(mcp_output(r).content[0].text)}}") ?? .Null, text: name })
             continue
         }
@@ -89,14 +90,6 @@ priv fn Hub.watch_mcps(mut h: Hub) needs { std.sys.Poll } {
 
 /// Whether the servers have to be looked at now and then, because nothing says when they write.
 fn Hub.mcp_blind(h: Hub) -> bool { h.mcp_deaf || !h.servers.heard_well() }
-
-/// Keeps what a server that the user allows has said of itself, which the model is told from then on.
-priv fn Hub.note_server(mut h: Hub, name: str) needs { Sys } {
-    let m: McpServer = h.mcp.find(name) ?? return
-    let seen: McpSight = h.servers.sight(m)
-    if !seen.ready { return }
-    let _ = note_mcp(h.config.dir, m, seen.says, seen.tools)
-}
 
 /// Answers a call of session `i` with more than text.
 priv fn answer_blocks(mut h: Hub, i: u64, call_id: str, content: Vec<Block>, is_error: bool) needs { std.sys.Process, std.sys.Clock } {

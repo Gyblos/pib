@@ -47,7 +47,13 @@ fn run_mcp(mut a: Agent, i: u64) needs { Sys } {
 /// Goes on with the servers that owe an answer, waiting at most `wait`.
 fn step_mcp(mut a: Agent, wait: u64) needs { Sys } {
     if a.servers.idle() { return }
+    if a.servers.holds() {
+        // Apart from `refresh_mcp`, which also changes the tools of the session, between its turns.
+        let now: McpSet = a.mcp.clone()
+        if now.refresh() { a.servers.keep(now) }
+    }
     a.servers.step(wait)
+    a.servers.note_fresh(a.mcp.dir)
     for r in a.servers.take() {
         if slot_of(a, r.key) is .Some(i) { finish_call(mut a, i, mcp_output(r)) }
     }

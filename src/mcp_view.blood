@@ -245,6 +245,7 @@ priv fn look_inside(mut ui: Ui, mut h: Hub, name: str) needs { Sys } {
     let m: McpServer = h.mcp_now().find(name) ?? return
     let p: Picker = new_picker("mcp-inside", m.name, [], "")
     p.about = name.clone()
+    p.asked = m.sha.clone()
     let before: McpSight = h.servers.sight(m)
     if m.state == .On && !before.ready { h.look_at_mcp(name) }
     fill_inside(h, mut p, m, "")
@@ -284,10 +285,23 @@ fn mcp_told(mut ui: Ui, mut h: Hub, name: str, data: std.json.Value) needs { Sys
     }
 }
 
+/// The answer to whether the model can change things with the server that was on screen.
+priv fn mcp_change_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
+    if yes && h.mcp_now().find(p.about) is .Some(m) {
+        let why: str = if m.sha != p.asked || m.state != .On { "${m.name} changed while you were reading, so the model still only looks" } else { allow_mcp(h.config.dir, m, true) }
+        if why.len() > 0 { ui_say(mut ui, BAD, "", why) }
+    }
+    look_inside(mut ui, mut h, p.about)
+}
+
 /// What the lists of this file do with the choice `id`. Returns whether the list stays open.
 fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sys } {
     if p.kind == "mcp-allow" || p.kind == "mcp-remove" {
         mcp_answered(mut ui, mut h, p, id)
+        return false
+    }
+    if p.kind == "mcp-change" {
+        mcp_change_answered(mut ui, mut h, p, id == "yes")
         return false
     }
     let name: str = if p.kind == "mcp" { id.clone() } else { p.about.clone() }
@@ -304,8 +318,31 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
         look_inside(mut ui, mut h, name)
         return false
     }
-    if (id == "look" || id == "change") && m.state == .On {
-        let why: str = allow_mcp(h.config.dir, m, id == "change")
+    if m.sha != p.asked {
+        look_inside(mut ui, mut h, name)
+        if ui.picker is .Some(other) {
+            let q: Picker = other.clone()
+            q.warning = "It changed while you were reading. This is what it is now"
+            ui.picker = .Some(q)
+        }
+        return false
+    }
+    if id == "change" && m.state == .On {
+        // It is asked first: a key too many must not do this.
+        let q: Picker = new_picker("mcp-change", "Let the model change things with ${m.name}?", [
+            Choice { id: "no", text: "No, it only looks" },
+            Choice { id: "yes", text: "Yes, let it change things", note: "without asking you each time" },
+        ], "no")
+        q.question = true
+        q.body = [m.place_line()]
+        q.about = name
+        q.asked = m.sha.clone()
+        q.help = "Enter answers · Esc goes back"
+        ui.picker = .Some(q)
+        return false
+    }
+    if id == "look" && m.state == .On {
+        let why: str = allow_mcp(h.config.dir, m, false)
         if why.len() > 0 {
             p.warning = why
             return true
@@ -360,7 +397,7 @@ fn mcp_signed(mut ui: Ui, mut h: Hub, name: str, failed: bool) needs { Sys } {
 
 /// One of the lists was left.
 fn mcp_left(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
-    if p.kind == "mcp-allow" || p.kind == "mcp-remove" { mcp_answered(mut ui, mut h, p, "no") } else if p.kind != "mcp" { open_mcp(mut ui, mut h, p.about) }
+    if p.kind == "mcp-allow" || p.kind == "mcp-remove" { mcp_answered(mut ui, mut h, p, "no") } else if p.kind == "mcp-change" { mcp_change_answered(mut ui, mut h, p, false) } else if p.kind != "mcp" { open_mcp(mut ui, mut h, p.about) }
 }
 
 /// Tells which servers are there and don't run.

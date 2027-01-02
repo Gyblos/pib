@@ -54,6 +54,8 @@ pub struct McpServer {
     /// Those of them that may change something, and whether the user lets the model use them. Without
     /// that it can only look.
     pub changers: Vec<str> = []
+    /// Whether that is known.
+    pub marked: bool = false
     pub changes: bool = false
     pub state: McpState
     /// Why it can't run, when it is wrong.
@@ -68,6 +70,7 @@ struct McpAllowed {
     says: str = ""
     tools: Vec<str> = []
     changers: Vec<str> = []
+    marked: bool = false
     changes: bool = false
 }
 
@@ -160,6 +163,7 @@ priv fn McpServer.look_up(mut m: McpServer, allowed: Vec<McpAllowed>) {
             m.says = a.says.clone()
             m.tools = a.tools.clone()
             m.changers = a.changers.clone()
+            m.marked = a.marked
             m.changes = a.changes
             if m.state == .New { m.state = .On }
         } else if m.state == .New { m.state = .Changed }
@@ -436,7 +440,7 @@ priv fn read_allowed(dir: str) -> Result<Vec<McpAllowed>, str> needs { std.sys.F
     let out: Vec<McpAllowed> = []
     if doc.get_view("servers") is .Some(list) {
         for i in 0..j_len(list) {
-            if list.at_view(i) is .Some(v) { out.push(McpAllowed { name: j_str_or(v, "name", ""), project: j_str_or(v, "project", ""), sha: j_str_or(v, "sha256", ""), says: j_str_or(v, "says", ""), tools: text_list(v, "tools") ?? [], changers: text_list(v, "changers") ?? [], changes: j_bool_or(v, "changes", false) }) }
+            if list.at_view(i) is .Some(v) { out.push(McpAllowed { name: j_str_or(v, "name", ""), project: j_str_or(v, "project", ""), sha: j_str_or(v, "sha256", ""), says: j_str_or(v, "says", ""), tools: text_list(v, "tools") ?? [], changers: text_list(v, "changers") ?? [], marked: text_list(v, "changers") is .Some(_), changes: j_bool_or(v, "changes", false) }) }
         }
     }
     .Ok(out)
@@ -470,6 +474,7 @@ priv fn write_allowed(dir: str, list: Vec<McpAllowed>) -> str needs { std.sys.Fs
         if a.says.len() > 0 { w.field_str("says", a.says) }
         if a.changes { w.field_bool("changes", true) }
         for (name, list) in [("tools", a.tools.clone()), ("changers", a.changers.clone())] {
+            if name == "changers" && !a.marked { continue }
             w.key(name)
             w.begin_array()
             for t in list { w.str(t) }
@@ -495,7 +500,7 @@ priv fn save_private(path: str, text: str) -> str needs { std.sys.Fs } {
 pub fn allow_mcp(dir: str, m: McpServer, changes: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
     change_allowed(dir, { mut list =>
         list.retain({ a => a.name != m.name || a.project != m.project })
-        list.push(McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone(), says: m.says.clone(), tools: m.tools.clone(), changers: m.changers.clone(), changes })
+        list.push(McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone(), says: m.says.clone(), tools: m.tools.clone(), changers: m.changers.clone(), marked: m.marked, changes })
     })
 }
 
@@ -507,13 +512,14 @@ pub fn note_mcp(dir: str, m: McpServer, says: str, tools: Vec<McpTool>) -> str n
         names.push(brief(t.name, 64))
         if !t.looks { changers.push(brief(t.name, 64)) }
     }
-    if m.says == says && m.tools == names && m.changers == changers { return "" }
+    if m.says == says && m.tools == names && m.marked && m.changers == changers { return "" }
     change_allowed(dir, { mut list =>
         for k in 0..list.len() {
             if list[k].name != m.name || list[k].project != m.project || list[k].sha != m.sha { continue }
             list[k].says = says.clone()
             list[k].tools = names.clone()
             list[k].changers = changers.clone()
+            list[k].marked = true
         }
     })
 }
@@ -740,7 +746,7 @@ priv fn mcp_line(m: McpServer) -> str {
     if about.ends_with(".") { about = about[0..about.len() - 1].clone() }
     if about.len() > 0 { line.push(": ${brief(about, 200)}") }
     let usable: Vec<str> = []
-    for t in m.tools { if m.changes || !m.changers.contains(t) { usable.push(t.clone()) } }
+    for t in m.tools { if m.changes || m.marked && !m.changers.contains(t) { usable.push(t.clone()) } }
     if usable.len() == 0 { return line }
     let shown: str = ""
     let n: u64 = 0

@@ -177,7 +177,7 @@ def test_mcp_only_look(box):
     assert called()[-1] == "erase" and "erase" in tools(box)["mcp_tools"]["description"]
     # In the screen it counts at once, for the sessions that are open too.
     ui = Ui(box, "--threads")
-    ui.do(scn(use("rename"), say("renamed")) + ENTER, r"renamed")
+    ui.do(scn(use("rename"), say("renamed")) + ENTER, r"no tool rename[\s\S]*\n *renamed")
     ui.do("/mcp" + ENTER, r"❯ mock +running · 9 tools[^\n]*can change things")
     ui.do(ENTER, r"The model can change things with it[\s\S]*Only let it look")
     ui.do("only let" + ENTER, r"The model can only look[\s\S]*erase +not for the model: may change things[\s\S]*Let it change things")
@@ -186,7 +186,10 @@ def test_mcp_only_look(box):
     ui.do(scn(use("rename"), say("left alone")) + ENTER, r"only lets you look in mock[\s\S]*left alone")
     ui.do("/mcp" + ENTER, r"❯ mock +running · 9 tools")
     ui.do(ENTER, r"Let it change things")
-    ui.do("let it change" + ENTER, r"The model can change things with it")
+    ui.do("let it change" + ENTER, r"Let the model change things with mock\?[\s\S]*❯ 1?\.? ?No, it only looks")
+    ui.do(ENTER, r"The model can only look")
+    ui.do("let it change" + ENTER, r"Let the model change things with mock\?")
+    ui.do(DOWN + ENTER, r"The model can change things with it")
     ui.do(ESC + ESC)
     assert len(called()) == count
     ui.do(scn(use("rename"), say("again")) + ENTER, r"again")
@@ -196,6 +199,45 @@ def test_mcp_only_look(box):
     box.pib("mcp", "allow", "mock", "--yes")
     assert "9 tools, only to look" in box.pib("mcp").stdout
     ui.leave()
+
+
+def test_mcp_taken_back(box):
+    """A call that waits for its server to start is not made if the user takes that back meanwhile, and one of two tools with a name doesn't speak for the other."""
+    box.env.pop("AI_AGENT", None)
+    called = lambda: [m["params"]["name"] for m in heard(box) if m.get("method") == "tools/call"]
+    add(box, "mock", "writes", "twice", "lazy", flags=["--changes"])
+    for flags in ("--no-threads", "--threads"):
+        box.pib("mcp", "allow", "mock", "--yes", "--changes")
+        count = len(starts(box))
+        p = start(box, flags, "--no-session", scn(use("rename"), use("erase"), look("erase"), say("END")))
+        until("it starts", lambda: len(starts(box)) > count)
+        path = os.path.join(box.agent, "mcp-allowed.json")
+        doc = json.load(open(path))
+        del doc["servers"][0]["changes"], doc["servers"][0]["changers"]  # as an older one is, which can't say what each tool does
+        box.write("mcp-allowed.json", doc, box.agent)
+        out, err = p.communicate(timeout=20)
+        seen = results(box.mock.requests())
+        assert out == "END\n" and called() == [] and "rename may change things" in seen and "erase may change things" in seen and 'No tool of mock has "erase"' not in seen, (flags, seen)
+        # What each tool does is written down again.
+        kept = json.load(open(path))["servers"][0]
+        assert kept["changers"] == ["erase", "erase", "rename"] and "changes" not in kept, kept
+        box.pib("-p", flags, "--no-session", "hi")
+        assert "erase" not in tools(box)["mcp_tools"]["description"]
+    # Of one that runs, the terminal only asks what the model may do.
+    t = box.term("mcp", "allow", "mock")
+    assert t.wait_for(r"Can the model also change things with mock\?"), t.screen.text()
+    assert "run?" not in t.screen.text()
+    t.send("n\r")
+    assert t.wait_for(r"mock works"), t.screen.text()
+    # A key too many while it starts gives it nothing.
+    ui = Ui(box, "--threads")
+    ui.do("/mcp" + ENTER, r"❯ mock")
+    ui.do(ENTER, r"which is starting[\s\S]*❯ Let it change things")
+    ui.do(ENTER, r"Let the model change things with mock\?")
+    ui.do(ENTER, r"The model can only look")
+    ui.do(ESC + ESC)
+    ui.leave()
+    assert "only to look" in box.pib("mcp").stdout
 
 
 def test_mcp_ask_changes(box):

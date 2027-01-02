@@ -103,6 +103,8 @@ pub struct McpServers {
     /// How many times one has started or ended.
     priv changes: u64 = 0
     priv replies: Vec<McpReply> = []
+    /// Those that have just said which tools they have.
+    priv fresh: Vec<str> = []
     /// Variables that hold the keys of the providers.
     pub secrets: Vec<str> = []
     pub proxy: str = ""
@@ -280,6 +282,17 @@ priv fn tools_found(tools: Vec<McpTool>, search: str) -> Vec<McpTool> {
     out
 }
 
+/// Whether the model may use `tool`.
+priv fn McpProcess.lets(p: McpProcess, tool: str) -> bool { p.server.changes || p.tools.any({ t => t.name == tool && t.looks }) }
+
+/// The calls that have not gone out yet are looked at again before they do.
+priv fn McpProcess.take_back(mut p: McpProcess) {
+    for i in 0..p.asks.len() {
+        let id: u64 = p.asks[i].id
+        if id > 0 && p.unsaid(id) { p.asks[i].id = 0 }
+    }
+}
+
 /// Those of its tools that the model may use, and the names of the rest.
 priv fn McpProcess.usable(p: McpProcess) -> (Vec<McpTool>, Vec<str>) {
     let (out, rest): (Vec<McpTool>, Vec<str>) = ([], [])
@@ -292,7 +305,7 @@ priv fn McpProcess.told(p: McpProcess, search: str) -> str {
     let (tools, rest) = p.usable()
     if rest.len() == 0 { return tools_told(p.server.name, tools, search) }
     let about: str = "The user only lets you look in ${p.server.name}, so you can't use ${if rest.len() == 1 { "this one, which" } else { "these, which" }} may change things: ${brief(std.text.join(rest, ", "), 2000)}"
-    if tools.len() == 0 { about } else { "${tools_told(p.server.name, tools, search)}\n\n$about" }
+    if tools.len() == 0 || tools_found(tools, search).len() == 0 && tools_found(p.tools, search).len() > 0 { about } else { "${tools_told(p.server.name, tools, search)}\n\n$about" }
 }
 
 /// What the model is told of the tools of a server, within the limits of what any tool gives.
@@ -337,7 +350,9 @@ pub fn McpServers.keep(mut c: McpServers, set: McpSet) needs { Sys } {
             if m.state == .On && m.name == c.all[k].server.name && m.sha == c.all[k].server.sha && m.project == c.all[k].server.project {
                 there = true
                 // What the model may do with it counts at once.
+                let narrowed: bool = c.all[k].server.changes && !m.changes
                 c.all[k].server = m.clone()
+                if narrowed { c.all[k].take_back() }
             }
         }
         if !there { c.end(k, "the user turned it off") }
@@ -440,6 +455,15 @@ pub fn McpServers.drop_all(mut c: McpServers, start: str) needs { Sys } {
         }
     }
     for key in keys { c.drop(key) }
+}
+
+/// Writes down in `dir` what those that have just said it can do, for what the model is told from then on.
+pub fn McpServers.note_fresh(mut c: McpServers, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    for name in std.mem.replace(mut c.fresh, []) {
+        for p in c.all {
+            if p.server.name == name && p.phase == .Ready { let _ = note_mcp(dir, p.server, p.says, p.tools) }
+        }
+    }
 }
 
 pub fn McpServers.take(mut c: McpServers) -> Vec<McpReply> { std.mem.replace(mut c.replies, []) }
@@ -549,6 +573,12 @@ priv fn McpProcess.let_in_again(mut p: McpProcess, id: u64, token: str, line: st
     if token.len() == 0 || id == 0 || p.renewed.contains(id) { return false }
     p.pass.stale = token.clone()
     p.renewed.push(id)
+    for i in 0..p.asks.len() {
+        if p.asks[i].id != id || p.lets(p.asks[i].tool) { continue }
+        // The user has taken it back since.
+        p.asks[i].id = 0
+        return true
+    }
     p.input.push_str(line)
     p.input.push_str("\n")
     true
@@ -681,7 +711,7 @@ priv fn McpServers.advance(mut c: McpServers, k: u64) needs { Sys } {
                 c.reply(one.key, "${c.all[k].server.name} has no tool called \"${brief(one.tool, 80)}\".\n\n${c.all[k].told("")}", true)
                 continue
             }
-            if one.id == 0 && !c.all[k].server.changes && !c.all[k].tools.any({ t => t.name == one.tool && t.looks }) {
+            if one.id == 0 && !c.all[k].lets(one.tool) {
                 c.reply(one.key, "${one.tool} may change things, and the user only lets you look in ${c.all[k].server.name}. It has not been used. Only they can allow it: in /mcp, or with `pib mcp allow ${c.all[k].server.name} --changes`", true)
                 continue
             }
@@ -893,7 +923,12 @@ priv fn McpServers.listed(mut c: McpServers, k: u64, result: std.json.Value, pro
     }
     // An empty one is a cursor too. One that never ends is not followed for ever.
     if j_str(result, "nextCursor") is .Some(at) && c.all[k].coming.len() < 2000 && j_len(result.get_view("tools") ?? return) > 0 { return c.ask_tools(k, .Some(at)) }
+    // One that is there twice, and looks only once, doesn't only look.
+    let changers: Vec<str> = []
+    for t in c.all[k].coming { if !t.looks { changers.push(t.name.clone()) } }
+    for i in 0..c.all[k].coming.len() { if changers.contains(c.all[k].coming[i].name) { c.all[k].coming[i].looks = false } }
     c.all[k].tools = std.mem.replace(mut c.all[k].coming, [])
+    if !c.fresh.contains(c.all[k].server.name) { c.fresh.push(c.all[k].server.name.clone()) }
     c.all[k].phase = .Ready
 }
 
@@ -932,6 +967,9 @@ pub fn McpServers.settle(mut c: McpServers) needs { Sys } { for k in 0..c.all.le
 
 /// Whether one is being renewed.
 pub fn McpServers.settles(c: McpServers) -> bool { c.all.any({ p => p.pass.busy() }) }
+
+/// Whether a call waits to be made, so that what the user lets them do may still change.
+pub fn McpServers.holds(c: McpServers) -> bool { c.all.any({ p => p.asks.len() > 0 && (p.phase != .Ready || p.live && p.input.len() > 0) }) }
 
 /// Whether none of them owes an answer.
 pub fn McpServers.idle(c: McpServers) -> bool {
@@ -1048,7 +1086,7 @@ priv fn ends_by(mut child: std.sys.IoChild, until: u64) -> bool needs { std.sys.
 
 /// Lets go of what `finish` has ended.
 pub fn drop_mcp(move c: McpServers) needs { Sys } {
-    let McpServers { all, guard, sent: _, changes: _, replies: _, secrets: _, proxy: _, grants: _ } = move c
+    let McpServers { all, guard, sent: _, changes: _, replies: _, fresh: _, secrets: _, proxy: _, grants: _ } = move c
     for s in move all {
         let McpProcess { server: _, child, live: _, posts, spare, session: _, version: _, input: _, out: _, seen: _, errors: _, outlets: _, phase: _, refused: _, stateless: _, again: _, step: _, until_ms: _, tools: _, coming: _, says: _, asks: _, users: _, pass, renewed: _, locked: _, lacks: _ } = move s
         drop_pass(move pass)
