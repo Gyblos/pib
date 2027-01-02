@@ -113,7 +113,7 @@ From `blocked` down nothing was done in your folder: `success` is false, and `er
 |---|---|---|
 | `get_hub_state` | | Gives [the whole state](#the-state) |
 | `answer` | `question`, `yes` | Answers what a [plugin](plugins.md) asks about a call |
-| `set_limit` | `limit` | Changes the [spending limit](usage.md#spending-limit), in dollars. `null` takes it away |
+| `set_limit` | `limit` | Changes the [spending limit](usage.md#spending-limit), in dollars. `null` takes it away. One that comes before the session has said its model, and can't be kept because that model has no price, goes back to the one before with a `thread_notice` |
 | `go_on` | | Goes on after the limit, which grows by `goOnAdds`; or with what an earlier run left |
 | `let_go` | | Leaves what an earlier run had paused as it is |
 

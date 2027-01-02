@@ -238,6 +238,25 @@ pub fn Hub.set_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
     ""
 }
 
+/// The user sets the limit. One that comes before the main session has said its model is looked at again
+/// then. Returns why it could not, or "".
+pub fn Hub.ask_limit(mut h: Hub, limit: Option<f64>) -> str needs { Sys } {
+    let before: Option<f64> = h.limit_before ?? h.limit
+    let problem: str = h.set_limit(limit)
+    if problem.len() == 0 { h.limit_before = if h.threads[0].model.len() == 0 && limit is .Some(_) { .Some(before) } else { .None } }
+    problem
+}
+
+/// The main session has said its model: a limit that it can't keep gives way to the one before.
+fn check_early_limit(mut h: Hub) needs { Sys } {
+    let before: Option<f64> = h.limit_before ?? return
+    if h.threads[0].model.len() == 0 { return }
+    h.limit_before = .None
+    let m: Model = h.unpriced() ?? return
+    let _ = h.set_limit(before)
+    warn(mut h, 0, no_price(m))
+}
+
 /// Whether session `i` may load what its folder brings.
 fn thread_trust(h: Hub, parent: u64, cwd: str, in_worktree: bool) -> str needs { std.sys.Fs } {
     let of_parent: str = h.threads[parent].trust.clone()

@@ -172,6 +172,8 @@ pub struct Hub {
     pub failure: str = ""
     /// Dollars that this run, all its sessions included, may spend and has spent.
     pub limit: Option<f64> = .None
+    /// The one before, while the main session has not said its model and so whether this one can be kept.
+    limit_before: Option<Option<f64>> = .None
     pub spent: f64 = 0.0
     /// How much of that a plan paid, and of what the other hubs of the terminal have spent.
     pub on_plan: f64 = 0.0
@@ -455,6 +457,7 @@ fn session_response(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } 
             }
         }
         if i == 0 {
+            check_early_limit(mut h)
             hold_for_pi(mut h)
             load_record(mut h)
             send_early(mut h)
@@ -745,7 +748,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     keep_direct(mut h)
     let Hub {
         threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
-        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
+        spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, limit_before: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
         crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h
     match move making {

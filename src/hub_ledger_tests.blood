@@ -449,6 +449,33 @@ test "a limit needs the price of the model of the main session, finished or not"
     }
 }
 
+/// The main session says its model.
+priv fn says_model(mut h: Hub, id: str) needs { Sys } {
+    session_line(mut h, 0, "{\"type\":\"response\",\"id\":\"h-state\",\"data\":{\"sessionId\":\"s1\",\"model\":{\"provider\":\"p\",\"id\":\"$id\"}}}")
+}
+
+test "a limit that comes before the model is known is looked at when it is" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        for (id, kept) in [("free", false), ("paid", true)] {
+            let h: Hub = test_hub()
+            h.config.models.push(Model { provider: "p", id: "free", name: "free", api: "openai-completions", base_url: "http://localhost" })
+            h.config.models.push(Model { provider: "p", id: "paid", name: "paid", api: "openai-completions", base_url: "http://localhost", priced: true })
+            h.threads[0].model = ""
+            assert h.ask_limit(.Some(1.0)) == "" && h.ask_limit(.Some(2.0)) == ""
+            // Without an account there is a session and no model.
+            ready(mut h, "s1")
+            assert h.limit is .Some(_)
+            says_model(mut h, id)
+            let told: u64 = 0
+            for e in h.events { if e.kind == "notice" && e.text.contains("needs the price of p/free") { told += 1 } }
+            assert (h.limit is .Some(_)) == kept && told == (if kept { 0 } else { 1 })
+            // Later it is said at once.
+            assert (h.ask_limit(.Some(3.0)) == "") == kept && h.limit_before is .None
+            close_test_hub(move h)
+        }
+    }
+}
+
 test "every field of a thread is recorded, and a resumed hub trusts it as its parent does" {
     provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
         let h: Hub = test_hub()
