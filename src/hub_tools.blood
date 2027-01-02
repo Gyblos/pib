@@ -110,6 +110,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)
+        forget_mcp(mut h, i)
     }
     // What the block and the view knew of them goes with them.
     h.pulses = []

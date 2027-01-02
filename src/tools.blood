@@ -73,6 +73,9 @@ fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// The largest image that goes to a model, in bytes.
+const IMAGE_LIMIT: u64 = 3500000
+
 fn image_mime(b: [u8]) -> str {
     let n: u64 = b.len()
     if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }

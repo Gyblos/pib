@@ -25,8 +25,11 @@ Or write `/mcp` and press Ctrl+N. pib shows what it runs and asks you once. If y
 **A server can do anything that you can on this computer**, and the model decides when to use its tools. Only add those you trust. What pib does:
 
 - **Nothing runs until you allow it.** That also goes for what you copy from elsewhere and for what comes with a project. With another command, folder or variable it is another server, and pib asks again. An entry such as `npx -y something` runs whatever its author publishes next: write the version (`something@1.2.3`) if that matters to you.
-- **It does not get the keys of your model providers**, only the variables that you give it.
+- **It does not get the keys of your model providers**, only the variables that its entry names. The question shows them, and says so when one is a key of a provider.
+- **Yours start in your home folder**, not in the one that pib is in, where a file could take the place of what you allowed. With `cwd` they start where it says, which `pib mcp add` writes down when the command names a file of the folder you are in. Those of a project start in its folder.
 - **What its tools return is data.** pib tells the model so, which helps and is no guarantee: a page that it reads may still try to give it orders.
+
+It runs on your computer also when a plugin runs pib's own tools somewhere else.
 
 A [plugin](plugins.md) can look at each call before it runs, and stop it or ask you: its tool is `mcp_call`, with `server`, `tool` and `arguments`.
 

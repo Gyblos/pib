@@ -448,6 +448,7 @@ priv fn ask_again(mut h: Hub, i: u64) needs { Sys } {
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     drop_questions(mut h, i)
+    forget_mcp(mut h, i)
     if halt_lost(mut h, i) { return }
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.

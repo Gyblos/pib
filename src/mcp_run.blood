@@ -10,6 +10,8 @@ priv const MCP_VERSION: str = "2025-11-25"
 priv const MCP_STATELESS: str = "2026-07-28"
 /// How long one has to start, which may be downloading itself.
 priv const MCP_START_MS: u64 = 120000
+/// How long it has for the second way of speaking to it, after it has answered the first.
+priv const MCP_SECOND_MS: u64 = 10000
 /// Up to here, all the tools of a server are told with their arguments.
 priv const MCP_ALL_BYTES: u64 = 10000
 priv const MCP_MOST_BYTES: u64 = 40000
@@ -57,6 +59,8 @@ priv struct McpProcess {
     /// Where its output and its errors come from, or nothing when that is not known.
     outlets: Vec<i32> = []
     phase: McpPhase = .Greeting
+    /// Why it did not take the greeting, when that says more than that it has none.
+    refused: str = ""
     /// Whether it is spoken to without a greeting, and whether it was started again for that.
     stateless: bool = false
     again: bool = false
@@ -164,12 +168,14 @@ priv fn call_params(tool: str, args: str) -> str {
 fn mcp_content(result: std.json.Value) -> Vec<Block> {
     let out: Vec<Block> = []
     let text: str = ""
+    let size: u64 = 0
     if result.get_view("content") is .Some(list) {
         for i in 0..j_len(list) {
             let one: view std.json.Value = list.at_view(i) ?? continue
             let kind: str = j_str_or(one, "type", "")
-            if kind == "image" && j_str_or(one, "data", "").len() > 0 {
-                out.push(image_block(j_str_or(one, "data", ""), j_str_or(one, "mimeType", "image/png")))
+            if kind == "image" && shown_image(j_str_or(one, "data", ""), IMAGE_LIMIT - size) is .Some(image) {
+                size += image.1
+                out.push(image.0.clone())
                 continue
             }
             if text.len() > 0 { text.push("\n") }
@@ -184,6 +190,16 @@ fn mcp_content(result: std.json.Value) -> Vec<Block> {
         return all
     }
     out
+}
+
+/// An image as the models take it, and its bytes, if it is of a kind that they know and has at most
+/// `room`. One that they refuse would stay in the conversation, and each request after it would fail.
+priv fn shown_image(data: str, room: u64) -> Option<(Block, u64)> {
+    if data.len() / 4 * 3 > room + 3 { return .None }
+    let bytes: Vec<u8> = std.enc.base64_decode_vec(data, .Standard) ?? []
+    let mime: str = image_mime(if bytes.len() < 16 { bytes[0..bytes.len()] } else { bytes[0..16] })
+    if mime.len() == 0 || mime == "image/bmp" || bytes.len() > room { return .None }
+    .Some((image_block(data, mime), bytes.len()))
 }
 
 priv fn content_line(one: std.json.Value, kind: str) -> str {
@@ -239,8 +255,10 @@ priv fn tools_found(tools: Vec<McpTool>, search: str) -> Vec<McpTool> {
     out
 }
 
-/// What the model is told of the tools of a server.
-fn tools_told(server: str, tools: Vec<McpTool>, search: str) -> str {
+/// What the model is told of the tools of a server, within the limits of what any tool gives.
+fn tools_told(server: str, tools: Vec<McpTool>, search: str) -> str { cut_answer(tools_in_full(server, tools, search)) }
+
+priv fn tools_in_full(server: str, tools: Vec<McpTool>, search: str) -> str {
     if tools.len() == 0 { return "$server has no tools" }
     let asked: bool = search.trim().len() > 0
     let found: Vec<McpTool> = if asked { tools_found(tools, search) } else { [] }
@@ -313,6 +331,8 @@ pub fn McpServers.ask(mut c: McpServers, set: McpSet, user: str, key: str, tool:
     }
     if tool == MCP_CALL && !(j_parse(about) ?? .Null).is_object() { return c.reply(key, "The arguments have to be a JSON object", true) }
     let k: u64 = c.place_of(m)
+    // One that ended while nobody asked it anything may not have been noticed.
+    c.go_on(k, 0)
     c.all[k].asks.push(McpAsk { key: key.clone(), tool: wanted, about })
     if user.len() > 0 && !c.all[k].users.contains(user) { c.all[k].users.push(user.clone()) }
     c.advance(k)
@@ -372,7 +392,9 @@ priv fn McpServers.start(mut c: McpServers, k: u64) needs { std.sys.Process, std
     let cmd: std.sys.Command = std.sys.command(program)
     for a in m.args { std.sys.arg(mut cmd, expand_home(with_variables(a), home)) }
     let cwd: str = expand_home(with_variables(m.cwd), home)
-    if cwd.starts_with("/") { cmd.cwd = cwd } else if m.project.len() > 0 { cmd.cwd = std.path.join(m.project, cwd) } else if cwd.len() > 0 { cmd.cwd = cwd }
+    // Those of the user don't start where pib is: a program there could take the place of what was allowed.
+    let base: str = if m.project.len() > 0 { m.project.clone() } else { home.clone() }
+    cmd.cwd = if cwd.starts_with("/") { cwd } else if cwd.len() > 0 { std.path.join(base, cwd) } else { base }
     let env: Vec<str> = plugin_env(c.secrets)
     for e in m.env {
         let value: str = with_variables(e.1)
@@ -404,7 +426,8 @@ priv fn McpServers.start(mut c: McpServers, k: u64) needs { std.sys.Process, std
 
 priv fn McpServers.greet(mut c: McpServers, k: u64) needs { std.sys.Clock } {
     c.all[k].phase = .Greeting
-    c.all[k].until_ms = mono_ms() + (if c.all[k].server.limit_ms > MCP_START_MS { c.all[k].server.limit_ms } else { MCP_START_MS })
+    let patience: u64 = if c.all[k].server.limit_ms > MCP_START_MS { c.all[k].server.limit_ms } else { MCP_START_MS }
+    c.all[k].until_ms = mono_ms() + (if c.all[k].stateless && !c.all[k].again { MCP_SECOND_MS } else { patience })
     c.all[k].step = if c.all[k].stateless { c.say(k, "server/discover", "{}") } else { c.say(k, "initialize", greeting()) }
 }
 
@@ -475,6 +498,7 @@ priv fn McpServers.end(mut c: McpServers, k: u64, why: str) needs { std.sys.Proc
     c.all[k].phase = .Greeting
     c.all[k].stateless = false
     c.all[k].again = false
+    c.all[k].refused = ""
     c.all[k].users = []
 }
 
@@ -509,7 +533,7 @@ priv fn McpServers.go_on(mut c: McpServers, k: u64, wait_ns: u64) needs { std.sy
     if eof || exit is .Some(_) { return c.ended(k, exit) }
     if c.all[k].out.len() > ANSWER_LIMIT { return c.end(k, "it wrote more than ${format_size(ANSWER_LIMIT)} at once") }
     let now: u64 = mono_ms()
-    if c.all[k].phase != .Ready && now >= c.all[k].until_ms { return c.end(k, "it has not started after a while${complaint_of(c.all[k].errors)}") }
+    if c.all[k].phase != .Ready && now >= c.all[k].until_ms { return c.end(k, c.all[k].reason("it has not started after a while${complaint_of(c.all[k].errors)}")) }
     let late: Vec<str> = []
     for a in c.all[k].asks {
         if a.id > 0 && now >= a.until_ms { late.push(a.key.clone()) }
@@ -526,8 +550,10 @@ priv fn McpServers.ended(mut c: McpServers, k: u64, exit: Option<std.sys.Exit>) 
     if c.all[k].phase == .Greeting && c.all[k].stateless && !c.all[k].again {
         // It did not take the greeting and ended: once more without it.
         let asks: Vec<McpAsk> = std.mem.replace(mut c.all[k].asks, [])
+        let refused: str = c.all[k].refused.clone()
         c.end(k, "")
         c.all[k].asks = asks
+        c.all[k].refused = refused
         c.all[k].stateless = true
         c.all[k].again = true
         c.advance(k)
@@ -538,8 +564,11 @@ priv fn McpServers.ended(mut c: McpServers, k: u64, exit: Option<std.sys.Exit>) 
         .Some(.Code(n)) => "it ended with code $n",
         _ => "it ended",
     }
-    c.end(k, "$how${complaint_of(c.all[k].errors)}")
+    c.end(k, c.all[k].reason("$how${complaint_of(c.all[k].errors)}"))
 }
+
+/// Why it does not work: what it said to the greeting, or else `last`, which came after.
+priv fn McpProcess.reason(p: McpProcess, last: str) -> str { if p.refused.len() > 0 { p.refused.clone() } else { last.clone() } }
 
 /// Takes a line that server `k` wrote.
 priv fn McpServers.heard(mut c: McpServers, k: u64, line: str) needs { std.sys.Clock } {
@@ -574,7 +603,11 @@ priv fn McpServers.heard(mut c: McpServers, k: u64, line: str) needs { std.sys.C
     }
     if c.all[k].phase != .Ready && id == c.all[k].step {
         if problem.len() == 0 && !result.is_object() { problem = "its answer makes no sense" }
-        if c.all[k].phase == .Greeting { c.greeted(k, result, problem) } else { c.listed(k, result, problem) }
+        if c.all[k].phase == .Greeting {
+            let unknown: bool = doc.get_view("error") is .Some(e) && (j_f64(e, "code") ?? 0.0) == -32601.0
+            if !c.all[k].stateless && !unknown { c.all[k].refused = problem.clone() }
+            c.greeted(k, result, problem)
+        } else { c.listed(k, result, problem) }
         return
     }
     for a in c.all[k].asks {
@@ -591,9 +624,10 @@ priv fn McpServers.greeted(mut c: McpServers, k: u64, result: std.json.Value, pr
         if !c.all[k].stateless {
             c.all[k].stateless = true
             c.greet(k)
-        } else { c.fail(k, problem) }
+        } else { c.fail(k, c.all[k].reason(problem)) }
         return
     }
+    c.all[k].refused = ""
     c.all[k].says = brief(one_line(std.text.split(j_str_or(result, "instructions", "").trim(), "\n")[0]), 200)
     if !c.all[k].stateless { c.all[k].input.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n") }
     let has_tools: bool = result.get_view("capabilities") is .Some(can) && can.get_view("tools") is .Some(_)
@@ -613,7 +647,7 @@ priv fn McpServers.listed(mut c: McpServers, k: u64, result: std.json.Value, pro
         for i in 0..j_len(list) {
             let t: view std.json.Value = list.at_view(i) ?? continue
             let name: str = j_str_or(t, "name", "")
-            if name.len() == 0 { continue }
+            if name.len() == 0 || name.len() > 200 || one_line(name) != name { continue }
             c.all[k].coming.push(McpTool { name, about: plain_text(j_str_or(t, "description", j_str_or(t, "title", ""))), schema: match t.get_view("inputSchema") {
                 .Some(s) => s.encode(),
                 .None => "{}",
@@ -764,7 +798,7 @@ priv fn ends_by(mut child: std.sys.IoChild, until: u64) -> bool needs { std.sys.
 pub fn drop_mcp(move c: McpServers) needs { std.sys.Process } {
     let McpServers { all, guard, sent: _, changes: _, replies: _, secrets: _ } = move c
     for s in move all {
-        let McpProcess { server: _, child, input: _, out: _, seen: _, errors: _, outlets: _, phase: _, stateless: _, again: _, step: _, until_ms: _, tools: _, coming: _, says: _, asks: _, users: _ } = move s
+        let McpProcess { server: _, child, input: _, out: _, seen: _, errors: _, outlets: _, phase: _, refused: _, stateless: _, again: _, step: _, until_ms: _, tools: _, coming: _, says: _, asks: _, users: _ } = move s
         match move child {
             .Some(one) => one.abort(),
             .None => {},
@@ -786,6 +820,8 @@ test "tools are found by their names, or by words" {
     }
     assert tools_told("x", all, "users") == "list_users\nWho can see a page. And more\nArguments: {}"
     assert tools_told("x", [], "") == "x has no tools"
+    let long: Vec<McpTool> = [McpTool { name: "a", about: "", schema: std.text.repeat("x", 3000000) }]
+    assert tools_told("x", long, "a").len() < 60000
 }
 
 test "what a tool gives is said, whatever it is" {
@@ -797,6 +833,8 @@ test "what a tool gives is said, whatever it is" {
     ] {
         assert mcp_content(j_parse(result) ?? .Null)[0].text == wanted
     }
-    let drawn: Vec<Block> = mcp_content(j_parse(r#"{"content":[{"type":"image","data":"QQ==","mimeType":"image/png"}]}"#) ?? .Null)
-    assert drawn.len() == 1 && drawn[0].kind == "image"
+    let drawn: Vec<Block> = mcp_content(j_parse(r#"{"content":[{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/webp"}]}"#) ?? .Null)
+    assert drawn.len() == 1 && drawn[0].kind == "image" && drawn[0].mime == "image/png"
+    let odd: Vec<Block> = mcp_content(j_parse(r#"{"content":[{"type":"image","data":"PHN2Zz4=","mimeType":"image/svg+xml"}]}"#) ?? .Null)
+    assert odd.len() == 1 && odd[0].text == "[image of type image/svg+xml, which pib does not show]"
 }

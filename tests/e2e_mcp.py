@@ -1,5 +1,5 @@
 """MCP servers: none runs before the user allows it, and all the sessions share one of each. `e2e.py` runs these too."""
-import json, os, re, subprocess, sys
+import json, os, re, shutil, signal, subprocess, sys
 
 from e2e import PIB, ROOT, alive, call, results, say, scn
 from e2e_swarm import spawn, start, until
@@ -69,7 +69,7 @@ def test_mcp_command(box):
     assert "Only the user decides" in add(box, check=1).stderr and not starts(box)
     del box.env["AI_AGENT"]
     p = add(box, flags=["--env", "TOKEN=${SECRET}", "--about", "Testing things"])
-    assert "It runs: " in p.stdout and "With: TOKEN\n" in p.stdout and "SECRET" not in p.stdout and "mock works, with 7 tools: echo, " in p.stdout, p.stdout
+    assert "It runs: " in p.stdout and "With: TOKEN=${SECRET}\n" in p.stdout and "model provider" not in p.stdout and "mock works, with 7 tools: echo, " in p.stdout, p.stdout
     kept = json.load(open(os.path.join(box.agent, "mcp.json")))["mcpServers"]["mock"]
     assert kept == {"command": sys.executable, "args": command(box)[1:], "env": {"TOKEN": "${SECRET}"}, "description": "Testing things"}, kept
     assert "already one called mock" in add(box, check=1).stderr
@@ -88,12 +88,27 @@ def test_mcp_command(box):
     box.pib("mcp", "remove", "mock", "--yes")
     box.pib("mcp", "remove", "other", "--yes")
     assert json.load(open(os.path.join(box.agent, "mcp.json"))) == {"mcpServers": {}} and "No MCP servers" in box.pib("mcp").stdout
-    for name, modes, why in (("broken", ["broken"], r"ended with code 1: Error: there is no such workspace"), ("modern", ["modern"], "works, with 7 tools"), ("quits", ["quits"], "works, with 7 tools")):
+    for name, modes, why in (("broken", ["broken"], r"ended with code 1: Error: there is no such workspace"), ("modern", ["modern"], "works, with 7 tools"), ("quits", ["quits"], "works, with 7 tools"), ("refuses", ["refuses"], "can't be used: the token is not valid")):
         p = add(box, name, *modes, check=None)
         assert why in p.stdout + p.stderr, p
     assert len(starts(box, "quits")) == 2
     p = box.pib("mcp", "add", "gone", "--yes", "--", "/no/such/program", check=1)
     assert "/no/such/program is not there" in p.stderr, p
+    # What it takes of the user is said, and a value that looks like a key is not shown.
+    p = add(box, "greedy", flags=["--env", "K=${OPENAI_API_KEY}", "--env", "MY_TOKEN=abc123", "--env", "NODE_OPTIONS=--require x"])
+    assert "With: K=${OPENAI_API_KEY}, MY_TOKEN (its value is in the file), NODE_OPTIONS='--require x'\n" in p.stdout and "key of a model provider: OPENAI_API_KEY\n" in p.stdout, p.stdout
+
+
+def test_mcp_folder(box):
+    """A server of the user does not run what is in the folder that pib is in, unless they said so."""
+    box.env.pop("AI_AGENT", None)
+    add(box)
+    where = lambda name: (box.pib("-p", "--no-threads", "--no-session", scn(use("where", name), say("END"))), results(box.mock.requests()))[1]
+    assert os.path.realpath(box.env["HOME"]) in where("mock").splitlines(), where("mock")
+    shutil.copy(MOCK, os.path.join(box.work, "here.py"))
+    p = box.pib("mcp", "add", "near", "--yes", "--", sys.executable, "here.py", log(box, "near"))
+    assert re.search(r"  In: .*work\n", p.stdout) and "near works" in p.stdout, p
+    assert os.path.realpath(box.work) in where("near").splitlines()
 
 
 def test_mcp_call(box):
@@ -123,7 +138,16 @@ def test_mcp_call(box):
     assert "slow" not in seen.split("hello there")[0]
     assert len(starts(box)) == first + 2 and not any(map(alive, starts(box))), heard(box)
     picture(box, "--no-threads")
+    # One that ends when it has answered starts again each time.
+    add(box, "once", "once")
+    box.pib("-p", "--no-threads", "--no-session", scn(use("echo", "once", text="first"), call("bash", command="sleep 0.3"), use("echo", "once", text="second"), say("END")))
+    seen = [r["text"] for q in box.mock.requests()[-3:] for r in q["toolResults"]]
+    assert seen[0] == "first" and seen[2] == "second", seen
     # Left out, and with too much to tell at once.
+    add(box, "huge", "huge")
+    box.pib("-p", "--no-threads", "--no-session", scn(look("big", "huge"), say("END")))
+    said = box.mock.requests()[-1]["toolResults"][0]["text"]
+    assert said.startswith("big\nToo much") and len(said) < 60000, len(said)
     add(box, "many", "many")
     for flags in (["--no-mcp"], ["--exclude-tools", "mcp_*"], ["--tools", "read,bash"]):
         box.pib("-p", "--no-threads", "--no-session", *flags, "hi")
@@ -165,6 +189,37 @@ def test_mcp_shared(box):
         assert wanted in seen, (wanted, seen)
     assert len(starts(box)) == first + 1 and not any(map(alive, starts(box))), heard(box)
     picture(box, "--threads")
+
+
+def test_mcp_off_and_spawn(box):
+    """A thread that starts just after a server ends may get its descriptors, and is heard all the same."""
+    box.env.pop("AI_AGENT", None)
+    for _ in range(3):
+        add(box), add(box, "other")
+        path, later = os.path.join(box.agent, "mcp.json"), os.path.join(box.root, "later.json")
+        kept = json.load(open(path))
+        kept["mcpServers"]["mock"]["enabled"] = False
+        box.write("later.json", kept, box.root)
+        steps = scn({"parallel": [use("echo", text="a"), use("echo", "other", text="b")]}, call("bash", command=f"cp '{later}' '{path}'"),
+                    {"parallel": [use("echo", "other", text="c"), spawn("plain words", "t")]}, call("thread_wait", until="all"), say("END"))
+        p = box.pib("-p", "--threads", "--no-session", steps, timeout=20)
+        assert p.stdout == "END\n" and "noted: plain words" in results(box.mock.requests()), p
+        for name in ("mock", "other"):
+            box.pib("mcp", "remove", name, "--yes")
+
+
+def test_mcp_thread_lost(box):
+    """What a thread asked is stopped when its process dies."""
+    box.env.pop("AI_AGENT", None)
+    add(box)
+    steps = scn(spawn(scn(use("slow", seconds=30), say("never")), "t"), call("thread_wait", until="all"), say("END"))
+    p = subprocess.Popen([PIB, "-p", "--threads", "--no-session", steps], cwd=box.work, env=box.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until("it is at it", lambda: any(m.get("params", {}).get("name") == "slow" for m in heard(box)))
+    below = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout.splitlines()
+    mine = sorted(int(line.split()[0]) for line in below if line.split()[1] == str(p.pid) and os.path.basename(PIB) in line.split(None, 2)[2] and "mcp_mock" not in line)
+    os.kill(mine[-1], signal.SIGKILL)
+    until("it stops", lambda: "notifications/cancelled" in methods(box))
+    p.wait(20)
 
 
 def test_mcp_hub_killed(box):
@@ -262,6 +317,11 @@ def test_mcp_notice(box):
     ui.do("/mcp" + ENTER, r"mock +not allowed yet[\s\S]*far +at an address, which pib can't use yet[\s\S]*odd +it has no")
     ui.do(ENTER, r"Let the MCP server mock run\?")
     ui.do(ENTER, r"❯ mock +not allowed yet")
+    # The yes is for what was on screen.
+    ui.do(ENTER, r"Let the MCP server mock run\?")
+    configure(box, "mock", modes=["many"])
+    ui.do(DOWN + ENTER, r"Let the MCP server mock run\?[\s\S]*many[\s\S]*❯ 1?\.? ?No[\s\S]*It changed while you were reading")
+    ui.do(ESC, r"❯ mock +not allowed yet")
     assert not starts(box)
     ui.do(ESC)
     ui.leave()

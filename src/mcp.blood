@@ -261,16 +261,50 @@ priv fn shown_word(text: str) -> str {
 }
 
 /// What the user has to know before allowing it, a line for each thing.
-pub fn McpServer.warning(m: McpServer, home: str) -> Vec<str> {
+/// `secrets` are the variables with the keys of the providers.
+pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str> {
     let out: Vec<str> = ["It runs: ${m.command_line()}"]
     if m.env.len() > 0 {
-        let names: Vec<str> = []
-        for e in m.env { names.push(one_line(e.0)) }
-        out.push("With: ${std.text.join(names, ", ")}")
+        let parts: Vec<str> = []
+        for e in m.env { parts.push(shown_variable(e.0, e.1)) }
+        out.push("With: ${std.text.join(parts, ", ")}")
     }
+    let taken: Vec<str> = []
+    for name in m.takes() {
+        if secrets.contains(name) && !taken.contains(name) { taken.push(name.clone()) }
+    }
+    if taken.len() > 0 { out.push("It gets the key of a model provider: ${std.text.join(taken, ", ")}") }
     if m.cwd.len() > 0 { out.push("In: ${one_line(short_path(m.cwd, home))}") }
     if m.project.len() > 0 { out.push("It comes with the project, in ${one_line(short_path(m.file, home))}") }
     out.push("It can do anything that you can on this computer, and the model decides when to use its tools")
+    out
+}
+
+/// A variable that a server gets, with its value as it is written, unless that looks like a key.
+priv fn shown_variable(name: str, value: str) -> str {
+    let upper: str = std.text.upper(name)
+    let hidden: bool = false
+    for word in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL"] { if upper.contains(word) { hidden = true } }
+    if hidden && !value.contains("$${") { return "${one_line(name)} (its value is in the file)" }
+    "${one_line(name)}=${shown_word(value)}"
+}
+
+/// The variables of the user that it names.
+priv fn McpServer.takes(m: McpServer) -> Vec<str> {
+    let out: Vec<str> = []
+    let texts: Vec<str> = [m.command.clone(), m.cwd.clone()]
+    for a in m.args { texts.push(a.clone()) }
+    for e in m.env { texts.push(e.1.clone()) }
+    for text in texts {
+        let from: u64 = 0
+        loop {
+            let at: u64 = find_at(text, "$${", from) ?? break
+            let end: u64 = find_at(text, "}", at) ?? break
+            let inner: str = text[at + 2..end].clone()
+            out.push(inner[0..find_at(inner, ":-", 0) ?? inner.len()].clone())
+            from = end + 1
+        }
+    }
     out
 }
 
@@ -469,14 +503,22 @@ priv fn McpServer.entry(m: McpServer) -> str {
 }
 
 /// A server that the user writes: `line` has its command and its arguments. `place` is the folder of the
-/// project that it is for, or "" for all of them.
-pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, env: Vec<(str, str)>, about: str) -> Result<McpServer, str> {
+/// project that it is for, or "" for all of them. It starts in `here` when one of `line` is a file there,
+/// and else where the others do.
+pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, env: Vec<(str, str)>, about: str, here: str) -> Result<McpServer, str> needs { std.sys.Fs } {
     if words.len() == 0 { return .Err("It needs the command that starts it") }
     if words[0].starts_with("http://") || words[0].starts_with("https://") { return .Err("pib can't use servers at an address yet, only programs that it starts here") }
     if !good_name(name) { return .Err("The name can only have letters, digits, - and _, up to 64") }
     let args: Vec<str> = []
     for i in 1..words.len() { args.push(words[i].clone()) }
     let m: McpServer = McpServer { name: name.clone(), command: words[0].clone(), args, env: env.clone(), about: one_line(about).trim().clone(), project: place.clone(), file: if place.len() > 0 { std.path.join(place, ".pib/mcp.json") } else { mcp_file(dir) }, state: .New }
+    if place.len() == 0 {
+        for i in 0..words.len() {
+            let word: str = words[i].clone()
+            let path: bool = word.contains("/") || i > 0
+            if path && word.len() > 0 && !word.starts_with("/") && !word.starts_with("-") && !word.starts_with("~") && path_exists(std.path.join(here, word)) { m.cwd = here.clone() }
+        }
+    }
     m.sha = sha_of(m.what_runs())
     .Ok(m)
 }

@@ -7,6 +7,9 @@ priv const MCP_FRONT: str = "\n"
 priv fn mcp_key(thread: str, call_id: str) -> str { "$thread\n$call_id" }
 
 /// The servers as the files have them now. Those that the user has taken off or changed end.
+///
+/// Whatever ends or starts one here goes on to `watch_mcps` before anything else: the next process that
+/// the hub starts may get the descriptors of one that ended, and would stop being heard with it.
 fn Hub.mcp_now(mut h: Hub) -> McpSet needs { Sys } {
     let place: str = if h.threads[0].trust == "yes" { real_path(h.threads[0].cwd) } else { "" }
     if h.options.no_mcp { return McpSet {} }
@@ -15,6 +18,7 @@ fn Hub.mcp_now(mut h: Hub) -> McpSet needs { Sys } {
         h.servers.secrets = h.config.settings.secret_env.clone()
         h.servers.keep(h.mcp)
     } else if h.mcp.refresh() { h.servers.keep(h.mcp) }
+    h.watch_mcps()
     h.mcp.clone()
 }
 
@@ -23,6 +27,7 @@ fn tool_mcp(mut h: Hub, i: u64, call_id: str, tool: str, args: std.json.Value) n
     let set: McpSet = h.mcp_now()
     let thread: str = h.threads[i].id.clone()
     h.servers.ask(set, thread, mcp_key(thread, call_id), tool, args)
+    h.watch_mcps()
 }
 
 /// Starts server `name`, if it isn't running, to see what it has. An `mcp` event says when there is an answer.
@@ -30,6 +35,13 @@ fn Hub.look_at_mcp(mut h: Hub, name: str) needs { Sys } {
     let set: McpSet = h.mcp_now()
     let args: std.json.Value = j_parse("{\"server\":${j_quote(name)},\"search\":\"\"}") ?? .Null
     h.servers.ask(set, "", "$MCP_FRONT$name", MCP_LOOK, args)
+    h.watch_mcps()
+}
+
+/// Ends server `name`, which starts again the next time that somebody needs it.
+fn Hub.stop_mcp(mut h: Hub, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Poll } {
+    h.servers.stop(name)
+    h.watch_mcps()
 }
 
 /// The call `call_id` of session `i` is over, whoever ended it.

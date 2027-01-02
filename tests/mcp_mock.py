@@ -6,6 +6,9 @@ It writes in LOG, one JSON for each line, when it starts, all that it hears, and
   quits      the same, and ends after refusing
   broken     writes why on stderr and ends
   mute       never answers
+  refuses    says why it does not take the greeting, and knows nothing else
+  once       ends after each answer of a tool
+  huge       a tool whose arguments take 3 MB
   deaf       does not end when its input does, nor with SIGTERM
 """
 import json, os, signal, sys, threading, time
@@ -81,6 +84,8 @@ def call(id, name, args, token):
     else:
         result = text(f"no tool {name}", isError=True)
     send({"jsonrpc": "2.0", "id": id, "result": result})
+    if "once" in MODES:
+        os._exit(0)
 
 
 def heard(m):
@@ -92,7 +97,9 @@ def heard(m):
     if id is None:
         return
     modern = "modern" in MODES or "quits" in MODES
-    if method == "initialize" and modern:
+    if "refuses" in MODES:
+        send({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "the token is not valid"} if method == "initialize" else {"code": -32601, "message": "Method not found"}})
+    elif method == "initialize" and modern:
         send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no initialize here"}})
         if "quits" in MODES:
             os._exit(0)
@@ -107,6 +114,8 @@ def heard(m):
             at = int(params.get("cursor") or 0)
             page = [tool(f"thing_{n}", f"Does thing number {n}. " + "It is very useful. " * 20, value={"type": "string"}) for n in range(at, at + 20)]
             result = {"tools": page, **({"nextCursor": str(at + 20)} if at < 40 else {})}
+        elif "huge" in MODES:
+            result = {"tools": [tool("big", "Too much", **{"x" * 3_000_000: {"type": "string"}})]}
         else:
             result = {"tools": TOOLS}
         send({"jsonrpc": "2.0", "id": id, "result": result})

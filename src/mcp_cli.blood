@@ -141,12 +141,12 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
 
 priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs { Sys } {
     if w.here && !config.trusted() { return complain("This folder is not trusted, so its servers don't count. --approve trusts it this time, and /trust yes from now on") }
-    let m: McpServer = match new_mcp(config.dir, if w.here { cwd } else { "" }, w.words[1], w.command, w.env, w.about) {
+    let m: McpServer = match new_mcp(config.dir, if w.here { cwd } else { "" }, w.words[1], w.command, w.env, w.about, cwd) {
         .Ok(one) => one,
         .Err(why) => return complain(why),
     }
     if set.list.any({ old => old.name == m.name && old.project == m.project }) { return complain("There is already one called ${m.name}: pib mcp remove ${m.name}, and add it again") }
-    let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home), "\n  ")}")
+    let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
     if !w.yes && !says_yes("Let the MCP server ${m.name} run?") {
         let _ = out_line("It has not been added")
         return 1
@@ -159,7 +159,7 @@ priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs
 priv fn allow_mcp_here(config: Config, m: McpServer, yes: bool) -> u8 needs { Sys } {
     if m.state == .Wrong { return complain("${m.name} can't run: ${m.problem}") }
     if m.state == .Remote { return complain("pib can't use servers at an address yet, only programs that it starts here") }
-    let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home), "\n  ")}")
+    let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
     if !yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
         let _ = out_line("It stays out, and has not run")
         return 1

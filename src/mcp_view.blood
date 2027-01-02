@@ -148,7 +148,7 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
     }
     let name: str = p.written(MCP_NAME)
     if name.len() == 0 { name = usual_mcp_name(words) }
-    let m: McpServer = match new_mcp(h.config.dir, "", name, words, [], p.written(MCP_ABOUT)) {
+    let m: McpServer = match new_mcp(h.config.dir, "", name, words, [], p.written(MCP_ABOUT), h.threads[0].cwd) {
         .Ok(one) => one,
         .Err(why) => {
             p.field = if words.len() == 0 || why.contains("address") { 0 } else { 1 }
@@ -162,7 +162,7 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
         return true
     }
     // It is written down only once it is allowed, and until then it is in the form.
-    let q: Picker = mcp_question(m, h.config.home)
+    let q: Picker = mcp_question(m, h.config.home, h.config.settings.secret_env)
     q.before = "new"
     q.fields = []
     q.asked = "${m.name}\n${p.written(MCP_COMMAND)}\n${p.written(MCP_ABOUT)}"
@@ -170,14 +170,16 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
     false
 }
 
-priv fn mcp_question(m: McpServer, home: str) -> Picker {
+/// It says yes to what is on screen and nothing else: `asked` has which one that is.
+priv fn mcp_question(m: McpServer, home: str, secrets: Vec<str>) -> Picker {
     let q: Picker = new_picker("mcp-allow", if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }, [
         Choice { id: "no", text: "No" },
         Choice { id: "yes", text: "Yes", note: "when it is needed, in every session" },
     ], "no")
     q.question = true
-    q.body = m.warning(home)
+    q.body = m.warning(home, secrets)
     q.about = m.name.clone()
+    q.asked = m.sha.clone()
     q.help = "Enter answers · Esc goes back"
     q
 }
@@ -191,11 +193,17 @@ fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
     }
     let why: str = ""
     if p.before == "new" {
-        why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], [], parts[2]) {
+        why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], [], parts[2], h.threads[0].cwd) {
             .Ok(m) => add_mcp(h.config.dir, m),
             .Err(problem) => problem,
         }
     } else if h.mcp_now().find(p.about) is .Some(m) {
+        if p.kind == "mcp-allow" && m.sha != p.asked {
+            let q: Picker = mcp_question(m, h.config.home, h.config.settings.secret_env)
+            q.warning = "It changed while you were reading. This is what it runs now"
+            ui.picker = .Some(q)
+            return
+        }
         why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m) }
     }
     if why.len() > 0 {
@@ -255,7 +263,7 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
     let m: McpServer = h.mcp_now().find(name) ?? return false
     if p.kind == "mcp" {
         if m.state == .New || m.state == .Changed {
-            ui.picker = .Some(mcp_question(m, h.config.home))
+            ui.picker = .Some(mcp_question(m, h.config.home, h.config.settings.secret_env))
             return false
         }
         if m.state == .Wrong || m.state == .Remote {
@@ -265,7 +273,7 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
         look_inside(mut ui, mut h, name)
         return false
     }
-    if id == "again" { h.servers.stop(name) } else if id == "on" || id == "off" {
+    if id == "again" { h.stop_mcp(name) } else if id == "on" || id == "off" {
         let why: str = switch_mcp(m, id == "on")
         if why.len() > 0 {
             p.warning = why
