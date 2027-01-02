@@ -48,6 +48,7 @@ pub struct Retry {
 }
 
 pub struct Thread {
+    priv specialist: str = ""
     pub id: str
     pub name: str
     /// Id of the session that started it ("" for the main session).
@@ -167,6 +168,7 @@ struct SideJob {
 }
 
 pub struct Hub {
+    priv publications: Vec<Publication> = []
     pub threads: Vec<Thread> = []
     /// Why the main session ended, when it did.
     pub failure: str = ""
@@ -756,7 +758,7 @@ pub fn Hub.close(move h: Hub) needs { Sys } {
     finish_work(mut h)
     keep_direct(mut h)
     let Hub {
-        threads, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
+        threads, publications: _, failure: _, workers, options: _, config: _, program: _, folder: _, events: _,
         spawned: _, requests: _, asked_at: _, full_until: _, watch, wired: _, heard: _, heard_at: _, elsewhere: _, shown: _, jobs: _, making, grinds: _, delusions: _, judge, works: _, work_job, work_now: _, limit: _, limit_before: _, spent: _, on_plan: _, elsewhere_on_plan: _, quota: _, unkept: _, capped: _, out_model: _, out_main: _, swarm: _, held,
         servers, crew: _, tries: _, pulses: _, unread: _, left: _,
     } = move h

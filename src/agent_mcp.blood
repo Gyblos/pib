@@ -17,6 +17,7 @@ pub fn Agent.use_mcp(mut a: Agent, set: McpSet, under_hub: bool) needs { std.sys
 
 /// Reads the servers again if the user has changed them, and changes the tools.
 fn Agent.refresh_mcp(mut a: Agent) needs { Sys } {
+    if a.specialist { return }
     if !a.mcp.refresh() { return }
     if a.mcp_here { a.servers.keep(a.mcp) }
     let before: str = ""

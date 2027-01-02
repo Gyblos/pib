@@ -53,6 +53,7 @@ priv struct Queued {
 }
 
 struct CallSlot {
+    checking_pool: bool = false
     call: Block
     started_ms: u64
     /// Whether the tool ran, rather than the call being refused.
@@ -101,6 +102,8 @@ priv struct Move {
 }
 
 pub struct Agent {
+    priv specialist: bool = false
+    priv pool_gate: bool = false
     pub session: Session
     pub model: Model
     pub thinking: str = "off"
@@ -671,7 +674,10 @@ priv fn start_tools(mut a: Agent, calls: Vec<Block>, truncated: bool) needs { Sy
     a.slots = []
     a.phase = .Tools
     a.refresh_plugins()
-    for call in calls { a.slots.push(CallSlot { call: call.clone(), started_ms: mono_ms() }) }
+    for call in calls {
+        if watches_pool(call) && has_name(a.external, "thread_pool") { a.pool_gate = true }
+        a.slots.push(CallSlot { call: call.clone(), started_ms: mono_ms() })
+    }
     for i in 0..a.slots.len() {
         let call: Block = a.slots[i].call.clone()
         a.events.push(.ToolStart { id: call.id.clone(), name: call.name.clone(), args: call.text.clone() })
@@ -722,7 +728,29 @@ priv fn refuse_call(a: Agent, call: Block) -> Option<ToolOutput> {
     .None
 }
 
+priv fn watches_pool(call: Block) -> bool {
+    call.name == "thread_pool" && j_str_or(j_parse(call.text) ?? .Null, "op", "") == "watch"
+}
+
+/// Keep ordinary sessions on the direct path. Once a reader subscribes, check with
+/// the hub at dispatch, including after a newer publication invalidated its receipt.
 priv fn execute(mut a: Agent, i: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    if a.pool_gate && (call.name == "write" || call.name == "edit" || call.name == "bash") {
+        for slot in a.slots {
+            if watches_pool(slot.call) {
+                finish_call(mut a, i, error_output("Wait for the publication and acknowledge it in a separate turn before changing files."))
+                return
+            }
+        }
+        a.slots[i].checking_pool = true
+        a.events.push(.ExternalCall { id: call.id.clone(), name: POOL_GATE.clone(), args: "{}" })
+        return
+    }
+    dispatch_approved(mut a, i)
+}
+
+priv fn dispatch_approved(mut a: Agent, i: u64) needs { Sys } {
     let call: Block = a.slots[i].call.clone()
     a.slots[i].ran = true
     if has_name(a.external, call.name) {
@@ -979,7 +1007,12 @@ priv fn maybe_finish_tools(mut a: Agent) needs { Sys } {
 pub fn Agent.resolve(mut a: Agent, call_id: str, output: ToolOutput) needs { Sys } {
     if !(a.phase is .Tools) { return }
     if slot_of(a, call_id) is .Some(i) {
-        finish_call(mut a, i, output)
+        if a.slots[i].checking_pool {
+            a.slots[i].checking_pool = false
+            if !output.is_error && !a.aborted { dispatch_approved(mut a, i) } else { finish_call(mut a, i, output) }
+        } else if has_name(a.external, a.slots[i].call.name) {
+            finish_call(mut a, i, output)
+        }
         maybe_finish_tools(mut a)
     }
 }

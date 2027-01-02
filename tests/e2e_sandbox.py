@@ -140,3 +140,25 @@ def test_sandbox_stops(box):
             assert subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True).stdout.strip() == name
             assert bash(box, "cat a.txt")["text"] == "one\n"
     finally: stop(box)
+
+
+def test_sandbox_conductor(box):
+    """The native receipt check must run before the sandbox plugin starts a command."""
+    if not ready(): return
+    project(box)
+    try:
+        child = scn(call("read", path="a.txt"),
+                    call("thread_pool", op="publish", revision=1, author="", body="check the migration", receipt=""),
+                    say("reviewed"))
+        steps = scn(call("thread_delegate", role="verify", name="reviewer", task=child, model=""),
+                    call("thread_pool", op="watch", revision=0, author="t1", body="", receipt=""),
+                    call("bash", command="touch premature"),
+                    call("thread_pool", op="ack", revision=1, author="t1", body="", receipt="6yxu2x15iznyh"),
+                    call("bash", command="uname -s; test ! -f premature && echo yes > allowed"),
+                    call("thread_wait"), say("DONE"))
+        assert box.pib("-p", "--threads", "--no-session", steps, timeout=180).stdout == "DONE\n"
+        seen = results(box.mock.requests())
+        assert "acknowledge the latest" in seen and "Linux" in seen and "reviewed" in seen, seen
+        assert box.read("allowed") == "yes\n" and not os.path.exists(os.path.join(box.work, "premature"))
+    finally:
+        stop(box)

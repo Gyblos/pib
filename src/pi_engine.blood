@@ -32,6 +32,7 @@ export default function (pi) {
   const depth = Number(process.env.PIB_DEPTH || 0);
   const limit = Number(process.env.PIB_MAX_DEPTH || 2);
   for (const tool of TOOLS) {
+    if (tool.name === "thread_delegate") continue;
     if (tool.name === "thread_spawn" && depth >= limit) continue;
     if (WORDS.test(tool.name) && (depth > 0 || limit < 1)) continue;
     pi.registerTool({

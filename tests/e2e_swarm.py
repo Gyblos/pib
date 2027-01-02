@@ -418,3 +418,26 @@ def test_swarm_long_reports(box):
     together = next(t for t in texts if "left out here" in t)
     assert out == "END\n" and len(together) < 45_000 and all(f"begin{i} " in together and f" end{i}" in together for i in range(4)), (out, err)
     assert any("z" * 30_000 in t and "Report:" in t for t in texts), "it can't be read whole"
+
+
+def test_swarm_preserves_pending_wait(box):
+    """A second blocking request must not overwrite the first call id."""
+    jobs = [agent("alpha ready", "alpha"), agent("beta ready", "beta")]
+    prompt = "swarm it 2 " + scn({"parallel": [call("thread_swarm", agents=jobs), call("thread_wait")]}, say("END"))
+    assert box.pib("-p", "--threads", prompt, timeout=15).stdout == "END\n"
+    seen = results(box.mock.requests())
+    assert "already pending" in seen and "alpha ready" in seen and "beta ready" in seen, seen
+
+
+def test_swarm_shared_pool(box):
+    """A sibling can consume evidence before a final report, without waking the parent."""
+    author = agent("author done", "producer",
+                   call("thread_pool", op="publish", revision=1, author="", body="check the migration", receipt=""))
+    reader = agent("reader done", "reader",
+                   call("thread_pool", op="watch", author="t1", revision=0, body="", receipt=""),
+                   call("thread_pool", op="ack", author="t1", revision=1, body="", receipt="6yxu2x15iznyh"))
+    prompt = "swarm it 2 " + scn(call("thread_swarm", agents=[author, reader]),
+                                call("thread_pool", op="list", author="", revision=0, receipt="", body=""), say("END"))
+    assert box.pib("-p", "--threads", prompt, timeout=15).stdout == "END\n"
+    seen = results(box.mock.requests())
+    assert '"acknowledgedBy":"t2"' in seen and "author done" in seen and "reader done" in seen, seen

@@ -336,6 +336,16 @@ fn answer(mut h: Hub, i: u64, call_id: str, text: str, is_error: bool) needs { s
 /// Answers the `thread_wait` of session `p` with what there is.
 fn end_wait(mut h: Hub, p: u64, reason: str) needs { Sys } {
     let wait: Wait = h.threads[p].wait_over() ?? return
+    if wait.publication {
+        match pool_reply(h, wait.ids[0], wait.after) {
+            .Some(text) => {
+                subscribe_pool(mut h, p, wait.ids[0])
+                answer(mut h, p, wait.call_id, text, false)
+            },
+            .None => answer(mut h, p, wait.call_id, if reason.len() > 0 { reason } else { "Producer finished without a newer publication. Check its report." }, true),
+        }
+        return
+    }
     let parts: Vec<(str, str)> = []
     let working: Vec<str> = []
     if reason.len() > 0 { parts.push(("", reason.clone())) }

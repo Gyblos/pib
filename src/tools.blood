@@ -318,7 +318,8 @@ pub fn tool_summary(name: str, args: std.json.Value) -> str {
         let glob: str = j_str_or(args, "glob", "")
         return brief("${if name == "grep" { "/$pattern/" } else { pattern }} in ${j_str_or(args, "path", ".")}${if glob.len() > 0 { " ($glob)" } else { "" }}", 80)
     }
-    if name == "thread_spawn" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
+    if name == "thread_pool" { return brief("${j_str_or(args, "op", "")} ${j_str_or(args, "author", "")}".trim(), 80) }
+    if name == "thread_spawn" || name == "thread_delegate" { return brief(j_str_or(args, "name", j_str_or(args, "task", "")), 80) }
     if name == "thread_swarm" {
         let n: u64 = match args.get_view("agents") {
             .Some(list) => list.len(),

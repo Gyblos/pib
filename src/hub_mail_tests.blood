@@ -1206,3 +1206,90 @@ test "what a session writes may go to the model with others, what the user write
         close_test_hub(move h)
     }
 }
+
+test "pool watch and overlapping waits preserve the first request and the final report" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let child: u64 = add_thread(mut h, "t1", "main", .Running)
+        attach(mut h, child)
+        tool_request(mut h, 0, "watch", "thread_pool", r#"{"op":"watch","author":"t1","revision":0}"#)
+        assert h.threads[0].status == .Waiting
+        for tool in ["thread_wait", "thread_swarm", "thread_pool"] {
+            let (text, failed) = call_tool(mut h, 0, tool, r#"{"op":"watch","author":"t1"}"#)
+            assert failed && text.contains("already pending")
+            assert h.threads[0].wait is .Some(w) && w.call_id == "watch"
+        }
+        let (_, failed) = call_tool(mut h, child, "thread_pool", r#"{"op":"publish","revision":1,"body":"finding"}"#)
+        assert !failed
+        let (payload, bad) = answer_to(sent(mut h, 0), "watch")
+        assert !bad && said(payload, "body") == "finding" && h.threads[0].status == .Running
+        assert pending_publication(h, 0).contains("t1")
+        let receipt: str = said(payload, "receipt")
+        let args: str = "{\"op\":\"ack\",\"author\":\"t1\",\"revision\":1,\"receipt\":\"$receipt\"}"
+        for _ in 0..2 {
+            let (ack, refused) = call_tool(mut h, 0, "thread_pool", args)
+            assert !refused && said(ack, "acknowledgedBy") == "main"
+        }
+        assert pending_publication(h, 0).len() == 0
+        let _ = call_tool(mut h, child, "thread_pool", r#"{"op":"publish","revision":2,"body":"correction"}"#)
+        assert pending_publication(h, 0).contains("revision 2")
+        let (_, stale) = call_tool(mut h, 0, "thread_pool", args)
+        assert stale
+        tool_request(mut h, 0, "final", "thread_wait", "{}")
+        reply(mut h, child, "my final answer", 0.0)
+        finish_turn(mut h, child)
+        let (report, error) = answer_to(sent(mut h, 0), "final")
+        assert !error && report.contains("my final answer")
+        close_test_hub(move h)
+    }
+}
+
+test "a watch ends on timeout, refuses cycles and releases a reader when the producer finishes" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let a: u64 = add_thread(mut h, "t1", "main", .Running)
+        let b: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, a)
+        attach(mut h, b)
+        let watch: str = r#"{"op":"watch","author":"t2"}"#
+        tool_request(mut h, a, "first", "thread_pool", watch)
+        let (_, cycle) = call_tool(mut h, b, "thread_pool", r#"{"op":"watch","author":"t1"}"#)
+        assert cycle
+        check_wait(mut h, a, true)
+        let (msg, timed) = answer_to(sent(mut h, a), "first")
+        assert timed && msg.contains("Timed out") && h.threads[a].status == .Running
+        tool_request(mut h, a, "again", "thread_pool", watch)
+        reply(mut h, b, "done", 0.0)
+        finish_turn(mut h, b)
+        let (why, closed) = answer_to(sent(mut h, a), "again")
+        assert closed && why.contains("without a newer") && pending_publication(h, a).len() == 0
+        close_test_hub(move h)
+    }
+}
+
+test "pool rejects impersonation, skipped revisions and conflicting replay" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let publish: str = r#"{"op":"publish","revision":1,"body":"hello"}"#
+        for _ in 0..2 {
+            let (_, bad) = call_tool(mut h, 0, "thread_pool", publish)
+            assert !bad
+        }
+        for invalid in [
+            r#"{"op":"publish","revision":1,"body":"different"}"#,
+            r#"{"op":"publish","revision":3,"body":"gap"}"#,
+            r#"{"op":"publish","revision":2.5,"body":"fraction"}"#,
+            r#"{"op":"publish","revision":2,"body":" "}"#,
+            r#"{"op":"publish","revision":2,"body":"fake","author":"t1"}"#,
+            r#"{"op":"ack","revision":1,"receipt":"wrong"}"#,
+        ] {
+            let (_, bad) = call_tool(mut h, 0, "thread_pool", invalid)
+            assert bad
+        }
+        assert h.publications.len() == 1 && h.publications[0].body == "hello"
+        close_test_hub(move h)
+    }
+}

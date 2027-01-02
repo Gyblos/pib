@@ -607,3 +607,31 @@ test "a project has a limit of its own, which the one of the run can come before
         close_test_hub(move h)
     }
 }
+
+test "specialist role and subscriptions survive resume and stay within one conversation" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        h.folder = "${h.config.dir}/sessions"
+        ready(mut h, "s1")
+        attach(mut h, 0)
+        let (_, error) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"verify","name":"review","task":"review it","model":""}"#)
+        assert !error && h.threads[1].specialist == "verify"
+        assert worker_env(h, 1).contains("PIB_SPECIALIST=verify")
+        let (_, blocked) = call_tool(mut h, 1, "thread_spawn", r#"{"task":"escape"}"#)
+        assert blocked && h.threads.len() == 2
+        let _ = call_tool(mut h, 1, "thread_pool", r#"{"op":"publish","revision":1,"body":"tests missing"}"#)
+        let _ = call_tool(mut h, 0, "thread_pool", r#"{"op":"watch","author":"t1"}"#)
+        reply(mut h, 1, "report", 0.0)
+        finish_turn(mut h, 1)
+        let resumed: Hub = test_hub()
+        resumed.folder = h.folder.clone()
+        resumed.threads[0].cwd = h.threads[0].cwd.clone()
+        ready(mut resumed, "s1")
+        assert resumed.threads[1].specialist == "verify"
+        assert pending_publication(resumed, 0).contains("t1")
+        resumed.forget_threads()
+        assert resumed.publications.len() == 0
+        close_test_hub(move resumed)
+        close_test_hub(move h)
+    }
+}

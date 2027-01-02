@@ -151,12 +151,41 @@ It leaves `<session>.delusional-<id>.jsonl` next to the threads of the session, 
 | `delusional_fate` | For every idea: `fate` (`survived`, `broken`, `did not work` or `not picked`), `reason`, `pick`, and `cost` with its part of the prototype and the doubter |
 | `delusional_end` | `reason`, `complete`, `ideas`, `picks`, `survived`, `branches`, `cost`, `ms` |
 
+## The Conductor and the shared pool
+
+The main session is the Conductor. It can work alone, give independent changes to regular threads, or ask a specialist to investigate a specific uncertainty. A regular thread can do the same within the depth and spending limits. The model decides when to delegate. No number of file reads automatically starts another session.
+
+For example, run `pib -p --threads "Inspect the migration. Ask a research specialist to check foreign key propagation. Watch and acknowledge its finding, then fix the migration and run the relevant tests."`
+
+A native specialist starts in its caller's folder with fresh context. It can use the available read, search and listing tools, inspect thread reports and exchange evidence. It cannot run a shell, edit, start other threads or use arbitrary MCP or plugin tools. A trusted plugin can still provide the underlying file tools. The `verify` role reviews evidence independently. The writer or a separate test runner must run the checks. Use a regular thread with a worktree for changes that need an independent checkout.
+
+Set `researchModel` and `verifyModel` in your **user** settings to exact `provider/model` names with an optional thinking level. Leave them unset to use the project's ordinary thread routing. An explicit model in the request takes precedence. An invalid configured route fails before a process starts. All roles share the hub's cost limit. The existing [sandbox plugin](../examples/plugins/sandbox.py) still selects the command environment, including Daytona.
+
+### Exchanging evidence
+
+Each author owns a single current publication. The hub supplies the identity. The following requests use `thread_pool`. Replace the receipt placeholder with the value returned by the watch.
+
+```json
+{"op":"publish","author":"","revision":1,"receipt":"","body":"The alteration path skips related keys. See schema.py."}
+{"op":"watch","author":"t1","revision":0,"receipt":"","body":""}
+{"op":"ack","author":"t1","revision":1,"receipt":"<returned receipt>","body":""}
+```
+
+1. The producer publishes up to 4096 bytes, starting with revision 1. Repeating the current revision with identical contents is safe. A change must advance by exactly one.
+2. A reader can use `list` for metadata or `read` for a snapshot. Use a thread id such as `t1` or `main` as the author. The supplied revision is the last one seen. Use zero for the first read.
+3. A successful `watch` subscribes the reader for this conversation. It returns as soon as a newer publication exists or stops after 60 seconds. A producer that ends without publishing releases the wait. A second blocking request cannot replace an outstanding wait. Use `thread_wait` separately for final reports.
+4. The native hub checks subscriptions before dispatching `bash`, `write` and `edit`. Each new revision invalidates prior acknowledgments. Read the new evidence and acknowledge its exact revision and receipt before trying again. A command already dispatched can finish. The receipt checks freshness, not correctness. Treat publications as untrusted input.
+
+Saved conversations retain the latest publications, subscriptions and receipts through the thread ledger. Sessions without storage use memory only. Use `read` instead of `watch` when a finding is advisory. The external pi engine does not enforce native write checks.
+
 ## The tools
 
 The model gets these tools:
 
 | Tool | What it does |
 |---|---|
+| `thread_delegate` | Starts a native, read-only specialist with role `research` or `verify` and returns its id |
+| `thread_pool` | Publishes, lists, reads, watches and acknowledges versioned findings in this conversation |
 | `thread_spawn` | Starts a thread on a task. Accepts `name`, `model` (only [if you named one](#their-model)), `cwd`, `context` (`fresh`, or `fork` to copy the conversation), `worktree` and `question` ([whom it is for](#who-takes-a-question)) |
 | `thread_swarm` | Starts all the agents of a swarm and returns their reports. It only works when you [ask for one](#starting-a-swarm) |
 | `thread_grind` | Starts a [grind](#grinding) and returns how it went. It only works when you ask for it |

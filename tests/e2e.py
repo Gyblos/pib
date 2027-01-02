@@ -1682,6 +1682,57 @@ def threads_basic(box, *flags):
     assert "alpha report: ran the command" in seen and "beta report: wrote beta.txt" in seen, seen
 
 
+def test_conductor_pool(box):
+    specialist = scn(
+        call("write", path="forbidden.txt", content="no"),
+        call("thread_pool", op="publish", author="", revision=1, body="check the migration", receipt=""),
+        say("review complete"),
+    )
+    main = scn(
+        call("thread_delegate", task=specialist, name="reviewer", role="verify", model="mockant/mock-model"),
+        call("thread_pool", op="watch", author="t1", revision=0, receipt="", body=""),
+        call("write", path="premature.txt", content="no"),
+        call("thread_pool", op="ack", author="t1", revision=1, receipt="6yxu2x15iznyh", body=""),
+        call("write", path="approved.txt", content="yes"),
+        call("thread_wait"),
+        say("CONDUCTOR DONE"),
+    )
+    assert box.pib("-p", "--threads", main).stdout == "CONDUCTOR DONE\n"
+    requests = box.mock.requests()
+    seen = results(requests)
+    assert "check the migration" in seen and "acknowledge the latest" in seen, seen
+    assert "review complete" in seen and "acknowledgedBy" in seen, seen
+    assert not os.path.exists(os.path.join(box.work, "forbidden.txt"))
+    assert not os.path.exists(os.path.join(box.work, "premature.txt"))
+    assert box.read("approved.txt") == "yes"
+    specialists = [q for q in requests if "thread_pool" in q["tools"] and "thread_spawn" not in q["tools"]]
+    assert specialists
+    for q in specialists:
+        assert not set(q["tools"]).intersection({"bash", "edit", "write", "thread_send", "thread_delegate"})
+
+
+def test_conductor_resume(box):
+    child = scn(call("thread_pool", op="publish", author="", revision=1, body="check the migration", receipt=""), say("found"))
+    main = scn(call("thread_delegate", task=child, name="reader", role="research", model=""),
+               call("thread_pool", op="watch", author="t1", revision=0, receipt="", body=""),
+               call("thread_wait"), say("PAUSE"))
+    assert box.pib("-p", "--threads", main).stdout == "PAUSE\n"
+    resume = scn(call("bash", command="touch blocked"),
+                 call("thread_pool", op="ack", author="t1", revision=1, receipt="6yxu2x15iznyh", body=""),
+                 call("bash", command="echo yes > allowed"), say("RESUMED"))
+    assert box.pib("-p", "--threads", "-c", resume).stdout == "RESUMED\n"
+    assert not os.path.exists(os.path.join(box.work, "blocked"))
+    assert box.read("allowed") == "yes\n"
+
+
+def test_conductor_double_wait(box):
+    child = scn(call("bash", command="sleep 1"), say("child reported"))
+    main = scn(call("thread_spawn", task=child), {"parallel": [call("thread_wait"), call("thread_wait")]}, say("DONE"))
+    assert box.pib("-p", "--threads", main, timeout=15).stdout == "DONE\n"
+    seen = results(box.mock.requests())
+    assert "already pending" in seen and "child reported" in seen, seen
+
+
 def test_threads(box):
     threads_basic(box)
 

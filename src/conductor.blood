@@ -1,0 +1,188 @@
+/// One latest publication per participant. The hub serializes updates, owns author identity
+/// and wakes the same Wait used for reports. A receipt means seen, never verified.
+namespace pib;
+
+struct Publication {
+    author: str
+    revision: u64
+    body: str
+    readers: Vec<str> = []
+    subscribers: Vec<str> = []
+}
+
+priv fn Hub.slot_of(h: Hub, author: str) -> Option<u64> {
+    for k in 0..h.publications.len() {
+        if h.publications[k].author == author { return .Some(k) }
+    }
+    .None
+}
+
+priv fn Publication.json(p: Publication, full: bool) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", "publication")
+    w.field_str("author", p.author)
+    w.field_u64("revision", p.revision)
+    if full {
+        w.field_str("receipt", short_hash(p.body))
+        w.field_str("subscribers", std.text.join(p.subscribers, ","))
+    }
+    w.field_str("acknowledgedBy", std.text.join(p.readers, ","))
+    if full { w.field_str("body", p.body) }
+    w.end_object()
+    w.finish()
+}
+
+fn restore_publication(mut h: Hub, doc: std.json.Value) {
+    let author: str = j_str_or(doc, "author", "")
+    let body: str = j_str_or(doc, "body", "")
+    let revision: u64 = j_u64_or(doc, "revision", 0)
+    if author.len() == 0 || body.len() == 0 || body.len() > 4096 || revision == 0 || j_str_or(doc, "receipt", "") != short_hash(body) { return }
+    let seen: str = j_str_or(doc, "acknowledgedBy", "")
+    let watching: str = j_str_or(doc, "subscribers", "")
+    let p: Publication = Publication {
+        author: author.clone(), revision, body,
+        subscribers: if watching.len() == 0 { [] } else { std.text.split(watching, ",") },
+        readers: if seen.len() == 0 { [] } else { std.text.split(seen, ",") },
+    }
+    if h.slot_of(author) is .Some(k) {
+        if h.publications[k].revision <= revision { h.publications[k] = p }
+    } else if h.publications.len() <= THREAD_LIMIT { h.publications.push(p) }
+}
+
+priv fn save_publication(h: Hub, k: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let path: str = record_path(h)
+    if path.len() > 0 { append_record(path, h.publications[k].json(true)) }
+}
+
+fn pool_reply(h: Hub, author: str, after: u64) -> Option<str> {
+    let k: u64 = h.slot_of(author) ?? return .None
+    if h.publications[k].revision > after { return .Some(h.publications[k].json(true)) }
+    .None
+}
+
+fn tool_pool(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys } {
+    let op: str = j_str_or(args, "op", "")
+    let actor: str = h.threads[i].id.clone()
+    if op == "list" {
+        let items: Vec<str> = []
+        for p in h.publications { items.push(p.json(false)) }
+        answer(mut h, i, call_id, "[${std.text.join(items, ",")}]", false)
+        return
+    }
+    let target: str = j_str_or(args, "author", "")
+    let j: u64 = if op == "publish" || target.len() == 0 { i } else { h.find(target) ?? h.threads.len() }
+    if j >= h.threads.len() || target.len() > 0 && target != h.threads[j].id {
+        answer(mut h, i, call_id, "Use an existing thread id. Only the author can publish.", true)
+        return
+    }
+    let author: str = h.threads[j].id.clone()
+    if args.get_view("revision") is .Some(v) && !(v.as_u64() is .Some(_)) {
+        answer(mut h, i, call_id, "Expected a nonnegative integer revision.", true)
+        return
+    }
+    let revision: u64 = j_u64_or(args, "revision", 0)
+    let k: u64 = h.slot_of(author) ?? h.publications.len()
+    let latest: u64 = if k < h.publications.len() { h.publications[k].revision } else { 0 }
+    if op == "publish" {
+        let body: str = j_str_or(args, "body", "")
+        if body.trim().len() == 0 || body.len() > 4096 {
+            answer(mut h, i, call_id, "Publish 1 to 4096 bytes.", true)
+            return
+        }
+        if latest > 0 && revision == latest && h.publications[k].body == body {
+            answer(mut h, i, call_id, h.publications[k].json(false), false)
+            return
+        }
+        if revision == 0 || revision != latest + 1 {
+            answer(mut h, i, call_id, "Revision conflict. Current revision: $latest", true)
+            return
+        }
+        let p: Publication = Publication { author: author.clone(), revision, body }
+        if latest == 0 {
+            h.publications.push(p)
+        } else {
+            p.subscribers = h.publications[k].subscribers.clone()
+            h.publications[k] = p
+        }
+        save_publication(h, k)
+        answer(mut h, i, call_id, h.publications[k].json(false), false)
+        for n in 0..h.threads.len() {
+            let wake: bool = h.threads[n].wait is .Some(w) && w.publication && w.ids[0] == author && w.after < revision
+            if wake { end_wait(mut h, n, "") }
+        }
+        return
+    }
+    if op == "ack" {
+        if latest == 0 || revision != latest || j_str_or(args, "receipt", "") != short_hash(h.publications[k].body) {
+            answer(mut h, i, call_id, "Stale or missing receipt. Read the latest publication.", true)
+            return
+        }
+        if !h.publications[k].readers.contains(actor) {
+            h.publications[k].readers.push(actor)
+            save_publication(h, k)
+        }
+        answer(mut h, i, call_id, h.publications[k].json(false), false)
+        return
+    }
+    if op != "watch" && op != "read" {
+        answer(mut h, i, call_id, "Unknown pool operation", true)
+        return
+    }
+    if pool_reply(h, author, revision) is .Some(text) {
+        if op == "watch" { subscribe_pool(mut h, i, author) }
+        answer(mut h, i, call_id, text, false)
+        return
+    }
+    if op == "read" || !h.threads[j].status.unfinished() {
+        answer(mut h, i, call_id, "No newer publication. Check the final report or continue independently.", true)
+        return
+    }
+    let seen: Vec<u64> = []
+    if ends_after(h, j, i, mut seen) {
+        answer(mut h, i, call_id, "Cannot watch a dependency that waits for you.", true)
+        return
+    }
+    h.threads[i].wait_for(move Wait { call_id: call_id.clone(), ids: [author], deadline_ms: mono_ms() + 60000, publication: true, after: revision })
+    announce(mut h, i, "waiting")
+}
+
+fn subscribe_pool(mut h: Hub, i: u64, author: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let k: u64 = h.slot_of(author) ?? return
+    let actor: str = h.threads[i].id.clone()
+    if actor != author && !h.publications[k].subscribers.contains(actor) {
+        h.publications[k].subscribers.push(actor)
+        save_publication(h, k)
+    }
+}
+
+fn pending_publication(h: Hub, i: u64) -> str {
+    let actor: str = h.threads[i].id.clone()
+    for p in h.publications {
+        if p.subscribers.contains(actor) && !p.readers.contains(actor) {
+            return "Read and acknowledge the latest publication from ${p.author} (revision ${p.revision}) with thread_pool before running this tool."
+        }
+    }
+    ""
+}
+
+/// Only the common task fields cross this boundary. A specialist cannot select a new
+/// folder, fork a conversation or ask for a worktree through undeclared arguments.
+fn delegate_specialist(mut h: Hub, i: u64, call_id: str, role: str, args: std.json.Value) needs { Sys } {
+    let route: str = if role == "research" { h.config.settings.research_model.clone() } else { h.config.settings.verify_model.clone() }
+    let model: str = j_str_or(args, "model", "").trim()
+    if model.len() == 0 && route.len() > 0 {
+        if h.check_thread_model(route) is .Err(why) {
+            answer(mut h, i, call_id, why, true)
+            return
+        }
+        model = route
+    }
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("model", model)
+    w.field_str("task", j_str_or(args, "task", ""))
+    w.field_str("name", j_str_or(args, "name", role))
+    w.end_object()
+    start_assignment(mut h, i, call_id, j_parse(w.finish()) ?? .Null, role)
+}

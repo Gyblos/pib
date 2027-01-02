@@ -172,3 +172,21 @@ test "only the user's own settings choose it" {
         std.sys.Fs.remove_tree(root)?
     }
 }
+
+test "specialists use role models, respect depth and reject a missing route before starting" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = hub_of_models()
+        attach(mut h, 0)
+        h.config.settings.research_model = "p/small:low"
+        h.config.settings.verify_model = "p/gone"
+        let (_, missing) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"verify","task":"inspect"}"#)
+        assert missing && h.threads.len() == 1
+        let (_, bad) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"research","task":"inspect","cwd":"/missing","worktree":true}"#)
+        assert !bad && h.threads[1].model == "p/small" && h.threads[1].thinking == "low"
+        assert h.threads[1].worktree.len() == 0 && h.threads[1].cwd == h.threads[0].cwd
+        h.options.max_depth = 0
+        let (_, refused) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"verify","task":"review","model":"p/big"}"#)
+        assert refused && h.threads.len() == 2
+        close_test_hub(move h)
+    }
+}
