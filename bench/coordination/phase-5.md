@@ -27,4 +27,7 @@ Pass requires every applicable test in the fixed upstream module. CLI denotes a 
 
 ## Upstream fixes
 
+- [pallets/click · env](https://github.com/pallets/click/commit/c53d3732b98c764932e146c007146ad402acb229) · tests/test_options.py
 - [pallets/click · help](https://github.com/pallets/click/commit/f67c2bb6c2f055c1c7a57cd46c3697fc26a7742e) · tests/test_utils/test_make_default_short_help.py
+- [pypa/packaging · mac](https://github.com/pypa/packaging/commit/3350c96791d3fd6252e38e6fb67478436f087cb2) · tests/test_tags.py
+- [pypa/packaging · eq](https://github.com/pypa/packaging/commit/452aeb73d130d1741a9f376cb84a0cfe9327eeed) · tests/test_specifiers.py
