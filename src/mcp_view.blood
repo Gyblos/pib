@@ -254,7 +254,9 @@ priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) needs { S
     if m.state == .On {
         if seen.locked { list.push(Choice { id: "login", text: "Sign in", style: ACCENT, note: "in your browser" }) }
         for t in seen.tools { list.push(Choice { id: "tool:${t.name}", text: one_line(t.name), note: first_sentence(t.about) }) }
-        if has_grant(grants_file(h.config.dir), m.sign_in_key()) { list.push(Choice { id: "logout", text: "Sign out", style: ACCENT, note: "ends what you allowed in the browser" }) }
+        let signed: bool = has_grant(grants_file(h.config.dir), m.sign_in_key())
+        if !seen.locked && !signed && !seen.ready && problem.len() > 0 && !m.keyed() { list.push(Choice { id: "login", text: "Sign in", style: ACCENT, note: "in your browser, if it lets you" }) }
+        if signed { list.push(Choice { id: "logout", text: "Sign out", style: ACCENT, note: "ends what you allowed in the browser" }) }
         if seen.running { list.push(Choice { id: "again", text: "Start it again", style: ACCENT, note: "the next time that it is needed" }) }
         list.push(Choice { id: "off", text: "Turn it off", style: ACCENT, note: "its tools are not there until you turn it on" })
     } else { list.push(Choice { id: "on", text: "Turn it on", style: ACCENT }) }

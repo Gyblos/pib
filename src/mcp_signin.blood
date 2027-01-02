@@ -84,7 +84,9 @@ fn challenge_value(header: str, name: str) -> str {
     loop {
         let at: u64 = find_at(lower, "$name=", from) ?? return ""
         from = at + name.len() + 1
-        if at > 0 && !" ,\t".contains(lower[at - 1..at]) { continue }
+        // A byte: there may be anything before it.
+        let before: u8 = if at > 0 { lower.byte(at - 1) } else { ' ' }
+        if before != ' ' && before != ',' && before != '\t' { continue }
         if header[from..].starts_with("\"") { return header[from + 1..find_at(header, "\"", from + 1) ?? header.len()].clone() }
         let end: u64 = header.len()
         for mark in [",", " "] { if find_at(header, mark, from) is .Some(k) && k < end { end = k } }
@@ -213,8 +215,9 @@ fn SignIn.mcp_answer(mut s: SignIn, status: u64, doc: std.json.Value, error: str
             let ways: Vec<str> = text_list(doc, "token_endpoint_auth_methods_supported") ?? []
             let offered: Vec<str> = text_list(doc, "scopes_supported") ?? []
             if s.mcp.place.app.scope.len() > 0 { s.mcp.scopes = s.mcp.place.app.scope.clone() }
-            let wanted: str = if stored_grant(s.path, s.mcp.place.key) is .Some(old) { old.wanted.clone() } else { "" }
-            s.mcp.scopes = join_scopes([s.mcp.scopes.clone(), wanted])
+            // What one tool wanted before is not lost when another one wants more.
+            if stored_grant(s.path, s.mcp.place.key) is .Some(old) { s.mcp.grant.wanted = old.wanted.clone() }
+            s.mcp.scopes = join_scopes([s.mcp.scopes.clone(), s.mcp.grant.wanted.clone()])
             // Without it the sign-in lasts as long as its first key.
             if s.mcp.scopes.len() > 0 && offered.contains("offline_access") { s.mcp.scopes = join_scopes([s.mcp.scopes.clone(), "offline_access"]) }
             let app: McpApp = s.mcp.place.app.clone()
@@ -298,6 +301,7 @@ test "a challenge says where to look" {
     assert challenge_value(said, "resource_metadata") == "https://x.dev/.well-known/oauth-protected-resource/mcp"
     assert challenge_value(said, "scope") == "a b" && challenge_value(said, "error") == "invalid_token" && challenge_value(said, "metadata") == "" && challenge_value("", "scope") == ""
     assert challenge_value("Bearer scope=\"never closed", "scope") == "never closed" && challenge_value("Bearer scope=", "scope") == ""
+    assert challenge_value("Bearer \u{e9}scope=\"x\"", "scope") == "" && challenge_value("Bearer \u{130}, scope=\"\u{e9}\", error=\u{e9}", "scope") == "\u{e9}"
 }
 
 test "a key is only for the address that it was asked for" {

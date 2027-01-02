@@ -256,7 +256,7 @@ priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Sy
     }
     let error: str = query_value(query, "error")
     if error.len() > 0 {
-        s.end(if error == "access_denied" { "The access was not allowed in the browser, so nothing has changed" } else { "The sign-in failed (${one_line(error)})" }, "")
+        s.end(if error == "access_denied" { "The access was not allowed in the browser, so nothing has changed" } else { "The sign-in failed (${brief(one_line(error), 200)})" }, "")
         return (200, "")
     }
     let code: str = query_value(query, "code")
@@ -411,8 +411,8 @@ pub fn SignIn.step(mut s: SignIn, wait_ns: u64) needs { Sys } {
 /// What a server said when it did not give what was asked, without anything secret.
 fn failure(status: u64, doc: std.json.Value, error: str) -> str {
     let code: str = oauth_error(doc)
-    if code.len() > 0 { return one_line(code) }
-    if status > 0 { "status $status" } else { error.clone() }
+    if code.len() > 0 { return brief(one_line(code), 200) }
+    if status > 0 { "status $status" } else { brief(one_line(error), 200) }
 }
 
 priv fn SignIn.take_answer(mut s: SignIn, status: u64, doc: std.json.Value, error: str) needs { Sys } {

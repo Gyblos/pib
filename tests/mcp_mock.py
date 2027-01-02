@@ -202,7 +202,7 @@ class Request(BaseHTTPRequestHandler):
             if self.headers.get("authorization", "")[7:] not in door["keys"]:
                 return self.answer(401, '{"error":"invalid_token"}', content_type="application/json", www_authenticate=door["says"])
             if tool == door.get("more"):
-                return self.answer(403, "{}", content_type="application/json", www_authenticate='Bearer error="insufficient_scope", scope="draw"')
+                return self.answer(403, "{}", content_type="application/json", www_authenticate=f'Bearer error="insufficient_scope", scope="{door["scope"]}"')
         if "session" in MODES:
             if message.get("method") == "initialize":
                 self.given = f"s{time.time_ns()}"

@@ -90,6 +90,8 @@ priv struct McpProcess {
     pass: McpPass
     renewed: Vec<u64> = []
     locked: bool = false
+    /// It wants the user to allow more, which another call that works does not change.
+    lacks: bool = false
 }
 
 pub struct McpServers {
@@ -377,6 +379,8 @@ pub fn McpServers.drop(mut c: McpServers, key: str) needs { Sys } {
         let ids: Vec<u64> = []
         for a in c.all[k].asks { if a.key == key && a.id > 0 { ids.push(a.id) } }
         for id in ids {
+            // What waits for a key has not been asked yet, and is not asked any more.
+            if c.all[k].unsaid(id) { continue }
             // Without a greeting, one at an address stops when nobody listens.
             if c.hang_up(k, id) && c.all[k].stateless { continue }
             c.all[k].input.push_str(mcp_message(0, "notifications/cancelled", "{\"requestId\":$id,\"reason\":\"The user stopped it\"}", c.all[k].stateless))
@@ -384,6 +388,26 @@ pub fn McpServers.drop(mut c: McpServers, key: str) needs { Sys } {
         c.all[k].asks.retain({ a => a.key != key })
         c.send(k)
     }
+}
+
+/// Takes message `id` out of what waits to go to a server at an address. Returns whether it was there.
+priv fn McpProcess.unsaid(mut p: McpProcess, id: u64) -> bool {
+    if !p.live { return false }
+    let found: bool = false
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    loop {
+        let line: str = take_line_from(mut p.input, mut seen) ?? break
+        let doc: std.json.Value = j_parse(line) ?? .Null
+        if j_str(doc, "method") is .Some(_) && j_u64_or(doc, "id", 0) == id {
+            found = true
+            continue
+        }
+        rest.push_str(line)
+        rest.push_str("\n")
+    }
+    p.input = rest
+    found
 }
 
 /// The same for all that `user` asked, whose keys start with `start`.
@@ -459,7 +483,7 @@ priv fn McpServers.read_posts(mut c: McpServers, k: u64, wait_ns: u64) needs { S
     if count == 0 && c.all[k].input.len() > 0 && wait_ns > 0 {
         // All of it waits for a key.
         if c.all[k].pass.busy() {
-            let why: str = c.all[k].pass.go_on(wait_ns)
+            let why: str = c.all[k].pass.go_on(wait_ns, c.proxy)
             if why.len() > 0 {
                 c.all[k].input.clear()
                 c.fail(k, why)
@@ -485,7 +509,7 @@ priv fn McpServers.read_posts(mut c: McpServers, k: u64, wait_ns: u64) needs { S
                 c.all[k].locked = std.text.ascii_lower_str(news.challenge.clone()).starts_with("bearer")
                 news.problem = if c.all[k].locked { "it wants the user to sign in, which only they can do: in /mcp, or with $login" } else { "it wants to know who the user is, who can put a key in its headers, or sign in with $login if it lets them (HTTP 401)" }
             } else if news.status == 403 && c.wants_more(k, news.challenge) {
-                c.all[k].locked = true
+                c.all[k].lacks = true
                 news.problem = "it wants the user to allow more than when they signed in, which only they can do: in /mcp, or with $login"
             }
         } else { c.all[k].posts.push(move one) }
@@ -549,6 +573,7 @@ priv fn put_mcp(mut p: McpProcess, move child: std.sys.IoChild) needs { std.sys.
 priv fn McpServers.start(mut c: McpServers, k: u64) needs { Sys } {
     let m: McpServer = c.all[k].server.clone()
     c.all[k].locked = false
+    c.all[k].lacks = false
     if m.url.len() > 0 {
         c.all[k].live = true
         c.all[k].tools = []
@@ -679,7 +704,7 @@ priv fn McpServers.end(mut c: McpServers, k: u64, why: str) needs { Sys } {
 /// Reads what server `k` has to say, waiting at most `wait_ns`.
 priv fn McpServers.go_on(mut c: McpServers, k: u64, wait_ns: u64) needs { Sys } {
     // Whatever becomes of who asked, a renewal that has started is kept.
-    if c.all[k].input.len() == 0 { let _ = c.all[k].pass.go_on(0) }
+    if c.all[k].input.len() == 0 { let _ = c.all[k].pass.go_on(0, c.proxy) }
     if c.all[k].live {
         c.read_posts(k, wait_ns)
         return c.look_late(k)
@@ -876,6 +901,13 @@ priv fn McpProcess.runs(p: McpProcess) -> bool { p.live || p.child is .Some(_) }
 
 priv fn McpProcess.works(p: McpProcess) -> bool { p.runs() && (p.asks.len() > 0 || p.phase != .Ready) }
 
+/// Goes on with the sign-ins that are being renewed, when there is nothing else to do with the servers:
+/// one that is not finished is lost.
+pub fn McpServers.settle(mut c: McpServers) needs { Sys } { for k in 0..c.all.len() { let _ = c.all[k].pass.go_on(0, c.proxy) } }
+
+/// Whether one is being renewed.
+pub fn McpServers.settles(c: McpServers) -> bool { c.all.any({ p => p.pass.busy() }) }
+
 /// Whether none of them owes an answer.
 pub fn McpServers.idle(c: McpServers) -> bool {
     for p in c.all {
@@ -908,7 +940,7 @@ pub fn McpServers.sight(c: McpServers, m: McpServer) -> McpSight {
         let tools: Vec<McpTool> = []
         for t in p.tools { tools.push(t.clone()) }
         return McpSight {
-            running: p.runs(), ready: p.phase == .Ready, tools, says: p.says.clone(), users: p.users.len(), group: if p.child is .Some(one) { one.pid().to_u64() } else { 0 }, locked: p.locked,
+            running: p.runs(), ready: p.phase == .Ready, tools, says: p.says.clone(), users: p.users.len(), group: if p.child is .Some(one) { one.pid().to_u64() } else { 0 }, locked: p.locked || p.lacks,
         }
     }
     McpSight {}
@@ -936,9 +968,10 @@ fn signal_groups(groups: Vec<u64>, signal: str) needs { std.sys.Process } {
 /// Ends all of them: first they hear that nothing more comes, then they are asked to end, and then they
 /// are ended.
 pub fn McpServers.finish(mut c: McpServers) needs { Sys } {
+    let patience: u64 = mono_ms() + 5000
     for k in 0..c.all.len() {
         if c.all[k].live { c.end(k, "pib was closed") }
-        c.all[k].pass.finish(5000)
+        c.all[k].pass.finish(patience, c.proxy)
     }
     for round in 0..3 {
         let left: Vec<u64> = []
@@ -992,7 +1025,7 @@ priv fn ends_by(mut child: std.sys.IoChild, until: u64) -> bool needs { std.sys.
 pub fn drop_mcp(move c: McpServers) needs { Sys } {
     let McpServers { all, guard, sent: _, changes: _, replies: _, secrets: _, proxy: _, grants: _ } = move c
     for s in move all {
-        let McpProcess { server: _, child, live: _, posts, spare, session: _, version: _, input: _, out: _, seen: _, errors: _, outlets: _, phase: _, refused: _, stateless: _, again: _, step: _, until_ms: _, tools: _, coming: _, says: _, asks: _, users: _, pass, renewed: _, locked: _ } = move s
+        let McpProcess { server: _, child, live: _, posts, spare, session: _, version: _, input: _, out: _, seen: _, errors: _, outlets: _, phase: _, refused: _, stateless: _, again: _, step: _, until_ms: _, tools: _, coming: _, says: _, asks: _, users: _, pass, renewed: _, locked: _, lacks: _ } = move s
         drop_pass(move pass)
         match move child {
             .Some(one) => one.abort(),

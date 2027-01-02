@@ -75,7 +75,8 @@ fn McpGrant.take_tokens(mut g: McpGrant, doc: std.json.Value, now: u64) -> bool 
     let access: str = j_str_or(doc, "access_token", "")
     if access.len() == 0 || one_line(access) != access || std.text.ascii_lower_str(j_str_or(doc, "token_type", "bearer")) != "bearer" { return false }
     g.access = access
-    g.refresh = j_str_or(doc, "refresh_token", g.refresh)
+    let next: str = j_str_or(doc, "refresh_token", "")
+    if next.len() > 0 { g.refresh = next }
     g.scopes = j_str_or(doc, "scope", g.scopes)
     let seconds: u64 = j_u64_or(doc, "expires_in", 0)
     let life: u64 = (if seconds < 1000000000 { seconds } else { 1000000000 }) * 1000
@@ -117,12 +118,15 @@ enum McpToken {
 struct McpPass {
     path: str = ""
     key: str = ""
-    /// A key that the server did not take.
+    /// A key that the server did not take. It counts for one message: the server may have been wrong, or
+    /// give the same one again.
     stale: str = ""
     priv asking: Option<HttpStream> = .None
     priv grant: McpGrant = McpGrant {}
     priv until_ms: u64 = 0
     priv look_ms: u64 = 0
+    /// What is under way is the end of a sign-in, and nobody waits for it.
+    priv leaving: bool = false
 }
 
 /// Whether it waits for something. It may have to be let finish: a renewal that nobody takes is a sign-in lost.
@@ -132,7 +136,7 @@ fn McpPass.busy(p: McpPass) -> bool { p.asking is .Some(_) }
 fn McpPass.token(mut p: McpPass, proxy: str) -> McpToken needs { Sys } {
     if p.key.len() == 0 { return .Nothing }
     if p.busy() {
-        let why: str = p.go_on(0)
+        let why: str = p.go_on(0, proxy)
         if p.busy() { return .Later }
         if why.len() > 0 { return .Refused { why } }
     }
@@ -140,8 +144,14 @@ fn McpPass.token(mut p: McpPass, proxy: str) -> McpToken needs { Sys } {
     let g: McpGrant = stored_grant(p.path, p.key) ?? return .Nothing
     let now: u64 = now_ms()
     // Without a way to renew it, only the server can say that it is over.
-    if g.access != p.stale && (g.expires == 0 || g.expires > now || g.refresh.len() == 0) { return .Bearer { token: g.access } }
-    if g.refresh.len() == 0 || g.token_url.len() == 0 { return .Nothing }
+    if g.access != p.stale && (g.expires == 0 || g.expires > now || g.refresh.len() == 0) {
+        p.stale = ""
+        return .Bearer { token: g.access }
+    }
+    if g.refresh.len() == 0 || g.token_url.len() == 0 {
+        p.stale = ""
+        return .Nothing
+    }
     if !g.is_renewed(now) {
         // Somebody else may have started since.
         match move lock_accounts(p.path) {
@@ -178,7 +188,7 @@ priv fn McpGrant.is_renewed(g: McpGrant, now: u64) -> bool { g.renewing > now &&
 priv fn McpPass.wait_on(mut p: McpPass, move stream: Option<HttpStream>) needs { Libcurl, std.sys.Net } { close_spare(move std.mem.replace(mut p.asking, move stream)) }
 
 /// Goes on with a renewal, waiting at most `wait_ns`. Returns why it failed, when it has.
-fn McpPass.go_on(mut p: McpPass, wait_ns: u64) -> str needs { Sys } {
+fn McpPass.go_on(mut p: McpPass, wait_ns: u64, proxy: str) -> str needs { Sys } {
     match move std.mem.replace(mut p.asking, .None) {
         .None => "",
         .Some(stream) => {
@@ -189,13 +199,17 @@ fn McpPass.go_on(mut p: McpPass, wait_ns: u64) -> str needs { Sys } {
                 return ""
             }
             let (status, doc, error) = wait_for_answer(move owned, 0)
-            p.renewed(status, doc, error)
+            if p.leaving {
+                p.leaving = false
+                return ""
+            }
+            p.renewed(status, doc, error, proxy)
         },
     }
 }
 
 /// Keeps what came of a renewal. Returns why it failed, or "".
-priv fn McpPass.renewed(mut p: McpPass, status: u64, doc: std.json.Value, error: str) -> str needs { Sys } {
+priv fn McpPass.renewed(mut p: McpPass, status: u64, doc: std.json.Value, error: str, proxy: str) -> str needs { Sys } {
     let g: McpGrant = p.grant.clone()
     p.grant = McpGrant {}
     let before: str = g.refresh.clone()
@@ -207,23 +221,31 @@ priv fn McpPass.renewed(mut p: McpPass, status: u64, doc: std.json.Value, error:
         .Err(why) => why,
         .Ok(fd) => {
             // The user may have signed out or in again meanwhile, and that is what counts.
-            let same: bool = stored_grant(p.path, p.key) is .Some(now) && now.refresh == before
+            let left: Option<McpGrant> = stored_grant(p.path, p.key)
+            let same: bool = left is .Some(now) && now.refresh == before
             let why: str = if same { put_account(p.path, p.key, if over { "" } else { g.entry() }) } else { "" }
             std.sys.Fs.close_quiet(move fd)
+            if good { p.stale = "" }
+            if good && left is .None && g.revoke_url.len() > 0 {
+                // They signed out with the one before this, and nobody has this one any more.
+                p.wait_on(.Some(move g.ask(g.revoke_url, [("token", g.refresh.clone()), ("token_type_hint", "refresh_token")], proxy)))
+                p.leaving = true
+                p.until_ms = mono_ms() + 5000
+                return ""
+            }
             if why.len() > 0 { why } else if good || over || !same { "" } else { "the sign-in could not be renewed (${failure(status, doc, error)})" }
         },
     }
 }
 
-/// Lets a renewal end, for as long as `limit_ms`, and lets go of it.
-fn McpPass.finish(mut p: McpPass, limit_ms: u64) needs { Sys } {
-    let until: u64 = mono_ms() + limit_ms
-    while p.busy() && mono_ms() < until { let _ = p.go_on(50000000) }
+/// Lets a renewal end, until `until` at most, and lets go of it.
+fn McpPass.finish(mut p: McpPass, until: u64, proxy: str) needs { Sys } {
+    while p.busy() && mono_ms() < until { let _ = p.go_on(50000000, proxy) }
     p.wait_on(.None)
 }
 
 fn drop_pass(move p: McpPass) needs { Libcurl, std.sys.Net } {
-    let McpPass { path: _, key: _, stale: _, asking, grant: _, until_ms: _, look_ms: _ } = move p
+    let McpPass { path: _, key: _, stale: _, asking, grant: _, until_ms: _, look_ms: _, leaving: _ } = move p
     close_spare(move asking)
 }
 
@@ -255,7 +277,7 @@ test "a key is renewed a little before its end, and one without an end never" {
     let g = McpGrant { refresh: "r1" }
     assert g.take_tokens(j_parse("{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"expires_in\":3600}") ?? .Null, 1000) && g.expires == 1000 + 3600000 - 60000 && g.refresh == "r1"
     assert g.take_tokens(j_parse("{\"access_token\":\"b\",\"expires_in\":10,\"refresh_token\":\"r2\"}") ?? .Null, 0) && g.expires == 8000 && g.refresh == "r2"
-    assert g.take_tokens(j_parse("{\"access_token\":\"c\"}") ?? .Null, 9) && g.expires == 0
+    assert g.take_tokens(j_parse("{\"access_token\":\"c\",\"refresh_token\":\"\"}") ?? .Null, 9) && g.expires == 0 && g.refresh == "r2"
     assert g.take_tokens(j_parse("{\"access_token\":\"c\",\"expires_in\":18446744073709551615}") ?? .Null, 9)
     for bad in ["{}", "{\"access_token\":\"a\\nb\"}", "{\"access_token\":\"a\",\"token_type\":\"mac\"}"] { assert !g.take_tokens(j_parse(bad) ?? .Null, 0) }
 }
@@ -272,6 +294,9 @@ test "one renews and the others wait" {
         // The server did not take it, and there is no way to renew it.
         mine.stale = "one"
         assert mine.token("") is .Nothing
+        // The next message has it again.
+        assert mine.token("") is .Bearer { token } && token == "one"
+        mine.stale = "one"
         g.refresh = "r"
         g.renewing = now_ms() + 20000
         assert save_account(path, mine.key, g.entry()) == ""
@@ -283,7 +308,7 @@ test "one renews and the others wait" {
         assert mine.token("") is .Later && mine.busy()
         let other = McpPass { path: path.clone(), key: mine.key.clone(), stale: "one" }
         assert other.token("") is .Later && !other.busy()
-        mine.finish(5000)
+        mine.finish(mono_ms() + 5000, "")
         // Nobody answered there: the sign-in stays, and nobody is at it.
         assert stored_grant(path, mine.key) is .Some(left) && left.renewing == 0 && left.refresh == "r"
         want_scopes(path, mine.key, "a b")
