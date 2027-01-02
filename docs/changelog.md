@@ -8,6 +8,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 
 - **MCP servers.** `pib mcp add notion -- npx -y @notionhq/notion-mcp-server`, or `/mcp`, gives the model the tools of any server that runs on your computer, after you allow it. The model looks up the tools it needs, so a server adds one line to each request and not thousands of tokens, and all your threads share one process. ([#103](https://github.com/gilbertsahumada/pib/pull/103), [how](mcp.md))
 - **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#99](https://github.com/gilbertsahumada/pib/pull/99))
+- **Your agents can work in a sandbox.** With the plugin `sandbox`, their commands run in Docker, InstaBox or Daytona instead of on your computer, and the files come back to your folder. ([#104](https://github.com/gilbertsahumada/pib/pull/104))
 
 ### Fixed
 
