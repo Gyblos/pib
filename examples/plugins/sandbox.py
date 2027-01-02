@@ -121,8 +121,13 @@ class InstaBox(Remote):
     def create(self):
         for m in self.good(self.ask("GET", "/v1/machines?metadata=" + urllib.parse.quote("pib-sandbox:" + self.name)))["machines"]:
             if (m.get("metadata") or {}).get("pib-sandbox") == self.name: self.delete(m["id"])
-        x = self.good(self.ask("POST", "/v1/machines", {"metadata": {"pib-sandbox": self.name}, "deleteAfterSeconds": 4 * IDLE}, again=True, **{"Idempotency-Key": secrets.token_hex(16)}))
-        box, end = x["machineId"], time.time() + 120
+        key, end = secrets.token_hex(16), time.time() + 120
+        while True:                               # a few starts a minute are allowed
+            status, x = self.ask("POST", "/v1/machines", {"metadata": {"pib-sandbox": self.name}, "deleteAfterSeconds": 4 * IDLE}, again=True, **{"Idempotency-Key": key})
+            wait = status == 429 and isinstance(x, dict) and x["error"].get("code") == "rate_limited" and x["error"].get("retryAfterSeconds") or 0
+            if not wait or time.time() + wait > end: break
+            time.sleep(wait)
+        box, end = self.good((status, x))["machineId"], time.time() + 120
         while (state := self.good(self.ask("GET", "/v1/machines/" + box))["state"]) != "running":
             if state in ("failed", "error", "deleted") or time.time() > end: raise Failure(f"the machine ended as {state}")
             time.sleep(.5)

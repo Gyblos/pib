@@ -23,7 +23,7 @@ def ready():
 def project(box):
     """A project in git, with a file that git ignores and the plugin allowed."""
     box.env["PIB_SANDBOX_STATE"] = os.path.join(box.root, "sandboxes")
-    for name in ("DOCKER_HOST", "DOCKER_CONFIG", "PATH"):
+    for name in ("DOCKER_HOST", "DOCKER_CONFIG", "PATH", "PIB_SANDBOX", "PIB_SANDBOX_IMAGE", "INSTABOX_API_KEY", "DAYTONA_API_KEY", "DAYTONA_API_URL"):
         if name in os.environ: box.env[name] = os.environ[name]
     if "DOCKER_HOST" not in box.env:        # the one that you use is in your home, and the test has another
         there = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], capture_output=True, text=True).stdout.strip()
@@ -41,7 +41,7 @@ def asked(box, event, name, args=None, text="", kill=0):
     if kill:
         p.stdin.write(q), p.stdin.flush(), time.sleep(kill), os.killpg(p.pid, signal.SIGKILL), p.communicate()
         return None
-    out, err = p.communicate(q, timeout=120)
+    out, err = p.communicate(q, timeout=240)
     assert not err, err
     return json.loads(out)
 
@@ -50,6 +50,8 @@ def bash(box, command, **args): return asked(box, "tool", "bash", {"command": co
 
 
 def stop(box):
+    where = asked(box, "command", "sandbox")["say"].lower()
+    assert where.startswith(os.environ.get("PIB_SANDBOX", "docker") + ": "), where        # not in another one
     assert "deleted" in asked(box, "command", "sandbox", text="stop")["say"]
     assert [n for n in os.listdir(box.env["PIB_SANDBOX_STATE"]) if os.path.isdir(os.path.join(box.env["PIB_SANDBOX_STATE"], n))] == []
 
@@ -68,7 +70,8 @@ def test_sandbox_through_pib(box):
         assert "Linux\none\ncat: secret: No such file" in seen and "one\ntwo\n" in seen and "KEY" not in seen and "git ignores secret" in seen, seen
         assert box.read("a.txt") == "one\ntwo\n" and sorted(os.listdir(box.work)) == [".git", ".gitignore", "a.txt", "secret"], os.listdir(box.work)
         assert "thread\n" in seen and re.search(r"/worktrees/\S+", seen), seen
-        assert "Docker" in box.pib("-p", "--no-session", "/sandbox").stdout or os.environ.get("PIB_SANDBOX")
+        where = box.pib("-p", "--no-session", "/sandbox").stdout.lower()
+        assert where.startswith(os.environ.get("PIB_SANDBOX", "docker") + ": "), where
         assert len([n for n in os.listdir(box.env["PIB_SANDBOX_STATE"]) if os.path.isdir(os.path.join(box.env["PIB_SANDBOX_STATE"], n))]) == 1
     finally: stop(box)
 
@@ -123,9 +126,10 @@ def test_sandbox_stops(box):
     if not ready(): return
     project(box)
     try:
-        assert bash(box, "sleep 33", timeout=1)["text"].endswith("Command timed out after 1 seconds")
-        asked(box, "tool", "bash", {"command": "echo s > /tmp/started; sleep 34; echo late > late"}, kill=8)
-        time.sleep(3)
+        r = bash(box, "sleep 33", timeout=1)
+        assert r["text"].endswith("Command timed out after 1 seconds"), r
+        asked(box, "tool", "bash", {"command": "echo s > /tmp/started; sleep 34; echo late > late"}, kill=8 if os.environ.get("PIB_SANDBOX", "docker") == "docker" else 12)
+        time.sleep(5)
         r = bash(box, "cat /tmp/started; for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; echo; done 2> /dev/null")
         assert r["text"].startswith("s\n") and "sleep 33" not in r["text"] and "sleep 34" not in r["text"], r
         r = bash(box, "seq 30000")
