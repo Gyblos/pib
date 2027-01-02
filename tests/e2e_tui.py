@@ -240,6 +240,28 @@ def test_long_session(box):
     ui.leave()
 
 
+def test_time_of_day(box):
+    """The time of a message is that of the user, whose zone pib knows without starting a program."""
+    desk(box)
+    asked = os.path.join(box.root, "asked")
+    path = box.write("date", f"#!/bin/sh\necho x >>'{asked}'\n", os.path.join(box.root, "fakes"))
+    os.chmod(path, 0o755)
+    at = int(time.time())
+    for zone, minutes in (("AAA-5:30", 330), ("BBB3", -180), ("UTC0", 0)):
+        here = time.gmtime(at + minutes * 60)
+        box.env["TZ"] = zone
+        name = "zone" + zone[:3]
+        file = saved(box, name, box.work, "hello", "hi")
+        with open(file) as f:
+            text = f.read().replace('"timestamp": 1}', f'"timestamp": {at * 1000}}}')
+        with open(file, "w") as f:
+            f.write(text)
+        ui = Ui(box, "--session", file)
+        ui.do("", rf"❯ hello +{here.tm_hour:02}:{here.tm_min:02}")
+        ui.leave()
+    assert not os.path.exists(asked), "it started `date`"
+
+
 def test_tui_resume(box):
     folder = desk(box)
     other = os.path.join(box.root, "other")

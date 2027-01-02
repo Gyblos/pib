@@ -125,9 +125,29 @@ fn reading_ends() -> Vec<i32> needs { std.os.Libc } {
 @repr(C)
 pub struct FileLimit { now: u64, most: u64 }
 
+/// `time_t`, behind a pointer.
+@derive(Copy)
+@repr(C)
+pub struct TimeStamp { seconds: i64 }
+
+/// `struct tm`, which is alike on macOS and Linux: nine numbers of 32 bits and, from byte 40, how many
+/// seconds the time here is ahead of the time of the world.
+@derive(Copy)
+@repr(C)
+pub struct LocalTime { words: [i64; 7] }
+
 pub shareable extern service Limits {
     fn get_limit(what: i32, mut limit: FileLimit) -> i32 = "getrlimit"
     fn set_limit(what: i32, limit: FileLimit) -> i32 = "setrlimit"
+    fn local_time(at: TimeStamp, mut there: LocalTime) = "localtime_r"
+}
+
+/// Minutes to add to the time of the world at `ms` to have the time here. The system knows it, as `TZ` or
+/// its settings say, and no other program has to be started for it.
+fn zone_minutes(ms: u64) -> i64 needs { Limits } {
+    let there: LocalTime = LocalTime { words: [0; 7] }
+    Limits.local_time(TimeStamp { seconds: (ms / 1000).to_i64() }, mut there)
+    there.words[5] / 60
 }
 
 /// Each session takes four descriptors, and a macOS terminal allows 256 in all unless asked for more.

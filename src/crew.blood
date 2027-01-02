@@ -446,36 +446,16 @@ fn queued_lines(ui: Ui, h: Hub, i: u64, width: u64) -> Vec<str> {
     out
 }
 
-/// The difference with the time of day of the user, and the time when it was last asked.
+/// The difference with the time of day of the user, and the time when it was last looked at.
 struct LocalClock {
     minutes: Option<i64> = .None
-    asked: u64 = 0
     now: u64 = 0
 }
 
-/// Minutes to add to the time of the world: `+0530` gives 330.
-priv fn zone_minutes(text: str) -> Option<i64> {
-    let said: str = text.trim().clone()
-    if said.len() != 5 || !(said.starts_with("+") || said.starts_with("-")) { return .None }
-    let n: u64 = std.text.parse_u64(said[1..].clone()) ?? return .None
-    let minutes: i64 = (n / 100 * 60 + n % 100).to_i64()
-    .Some(if said.starts_with("-") { 0 - minutes } else { minutes })
-}
-
-/// Learns the user's time of day. It asks `date` once an hour, for when the clocks change.
+/// Learns the user's time of day.
 fn learn_clock(mut c: LocalClock) needs { Sys } {
     c.now = now_ms()
-    if c.asked > 0 && c.now < c.asked + 3600000 { return }
-    c.asked = c.now
-    let ask: std.sys.Command = std.sys.command("date")
-    ask.timeout_ns = 1_000_000_000
-    std.sys.arg(mut ask, "+%z")
-    try {
-        let done = std.sys.Process.run(ask)?
-        c.minutes = zone_minutes(done.stdout)
-    } catch {
-        _ => {},
-    }
+    c.minutes = .Some(zone_minutes(c.now))
 }
 
 /// `10:41`, or "" for what was not today.

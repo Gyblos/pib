@@ -2,6 +2,12 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
+## Unreleased
+
+### Better
+
+- A saved session opens sooner, and the longer it is the more you notice. To show the time of your messages pib no longer waits for another program, which helps with the short ones too. ([#113](https://github.com/gilbertsahumada/pib/pull/113))
+
 ## 0.1.4-alpha (2027-01-02)
 
 ### New
