@@ -24,7 +24,7 @@ fn near_path(path: str, cwd: str, home: str) -> str {
 }
 
 priv fn tool_verb(name: str) -> str {
-    for (tool, verb) in [("bash", "Run"), ("read", "Read"), ("edit", "Edit"), ("write", "Write"), ("grep", "Search"), ("find", "Find"), ("ls", "List"), ("thread_send", "Tell"), ("thread_read", "Look at"), ("thread_stop", "Stop"), ("thread_list", "List threads"), ("thread_spawn", "Start thread"), ("thread_wait", "Wait for threads"), ("thread_swarm", "Start a swarm"), ("thread_grind", "Grind"), ("thread_delusional", "Dream up"), ("thread_pick", "Try")] {
+    for (tool, verb) in [("bash", "Run"), ("read", "Read"), ("edit", "Edit"), ("write", "Write"), ("grep", "Search"), ("find", "Find"), ("ls", "List"), ("thread_send", "Tell"), ("thread_read", "Look at"), ("thread_stop", "Stop"), ("thread_list", "List threads"), ("thread_spawn", "Start thread"), ("thread_wait", "Wait for threads"), ("thread_swarm", "Start a swarm"), ("thread_grind", "Grind"), ("thread_delusional", "Dream up"), ("thread_pick", "Try"), ("mcp_call", "Use"), ("mcp_tools", "Look up the tools of")] {
         if tool == name { return verb.clone() }
     }
     name.clone()

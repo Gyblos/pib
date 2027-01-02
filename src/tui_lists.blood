@@ -797,6 +797,8 @@ priv fn list_key(mut ui: Ui, mut h: Hub, mut p: Picker, key: Press) -> bool need
             resume_key(mut ui, h, mut p, key.key)
         } else if p.kind == "scope" {
             scope_key(mut ui, mut h, mut p, key.key)
+        } else if p.kind == "mcp" {
+            mcp_key_pressed(mut ui, mut h, mut p, key.key)
         } else if p.kind == "references" {
             references_key(mut ui, h, mut p, key.key)
         } else {
@@ -881,6 +883,8 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
         } else {
             ui_ask(mut h, "main", "u-reload", "reload", [])
         }
+    } else if p.kind.starts_with("mcp") {
+        mcp_left(mut ui, mut h, p)
     } else if p.kind == "reference" {
         reference_left(mut ui, h, p)
     } else if p.kind == "plugin" {
@@ -896,6 +900,7 @@ priv fn list_closed(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
 /// Does what the list is for with the selected choice.
 priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
     if p.kind == "reference" { return reference_written(mut ui, mut h, mut p) }
+    if p.kind == "mcp-new" { return mcp_written(mut ui, mut h, mut p) }
     let id: str = p.selected_id()
     let kind: str = p.kind.clone()
     if id.len() == 0 { return true }
@@ -916,6 +921,7 @@ priv fn list_chosen(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys }
         p.offer(setting_choices(ui), id)
         return true
     }
+    if kind.starts_with("mcp") { return mcp_chosen(mut ui, mut h, mut p, id) }
     if kind == "references" {
         change_reference(mut ui, id)
         return false

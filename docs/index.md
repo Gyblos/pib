@@ -37,6 +37,7 @@ Before you press Enter, pib says how many agents start and about what they cost.
 - [Using pib](usage.md): commands, keys, projects, the view with columns, settings.
 - [Threads and swarms](threads.md): how agents share the work, ask you things and report back.
 - [Models and accounts](providers.md): 40 providers, a ChatGPT plan, or a model on your own computer.
+- [MCP servers](mcp.md): tools for Notion, a browser and the like, that the model looks up when it needs them.
 - [Plugins](plugins.md): ask pib for one, and allow it after seeing what it can reach.
 - [Driving pib from another program](rpc.md): threads, questions and limits over JSON, for an app or a script.
 - [What's new](changelog.md): what changed in each version.

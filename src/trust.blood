@@ -39,9 +39,9 @@ pub fn project_resources(cwd: str, home_in: str, agent_dir_in: str, for_pi: bool
     for base in [".pib", ".pi"] {
         let folder: str = std.path.join(here, base)
         if real_path(folder) == own { continue }
-        let names: Vec<str> = ["settings.json", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts"]
+        let names: Vec<str> = ["settings.json", "SYSTEM.md", "APPEND_SYSTEM.md", "skills", "prompts", "mcp.json"]
         if for_pi && base == ".pi" {
-            for name in ["mcp.json", "extensions", "themes"] { names.push(name.clone()) }
+            for name in ["extensions", "themes"] { names.push(name.clone()) }
         }
         for name in names {
             if path_exists(std.path.join(folder, name)) { found.push("$base/$name") }

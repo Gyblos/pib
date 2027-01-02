@@ -1,0 +1,52 @@
+/// The MCP servers of a session. Under a hub the hub has them, one of each for all its sessions, and the
+/// calls go to it as those of the thread tools do. A session by itself has its own.
+namespace pib;
+
+/// Gives the session the two tools when there are servers, under a hub or not.
+pub fn Agent.use_mcp(mut a: Agent, set: McpSet, under_hub: bool) {
+    a.mcp = set.clone()
+    a.mcp_here = !under_hub
+    a.servers.secrets = a.settings.secret_env.clone()
+    if under_hub {
+        a.external.push(MCP_LOOK.clone())
+        a.external.push(MCP_CALL.clone())
+    }
+}
+
+/// Reads the servers again if the user has changed them, and changes the tools.
+fn Agent.refresh_mcp(mut a: Agent) needs { Sys } {
+    if !a.mcp.refresh() { return }
+    if a.mcp_here { a.servers.keep(a.mcp) }
+    let before: str = ""
+    for t in a.tools { if is_mcp_tool(t.name) { before.push(t.description) } }
+    let now: Vec<ToolSpec> = a.mcp.specs(a.plugins.wants)
+    let after: str = ""
+    for t in now { after.push(t.description) }
+    if before == after { return }
+    a.tools.retain({ t => !is_mcp_tool(t.name) })
+    for t in now { a.tools.push(t.clone()) }
+    if a.kept.len() > 0 { a.set_heard() }
+    // What the server keeps of the conversation has the old ones.
+    a.server = ServerThread {}
+}
+
+fn mcp_output(r: McpReply) -> ToolOutput {
+    let content: Vec<Block> = []
+    for b in r.content { content.push(b.clone()) }
+    ToolOutput { content, is_error: r.failed }
+}
+
+/// Runs call `i`, which is for an MCP server.
+fn run_mcp(mut a: Agent, i: u64) needs { Sys } {
+    let call: Block = a.slots[i].call.clone()
+    a.servers.ask(a.mcp, "", call.id, call.name, j_parse(call.text) ?? .Null)
+}
+
+/// Goes on with the servers that owe an answer, waiting at most `wait`.
+fn step_mcp(mut a: Agent, wait: u64) needs { Sys } {
+    if a.servers.idle() { return }
+    a.servers.step(wait)
+    for r in a.servers.take() {
+        if slot_of(a, r.key) is .Some(i) { finish_call(mut a, i, mcp_output(r)) }
+    }
+}

@@ -1,0 +1,104 @@
+/// The MCP servers of the hub: one of each for all its sessions.
+namespace pib;
+
+/// What a key starts with when the front end asks, and not a session.
+priv const MCP_FRONT: str = "\n"
+
+priv fn mcp_key(thread: str, call_id: str) -> str { "$thread\n$call_id" }
+
+/// The servers as the files have them now. Those that the user has taken off or changed end.
+fn Hub.mcp_now(mut h: Hub) -> McpSet needs { Sys } {
+    let place: str = if h.threads[0].trust == "yes" { real_path(h.threads[0].cwd) } else { "" }
+    if h.options.no_mcp { return McpSet {} }
+    if h.mcp.dir.len() == 0 || h.mcp.place != place {
+        h.mcp = mcp_set(h.config.dir, h.config.home, place)
+        h.servers.secrets = h.config.settings.secret_env.clone()
+        h.servers.keep(h.mcp)
+    } else if h.mcp.refresh() { h.servers.keep(h.mcp) }
+    h.mcp.clone()
+}
+
+/// A session calls one of the two tools.
+fn tool_mcp(mut h: Hub, i: u64, call_id: str, tool: str, args: std.json.Value) needs { Sys } {
+    let set: McpSet = h.mcp_now()
+    let thread: str = h.threads[i].id.clone()
+    h.servers.ask(set, thread, mcp_key(thread, call_id), tool, args)
+}
+
+/// Starts server `name`, if it isn't running, to see what it has. An `mcp` event says when there is an answer.
+fn Hub.look_at_mcp(mut h: Hub, name: str) needs { Sys } {
+    let set: McpSet = h.mcp_now()
+    let args: std.json.Value = j_parse("{\"server\":${j_quote(name)},\"search\":\"\"}") ?? .Null
+    h.servers.ask(set, "", "$MCP_FRONT$name", MCP_LOOK, args)
+}
+
+/// The call `call_id` of session `i` is over, whoever ended it.
+fn end_mcp_call(mut h: Hub, i: u64, call_id: str) needs { std.sys.Process } {
+    if h.servers.idle() { return }
+    h.servers.drop(mcp_key(h.threads[i].id, call_id))
+}
+
+/// Session `i` is gone, and nobody waits for what it asked.
+fn forget_mcp(mut h: Hub, i: u64) needs { std.sys.Process } { h.servers.drop_all("${h.threads[i].id}\n") }
+
+/// Goes on with the servers, and takes their answers to whoever asked.
+fn step_mcps(mut h: Hub) needs { Sys } {
+    if h.mcp.dir.len() == 0 { return }
+    h.servers.step(0)
+    for r in h.servers.take() {
+        if r.key.starts_with(MCP_FRONT) {
+            let name: str = r.key[MCP_FRONT.len()..].clone()
+            if !r.failed { h.note_server(name) }
+            emit(mut h, HubEvent { thread: "main", kind: "mcp", data: j_parse("{\"failed\":${if r.failed { "true" } else { "false" }},\"text\":${j_quote(mcp_output(r).content[0].text)}}") ?? .Null, text: name })
+            continue
+        }
+        let cut: u64 = find_at(r.key, "\n", 0) ?? continue
+        let i: u64 = h.find(r.key[0..cut]) ?? continue
+        answer_blocks(mut h, i, r.key[cut + 1..], r.content, r.failed)
+    }
+    h.watch_mcps()
+}
+
+/// Hears the servers that run now, so that an answer is taken as soon as it comes.
+priv fn Hub.watch_mcps(mut h: Hub) needs { std.sys.Poll } {
+    let (outlets, version) = h.servers.outlets()
+    if version == h.mcp_wired { return }
+    for fd in h.mcp_heard { h.watch.remove(fd) }
+    h.mcp_heard = []
+    h.mcp_deaf = false
+    for fd in outlets {
+        if h.watch.add(fd, ONLY_WAKES) { h.mcp_heard.push(fd) } else { h.mcp_deaf = true }
+    }
+    h.mcp_wired = version
+    h.wired += 1
+}
+
+/// Whether the servers have to be looked at now and then, because nothing says when they write.
+fn Hub.mcp_blind(h: Hub) -> bool { h.mcp_deaf || !h.servers.heard_well() }
+
+/// Keeps what a server that the user allows has said of itself, which the model is told from then on.
+priv fn Hub.note_server(mut h: Hub, name: str) needs { Sys } {
+    let m: McpServer = h.mcp.find(name) ?? return
+    let seen: McpSight = h.servers.sight(m)
+    if !seen.ready { return }
+    let names: Vec<str> = []
+    for t in seen.tools { names.push(t.name.clone()) }
+    let _ = note_mcp(h.config.dir, m, seen.says, names)
+}
+
+/// Answers a call of session `i` with more than text.
+priv fn answer_blocks(mut h: Hub, i: u64, call_id: str, content: Vec<Block>, is_error: bool) needs { std.sys.Process, std.sys.Clock } {
+    let value: std.json.Writer = std.json.Writer.new()
+    value.begin_object()
+    value.key("content")
+    write_content(mut value, content)
+    value.field_bool("isError", is_error)
+    value.end_object()
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "extension_ui_response")
+    w.field_str("id", call_id)
+    w.field_str("value", value.finish())
+    w.end_object()
+    let _ = tell(mut h, i, w.finish())
+}

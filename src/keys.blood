@@ -334,6 +334,8 @@ app.leader.9|alt+9|Go to leader 9
 app.project.new|ctrl+n|New project
 app.project.edit|ctrl+r|Rename or change the project
 app.project.remove|ctrl+d|Take the project off the list
+app.mcp.new|ctrl+n|New MCP server
+app.mcp.remove|ctrl+d|Take the MCP server off
 app.reference.new|ctrl+n|New reference
 app.reference.remove|ctrl+d|Take the reference off the list
 app.session.new||Start a new session
@@ -475,7 +477,7 @@ priv fn shown_keys(keys: Vec<str>) -> str {
 
 /// Where an action counts, for `/hotkeys`.
 priv fn place_of(action: str) -> str {
-    for (start, title) in [("tui.editor", "Writing"), ("tui.input", "Sending"), ("tui.select", "In lists"), ("app.tree", "In /tree"), ("app.models", "In /model, /thinking and /scoped-models"), ("app.thinking.save", "In /model, /thinking and /scoped-models"), ("app.project", "In /projects"), ("app.reference", "In /references")] {
+    for (start, title) in [("tui.editor", "Writing"), ("tui.input", "Sending"), ("tui.select", "In lists"), ("app.tree", "In /tree"), ("app.models", "In /model, /thinking and /scoped-models"), ("app.thinking.save", "In /model, /thinking and /scoped-models"), ("app.project", "In /projects"), ("app.reference", "In /references"), ("app.mcp", "In /mcp")] {
         if action.starts_with(start) { return title.clone() }
     }
     for only in ["toggle", "rename", "delete"] {
@@ -487,7 +489,7 @@ priv fn place_of(action: str) -> str {
 /// Every action that has a key, for `/hotkeys`.
 pub fn Bindings.describe(b: Bindings) -> str {
     let out: Vec<str> = []
-    for title in ["Writing", "Sending", "Anywhere", "In lists", "In /model, /thinking and /scoped-models", "In /projects", "In /references", "In /resume", "In /tree"] {
+    for title in ["Writing", "Sending", "Anywhere", "In lists", "In /model, /thinking and /scoped-models", "In /projects", "In /references", "In /mcp", "In /resume", "In /tree"] {
         out.push("${if out.len() > 0 { "\n" } else { "" }}$title")
         for one in b.list {
             if one.keys.len() == 0 || one.action == "tui.input.copy" || place_of(one.action) != title { continue }

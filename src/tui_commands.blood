@@ -37,6 +37,7 @@ copy||copy the last reply
 share||upload the session as a secret gist
 max-cost|[dollars or none]|what this run may spend
 plugins|[allow or remove]|the plugins that run, and those that don't
+mcp||servers that give the model tools, and what each one is doing
 references||folders and files from outside that you want at hand here
 trust|[yes or no]|whether this folder is trusted
 reload||read the settings, keys, skills and prompts again
@@ -526,6 +527,8 @@ priv fn ui_command(mut ui: Ui, mut h: Hub, line: str) -> bool needs { Sys } {
         ui_max_cost(mut ui, mut h, rest)
     } else if command == "/plugins" {
         ui_plugins(mut ui, mut h, rest)
+    } else if command == "/mcp" {
+        open_mcp(mut ui, mut h, rest)
     } else if command == "/references" {
         open_references(mut ui, h, rest)
     } else if command == "/trust" {

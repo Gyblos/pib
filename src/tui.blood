@@ -557,6 +557,8 @@ priv fn ui_show(mut ui: Ui, mut h: Hub, i: u64, e: HubEvent, front: bool) needs 
         ui_card(mut ui, h.delusion_card(j_str_or(e.data, "type", ""), e.data, ui_room(ui)))
     } else if kind == "notice" {
         ui_say(mut ui, WARN, "  ", "[${ui_thread_name(h, i)}] ${e.text}")
+    } else if kind == "mcp" {
+        mcp_told(mut ui, mut h, e.text, e.data)
     } else if kind == "said" {
         ui_flush(mut ui)
         let bad: bool = j_str_or(e.data, "notifyType", "") == "error"
@@ -1172,6 +1174,7 @@ pub fn run_tui(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
     }
     for problem in ui.bindings.problems { ui_say(mut ui, WARN, "", problem) }
     ui_plugin_notice(mut ui, hub)
+    ui_mcp_notice(mut ui, mut hub)
     if lacks_account(hub) { ui_welcome(mut ui) }
     for prompt in prompts {
         let images: Vec<Block> = []

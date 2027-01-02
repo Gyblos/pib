@@ -50,12 +50,8 @@
   {
     "title": "MCP",
     "status": "later",
-    "text": "`/mcp`, `pib mcp` and `--no-mcp`.",
+    "text": "Servers at an address and signing in to them, resources, and choosing how each tool reaches the model (`exposure`). Those that run on your computer [work](mcp.md).",
     "items": [
-      "commands:/mcp",
-      "subcommands:mcp",
-      "flags:--no-mcp",
-      "docs:mcp.md",
       "rpc fields:- answers get_commands*"
     ]
   },

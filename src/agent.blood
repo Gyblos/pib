@@ -132,6 +132,10 @@ pub struct Agent {
     /// Those that stay, and what the others are told, which nothing waits for.
     priv stayers: Stayers = Stayers {}
     priv watch: PluginWatch = PluginWatch {}
+    /// The MCP servers, and those that run when there is no hub that has them.
+    priv mcp: McpSet = McpSet {}
+    priv mcp_here: bool = false
+    priv servers: McpServers = McpServers {}
     /// What waits for the plugins to add to the instructions, and what they added for this run.
     priv opening: Vec<Message> = []
     priv added: str = ""
@@ -379,12 +383,14 @@ priv fn start_run(mut a: Agent, initial: Vec<Message>) needs { Sys } {
     a.overflowed = false
     a.added = ""
     a.refresh_plugins()
+    a.refresh_mcp()
     a.events.push(.AgentStart)
     if !ask_to_open(mut a, initial) { begin_turn(mut a, initial) }
 }
 
 fn begin_turn(mut a: Agent, incoming: Vec<Message>) needs { Sys } {
     a.refresh_plugins()
+    a.refresh_mcp()
     take_in(mut a, incoming)
     let (reserve, _) = a.settings.compaction_sizes(a.model)
     let limit: u64 = if a.model.context_window > reserve { a.model.context_window - reserve } else { a.model.context_window }
@@ -739,6 +745,8 @@ fn run_own(mut a: Agent, i: u64) needs { Sys } {
         finish_call(mut a, i, ls_tool(args, a.cwd, a.home))
     } else if call.name == "grep" || call.name == "find" {
         run_search(mut a, i, args)
+    } else if is_mcp_tool(call.name) {
+        run_mcp(mut a, i)
     } else {
         finish_call(mut a, i, error_output("Tool ${call.name} not found"))
     }
@@ -882,12 +890,13 @@ pub fn Agent.command_groups(a: Agent) -> Vec<u64> {
     for q in a.asks { q.add_group(mut groups) }
     a.stayers.add_groups(mut groups)
     a.watch.add_groups(mut groups)
+    a.servers.add_groups(mut groups)
     if a.sifting is .Some(q) { q.add_group(mut groups) }
     groups
 }
 
 /// Whether all it waits for are answers from outside, as those of the thread tools.
-pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 && a.asks.len() == 0 }
+pub fn Agent.waits_outside(a: Agent) -> bool { a.phase is .Tools && a.jobs.len() == 0 && a.asks.len() == 0 && a.servers.idle() }
 
 /// Collects the commands that finished.
 priv fn reap(mut a: Agent) needs { Sys } {
@@ -911,6 +920,10 @@ priv fn step_tools(mut a: Agent, wait_in: u64) needs { Sys } {
         wait = wait_in / (a.jobs.len() + a.asks.len())
         step_asks(mut a, wait)
         wait = wait * a.jobs.len()
+    }
+    if !a.servers.idle() {
+        step_mcp(mut a, if a.jobs.len() > 0 { 0 } else { wait })
+        if a.jobs.len() == 0 { wait = 0 }
     }
     if a.jobs.len() > 0 {
         let share: u64 = wait / a.jobs.len()
@@ -1236,6 +1249,7 @@ pub fn Agent.abort(mut a: Agent) needs { Sys } {
             stop_asks(mut a)
             for r in mut a.jobs { r.job.kill("Command aborted") }
             reap(mut a)
+            a.servers.drop_all("")
             for i in 0..a.slots.len() {
                 if a.slots[i].result is .None { finish_call(mut a, i, error_output("Operation aborted")) }
             }
@@ -1308,6 +1322,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     stop_asks(mut owned)
     owned.part_from_plugins()
     owned.stayers.finish()
+    owned.servers.finish()
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r
@@ -1315,7 +1330,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     }
     let Agent {
         session, model: _, thinking: _, system: _, tools: _, external: _, cwd: _, home: _, settings: _, programs: _, offline: _, aborted: _, counter: _,
-        plugins: _, asks, checking: _, has_user: _, questions: _, stayers, watch, opening: _, added: _, sifting, sifted: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
+        plugins: _, asks, checking: _, has_user: _, questions: _, stayers, watch, mcp: _, mcp_here: _, servers, opening: _, added: _, sifting, sifted: _, max_turns: _, max_cost: _, spent: _, on_plan: _, strict: _, server: _, sent: _, keys: _, phase: _, events: _, steering: _, follow_ups: _, stream, spare, reply: _, announced: _, slots: _, jobs: rest,
         run_messages: _, turns: _, attempt: _, retry_at: _, sent_at: _, overflowed: _, pending: _, held, held_made: _,
     } = move owned
     let_session_go(move held)
@@ -1333,6 +1348,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
         .None => {},
     }
     drop_stayers(move stayers)
+    drop_mcp(move servers)
     drop_watch(move watch)
     for r in move rest {
         let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r

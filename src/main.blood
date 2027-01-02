@@ -47,6 +47,7 @@ priv fn settle_busy_session(mut o: Options, config: Config, cwd: str) -> bool ne
 }
 
 priv fn run_main() -> u8 needs { Sys, std.sys.Signals, std.sys.Tty, Termios } {
+    if mcp_arguments(std.os.args()) { return run_mcp_command(std.os.args()) }
     if plugin_arguments(std.os.args()) { return run_plugins(std.os.args()) }
     if self_arguments(std.os.args()) { return run_self(std.os.args()) }
     let words: Vec<str> = std.os.args()
