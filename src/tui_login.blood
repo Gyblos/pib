@@ -5,7 +5,7 @@ namespace pib;
 /// What `/login` and `/logout` have under way in one leader.
 struct LoginDraft {
     /// What it asks of the loop, which holds the sign-in: `in openai`, `another openai`, `out`,
-    /// `paste`, or `stop`.
+    /// `paste`, or `stop`; `mcp-in exa` and `mcp-out exa` are for an MCP server.
     wish: str = ""
     pasted: str = ""
     /// The page of the sign-in, to copy its address.
@@ -14,8 +14,9 @@ struct LoginDraft {
     key: str = ""
     questions: Vec<LoginQuestion> = []
     extra: Vec<(str, str)> = []
-    /// The ChatGPT session to end.
+    /// The ChatGPT session to end, or that of an MCP server with its name.
     ending: Option<LoggedOut> = .None
+    left: Option<(str, McpGrant)> = .None
 }
 
 priv const KEY_HELP: str = "What you paste is not shown."
@@ -268,16 +269,36 @@ priv fn start_wish(mut l: Leader, what: str, provider: str, move now: Option<Sig
         ui_say(mut l.ui, DIM, "  ", "Signing out of ChatGPT\u{2026}")
         return .Some(move start_sign_out(path, done.tokens, done.account, proxy))
     }
-    let s: SignIn = start_sign_in(provider, path, what == "another", proxy)
-    if s.over { return .Some(move s) }
+    if what == "mcp-out" {
+        let (name, grant) = std.mem.replace(mut l.ui.login.left, .None) ?? return .None
+        return .Some(move start_mcp_sign_out(name, grant, proxy))
+    }
+    l.ui.login.url = ""
+    if what == "mcp-in" {
+        let m: McpServer = l.hub.mcp_now().find(provider) ?? return .None
+        let s: SignIn = start_mcp_sign_in(grants_file(l.hub.config.dir), m.place(), proxy)
+        if !s.over {
+            // It takes a moment to know which page to open, and the user may leave it meanwhile.
+            let list: Picker = new_picker("signin", "Sign in to ${m.name}", [], "")
+            list.before = "Asking ${m.name} where to sign in\u{2026}"
+            show_waiting(mut list, "")
+            l.ui.picker = .Some(list)
+        }
+        return .Some(move s)
+    }
+    .Some(move start_sign_in(provider, path, what == "another", proxy))
+}
+
+/// Opens the page of a sign-in, and says what to do there.
+priv fn show_sign_in(mut ui: Ui, s: SignIn) needs { Sys } {
     let opened: bool = open_page(s.url)
-    l.ui.login.url = s.url.clone()
-    let list: Picker = new_picker("signin", sign_in_label(provider), [], "")
-    let copy: str = l.ui.bindings.shown("app.message.copy")
-    list.before = "${if opened { "The page is opening in your browser. Sign in there, and pib goes on by itself." } else { "Open this page in your browser and sign in there:\n${s.url}" }}\n$copy copies the address of the page. If your browser is on another machine it can't come back by itself: paste here the address that it ends at."
+    ui.login.url = s.url.clone()
+    let list: Picker = new_picker("signin", if s.for_mcp() { "Sign in to ${s.mcp.place.name}" } else { sign_in_label(s.provider) }, [], "")
+    let copy: str = ui.bindings.shown("app.message.copy")
+    list.before = "${if s.about.len() > 0 { "${s.about}.\n" } else { "" }}${if opened { "The page is opening in your browser. Sign in there, and pib goes on by itself." } else { "Open this page in your browser and sign in there:\n${s.url}" }}\n$copy copies the address of the page. If your browser is on another machine it can't come back by itself: paste here the address that it ends at."
     show_waiting(mut list, "")
-    l.ui.picker = .Some(list)
-    .Some(move s)
+    ui.picker = .Some(list)
+    ui.dirty = true
 }
 
 priv fn put_sign_in(mut place: Option<SignIn>, move s: Option<SignIn>) needs { Libcurl, std.sys.Net } {
@@ -302,6 +323,7 @@ fn follow_login(mut all: Vec<Leader>, at: u64, mut visit: Option<SignIn>) needs 
             let owned: SignIn = move s
             owned.step(0)
             if !owned.over {
+                if owned.url.len() > 0 && all[at].ui.login.url != owned.url && !all.any({ l => l.ui.login.url == owned.url }) { show_sign_in(mut all[at].ui, owned) }
                 put_sign_in(mut visit, .Some(move owned))
                 return
             }
@@ -309,7 +331,12 @@ fn follow_login(mut all: Vec<Leader>, at: u64, mut visit: Option<SignIn>) needs 
             let bad: bool = owned.problem.len() > 0
             ui_say(mut all[at].ui, if bad { BAD } else { GOOD }, if bad { "" } else { "\u{2713} " }, if bad { owned.problem } else { owned.said })
             let provider: str = owned.provider.clone()
+            let server: str = owned.mcp.place.name.clone()
             owned.close()
+            if server.len() > 0 {
+                mcp_signed(mut all[at].ui, mut all[at].hub, server, bad)
+                return
+            }
             if !bad {
                 for k in 0..all.len() { accounts_changed(mut all[k], provider, k == at) }
             }

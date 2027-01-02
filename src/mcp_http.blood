@@ -15,6 +15,9 @@ struct McpPost {
     priv data: str = ""
     /// The session that it was sent in.
     session: str = ""
+    /// The key of a sign-in that it had, if any, and what it said, to say it again with another one.
+    token: str = ""
+    line: str = ""
 }
 
 /// What has come of a request.
@@ -27,12 +30,16 @@ struct McpNews {
     status: u64 = 0
     /// Why there is no answer, when it is over and had to have one.
     problem: str = ""
+    /// How to be let in, when it was not.
+    challenge: str = ""
 }
 
 /// How the messages to one server go: what its greeting settled.
 struct McpWay {
     url: str
     headers: Vec<(str, str)>
+    /// The key of a sign-in, or "".
+    token: str
     session: str
     /// The version that it speaks, or "" before the greeting.
     version: str
@@ -41,7 +48,7 @@ struct McpWay {
 }
 
 /// A value for a header, which can't end its line.
-priv fn header_text(value: str) -> str { std.text.replace(std.text.replace(value, "\r", ""), "\n", "").trim().clone() }
+fn header_text(value: str) -> str { std.text.replace(std.text.replace(value, "\r", ""), "\n", "").trim().clone() }
 
 /// Sends `line`, over the connection of `spare` if it can. The request starts with the first `read`.
 ///
@@ -58,18 +65,21 @@ fn post_mcp(way: McpWay, line: str, move spare: Option<HttpStream>) -> McpPost n
         if method == "tools/call" && doc.get_view("params") is .Some(params) { headers.push(("mcp-name", header_text(j_str_or(params, "name", "")))) }
     }
     for h in way.headers { headers.push((h.0.clone(), header_text(h.1))) }
+    if way.token.len() > 0 { headers.push(("authorization", "Bearer ${header_text(way.token)}")) }
     McpPost {
         http: http_post_later(way.url, headers, line, move spare, way.proxy),
         id: if method.len() > 0 { j_u64_or(doc, "id", 0) } else { 0 },
         until_ms: mono_ms() + MCP_NOTE_MS,
         session: way.session.clone(),
+        token: way.token.clone(),
+        line: if way.token.len() > 0 { line.clone() } else { "" },
     }
 }
 
 /// Reads what there is, waiting at most `wait_ns`.
 fn McpPost.read(mut p: McpPost, wait_ns: u64) -> McpNews needs { Sys } {
     let _ = p.http.poll(wait_ns)
-    let news: McpNews = McpNews { session: p.http.session.clone(), status: p.http.status }
+    let news: McpNews = McpNews { session: p.http.session.clone(), status: p.http.status, challenge: p.http.challenge.clone() }
     let good: bool = p.http.status >= 200 && p.http.status < 300
     if good && p.http.kind.starts_with("text/event-stream") {
         loop {
@@ -100,7 +110,7 @@ fn McpPost.read(mut p: McpPost, wait_ns: u64) -> McpNews needs { Sys } {
 /// Why a server that answered with `status` and `said` did not do what it was asked.
 priv fn refusal(status: u64, said: str) -> str {
     let why: str = match status {
-        401 => "it wants to know who you are, with a key in its headers or by signing in, which pib can't do yet",
+        401 => "it does not take the key in its headers",
         403 => "it does not let you in",
         404 => "there is no MCP server at that address",
         405 => "there is no MCP server at that address",
@@ -141,6 +151,6 @@ priv fn McpPost.told(p: McpPost, text: str, mut news: McpNews) {
 
 /// The connection, if it can take another request.
 fn McpPost.end(move p: McpPost, answered: bool) -> Option<HttpStream> needs { Sys } {
-    let McpPost { http, id: _, until_ms: _, seen: _, data: _, session: _ } = move p
+    let McpPost { http, id: _, until_ms: _, seen: _, data: _, session: _, token: _, line: _ } = move p
     http.keep(answered)
 }

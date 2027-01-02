@@ -57,7 +57,7 @@ You can also download the archive from [Releases](https://github.com/gilbertsahu
 | `/leaders`, `/leader`, `/close` | See, start and close [main sessions beside this one](#several-leaders) |
 | `/projects`, `/project` | Your [projects](#projects): what each one does, and a form to make one |
 | `/plugins` | The [plugins](plugins.md) you have, allow one or remove it |
-| `/mcp` | The [MCP servers](mcp.md) you have: what each one does, adding one, turning it off |
+| `/mcp` | The [MCP servers](mcp.md) you have: what each one does, adding one, signing in to it, turning it off |
 | `/references` | Folders and files from outside that you want [at hand](#references) in this project |
 | `/max-cost`, `/trust` | Show or change the [spending limit](#spending-limit) and the [trust](#project-trust) in this folder |
 | `/hotkeys`, `/help` | |
@@ -530,10 +530,10 @@ Unlike pi, `write` and `edit` refuse to change what configures pib, so that a mo
 - `AGENTS.md`, `CLAUDE.md`, `SYSTEM.md`, `APPEND_SYSTEM.md`, `skills/` and `prompts/`
 - `bin/` and `pib-threads.ts`, which are run
 - `plugins/`, `plugins.json` and `plugin-cache/`, the [plugins](plugins.md) that you allowed
-- `mcp.json` and `mcp-allowed.json`, the [MCP servers](mcp.md) and which ones you allowed
+- `mcp.json`, `mcp-allowed.json` and `mcp-auth.json`, the [MCP servers](mcp.md), which ones you allowed and your sign-ins to them
 - `extensions/`, `themes/`, `git/` and `npm/`, which pi loads when you share its directory
 
-`read` and `grep` don't show `auth.json` either, which has your keys and sign-ins.
+`read` and `grep` don't show `auth.json` and `mcp-auth.json` either, which have your keys and sign-ins.
 
 The check follows symbolic links, `..` and `~`, ignores capitals, and also covers the place a linked file really is, as in a folder of dotfiles. Sessions, worktrees and anything else there can still be written. To change a protected file, do it yourself.
 

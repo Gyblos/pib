@@ -241,7 +241,7 @@ fn form_headers() -> Vec<(str, str)> {
 }
 
 /// Whether a refresh token is of no more use, so that asking again makes no sense.
-priv fn ends_sign_in(code: str) -> bool {
+fn ends_sign_in(code: str) -> bool {
     let codes: Vec<str> = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
     codes.contains(code)
 }

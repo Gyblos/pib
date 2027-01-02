@@ -1,6 +1,7 @@
 /// Signing in through the browser: pib listens on this machine, the browser comes back there with a
 /// code, and the code is traded for a credential. Each `step` moves it a little, so the interface
-/// goes on meanwhile. Signing out of ChatGPT goes the same way, as it has to ask a server too.
+/// goes on meanwhile. Signing out goes the same way, as it has to ask a server too. What is different for
+/// an MCP server is in `mcp_signin.blood`.
 namespace pib;
 
 /// The port that OpenAI's pages name. Another one does as well when it is taken.
@@ -8,31 +9,37 @@ priv const USUAL_PORT: u16 = 1455
 /// How long the user may take in the browser.
 priv const SIGN_IN_PATIENCE_MS: u64 = 900000
 priv const ANSWER_LIMIT_MS: u64 = 30000
+/// More than any of these answers has.
+priv const MOST_ANSWER: u64 = 4000000
 
-enum SignStage { Browser, Exchange, Identity, Offer, Find, Revoke, Over }
+/// The first four are of an MCP server, which has to be asked before there is a page to open.
+enum SignStage { Ask, Resource, Issuer, Register, Browser, Exchange, Identity, Offer, Find, Revoke, Over }
 
 pub struct SignIn {
+    /// The provider, or "" for an MCP server, which `mcp` has.
     pub provider: str
+    mcp: McpSearch = McpSearch {}
     /// The file of accounts.
-    priv path: str
-    priv proxy: str
+    path: str
+    proxy: str
     stage: SignStage = .Browser
     priv listener: Option<std.os.Fd>
     priv asking: Option<HttpStream>
     priv deadline: u64 = 0
     /// Where the browser comes back, and the path there.
-    priv back: str = ""
-    priv back_path: str = ""
-    priv state: str = ""
+    back: str = ""
+    back_path: str = ""
+    state: str = ""
     priv nonce: str = ""
-    priv verifier: str = ""
+    verifier: str = ""
     priv account: Registration = Registration {}
     /// The app is registered with this sign-in.
     priv registers: bool = false
     priv tokens: PlanTokens = PlanTokens {}
     priv tries: u64 = 0
-    /// The page to open.
+    /// The page to open, once there is one, and what the user has to know of it.
     pub url: str = ""
+    pub about: str = ""
     pub over: bool = false
     /// Why it failed, once it is over, or "".
     pub problem: str = ""
@@ -72,7 +79,7 @@ priv fn uuid_v4() -> str needs { std.sys.Random, std.sys.Clock } {
     out
 }
 
-priv fn idle_sign_in(provider: str, path: str, proxy: str) -> SignIn {
+fn idle_sign_in(provider: str, path: str, proxy: str) -> SignIn {
     SignIn { provider: provider.clone(), path: path.clone(), proxy: proxy.clone(), listener: .None, asking: .None }
 }
 
@@ -93,7 +100,7 @@ priv fn SignIn.stop_listening(mut s: SignIn) needs { std.sys.Net } {
 
 /// Lets go of everything, finished or not.
 pub fn SignIn.close(move s: SignIn) needs { Libcurl, std.sys.Net } {
-    let SignIn { listener, asking, provider: _, path: _, proxy: _, stage: _, deadline: _, back: _, back_path: _, state: _, nonce: _, verifier: _, account: _, registers: _, tokens: _, tries: _, url: _, over: _, problem: _, said: _ } = move s
+    let SignIn { listener, asking, provider: _, mcp: _, about: _, path: _, proxy: _, stage: _, deadline: _, back: _, back_path: _, state: _, nonce: _, verifier: _, account: _, registers: _, tokens: _, tries: _, url: _, over: _, problem: _, said: _ } = move s
     match move listener {
         .Some(fd) => std.sys.Net.close_quiet(move fd),
         .None => {},
@@ -135,6 +142,24 @@ priv fn SignIn.listen(mut s: SignIn, port: u16) -> u16 needs { std.sys.Net } {
     }
 }
 
+/// Listens for the browser at `port`, or at another one unless it has to be that, and makes what only
+/// this sign-in knows. Returns why it can't, or "".
+fn SignIn.get_ready(mut s: SignIn, port: u16, only: bool) -> str needs { std.sys.Net, std.sys.Random } {
+    s.verifier = secret_text(48)
+    s.state = secret_text(32)
+    s.nonce = secret_text(32)
+    let got: u16 = s.listen(port)
+    if got == 0 && !only { got = s.listen(0) }
+    if got == 0 || s.verifier.len() == 0 || s.state.len() == 0 || s.nonce.len() == 0 { return "Cannot listen on 127.0.0.1${if only { ":$port" } else { "" }} for the browser to come back" }
+    s.back = "http://127.0.0.1:$got${s.back_path}"
+    ""
+}
+
+/// What the page is told of the secret that the code is traded with.
+fn SignIn.challenge(s: SignIn) -> str { std.enc.base64_str(std.crypto.sha256(s.verifier), .UrlNoPad) }
+
+fn SignIn.wait_for_user(mut s: SignIn) needs { std.sys.Clock } { s.deadline = mono_ms() + SIGN_IN_PATIENCE_MS }
+
 /// `url` with the pairs after it.
 priv fn with_query(url: str, pairs: Vec<(str, str)>) -> str {
     "$url?${form(pairs)}"
@@ -153,26 +178,22 @@ pub fn start_sign_in(provider: str, path: str, another: bool, proxy: str) -> Sig
         s.end(why, "")
         return s
     }
-    s.verifier = secret_text(48)
-    s.state = secret_text(32)
-    s.nonce = secret_text(32)
-    let port: u16 = s.listen(if provider == "openai" { USUAL_PORT } else { 0 })
-    if port == 0 { port = s.listen(0) }
-    if port == 0 || s.verifier.len() == 0 || s.state.len() == 0 || s.nonce.len() == 0 {
-        s.end("Cannot listen on 127.0.0.1 for the browser to come back", "")
+    let why: str = s.get_ready(if provider == "openai" { USUAL_PORT } else { 0 }, false)
+    if why.len() > 0 {
+        s.end(why, "")
         return s
     }
-    s.deadline = mono_ms() + SIGN_IN_PATIENCE_MS
-    let challenge: str = std.enc.base64_str(std.crypto.sha256(s.verifier), .UrlNoPad)
+    s.wait_for_user()
+    let challenge: str = s.challenge()
     if provider == "openrouter" {
         // It takes no state: a path that nobody can guess does the same.
         s.back_path = "/oauth/callback/${s.state}"
-        s.back = "http://127.0.0.1:$port${s.back_path}"
+        s.back.push(s.back_path)
         s.url = with_query("${signin_server("https://openrouter.ai")}/auth", [("callback_url", s.back.clone()), ("code_challenge", challenge), ("code_challenge_method", "S256")])
         return s
     }
     s.back_path = "/auth/callback"
-    s.back = "http://127.0.0.1:$port${s.back_path}"
+    s.back.push(s.back_path)
     s.account = registration_of(stored_entry(path, provider))
     if s.account.host.len() == 0 { s.account.host = "urn:uuid:${uuid_v4()}" }
     if another {
@@ -207,7 +228,7 @@ priv fn remember_host(path: str, host: str) needs { std.sys.Fs, std.sys.Clock } 
 // --- The browser comes back ------------------------------------------------------------------
 
 /// The value of `name` in the query of an address.
-priv fn query_value(query: str, name: str) -> str {
+fn query_value(query: str, name: str) -> str {
     for part in std.text.split(query, "&") {
         let equals: u64 = find_at(part, "=", 0) ?? continue
         if part[0..equals] != name { continue }
@@ -222,13 +243,17 @@ priv fn query_value(query: str, name: str) -> str {
 
 /// Takes the address, from its path on, that the browser was sent to. Returns the status for the
 /// browser and what is wrong with the address, or "".
-priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Sys } {
     let mark: u64 = find_at(target, "?", 0) ?? target.len()
     if target[0..mark] != s.back_path { return (404, "This is not the address that ends this sign-in") }
     let query: str = if mark < target.len() { target[mark + 1..].clone() } else { "" }
     let chatgpt: bool = s.provider == "openai"
     // Anything on this machine can ask for this address: what doesn't know the state changes nothing.
-    if chatgpt && !std.crypto.ct_eq(query_value(query, "state"), s.state) { return (400, "This address is from another sign-in") }
+    if (chatgpt || s.for_mcp()) && !std.crypto.ct_eq(query_value(query, "state"), s.state) { return (400, "This address is from another sign-in") }
+    if s.for_mcp() && s.mcp_stranger(query).len() > 0 {
+        s.end(s.mcp_stranger(query), "")
+        return (200, "")
+    }
     let error: str = query_value(query, "error")
     if error.len() > 0 {
         s.end(if error == "access_denied" { "The access was not allowed in the browser, so nothing has changed" } else { "The sign-in failed (${one_line(error)})" }, "")
@@ -236,7 +261,9 @@ priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Li
     }
     let code: str = query_value(query, "code")
     if code.len() == 0 { return (400, "The address has no code") }
-    if chatgpt {
+    if s.for_mcp() {
+        s.trade_mcp_code(code)
+    } else if chatgpt {
         let issued: str = query_value(query, "client_id")
         if s.registers {
             if issued.len() == 0 || issued == "dynamic_agent_client" {
@@ -268,7 +295,7 @@ priv fn SignIn.take_address(mut s: SignIn, target: str) -> (u64, str) needs { Li
 
 /// Takes the address that the user copied from the browser, from a machine where it can't come
 /// back by itself. Returns what is wrong with it, or "".
-pub fn SignIn.paste(mut s: SignIn, text: str) -> str needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+pub fn SignIn.paste(mut s: SignIn, text: str) -> str needs { Sys } {
     if !(s.stage is .Browser) { return "" }
     let url: str = text.trim()
     let origin: str = s.back[0..s.back.len() - s.back_path.len()].clone()
@@ -282,7 +309,7 @@ priv fn browser_page(title: str, text: str) -> str {
 
 /// Answers one visit of the browser. It may open connections that it doesn't use: those are let
 /// go, and it opens another one when it has something to ask.
-priv fn SignIn.receive(mut s: SignIn, visit: std.os.Fd) needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+priv fn SignIn.receive(mut s: SignIn, visit: std.os.Fd) needs { Sys } {
     let request: std.bytes.Bytes = std.bytes.Bytes.new()
     let deadline: u64 = mono_ms() + 400
     let whole: bool = false
@@ -322,7 +349,7 @@ priv fn SignIn.receive(mut s: SignIn, visit: std.os.Fd) needs { Libcurl, std.os.
 
 // --- The servers answer ----------------------------------------------------------------------
 
-priv fn SignIn.ask(mut s: SignIn, move stream: HttpStream) needs { Libcurl, std.sys.Net, std.sys.Clock } {
+fn SignIn.ask(mut s: SignIn, move stream: HttpStream) needs { Libcurl, std.sys.Net, std.sys.Clock } {
     s.deadline = mono_ms() + ANSWER_LIMIT_MS
     s.wait_on(move stream)
 }
@@ -367,19 +394,22 @@ pub fn SignIn.step(mut s: SignIn, wait_ns: u64) needs { Sys } {
         .Some(stream) => {
             let owned: HttpStream = move stream
             let _ = owned.poll(wait_ns)
-            if !owned.done && mono_ms() < s.deadline {
+            // Of an MCP server that answers with a stream only the start matters.
+            let heard: bool = s.stage is .Ask && owned.status > 0
+            if !owned.done && !heard && mono_ms() < s.deadline && owned.body.len() < MOST_ANSWER {
                 s.wait_on(move owned)
                 return
             }
+            let (first, said) = (owned.status, owned.challenge.clone())
             let (status, doc, error) = wait_for_answer(move owned, 0)
-            s.take_answer(status, doc, error)
+            if s.for_mcp() { s.mcp_answer(if heard { first } else { status }, doc, error, said) } else { s.take_answer(status, doc, error) }
         },
         .None => s.end("The sign-in stopped: start again", ""),
     }
 }
 
 /// What a server said when it did not give what was asked, without anything secret.
-priv fn failure(status: u64, doc: std.json.Value, error: str) -> str {
+fn failure(status: u64, doc: std.json.Value, error: str) -> str {
     let code: str = oauth_error(doc)
     if code.len() > 0 { return one_line(code) }
     if status > 0 { "status $status" } else { error.clone() }
@@ -460,7 +490,7 @@ priv fn SignIn.take_answer(mut s: SignIn, status: u64, doc: std.json.Value, erro
             }
             s.end("", if status == 200 { "Signed out of ChatGPT." } else { "Signed out of ChatGPT on this machine. OpenAI did not confirm it (${failure(status, doc, error)}): to be sure, disconnect pib in ChatGPT's settings" })
         },
-        .Browser | .Over => {},
+        _ => {},
     }
 }
 

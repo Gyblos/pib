@@ -40,6 +40,8 @@ pub struct HttpStream {
     /// What the body is, in lower case, and the session that an MCP server gives.
     pub kind: str = ""
     pub session: str = ""
+    /// How to be let in, of a server that does not.
+    pub challenge: str = ""
 }
 
 /// Servers and routers drop idle connections, some without telling, so an older one is not trusted.
@@ -306,6 +308,11 @@ pub fn http_get(url: str, headers: Vec<(str, str)>, proxy: str) -> HttpStream ne
     send_http("GET", url, headers, "", .None, proxy, false)
 }
 
+/// The same for who can't wait for a connection.
+pub fn http_get_later(url: str, headers: Vec<(str, str)>, proxy: str) -> HttpStream needs { Libcurl, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock } {
+    send_http("GET", url, headers, "", .None, proxy, true)
+}
+
 priv fn send_http(
     method: str,
     url_text: str,
@@ -385,6 +392,7 @@ priv fn parse_head(mut s: HttpStream) {
             if header_value(line, "x-amzn-errortype") is .Some(v) { s.error_type = std.text.split(v, ":")[0].clone() }
             if header_value(line, "content-type") is .Some(v) { s.kind = std.text.ascii_lower_str(v) }
             if header_value(line, "mcp-session-id") is .Some(v) { s.session = v }
+            if header_value(line, "www-authenticate") is .Some(v) { s.challenge.push("${if s.challenge.len() > 0 { ", " } else { "" }}$v") }
             if header_value(line, "retry-after-ms") is .Some(v) {
                 s.retry_after_ms = std.text.parse_u64(v) ?? s.retry_after_ms
             }

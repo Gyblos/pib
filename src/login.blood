@@ -289,7 +289,7 @@ priv fn auth_key(path: str, p: Provider) -> u8 needs { Sys, std.sys.Tty } {
 }
 
 /// Says how a sign-in ended. Returns the exit code.
-priv fn auth_end(move s: SignIn, more: str) -> u8 needs { Libcurl, std.sys.Net, std.sys.Stdio } {
+fn auth_end(move s: SignIn, more: str) -> u8 needs { Libcurl, std.sys.Net, std.sys.Stdio } {
     let owned: SignIn = move s
     let bad: bool = owned.problem.len() > 0
     if bad { std.sys.Stdio.eprintln(owned.problem) } else { let _ = out_line("${owned.said}$more") }
@@ -297,9 +297,12 @@ priv fn auth_end(move s: SignIn, more: str) -> u8 needs { Libcurl, std.sys.Net, 
     if bad { 1 } else { 0 }
 }
 
-priv fn auth_sign_in(path: str, p: Provider, browser: bool, another: bool, proxy: str) -> u8 needs { Sys, std.sys.Tty } {
-    let s: SignIn = start_sign_in(p.id, path, another, proxy)
-    if s.over { return auth_end(move s, "") }
+/// Follows a sign-in until it is over. `browser` has the page open by itself.
+fn sign_in_here(mut s: SignIn, browser: bool) needs { Sys, std.sys.Tty } {
+    // There may be no page to open before somebody is asked.
+    while !s.over && s.url.len() == 0 { s.step(100_000_000) }
+    if s.over { return }
+    if s.about.len() > 0 { let _ = out_line("${s.about}.") }
     let opened: bool = browser && open_page(s.url)
     let _ = out_line("${if opened { "Your browser is opening this page. Sign in there, and come back:" } else { "Open this page in your browser, sign in there, and come back:" }}\n\n${s.url}\n")
     if std.sys.Stdio.is_tty(0) { let _ = out_line("If the browser is on another machine it can't come back by itself: copy the address\nthat it ends at, paste it here and press Enter (it is not shown). Ctrl+C gives up.") }
@@ -325,6 +328,12 @@ priv fn auth_sign_in(path: str, p: Provider, browser: bool, another: bool, proxy
         }
     }
     show_typing(mode)
+}
+
+priv fn auth_sign_in(path: str, p: Provider, browser: bool, another: bool, proxy: str) -> u8 needs { Sys, std.sys.Tty } {
+    let s: SignIn = start_sign_in(p.id, path, another, proxy)
+    if s.over { return auth_end(move s, "") }
+    sign_in_here(mut s, browser)
     let variable: str = variable_in_use(p)
     auth_end(move s, if variable.len() > 0 { " It goes before $variable, which is set too." } else { "" })
 }

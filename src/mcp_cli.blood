@@ -2,12 +2,15 @@
 /// runs has `AI_AGENT`, and can only see them.
 namespace pib;
 
-priv const MCP_VERBS: [str; 8] = ["list", "add", "allow", "check", "remove", "on", "off", "help"]
+priv const MCP_VERBS: [str; 10] = ["list", "add", "allow", "check", "login", "logout", "remove", "on", "off", "help"]
 priv const MCP_USAGE: str = "usage: pib mcp                                   the servers you have
        pib mcp add <name> -- <command> [args]    adds one that pib starts on this computer
        pib mcp add <name> <https://...>          adds one at an address
        pib mcp allow <name>                      shows what it runs, asks you, and has it run from then on
        pib mcp check [name]                      starts it, and says which tools it has
+       pib mcp login <name>                      signs in to one at an address, in your browser
+           --no-browser                          only says which page to open
+       pib mcp logout <name>                     ends that
        pib mcp off <name>, pib mcp on <name>     leaves it out for a while
        pib mcp remove <name>                     takes it off
 
@@ -18,7 +21,7 @@ For add, before the command or the address:
   --about <text>       what it is for, which tells the model when to use it
   -l, --local          only for this project, in its .pib/mcp.json
 
-Without a terminal, add, allow, on, off and remove need --yes, which answers for you."
+Without a terminal, all but list and check need --yes, which answers for you."
 
 /// Whether the arguments are for this rather than a message to the model.
 pub fn mcp_arguments(args: Vec<str>) -> bool {
@@ -42,6 +45,7 @@ priv struct McpWords {
     about: str = ""
     here: bool = false
     yes: bool = false
+    browser: bool = true
     help: bool = false
     approve: Option<bool> = .None
     problem: str = ""
@@ -100,6 +104,8 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
             out.here = true
         } else if arg == "--yes" {
             out.yes = true
+        } else if arg == "--no-browser" {
+            out.browser = false
         } else if arg == "-h" || arg == "--help" {
             out.help = true
         } else if arg == "--approve" || arg == "-a" {
@@ -114,7 +120,7 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
     out
 }
 
-pub fn run_mcp_command(args: Vec<str>) -> u8 needs { Sys } {
+pub fn run_mcp_command(args: Vec<str>) -> u8 needs { Sys, std.sys.Tty } {
     let w: McpWords = mcp_words(args)
     let verb: str = if w.words.len() == 0 { "list" } else { w.words[0].clone() }
     if w.help || verb == "help" {
@@ -149,7 +155,10 @@ pub fn run_mcp_command(args: Vec<str>) -> u8 needs { Sys } {
         .Some(found) => found,
         .None => return complain("There is no MCP server called ${plain_text(w.words[1])}. pib mcp lists them"),
     }
-    if verb == "allow" { return allow_mcp_here(config, m, w.yes) }
+    if verb == "allow" { return allow_mcp_here(config, m, w) }
+    if verb == "login" { return sign_in_to_mcp(config, set, m, w.browser) }
+    if verb == "logout" { return sign_out_of_mcp(config, m) }
+    if verb == "remove" && has_grant(grants_file(config.dir), m.sign_in_key()) { let _ = sign_out_of_mcp(config, m) }
     let why: str = if verb == "remove" { remove_mcp(config.dir, m) } else { switch_mcp(m, verb == "on") }
     if why.len() > 0 { return complain(why) }
     let _ = out_line(if verb == "remove" { "Took ${m.name} off" } else if verb == "off" { "${m.name} does not run until you turn it on" } else { "${m.name} is on" })
@@ -161,7 +170,7 @@ priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
     1
 }
 
-priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs { Sys } {
+priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs { Sys, std.sys.Tty } {
     if w.here && !config.trusted() { return complain("This folder is not trusted, so its servers don't count. --approve trusts it this time, and /trust yes from now on") }
     let far: bool = is_address(w.command[0])
     if far && w.env.len() > 0 { return complain("--env is for one that runs on this computer. One at an address has --header") }
@@ -178,13 +187,13 @@ priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs
     }
     let why: str = add_mcp(config.dir, m)
     if why.len() > 0 { return complain(why) }
-    check_mcp(config, mcp_set(config.dir, config.home, if config.trusted() { cwd } else { "" }), m.name)
+    check_new_mcp(config, mcp_set(config.dir, config.home, if config.trusted() { cwd } else { "" }), m.name, w.browser)
 }
 
-priv fn allow_mcp_here(config: Config, m: McpServer, yes: bool) -> u8 needs { Sys } {
+priv fn allow_mcp_here(config: Config, m: McpServer, w: McpWords) -> u8 needs { Sys, std.sys.Tty } {
     if m.state == .Wrong { return complain("${m.name} can't run: ${m.problem}") }
     let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
-    if !yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
+    if !w.yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
         let _ = out_line("It stays out, and has not run")
         return 1
     }
@@ -194,11 +203,45 @@ priv fn allow_mcp_here(config: Config, m: McpServer, yes: bool) -> u8 needs { Sy
         let _ = out_line("${m.name} is allowed. It is off: pib mcp on ${m.name} turns it on")
         return 0
     }
-    check_mcp(config, mcp_set(config.dir, config.home, m.project), m.name)
+    check_new_mcp(config, mcp_set(config.dir, config.home, m.project), m.name, w.browser)
+}
+
+/// Starts one that was just allowed. If it wants the user to sign in and they are there, goes on with that.
+priv fn check_new_mcp(config: Config, set: McpSet, name: str, browser: bool) -> u8 needs { Sys, std.sys.Tty } {
+    let locked: bool = false
+    let code: u8 = check_these(config, set, name, mut locked)
+    if !locked || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return code }
+    sign_in_to_mcp(config, set, set.find(name) ?? return code, browser)
+}
+
+priv fn sign_in_to_mcp(config: Config, set: McpSet, m: McpServer, browser: bool) -> u8 needs { Sys, std.sys.Tty } {
+    if m.url.len() == 0 { return complain("${m.name} runs on this computer, and nobody signs in to it from here") }
+    if m.keyed() { return complain("${m.name} has a key in its headers, and that is what it gets") }
+    if m.state != .On { return complain("${m.name} does not run: ${mcp_state_text(m)}") }
+    let s: SignIn = start_mcp_sign_in(grants_file(config.dir), m.place(), config.settings.network.proxy)
+    sign_in_here(mut s, browser)
+    let code: u8 = auth_end(move s, "")
+    if code > 0 { code } else { check_mcp(config, set, m.name) }
+}
+
+priv fn sign_out_of_mcp(config: Config, m: McpServer) -> u8 needs { Sys } {
+    let g: McpGrant = match leave_mcp(config.dir, m) {
+        .Err(why) => return complain(why),
+        .Ok(left) => left ?? return complain("You are not signed in to ${m.name}"),
+    }
+    let s: SignIn = start_mcp_sign_out(m.name, g, config.settings.network.proxy)
+    while !s.over { s.step(100_000_000) }
+    auth_end(move s, "")
 }
 
 /// Starts `name`, or all that may run, and says which tools each one has.
 priv fn check_mcp(config: Config, set: McpSet, name: str) -> u8 needs { Sys } {
+    let locked: bool = false
+    check_these(config, set, name, mut locked)
+}
+
+/// The same. Says in `locked` whether one wants the user to sign in.
+priv fn check_these(config: Config, set: McpSet, name: str, mut locked: bool) -> u8 needs { Sys } {
     let which: Vec<McpServer> = []
     for m in set.on() {
         if name.len() == 0 || m.name == name { which.push(m.clone()) }
@@ -213,7 +256,7 @@ priv fn check_mcp(config: Config, set: McpSet, name: str) -> u8 needs { Sys } {
             .None => "There is no MCP server called ${plain_text(name)}. pib mcp lists them",
         })
     }
-    let servers: McpServers = McpServers { secrets: config.settings.secret_env.clone(), proxy: config.settings.network.proxy.clone() }
+    let servers: McpServers = McpServers { secrets: config.settings.secret_env.clone(), proxy: config.settings.network.proxy.clone(), grants: grants_file(config.dir) }
     for m in which {
         let args: std.json.Value = j_parse("{\"server\":${j_quote(m.name)},\"search\":\"\"}") ?? .Null
         servers.ask(set, "", m.name, MCP_LOOK, args)
@@ -227,6 +270,7 @@ priv fn check_mcp(config: Config, set: McpSet, name: str) -> u8 needs { Sys } {
             let m: McpServer = set.find(r.key) ?? continue
             if r.failed {
                 std.sys.Stdio.eprintln(mcp_output(r).content[0].text)
+                if servers.sight(m).locked { locked = true }
                 code = 1
                 continue
             }

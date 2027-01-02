@@ -1,0 +1,309 @@
+/// Signing in to an MCP server through the browser. The server says who lets people in to it, which may
+/// be somebody else; that one says where; and pib registers itself there, unless the user has an app of
+/// their own. The rest goes as in the other sign-ins of `signin.blood`.
+///
+/// None of these servers is known beforehand, so what they say is checked: the key goes back only to the
+/// address that the user allowed, and nothing of this travels in clear text.
+namespace pib;
+
+/// What the entry of a server says of the app to sign in with, if anything.
+pub struct McpApp {
+    pub client: str = ""
+    pub secret: str = ""
+    /// Where the browser has to come back, when the app is registered with one port.
+    pub port: u64 = 0
+    pub scope: str = ""
+}
+
+/// A server to sign in to.
+pub struct McpPlace {
+    pub name: str = ""
+    /// Its entry in the file of sign-ins.
+    pub key: str = ""
+    /// Where it is and what each request to it has, with the values of their variables.
+    pub url: str = ""
+    pub headers: Vec<(str, str)> = []
+    pub app: McpApp = McpApp {}
+}
+
+/// What is found on the way to a page to sign in.
+struct McpSearch {
+    place: McpPlace = McpPlace {}
+    grant: McpGrant = McpGrant {}
+    /// The documents that may say what is looked for now.
+    pages: Vec<str> = []
+    /// Whether the server itself wants people to sign in.
+    asks: bool = false
+    scopes: str = ""
+    page: str = ""
+    register_url: str = ""
+    /// It says who it is when the browser comes back.
+    says_who: bool = false
+}
+
+/// Whether `url` can be used for a sign-in. Only a server on this machine (`near`) may send pib to
+/// another address of it.
+priv fn sound_address(url: str, near: bool) -> bool {
+    let at: Url = parse_url(url) ?? return false
+    if at.host.len() == 0 || at.port == 0 || at.port > 65535 || one_line(url) != url { return false }
+    for odd in [" ", "#", "\\", "\"", "<", ">"] { if url.contains(odd) { return false } }
+    let place: str = origin_of(url)
+    !place.contains("@") && (at.secure || near && is_loopback(at.host))
+}
+
+/// The scheme, the name and the port of an address.
+fn origin_of(url: str) -> str {
+    let from: u64 = (find_at(url, "://", 0) ?? return "") + 3
+    let end: u64 = url.len()
+    for mark in ["/", "?", "#"] {
+        if find_at(url, mark, from) is .Some(at) && at < end { end = at }
+    }
+    std.text.ascii_lower_str(url[0..end].clone())
+}
+
+/// The path of an address, without what comes after it or a "/" at its end.
+priv fn path_of(url: str) -> str {
+    let rest: str = url[origin_of(url).len()..].clone()
+    for mark in ["?", "#"] { rest = rest[0..find_at(rest, mark, 0) ?? rest.len()].clone() }
+    while rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    rest
+}
+
+priv fn same_address(a: str, b: str) -> bool { origin_of(a) == origin_of(b) && path_of(a) == path_of(b) }
+
+/// Whether a key for `resource` is for the server at `url` too.
+priv fn covers(resource: str, url: str) -> bool {
+    let (whole, part) = (path_of(url), path_of(resource))
+    origin_of(resource) == origin_of(url) && (whole == part || whole.starts_with("$part/"))
+}
+
+/// What `name` is in a header that says how to be let in: `Bearer realm="x", scope="a b"`.
+fn challenge_value(header: str, name: str) -> str {
+    let lower: str = std.text.ascii_lower_str(header.clone())
+    let from: u64 = 0
+    loop {
+        let at: u64 = find_at(lower, "$name=", from) ?? return ""
+        from = at + name.len() + 1
+        if at > 0 && !" ,\t".contains(lower[at - 1..at]) { continue }
+        if header[from..].starts_with("\"") { return header[from + 1..find_at(header, "\"", from + 1) ?? header.len()].clone() }
+        let end: u64 = header.len()
+        for mark in [",", " "] { if find_at(header, mark, from) is .Some(k) && k < end { end = k } }
+        return header[from..end].clone()
+    }
+}
+
+fn SignIn.for_mcp(s: SignIn) -> bool { s.mcp.place.key.len() > 0 }
+
+/// Starts to sign in to an MCP server, which has to be asked before there is a page to open.
+/// `path` is the file of the sign-ins.
+pub fn start_mcp_sign_in(path: str, place: McpPlace, proxy: str) -> SignIn needs { Sys } {
+    let s: SignIn = idle_sign_in("", path, proxy)
+    s.mcp.place = place.clone()
+    s.stage = .Ask
+    if !sound_address(place.url, true) {
+        s.end("The address of ${place.name} is not valid", "")
+        return s
+    }
+    if read_accounts(path) is .Err(why) {
+        s.end(why, "")
+        return s
+    }
+    s.back_path = "/callback"
+    let why: str = s.get_ready(if place.app.port < 65536 { place.app.port.to_u16() } else { 0 }, place.app.port > 0)
+    if why.len() > 0 {
+        s.end(why, "")
+        return s
+    }
+    // A message without a key, to hear what it wants.
+    let headers: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream")]
+    for h in json_headers() { if h.0 != "accept" { headers.push(h.clone()) } }
+    for h in place.headers { headers.push(h.clone()) }
+    s.ask(http_post_later(place.url, headers, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}", .None, proxy))
+    s
+}
+
+/// Ends the sign-in `g`, which is out of the file by now: who gave it has to know too.
+fn start_mcp_sign_out(name: str, g: McpGrant, proxy: str) -> SignIn needs { Sys } {
+    let s: SignIn = idle_sign_in("", "", proxy)
+    s.mcp.place.name = name.clone()
+    s.mcp.place.key = name.clone()
+    s.mcp.grant = g.clone()
+    if g.revoke_url.len() == 0 {
+        s.end("", "Signed out of $name on this computer. To end what you allowed there too, look at the apps in your account")
+        return s
+    }
+    s.stage = .Revoke
+    let last: bool = g.refresh.len() > 0
+    s.ask(g.ask(g.revoke_url, [("token", if last { g.refresh.clone() } else { g.access.clone() }), ("token_type_hint", if last { "refresh_token" } else { "access_token" })], proxy))
+    s
+}
+
+/// Asks for the next of the documents that may say what is looked for. False when there is none left.
+priv fn SignIn.next_page(mut s: SignIn) -> bool needs { Sys } {
+    if s.mcp.pages.len() == 0 { return false }
+    let url: str = s.mcp.pages[0].clone()
+    s.mcp.pages = s.mcp.pages[1..].to_vec()
+    s.ask(http_get_later(url, json_headers(), s.proxy))
+    true
+}
+
+/// Looks for what `issuer` says of itself.
+priv fn SignIn.ask_issuer(mut s: SignIn, issuer: str) -> bool needs { Sys } {
+    let (root, path) = (origin_of(issuer), path_of(issuer))
+    s.mcp.grant.issuer = issuer.clone()
+    s.mcp.pages = ["$root/.well-known/oauth-authorization-server$path", "$root/.well-known/openid-configuration$path"]
+    if path.len() > 0 { s.mcp.pages.push("$root$path/.well-known/openid-configuration") }
+    s.stage = .Issuer
+    s.next_page()
+}
+
+/// Goes on with what a server answered. `said` is how it wants people to be let in.
+fn SignIn.mcp_answer(mut s: SignIn, status: u64, doc: std.json.Value, error: str, said: str) needs { Sys } {
+    let name: str = s.mcp.place.name.clone()
+    let url: str = s.mcp.place.url.clone()
+    let near: bool = parse_url(url) is .Some(u) && !u.secure
+    match s.stage {
+        .Ask => {
+            if status == 0 { return s.end("$name does not answer ($error)", "") }
+            s.mcp.asks = status == 401 || said.len() > 0
+            s.mcp.scopes = challenge_value(said, "scope")
+            let named: str = challenge_value(said, "resource_metadata")
+            let (root, path) = (origin_of(url), path_of(url))
+            s.mcp.pages = ["$root/.well-known/oauth-protected-resource$path"]
+            if path.len() > 0 { s.mcp.pages.push("$root/.well-known/oauth-protected-resource") }
+            if sound_address(named, near) {
+                let first: Vec<str> = [named.clone()]
+                for p in s.mcp.pages { if p != named { first.push(p.clone()) } }
+                s.mcp.pages = first
+            }
+            s.stage = .Resource
+            let _ = s.next_page()
+        },
+        .Resource => {
+            let issuers: Vec<str> = text_list(doc, "authorization_servers") ?? []
+            if status == 200 && issuers.len() > 0 {
+                let resource: str = j_str_or(doc, "resource", "")
+                if !covers(resource, url) { return s.end("$name says that its sign-in is for another address, ${brief(one_line(resource), 200)}, so nothing has changed", "") }
+                if !sound_address(issuers[0], near) { return s.end("$name sends its users to an address that is not valid to sign in", "") }
+                s.mcp.grant.resource = resource
+                if s.mcp.scopes.len() == 0 { s.mcp.scopes = std.text.join(text_list(doc, "scopes_supported") ?? [], " ") }
+                let _ = s.ask_issuer(issuers[0])
+                return
+            }
+            if s.next_page() { return }
+            // The older servers let people in themselves.
+            s.mcp.grant.resource = "${origin_of(url)}${path_of(url)}"
+            let _ = s.ask_issuer(origin_of(url))
+        },
+        .Issuer => {
+            let issuer: str = s.mcp.grant.issuer.clone()
+            s.mcp.page = j_str_or(doc, "authorization_endpoint", "")
+            let found: bool = status == 200 && s.mcp.page.len() > 0 && same_address(j_str_or(doc, "issuer", ""), issuer)
+            if !found {
+                if s.next_page() { return }
+                return s.end(if s.mcp.asks { "$name does not say how to sign in to it. If it takes a key, put it in its headers" } else { "$name does not ask anybody to sign in" }, "")
+            }
+            s.mcp.grant.token_url = j_str_or(doc, "token_endpoint", "")
+            s.mcp.grant.revoke_url = j_str_or(doc, "revocation_endpoint", "")
+            s.mcp.register_url = j_str_or(doc, "registration_endpoint", "")
+            s.mcp.says_who = j_bool_or(doc, "authorization_response_iss_parameter_supported", false)
+            if !sound_address(s.mcp.grant.revoke_url, near) { s.mcp.grant.revoke_url = "" }
+            if !sound_address(s.mcp.page, near) || !sound_address(s.mcp.grant.token_url, near) { return s.end("${origin_of(issuer)} gives addresses that are not valid to sign in to $name", "") }
+            if !(text_list(doc, "code_challenge_methods_supported") ?? []).contains("S256") { return s.end("${origin_of(issuer)} can't protect a sign-in to $name as pib needs (PKCE with S256)", "") }
+            let ways: Vec<str> = text_list(doc, "token_endpoint_auth_methods_supported") ?? []
+            let offered: Vec<str> = text_list(doc, "scopes_supported") ?? []
+            if s.mcp.place.app.scope.len() > 0 { s.mcp.scopes = s.mcp.place.app.scope.clone() }
+            let wanted: str = if stored_grant(s.path, s.mcp.place.key) is .Some(old) { old.wanted.clone() } else { "" }
+            s.mcp.scopes = join_scopes([s.mcp.scopes.clone(), wanted])
+            // Without it the sign-in lasts as long as its first key.
+            if s.mcp.scopes.len() > 0 && offered.contains("offline_access") { s.mcp.scopes = join_scopes([s.mcp.scopes.clone(), "offline_access"]) }
+            let app: McpApp = s.mcp.place.app.clone()
+            if app.client.len() > 0 {
+                s.mcp.grant.client = app.client.clone()
+                s.mcp.grant.secret = app.secret.clone()
+                s.mcp.grant.method = if app.secret.len() == 0 { "none" } else if ways.contains("client_secret_post") { "client_secret_post" } else { "client_secret_basic" }
+                return s.open_mcp_page()
+            }
+            if !sound_address(s.mcp.register_url, near) { return s.end("${origin_of(issuer)} only knows the apps that somebody has registered there. Register one that comes back to ${s.back}, and put its id in the entry of $name: \"oauth\": {\"clientId\": ..., \"callbackPort\": ...}", "") }
+            s.mcp.grant.method = if ways.len() == 0 || ways.contains("none") { "none" } else if ways.contains("client_secret_post") { "client_secret_post" } else { "client_secret_basic" }
+            s.stage = .Register
+            let headers: Vec<(str, str)> = json_headers()
+            headers.push(("content-type", "application/json"))
+            s.ask(http_post_later(s.mcp.register_url, headers, registration(s.back, s.mcp.grant.method, s.mcp.scopes), .None, s.proxy))
+        },
+        .Register => {
+            s.mcp.grant.client = j_str_or(doc, "client_id", "")
+            if status < 200 || status >= 300 || s.mcp.grant.client.len() == 0 { return s.end("${origin_of(s.mcp.grant.issuer)} did not let pib register itself to sign in to $name (${failure(status, doc, error)})", "") }
+            s.mcp.grant.secret = j_str_or(doc, "client_secret", "")
+            s.mcp.grant.method = j_str_or(doc, "token_endpoint_auth_method", s.mcp.grant.method)
+            if s.mcp.grant.method == "none" { s.mcp.grant.secret = "" }
+            s.open_mcp_page()
+        },
+        .Exchange => {
+            if status != 200 || !s.mcp.grant.take_tokens(doc, now_ms()) { return s.end("${origin_of(s.mcp.grant.issuer)} gave no access to $name (${failure(status, doc, error)}): try again", "") }
+            s.end(save_account(s.path, s.mcp.place.key, s.mcp.grant.entry()), "Signed in to $name")
+        },
+        .Revoke => s.end("", if status == 200 { "Signed out of $name" } else { "Signed out of $name on this computer. ${origin_of(s.mcp.grant.revoke_url)} did not confirm it (${failure(status, doc, error)}): to be sure, look at the apps in your account there" }),
+        _ => {},
+    }
+}
+
+/// What pib says of itself to who lets people in. It can't keep a secret, as its code is there for all.
+priv fn registration(back: str, method: str, scopes: str) -> str {
+    let w: std.json.Writer = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("client_name", "pib")
+    w.field_str("application_type", "native")
+    let lists: Vec<(str, Vec<str>)> = [("redirect_uris", [back.clone()]), ("grant_types", ["authorization_code", "refresh_token"]), ("response_types", ["code"])]
+    for (name, list) in lists {
+        w.key(name)
+        w.begin_array()
+        for one in list { w.str(one) }
+        w.end_array()
+    }
+    w.field_str("token_endpoint_auth_method", method)
+    if scopes.len() > 0 { w.field_str("scope", scopes) }
+    w.end_object()
+    w.finish()
+}
+
+/// There is a page to open: from here on the user is in the browser.
+priv fn SignIn.open_mcp_page(mut s: SignIn) needs { std.sys.Clock } {
+    let pairs: Vec<(str, str)> = [("response_type", "code"), ("client_id", s.mcp.grant.client.clone()), ("redirect_uri", s.back.clone()), ("state", s.state.clone()), ("code_challenge", s.challenge()), ("code_challenge_method", "S256"), ("resource", s.mcp.grant.resource.clone())]
+    if s.mcp.scopes.len() > 0 { pairs.push(("scope", s.mcp.scopes.clone())) }
+    // Most services only give a key that can be renewed when they are asked to.
+    if std.text.split_whitespace(s.mcp.scopes).contains("offline_access") { pairs.push(("prompt", "consent")) }
+    let (at, there) = (origin_of(s.mcp.page), origin_of(s.mcp.place.url))
+    s.about = "You sign in to ${s.mcp.place.name} at $at${if at == there { "" } else { ", and $there gets what you allow" }}"
+    s.stage = .Browser
+    s.wait_for_user()
+    s.url = "${s.mcp.page}${if s.mcp.page.contains("?") { "&" } else { "?" }}${form(pairs)}"
+}
+
+/// Why the address that the browser came back with is not from who it was sent to, or "".
+fn SignIn.mcp_stranger(s: SignIn, query: str) -> str {
+    let who: str = query_value(query, "iss")
+    if who.len() == 0 && !s.mcp.says_who || who.len() > 0 && same_address(who, s.mcp.grant.issuer) { return "" }
+    "The answer in the browser did not come from ${origin_of(s.mcp.grant.issuer)}, so nothing has changed"
+}
+
+/// Trades the code of the browser for a key.
+fn SignIn.trade_mcp_code(mut s: SignIn, code: str) needs { Sys } {
+    let g: McpGrant = s.mcp.grant.clone()
+    s.ask(g.ask(g.token_url, [("grant_type", "authorization_code"), ("code", code.clone()), ("code_verifier", s.verifier.clone()), ("redirect_uri", s.back.clone()), ("resource", g.resource.clone())], s.proxy))
+}
+
+test "a challenge says where to look" {
+    let said: str = "Bearer realm=\"OAuth\", resource_metadata=\"https://x.dev/.well-known/oauth-protected-resource/mcp\", Scope=\"a b\", error=invalid_token"
+    assert challenge_value(said, "resource_metadata") == "https://x.dev/.well-known/oauth-protected-resource/mcp"
+    assert challenge_value(said, "scope") == "a b" && challenge_value(said, "error") == "invalid_token" && challenge_value(said, "metadata") == "" && challenge_value("", "scope") == ""
+    assert challenge_value("Bearer scope=\"never closed", "scope") == "never closed" && challenge_value("Bearer scope=", "scope") == ""
+}
+
+test "a key is only for the address that it was asked for" {
+    assert covers("https://x.dev/mcp", "https://x.dev/mcp?a=1") && covers("https://X.dev/", "https://x.dev/mcp") && covers("https://x.dev/a", "https://x.dev/a/b")
+    for other in ["https://x.dev/mc", "https://y.dev/mcp", "https://x.dev:444/mcp", "http://x.dev/mcp", "", "x"] { assert !covers(other, "https://x.dev/mcp") }
+    for good in ["https://x.dev", "https://x.dev:8443/a?b=c"] { assert sound_address(good, false) }
+    for bad in ["http://x.dev", "http://127.0.0.1:1/a", "javascript:alert(1)", "https://", "https://a b", "https://me@x.dev/a", "https://x.dev/a#b", "https://x.dev/\n", ""] { assert !sound_address(bad, false) }
+    assert sound_address("http://127.0.0.1:1/a", true) && !sound_address("http://x.dev", true)
+}

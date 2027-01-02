@@ -13,6 +13,7 @@ It writes in LOG, one JSON for each line, when it starts, all that it hears, and
   json       the same with one JSON object for each answer
   key        and wants a key
   session    and gives a session, which it forgets once, after the first call of a tool
+  door       and lets in who has a key of LOG.door, which has all that it says of that too
   odd        and answers each tool as its name says: nameless, retry, endless or chunk
   deaf       does not end when its input does, nor with SIGTERM
 """
@@ -183,12 +184,25 @@ class Request(BaseHTTPRequestHandler):
         except OSError:
             note({"stopped": how})
 
+    def do_GET(self):
+        note({"get": self.path})
+        papers = json.load(open(LOG + ".door"))["papers"] if "door" in MODES else {}
+        paper = papers.get(self.path)
+        self.answer(200 if paper else 404, json.dumps(paper) if paper else "", content_type="application/json")
+
     def do_POST(self):
         HERE.request, self.begun, self.given = self, False, ""
         message = json.loads(self.rfile.read(int(self.headers["content-length"])))
         note({**message, "headers": {k.lower(): v for k, v in self.headers.items()}})
         if "key" in MODES and self.headers.get("authorization") != "Bearer right":
             return self.answer(401, '{"error":"unauthorized"}', content_type="application/json")
+        if "door" in MODES:
+            door = json.load(open(LOG + ".door"))
+            tool = (message.get("params") or {}).get("name", "")
+            if self.headers.get("authorization", "")[7:] not in door["keys"]:
+                return self.answer(401, '{"error":"invalid_token"}', content_type="application/json", www_authenticate=door["says"])
+            if tool == door.get("more"):
+                return self.answer(403, "{}", content_type="application/json", www_authenticate='Bearer error="insufficient_scope", scope="draw"')
         if "session" in MODES:
             if message.get("method") == "initialize":
                 self.given = f"s{time.time_ns()}"
@@ -210,6 +224,7 @@ class Request(BaseHTTPRequestHandler):
 
 if "http" in MODES or "json" in MODES:
     at = ThreadingHTTPServer(("127.0.0.1", 0), Request)
+    at.handle_error = lambda *_: None  # pib does not wait for what it does not need
     note({"port": at.server_address[1]})
     at.serve_forever()
 note({"started": os.getpid(), "args": MODES})

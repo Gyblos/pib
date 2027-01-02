@@ -45,6 +45,9 @@ priv fn mcp_choices(mut h: Hub, set: McpSet) -> Vec<Choice> needs { Sys } {
             if seen.ready { parts.push(plural(seen.tools.len(), "tool")) }
             if memory[k] > 0 { parts.push("${memory[k]} MB") }
             if seen.users > 0 { parts.push("used by ${plural(seen.users, "session")}") }
+            if seen.locked { alert = "asks you to sign in" }
+        } else if m.state == .On && seen.locked {
+            alert = "asks you to sign in"
         } else if m.state == .On {
             if m.tools.len() > 0 { parts.push(plural(m.tools.len(), "tool")) }
             parts.push("starts when it is needed")
@@ -222,7 +225,8 @@ fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
             ui.picker = .Some(q)
             return
         }
-        why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m) }
+        if p.kind == "mcp-remove" { why = leave_server(mut ui, h, m) }
+        if why.len() == 0 { why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m) } }
     }
     if why.len() > 0 {
         ui_say(mut ui, BAD, "", why)
@@ -244,20 +248,22 @@ priv fn look_inside(mut ui: Ui, mut h: Hub, name: str) needs { Sys } {
     ui.picker = .Some(p)
 }
 
-priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) {
+priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) needs { Sys } {
     let seen: McpSight = h.servers.sight(m)
     let list: Vec<Choice> = []
     if m.state == .On {
+        if seen.locked { list.push(Choice { id: "login", text: "Sign in", style: ACCENT, note: "in your browser" }) }
         for t in seen.tools { list.push(Choice { id: "tool:${t.name}", text: one_line(t.name), note: first_sentence(t.about) }) }
+        if has_grant(grants_file(h.config.dir), m.sign_in_key()) { list.push(Choice { id: "logout", text: "Sign out", style: ACCENT, note: "ends what you allowed in the browser" }) }
         if seen.running { list.push(Choice { id: "again", text: "Start it again", style: ACCENT, note: "the next time that it is needed" }) }
         list.push(Choice { id: "off", text: "Turn it off", style: ACCENT, note: "its tools are not there until you turn it on" })
     } else { list.push(Choice { id: "on", text: "Turn it on", style: ACCENT }) }
     p.offer(list, if p.choices.any({ c => c.id.starts_with("tool:") }) { p.selected_id() } else { "" })
     p.table = true
-    p.title = "${m.name}${if m.state == .Off { ", which is off" } else if seen.ready { ": ${plural(seen.tools.len(), "tool")}" } else if problem.len() == 0 { ", which is starting" } else { "" }}"
+    p.title = "${m.name}${if m.state == .Off { ", which is off" } else if seen.locked { ", which asks you to sign in" } else if seen.ready { ": ${plural(seen.tools.len(), "tool")}" } else if problem.len() == 0 { ", which is starting" } else { "" }}"
     p.body = [m.place_line()]
     if m.about.len() > 0 { p.body.push(m.about.clone()) }
-    p.warning = problem.clone()
+    p.warning = if seen.locked { "" } else { problem.clone() }
     p.help = "The model looks for the tool that it needs · Esc goes back"
 }
 
@@ -291,7 +297,18 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
         look_inside(mut ui, mut h, name)
         return false
     }
-    if id == "again" { h.stop_mcp(name) } else if id == "on" || id == "off" {
+    if id == "login" {
+        ui.login.wish = "mcp-in $name"
+        return false
+    }
+    if id == "logout" {
+        let why: str = leave_server(mut ui, h, m)
+        if why.len() > 0 {
+            p.warning = why
+            return true
+        }
+        h.stop_mcp(name)
+    } else if id == "again" { h.stop_mcp(name) } else if id == "on" || id == "off" {
         let why: str = switch_mcp(m, id == "on")
         if why.len() > 0 {
             p.warning = why
@@ -300,6 +317,29 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
     } else { return true }
     open_mcp(mut ui, mut h, name)
     false
+}
+
+/// Forgets the sign-in to `m`, if there is one, and has the server told. Returns why it can't, or "".
+priv fn leave_server(mut ui: Ui, h: Hub, m: McpServer) -> str needs { Sys } {
+    match leave_mcp(h.config.dir, m) {
+        .Err(why) => why,
+        .Ok(left) => {
+            if left is .Some(g) {
+                ui.login.left = .Some((m.name.clone(), g))
+                ui.login.wish = "mcp-out ${m.name}"
+            }
+            ""
+        },
+    }
+}
+
+/// The user has signed in to server `name`, or out of it, or has not.
+fn mcp_signed(mut ui: Ui, mut h: Hub, name: str, failed: bool) needs { Sys } {
+    let m: McpServer = h.mcp_now().find(name) ?? return
+    if failed || !has_grant(grants_file(h.config.dir), m.sign_in_key()) { return }
+    // With what it has now it begins again.
+    h.stop_mcp(name)
+    if ui.picker is .None { look_inside(mut ui, mut h, name) }
 }
 
 /// One of the lists was left.
