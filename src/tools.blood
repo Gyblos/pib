@@ -67,7 +67,7 @@ fn existing_variant(path: str) -> str needs { std.sys.Fs } {
 
 fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     try {
-        std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir
+        std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind is std.sys.FileKind.Dir
     } catch {
         std.sys.IoError { .. } => false,
     }

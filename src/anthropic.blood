@@ -270,11 +270,12 @@ priv fn with_required(schema: str) -> str {
 priv fn write_anthropic_tools(mut w: std.json.Writer, model: Model, ask: Ask) {
     let c: Compat = compat_of(model)
     let strict: bool = ask.strict && c.flag("supportsStrictTools", false)
+    let room: StrictRoom = strict_room(model.id)
     w.key("tools")
     w.begin_array()
     for i in 0..ask.tools.len() {
         let t: view ToolSpec = ask.tools[i]
-        let tight: str = if strict { strict_schema(t.schema, true) ?? "" } else { "" }
+        let tight: str = if strict { claude_strict(t.schema, mut room) } else { "" }
         w.begin_object()
         w.field_str("name", t.name)
         w.field_str("description", t.description)
