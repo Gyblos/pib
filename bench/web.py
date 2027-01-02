@@ -171,9 +171,10 @@ def verdict(box, task, folder):
     """None when what is in /work is right, else why not. What the agent wrote only runs in a container without network."""
     left = os.path.join(folder, "work")
     docker("cp", f"{box}:/work", left)
-    with open(os.path.join(folder, "check.py"), "w") as f: f.write(task["check"])
-    p = docker("run", "--rm", "--network", "none", "--memory", "1g", "-v", f"{left}:/w:ro", "-v", f"{folder}/check.py:/check.py:ro", "-e", "PYTHONDONTWRITEBYTECODE=1",
-               CHECKER, "timeout", "60", "python", "/check.py", check=False)
+    script = os.path.join(folder, "check")
+    with open(script, "w") as f: f.write(task["check"])
+    p = docker("run", "--rm", "--network", "none", "--memory", "2g", "-v", f"{left}:/w:ro", "-v", f"{script}:/check:ro", "-e", "PYTHONDONTWRITEBYTECODE=1", "--entrypoint", "timeout",
+               task["image"] or CHECKER, "150", "sh" if task["image"] else "python", "/check", check=False)
     return None if p.returncode == 0 else (p.stdout + p.stderr).strip()[-600:] or f"exit {p.returncode}"
 
 
@@ -211,7 +212,7 @@ def one_run(relay, name, repeat, way, args, folder):
                "web_failures": sum(r["to"] != "model" and r.get("status") not in (200, 202) for r in rows),
                "curl": sum(n == "bash" and "http" in a for n, a in calls), "calls": collections.Counter(n for n, _ in calls)}
         # What the limit or the provider cut short says nothing of pib.
-        row["invalid"] = "budget" if any(r.get("refused") for r in asked) else "provider" if why and len(fine) < len(asked) and asked and asked[-1].get("status") != 200 else None if fine else "no requests"
+        row["invalid"] = "budget" if any(r.get("refused") for r in asked) else "credits" if any(r["to"] != "model" and r.get("status") == 402 for r in rows) else "provider" if why and len(fine) < len(asked) and asked and asked[-1].get("status") != 200 else None if fine else "no requests"
         return row
     finally: docker("rm", "-f", box, check=False)
 
@@ -307,11 +308,11 @@ def main():
                 with open(out, "w") as f: json.dump(data, f, indent=1)
                 print(f"{len(data['runs']):4} {name:14} {repeat} {way:8} {'INVALID ' + row['invalid'] if row['invalid'] else 'solved' if row['passed'] else 'not solved':12} {row.get('wall_s', 0):6.1f} s  ${row.get('cost', 0):.4f}  "
                       f"searches {row.get('searches', 0)} reads {row.get('reads', 0)} curl {row.get('curl', 0)}  total ${relay.spent:.3f}", flush=True)
-            if row["invalid"] == "budget": stop.set()
+            if row["invalid"] in ("budget", "credits"): stop.set()
 
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for job in [pool.submit(block, n, r) for r in range(args.repeat) for n in names]: job.result()
-    if stop.is_set(): print("stopped: the spending limit was reached")
+    if stop.is_set(): print("stopped: the spending limit was reached, or a service has no credits left")
     report(data)
     print(f"\n{out}; what each run did is in {folder}")
 
