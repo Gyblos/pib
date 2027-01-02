@@ -144,6 +144,7 @@ priv fn ask_next(mut a: Agent, i: u64, from: u64) needs { Sys } {
 fn ask_tool(mut a: Agent, i: u64) -> bool needs { Sys } {
     let call: Block = a.slots[i].call.clone()
     let (index, limit) = a.plugins.owner("tool", call.name) ?? return false
+    if call.name == "bash" { count_command(mut a, i) }
     a.asks.push(a.ask_plugin_at(index, call.id, PluginQuestion { event: "tool", name: call.name.clone(), args: call.text.clone() }, limit))
     true
 }

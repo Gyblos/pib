@@ -59,6 +59,8 @@ struct CallSlot {
     ran: bool = false
     /// The plugins that changed what it was called with.
     changed: Vec<str> = []
+    /// What it changes is being counted, until it ends.
+    counting: bool = false
     /// What it gave, while plugins look at that, and how long it took.
     held: Option<ToolOutput> = .None
     took_ms: Option<u64> = .None
@@ -70,8 +72,6 @@ priv struct Running {
     args: str
     shown_bytes: u64 = 0
     shown_at_ms: u64 = 0
-    /// It is a command, and may change files.
-    command: bool = false
 }
 
 priv struct Pending {
@@ -783,10 +783,17 @@ priv fn change_file(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
 /// Counts from now on what the tools change.
 pub fn Agent.count_changes(mut a: Agent) needs { Sys } {
     let running: u64 = 0
-    for r in a.jobs {
-        if r.command { running += 1 }
+    for s in a.slots {
+        if s.counting { running += 1 }
     }
     if a.counter.turn_on(a.cwd, running) is .Some(report) { a.events.push(.Changes { report }) }
+}
+
+/// Call `i` is about to run a command, here or in the hands of a plugin.
+fn count_command(mut a: Agent, i: u64) needs { Sys } {
+    if a.slots[i].counting { return }
+    a.slots[i].counting = true
+    if a.counter.starts(a.cwd, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
 }
 
 priv fn session_env(a: Agent) -> Vec<(str, str)> {
@@ -803,9 +810,9 @@ priv fn run_command(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
     let command: str = j_str(args, "command") ?? return finish_call(mut a, i, missing_argument("bash", "command"))
     let timeout: f64 = j_f64(args, "timeout") ?? 0.0
     let id: str = a.slots[i].call.id.clone()
-    if a.counter.starts(a.cwd, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
+    count_command(mut a, i)
     let job: BashJob = start_bash(id, a.settings.shell_script(command), a.cwd, timeout, session_env(a), a.settings.hidden_env, expand_home(a.settings.shell_path, a.home))
-    a.jobs.push(Running { job, args: a.slots[i].call.text.clone(), command: true })
+    a.jobs.push(Running { job, args: a.slots[i].call.text.clone() })
 }
 
 priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
@@ -837,6 +844,10 @@ priv fn run_search(mut a: Agent, i: u64, args: std.json.Value) needs { Sys } {
 /// Ends call `i` with what it gave, once the plugins that look at that have seen it.
 fn finish_call(mut a: Agent, i: u64, output: ToolOutput) needs { Sys } {
     if a.slots[i].result is .Some(_) || a.slots[i].held is .Some(_) && !a.aborted { return }
+    if a.slots[i].counting {
+        a.slots[i].counting = false
+        if a.counter.ends(a.slots[i].call.id, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
+    }
     if a.slots[i].ran { a.slots[i].took_ms = .Some(mono_ms() - a.slots[i].started_ms) }
     if !ask_of_result(mut a, i, output) { settle_call(mut a, i, output) }
 }
@@ -906,10 +917,9 @@ priv fn reap(mut a: Agent) needs { Sys } {
             a.jobs.push(r)
             continue
         }
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let id: str = job.call_id.clone()
         let output: ToolOutput = job.into_result()
-        if command && a.counter.ends(id, a.home, a.settings.hidden_env) is .Some(report) { a.events.push(.Changes { report }) }
         if slot_of(a, id) is .Some(i) { finish_call(mut a, i, output) }
     }
 }
@@ -1325,7 +1335,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     owned.servers.finish()
     let jobs: Vec<Running> = std.mem.replace(mut owned.jobs, [])
     for r in move jobs {
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()
     }
     let Agent {
@@ -1351,7 +1361,7 @@ pub fn Agent.close(move a: Agent) -> Session needs { Sys } {
     drop_mcp(move servers)
     drop_watch(move watch)
     for r in move rest {
-        let Running { job, args: _, shown_bytes: _, shown_at_ms: _, command: _ } = move r
+        let Running { job, args: _, shown_bytes: _, shown_at_ms: _ } = move r
         let _ = job.into_result()
     }
     session
