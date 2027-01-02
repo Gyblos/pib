@@ -1,4 +1,4 @@
-/// TLS connections made by libcurl: it finds the proxy, connects and checks the certificate, and
+/// Connections made by libcurl, with TLS unless the caller wants none: it finds the proxy, connects and checks the certificate, and
 /// then this program speaks HTTP over the open connection. Nothing here blocks.
 namespace pib;
 
@@ -52,6 +52,8 @@ priv const CURLOPT_NOSIGNAL: i32 = 99
 priv const CURLOPT_CONNECT_ONLY: i32 = 141
 priv const CURLOPT_CONNECTTIMEOUT_MS: i32 = 156
 priv const CURLOPT_TCP_KEEPALIVE: i32 = 213
+priv const CURLOPT_NOPROXY: i32 = 10177
+priv const CURLOPT_QUICK_EXIT: i32 = 322
 priv const CURLINFO_ACTIVESOCKET: i32 = 0x50002C
 priv const CURL_HTTP_VERSION_1_1: i64 = 2
 priv const CURLE_AGAIN: i32 = 81
@@ -91,8 +93,8 @@ priv fn set_option(easy: u64, option: i32, value: str) -> i32 needs { Libcurl } 
 }
 
 /// Starts connecting, through `proxy` unless that is "" or the environment names one. `advance`
-/// carries it on.
-pub fn open_link(host: str, port: u64, proxy: str) -> Option<TlsLink> needs { Libcurl, std.sys.Env } {
+/// carries it on. Without `secure` it goes straight there and in clear text, which is only for this machine.
+pub fn open_link(host: str, port: u64, proxy: str, secure: bool) -> Option<TlsLink> needs { Libcurl, std.sys.Env } {
     let easy: u64 = Libcurl.easy_init()
     let multi: u64 = Libcurl.multi_init()
     let errors: u64 = Libcurl.alloc(ERROR_SIZE)
@@ -104,13 +106,16 @@ pub fn open_link(host: str, port: u64, proxy: str) -> Option<TlsLink> needs { Li
     }
     let empty: CurlText = CurlText { bytes: [0; 256] }
     let _ = Libcurl.clear(errors, empty, ERROR_SIZE)
-    let bad: i32 = set_option(easy, CURLOPT_URL, "https://$origin/")
+    let bad: i32 = set_option(easy, CURLOPT_URL, "${if secure { "https" } else { "http" }}://$origin/")
+    if !secure { bad |= set_option(easy, CURLOPT_NOPROXY, "*") }
     bad |= Libcurl.set_address(easy, CURLOPT_ERRORBUFFER, errors)
     bad |= Libcurl.set_number(easy, CURLOPT_CONNECT_ONLY, 1)
     bad |= Libcurl.set_number(easy, CURLOPT_NOSIGNAL, 1)
     bad |= Libcurl.set_number(easy, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1)
     bad |= Libcurl.set_number(easy, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_LIMIT_MS)
     bad |= Libcurl.set_number(easy, CURLOPT_TCP_KEEPALIVE, 1)
+    // Closing it must not wait for a name that is still being looked up. Older versions don't know this.
+    let _ = Libcurl.set_number(easy, CURLOPT_QUICK_EXIT, 1)
     let own_proxy: bool = env_get("https_proxy") is .Some(_) || env_get("HTTPS_PROXY") is .Some(_)
     if proxy.len() > 0 && !own_proxy { bad |= set_option(easy, CURLOPT_PROXY, proxy) }
     // The curl program reads these three; the library leaves them to its caller.

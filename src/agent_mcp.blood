@@ -7,6 +7,7 @@ pub fn Agent.use_mcp(mut a: Agent, set: McpSet, under_hub: bool) {
     a.mcp = set.clone()
     a.mcp_here = !under_hub
     a.servers.secrets = a.settings.secret_env.clone()
+    a.servers.proxy = a.settings.network.proxy.clone()
     if under_hub {
         a.external.push(MCP_LOOK.clone())
         a.external.push(MCP_CALL.clone())

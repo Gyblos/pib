@@ -4,6 +4,7 @@ namespace pib;
 
 priv const MCP_COMMAND: str = "Command"
 priv const MCP_ABOUT: str = "What it is for"
+priv const MCP_KEY: str = "Key"
 priv const MCP_NAME: str = "Name"
 
 /// The memory of the process groups `groups`, in MB, in the same order.
@@ -47,7 +48,7 @@ priv fn mcp_choices(mut h: Hub, set: McpSet) -> Vec<Choice> needs { Sys } {
         } else if m.state == .On {
             if m.tools.len() > 0 { parts.push(plural(m.tools.len(), "tool")) }
             parts.push("starts when it is needed")
-        } else if m.state == .Off || m.state == .Remote {
+        } else if m.state == .Off {
             parts.push(mcp_state_text(m))
         } else { alert = mcp_state_text(m) }
         if m.project.len() > 0 { parts.push("of this project") }
@@ -80,7 +81,7 @@ fn open_mcp(mut ui: Ui, mut h: Hub, selected: str) needs { Sys } {
 /// The keys of the list. Returns whether it stays open, if the key was for it.
 fn mcp_key_pressed(mut ui: Ui, mut h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
     if ui.bindings.has("app.mcp.new", key) {
-        ui.picker = .Some(mcp_form("", "", ""))
+        ui.picker = .Some(mcp_form("", "", "", ""))
         return .Some(false)
     }
     if !ui.bindings.has("app.mcp.remove", key) { return .None }
@@ -97,14 +98,24 @@ fn mcp_key_pressed(mut ui: Ui, mut h: Hub, mut p: Picker, key: str) -> Option<bo
     .Some(false)
 }
 
-priv fn mcp_form(name: str, command: str, about: str) -> Picker {
+/// The headers that a server at an address gets for `key`, which may be the name of a variable: `$${NAME}`.
+priv fn key_headers(key: str) -> Vec<(str, str)> { if key.len() > 0 { [("Authorization", "Bearer $key")] } else { [] } }
+
+priv fn mcp_form(name: str, command: str, about: str, key: str) -> Picker {
     let p: Picker = new_picker("mcp-new", "New MCP server", [], "")
     p.add_field(MCP_COMMAND, command)
     p.add_field(MCP_NAME, name)
     p.add_field(MCP_ABOUT, about)
-    p.body = ["The command that starts it on this computer, such as npx -y @playwright/mcp"]
+    p.body = ["The command that starts it on this computer, such as npx -y @playwright/mcp, or its address, such as https://mcp.exa.ai/mcp"]
+    if is_address(command.trim()) { p.ask_key(key) }
     p.help = "Enter goes on, and nothing runs before you allow it · Esc goes back"
     p
+}
+
+/// One at an address may need a key, which the others are not asked for.
+priv fn Picker.ask_key(mut p: Picker, key: str) {
+    p.add_field(MCP_KEY, key)
+    p.body.push("The key is for those that need one. $${NAME} takes the value of your variable, and keeps it out of the file")
 }
 
 /// A name for the server that `words` starts: `npx -y @playwright/mcp@latest` is playwright.
@@ -146,9 +157,16 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
             return true
         },
     }
+    let far: bool = words.len() > 0 && is_address(words[0])
+    if far && p.fields.len() == 3 {
+        p.ask_key("")
+        p.field = 3
+        return true
+    }
+    let key: str = if far { p.written(MCP_KEY) } else { "" }
     let name: str = p.written(MCP_NAME)
     if name.len() == 0 { name = usual_mcp_name(words) }
-    let m: McpServer = match new_mcp(h.config.dir, "", name, words, [], p.written(MCP_ABOUT), h.threads[0].cwd) {
+    let m: McpServer = match new_mcp(h.config.dir, "", name, words, key_headers(key), p.written(MCP_ABOUT), h.threads[0].cwd) {
         .Ok(one) => one,
         .Err(why) => {
             p.field = if words.len() == 0 || why.contains("address") { 0 } else { 1 }
@@ -165,7 +183,7 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
     let q: Picker = mcp_question(m, h.config.home, h.config.settings.secret_env)
     q.before = "new"
     q.fields = []
-    q.asked = "${m.name}\n${p.written(MCP_COMMAND)}\n${p.written(MCP_ABOUT)}"
+    q.asked = "${m.name}\n${p.written(MCP_COMMAND)}\n${p.written(MCP_ABOUT)}\n$key"
     ui.picker = .Some(q)
     false
 }
@@ -188,12 +206,12 @@ priv fn mcp_question(m: McpServer, home: str, secrets: Vec<str>) -> Picker {
 fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
     let parts: Vec<str> = if p.before == "new" { std.text.split(p.asked, "\n") } else { [] }
     if !yes {
-        if p.before == "new" { ui.picker = .Some(mcp_form(parts[0], parts[1], parts[2])) } else { open_mcp(mut ui, mut h, p.about) }
+        if p.before == "new" { ui.picker = .Some(mcp_form(parts[0], parts[1], parts[2], parts[3])) } else { open_mcp(mut ui, mut h, p.about) }
         return
     }
     let why: str = ""
     if p.before == "new" {
-        why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], [], parts[2], h.threads[0].cwd) {
+        why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], key_headers(parts[3]), parts[2], h.threads[0].cwd) {
             .Ok(m) => add_mcp(h.config.dir, m),
             .Err(problem) => problem,
         }
@@ -237,7 +255,7 @@ priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) {
     p.offer(list, if p.choices.any({ c => c.id.starts_with("tool:") }) { p.selected_id() } else { "" })
     p.table = true
     p.title = "${m.name}${if m.state == .Off { ", which is off" } else if seen.ready { ": ${plural(seen.tools.len(), "tool")}" } else if problem.len() == 0 { ", which is starting" } else { "" }}"
-    p.body = ["It runs: ${m.command_line()}"]
+    p.body = [m.place_line()]
     if m.about.len() > 0 { p.body.push(m.about.clone()) }
     p.warning = problem.clone()
     p.help = "The model looks for the tool that it needs · Esc goes back"
@@ -266,8 +284,8 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
             ui.picker = .Some(mcp_question(m, h.config.home, h.config.settings.secret_env))
             return false
         }
-        if m.state == .Wrong || m.state == .Remote {
-            p.warning = "${m.name}: ${if m.state == .Remote { "pib can't use servers at an address yet, only programs that it starts here" } else { m.problem }}"
+        if m.state == .Wrong {
+            p.warning = "${m.name}: ${m.problem}"
             return true
         }
         look_inside(mut ui, mut h, name)

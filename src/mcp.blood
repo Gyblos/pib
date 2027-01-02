@@ -24,8 +24,6 @@ pub enum McpState {
     /// Something else was allowed with its name.
     Changed,
     Off,
-    /// It is at an address, which pib can't use yet.
-    Remote,
     /// Its entry says something that pib does not understand.
     Wrong,
 }
@@ -36,7 +34,9 @@ pub struct McpServer {
     pub args: Vec<str> = []
     pub env: Vec<(str, str)> = []
     pub cwd: str = ""
+    /// Where it is, for one that does not run here, and what each request to it has.
     pub url: str = ""
+    pub headers: Vec<(str, str)> = []
     /// What it is for, in the words of the user.
     pub about: str = ""
     pub limit_ms: u64 = 60000
@@ -130,7 +130,7 @@ pub fn McpSet.refresh(mut s: McpSet) -> bool needs { std.sys.Fs } {
                     let server: McpServer = one.clone()
                     for w in wishes {
                         if project.len() == 0 && w.0 == server.name && server.state != .Wrong {
-                            server.state = if !w.1 { .Off } else if server.url.len() > 0 { .Remote } else { .New }
+                            server.state = if w.1 { .New } else { .Off }
                             break
                         }
                     }
@@ -191,6 +191,20 @@ priv fn read_mcp_file(path: str, project: str, home: str) -> Result<(Vec<McpServ
     .Ok((out, wishes))
 }
 
+priv fn header_name(name: str) -> bool { name.len() > 0 && std.text.skip_bytes(name, 0, { c => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' }) == name.len() }
+
+/// Why a server can't be at `url`, if it can't.
+priv fn address_problem(url: str) -> Option<str> {
+    let at: Url = parse_url(url) ?? return .Some("its address has to start with https://")
+    let from: u64 = (find_at(url, "://", 0) ?? 0) + 3
+    let place: str = url[from..find_at(url, "/", from) ?? url.len()].clone()
+    if place.contains("?") || place.contains("#") { return .Some("its address needs a / before the ?") }
+    if at.host.len() == 0 || one_line(url) != url || url.contains(" ") { return .Some("its address is not valid") }
+    if place.contains("@") { return .Some("its address has a name or a key before the @: put it in \"headers\"") }
+    if !at.secure && !is_loopback(at.host) { return .Some("its address has to start with https://, or all that goes there could be read on the way") }
+    .None
+}
+
 priv fn read_server(name: str, v: std.json.Value, file: str, project: str, home: str) -> McpServer {
     let m: McpServer = McpServer { name: one_line(name), file: file.clone(), project: project.clone(), state: .New, command: j_str_or(v, "command", ""), url: j_str_or(v, "url", ""), cwd: expand_home(j_str_or(v, "cwd", ""), home), about: one_line(j_str_or(v, "description", "")).trim().clone() }
     let seconds: f64 = j_f64(v, "timeout") ?? 0.0
@@ -213,6 +227,16 @@ priv fn read_server(name: str, v: std.json.Value, file: str, project: str, home:
             }
         } else { m.problem = "\"env\" has to be an object" }
     }
+    if v.get_view("headers") is .Some(list) {
+        if list is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let value: str = j_str_or(list, keys.get(i), "")
+                if value.starts_with("!") { m.problem = "${one_line(keys.get(i))} in \"headers\" runs a command (!...), which pib does not do: use $${NAME}" }
+                if !header_name(keys.get(i)) { m.problem = "\"${one_line(keys.get(i))}\" can't be the name of a header" }
+                m.headers.push((keys.get(i).clone(), value))
+            }
+        } else { m.problem = "\"headers\" has to be an object" }
+    }
     let way: str = j_str_or(v, "type", if m.url.len() > 0 { "http" } else { "stdio" })
     if !good_name(name) {
         m.problem = "its name can only have letters, digits, - and _, up to 64"
@@ -222,9 +246,10 @@ priv fn read_server(name: str, v: std.json.Value, file: str, project: str, home:
         m.problem = "pib does not know the type \"${one_line(way)}\""
     } else if way == "stdio" && m.command.trim().len() == 0 {
         m.problem = "it has no \"command\""
-    }
+    } else if way != "stdio" && address_problem(m.url) is .Some(why) { m.problem = why }
+    if way == "stdio" { m.url = "" }
     m.sha = sha_of(m.what_runs())
-    if m.problem.len() > 0 { m.state = .Wrong } else if !j_bool_or(v, "enabled", true) { m.state = .Off } else if way != "stdio" { m.state = .Remote }
+    if m.problem.len() > 0 { m.state = .Wrong } else if !j_bool_or(v, "enabled", true) { m.state = .Off }
     m
 }
 
@@ -233,6 +258,15 @@ priv fn McpServer.what_runs(m: McpServer) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_array()
     w.str(m.project)
+    if m.url.len() > 0 {
+        w.str(m.url)
+        for h in m.headers {
+            w.str(h.0)
+            w.str(h.1)
+        }
+        w.end_array()
+        return w.finish()
+    }
     w.str(m.cwd)
     w.str(m.command)
     w.begin_array()
@@ -248,7 +282,7 @@ priv fn McpServer.what_runs(m: McpServer) -> str {
 
 /// Its command on one line, as it would be written in a shell.
 pub fn McpServer.command_line(m: McpServer) -> str {
-    if m.url.len() > 0 { return one_line(m.url) }
+    if m.url.len() > 0 { return shown_address(m.url) }
     let parts: Vec<str> = []
     for a in m.args { parts.push(shown_word(a)) }
     "${shown_word(m.command)}${if parts.len() > 0 { " " } else { "" }}${std.text.join(parts, " ")}"
@@ -260,13 +294,17 @@ priv fn shown_word(text: str) -> str {
     "'${std.text.replace(flat, "'", "'\\''")}'"
 }
 
+/// What it is: the command that it runs, or its address.
+pub fn McpServer.place_line(m: McpServer) -> str { "${if m.url.len() > 0 { "It is at" } else { "It runs" }}: ${m.command_line()}" }
+
 /// What the user has to know before allowing it, a line for each thing.
 /// `secrets` are the variables with the keys of the providers.
 pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = ["It runs: ${m.command_line()}"]
-    if m.env.len() > 0 {
+    let out: Vec<str> = [m.place_line()]
+    let given: view Vec<(str, str)> = if m.url.len() > 0 { m.headers } else { m.env }
+    if given.len() > 0 {
         let parts: Vec<str> = []
-        for e in m.env { parts.push(shown_variable(e.0, e.1)) }
+        for e in given { parts.push(shown_variable(e.0, e.1, m.url.len() > 0 || sounds_secret(e.0))) }
         out.push("With: ${std.text.join(parts, ", ")}")
     }
     let taken: Vec<str> = []
@@ -274,27 +312,54 @@ pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str>
         if secrets.contains(name) && !taken.contains(name) { taken.push(name.clone()) }
     }
     if taken.len() > 0 { out.push("It gets the key of a model provider: ${std.text.join(taken, ", ")}") }
-    if m.cwd.len() > 0 { out.push("In: ${one_line(short_path(m.cwd, home))}") }
+    if m.cwd.len() > 0 && m.url.len() == 0 { out.push("In: ${one_line(short_path(m.cwd, home))}") }
     if m.project.len() > 0 { out.push("It comes with the project, in ${one_line(short_path(m.file, home))}") }
-    out.push("It can do anything that you can on this computer, and the model decides when to use its tools")
+    out.push(if m.url.len() > 0 { "What the model asks it goes to that address, and the model decides what and when" } else { "It can do anything that you can on this computer, and the model decides when to use its tools" })
     out
 }
 
-/// A variable that a server gets, with its value as it is written, unless that looks like a key.
-priv fn shown_variable(name: str, value: str) -> str {
+priv fn sounds_secret(name: str) -> bool {
     let upper: str = std.text.upper(name)
-    let hidden: bool = false
-    for word in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL"] { if upper.contains(word) { hidden = true } }
-    if hidden && !value.contains("$${") { return "${one_line(name)} (its value is in the file)" }
+    for word in ["KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL", "COOKIE"] { if upper.contains(word) { return true } }
+    false
+}
+
+/// A variable or a header that a server gets, with its value as it is written. What may be a `secret` is
+/// not shown, but for the names of variables.
+priv fn shown_variable(name: str, value: str, secret: bool) -> str {
+    if secret && !only_names(value) { return "${one_line(name)} (its value is in the file)" }
     "${one_line(name)}=${shown_word(value)}"
+}
+
+/// Whether `value` is the name of a variable, with at most the word that says how it is a key.
+priv fn only_names(value: str) -> bool {
+    let rest: str = std.text.lower(value).trim().clone()
+    for word in ["bearer ", "basic ", "token "] { if rest.starts_with(word) { rest = rest[word.len()..].trim().clone() } }
+    rest.starts_with("$${") && find_at(rest, "}", 0) == .Some(rest.len() - 1) && !rest.contains(":-")
+}
+
+/// An address, without the keys that may be written in it.
+priv fn shown_address(url: str) -> str {
+    let flat: str = one_line(url)
+    let at: u64 = find_at(flat, "?", 0) ?? return flat
+    let parts: Vec<str> = []
+    let query: str = flat[at + 1..].clone()
+    for part in std.text.split(query, "&") {
+        let cut: u64 = find_at(part, "=", 0) ?? part.len()
+        parts.push(if cut < part.len() && sounds_secret(part[0..cut]) && !only_names(part[cut + 1..]) { "${part[0..cut]}=..." } else { part.clone() })
+    }
+    "${flat[0..at]}?${std.text.join(parts, "&")}"
 }
 
 /// The variables of the user that it names.
 priv fn McpServer.takes(m: McpServer) -> Vec<str> {
     let out: Vec<str> = []
-    let texts: Vec<str> = [m.command.clone(), m.cwd.clone()]
-    for a in m.args { texts.push(a.clone()) }
-    for e in m.env { texts.push(e.1.clone()) }
+    let texts: Vec<str> = if m.url.len() > 0 { [m.url.clone()] } else { [m.command.clone(), m.cwd.clone()] }
+    if m.url.len() == 0 {
+        for a in m.args { texts.push(a.clone()) }
+        for e in m.env { texts.push(e.1.clone()) }
+    }
+    for h in m.headers { texts.push(h.1.clone()) }
     for text in texts {
         let from: u64 = 0
         loop {
@@ -483,6 +548,18 @@ priv fn write_entries(mut w: std.json.Writer, old: std.json.Value, name: str, en
 priv fn McpServer.entry(m: McpServer) -> str {
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
+    if m.url.len() > 0 {
+        w.field_str("url", m.url)
+        if m.headers.len() > 0 {
+            w.key("headers")
+            w.begin_object()
+            for h in m.headers { w.field_str(h.0, h.1) }
+            w.end_object()
+        }
+        if m.about.len() > 0 { w.field_str("description", m.about) }
+        w.end_object()
+        return w.finish()
+    }
     w.field_str("command", m.command)
     if m.args.len() > 0 {
         w.key("args")
@@ -502,17 +579,21 @@ priv fn McpServer.entry(m: McpServer) -> str {
     w.finish()
 }
 
-/// A server that the user writes: `line` has its command and its arguments. `place` is the folder of the
-/// project that it is for, or "" for all of them. It starts in `here` when one of `line` is a file there,
+/// A server that the user writes: `words` has its command and its arguments, or its address, and then
+/// `given` is for its headers and not its variables. `place` is the folder of the
+/// project that it is for, or "" for all of them. It starts in `here` when one of `words` is a file there,
 /// and else where the others do.
-pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, env: Vec<(str, str)>, about: str, here: str) -> Result<McpServer, str> needs { std.sys.Fs } {
-    if words.len() == 0 { return .Err("It needs the command that starts it") }
-    if words[0].starts_with("http://") || words[0].starts_with("https://") { return .Err("pib can't use servers at an address yet, only programs that it starts here") }
+pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, given: Vec<(str, str)>, about: str, here: str) -> Result<McpServer, str> needs { std.sys.Fs } {
+    if words.len() == 0 { return .Err("It needs the command that starts it, or its address") }
+    let far: bool = is_address(words[0])
+    if far && words.len() > 1 { return .Err("An address has nothing after it") }
+    if far && address_problem(words[0]) is .Some(why) { return .Err("It can't be added: $why") }
+    for h in given { if far && !header_name(h.0) { return .Err("\"${one_line(h.0)}\" can't be the name of a header") } }
     if !good_name(name) { return .Err("The name can only have letters, digits, - and _, up to 64") }
     let args: Vec<str> = []
     for i in 1..words.len() { args.push(words[i].clone()) }
-    let m: McpServer = McpServer { name: name.clone(), command: words[0].clone(), args, env: env.clone(), about: one_line(about).trim().clone(), project: place.clone(), file: if place.len() > 0 { std.path.join(place, ".pib/mcp.json") } else { mcp_file(dir) }, state: .New }
-    if place.len() == 0 {
+    let m: McpServer = McpServer { name: name.clone(), command: if far { "" } else { words[0].clone() }, url: if far { words[0].clone() } else { "" }, args, env: if far { [] } else { given.clone() }, headers: if far { given.clone() } else { [] }, about: one_line(about).trim().clone(), project: place.clone(), file: if place.len() > 0 { std.path.join(place, ".pib/mcp.json") } else { mcp_file(dir) }, state: .New }
+    if place.len() == 0 && !far {
         for i in 0..words.len() {
             let word: str = words[i].clone()
             let path: bool = word.contains("/") || i > 0
@@ -522,6 +603,8 @@ pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, env: Vec<(str, 
     m.sha = sha_of(m.what_runs())
     .Ok(m)
 }
+
+fn is_address(text: str) -> bool { text.starts_with("http://") || text.starts_with("https://") }
 
 /// Writes `m` down and allows it, which the user has just said. Returns why it could not, or "".
 pub fn add_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock } {
@@ -673,8 +756,8 @@ test "a file of servers is read entry by entry" {
         std.sys.Fs.write_atomic("$dir/app/.pib/mcp.json", r#"{"mcpServers":{"b":{"enabled":true},"a":{"command":"ours"}}}"#)?
         let set: McpSet = mcp_set(dir, "/home/me", "")
         let seen: Vec<str> = []
-        for m in set.list { seen.push("${m.name}${match m.state { .On => "+", .New => "?", .Changed => "~", .Off => "-", .Remote => "@", .Wrong => "!" }}") }
-        assert std.text.join(seen, " ") == "a? b- c@ d! e e! f! g!" && set.problem == ""
+        for m in set.list { seen.push("${m.name}${match m.state { .On => "+", .New => "?", .Changed => "~", .Off => "-", .Wrong => "!" }}") }
+        assert std.text.join(seen, " ") == "a? b- c? d! e e! f! g!" && set.problem == ""
         assert set.list[0].limit_ms == 5000 && set.list[0].command_line() == "a 'x y'" && set.specs(ToolWish {}).len() == 0
         // What the project has goes first, and it turns one of the user's on.
         let ours: McpSet = mcp_set(dir, "/home/me", "$dir/app")
@@ -695,6 +778,14 @@ test "the file of servers keeps all that is not the one that changes" {
     let text: str = mcp_file_text(old, "b", r#"{"command":"new"}"#)
     assert text == "{\n  \"x\": 1,\n  \"mcpServers\": {\n    \"a\": {\n      \"command\": \"a\",\n      \"odd\": [\n        1\n      ]\n    },\n    \"b\": {\n      \"command\": \"new\"\n    }\n  }\n}\n"
     assert !mcp_file_text(old, "a", "").contains("odd") && mcp_file_text(old, "c", "{}").contains("\"c\": {}")
+}
+
+test "what may be a key is not shown" {
+    for (value, shown) in [("Bearer $${A}", "h='Bearer $${A}'"), ("$${A}", "h=$${A}"), ("abc", "h (its value is in the file)"), ("abc$${A}", "h (its value is in the file)"), ("$${A:-abc}", "h (its value is in the file)")] {
+        assert shown_variable("h", value, true) == shown
+    }
+    assert shown_variable("NODE_OPTIONS", "x", sounds_secret("NODE_OPTIONS")) == "NODE_OPTIONS=x"
+    assert shown_address("https://a.dev/mcp?tools=x&exaApiKey=abc&k_token=$${T}") == "https://a.dev/mcp?tools=x&exaApiKey=...&k_token=$${T}"
 }
 
 test "a command is split as a shell would" {

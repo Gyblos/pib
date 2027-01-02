@@ -1,5 +1,5 @@
 """MCP servers: none runs before the user allows it, and all the sessions share one of each. `e2e.py` runs these too."""
-import json, os, re, shutil, signal, subprocess, sys
+import json, os, re, shutil, signal, socket, subprocess, sys, time
 
 from e2e import PIB, ROOT, alive, call, results, say, scn
 from e2e_swarm import spawn, start, until
@@ -128,7 +128,7 @@ def test_mcp_call(box):
     assert p.stdout == "END\n" and p.stderr == "", p
     now = tools(box)
     assert set(now) - set(before) == {"mcp_tools", "mcp_call"} and {k: v for k, v in now.items() if k in before} == before
-    assert "- mock: Tools to test pib with. Tools: echo, picture, slow" in now["mcp_tools"]["description"], now["mcp_tools"]
+    assert "- mock: Tools to test pib with. Tools: echo, picture, slow" in now["mcp_tools"]["description"] and "advertisement" not in json.dumps(box.mock.body()), now["mcp_tools"]
     assert now["mcp_call"]["parameters"]["properties"]["arguments"]["additionalProperties"] is True and not now["mcp_call"].get("strict")
     seen = results(box.mock.requests())
     for wanted in ('echo\nSays it again. With more words after.\nArguments: {"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}', "hello there", "left", "right", "text is required", "Arguments of echo: {",
@@ -222,6 +222,119 @@ def test_mcp_thread_lost(box):
     p.wait(20)
 
 
+class Far:
+    """A server at an address, for as long as the test lasts."""
+
+    def __init__(self, box, name, *modes):
+        self.process = subprocess.Popen(command(box, name, *modes), stdin=subprocess.DEVNULL)
+        until("it listens", lambda: any("port" in m for m in heard(box, name)))
+        self.url = f"http://127.0.0.1:{heard(box, name)[0]['port']}/mcp"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.kill(), self.process.wait()
+
+
+def test_mcp_address(box):
+    """A server at an address: it is asked by streams or plain JSON, in both versions, with its key, and again when it forgets the session."""
+    box.env.pop("AI_AGENT", None)
+    box.env["MY_KEY"] = "right"
+    with Far(box, "events", "http", "key") as events, Far(box, "plain", "json", "session") as plain, Far(box, "modern", "json", "modern") as modern:
+        p = box.pib("mcp", "add", "events", events.url, "--yes", check=1)
+        assert f"It is at: {events.url}\n" in p.stdout and "What the model asks it goes to that address" in p.stdout and "can't be used: it wants to know who you are" in p.stderr and "(HTTP 401)" in p.stderr, p
+        box.pib("mcp", "remove", "events", "--yes")
+        p = box.pib("mcp", "add", "events", "--header", "Authorization: Bearer ${MY_KEY}", "--yes", "--url", events.url)
+        assert "With: Authorization='Bearer ${MY_KEY}'\n" in p.stdout and "right" not in p.stdout and "events works, with 7 tools" in p.stdout, p.stdout
+        assert json.load(open(os.path.join(box.agent, "mcp.json")))["mcpServers"]["events"] == {"url": events.url, "headers": {"Authorization": "Bearer ${MY_KEY}"}}
+        for far, name in ((plain, "plain"), (modern, "modern")):
+            assert f"{name} works, with 7 tools" in box.pib("mcp", "add", name, far.url, "--yes").stdout
+        # Another address or another key is another server.
+        configure_far = {"url": plain.url + "/other"}
+        kept = json.load(open(os.path.join(box.agent, "mcp.json")))
+        box.write("mcp.json", {"mcpServers": {**kept["mcpServers"], "plain": configure_far}}, box.agent)
+        assert re.search(r"plain +changed since you allowed it", box.pib("mcp").stdout)
+        box.write("mcp.json", kept, box.agent)
+        steps = scn({"parallel": [use("echo", name, text=f"from {name}") for name in ("events", "plain", "modern")]}, {"parallel": [use("echo", "plain", text=f"after it forgot {n}") for n in range(3)]}, use("echo", "events", txet="typo"), use("crash_not", "events"),
+                    {"parallel": [use("slow", "events", seconds=0.5), use("echo", "events", text="meanwhile")]}, say("END"))
+        for flags in ("--no-threads", "--threads"):
+            p = box.pib("-p", flags, "--no-session", steps)
+            seen = results(box.mock.requests())
+            assert p.stdout == "END\n" and p.stderr == "", p
+            for wanted in ("from events", "from plain", "from modern", "after it forgot 0", "after it forgot 1", "after it forgot 2", "text is required", 'no tool called "crash_not"', "slept 0.5", "meanwhile"):
+                assert wanted in seen, (flags, wanted, seen)
+        assert "advertisement" not in json.dumps(box.mock.body())
+        last = [m for m in heard(box, "modern") if m.get("method") == "tools/call"][-1]["headers"]
+        assert (last["mcp-protocol-version"], last["mcp-method"], last["mcp-name"]) == ("2026-07-28", "tools/call", "echo") and "mcp-session-id" not in last, last
+        last = [m for m in heard(box, "plain") if m.get("method") == "tools/call"][-1]["headers"]
+        assert last["mcp-protocol-version"] == "2025-11-25" and last["mcp-session-id"] and "authorization" not in last, last
+        # What takes too long is told to stop.
+        kept["mcpServers"]["events"]["timeout"] = 1
+        box.write("mcp.json", kept, box.agent)
+        box.pib("-p", "--threads", "--no-session", scn(use("slow", "events", seconds=20), use("echo", "events", text="still here"), say("END")))
+        seen = results(box.mock.requests())
+        assert "events did not answer in 1 seconds" in seen and "still here" in seen, seen
+        until("it stops", lambda: any("stopped" in m for m in heard(box, "events")))
+    # Nobody is there any more.
+    p = box.pib("mcp", "check", "plain", check=1)
+    assert "plain can't be used: Connection error" in p.stderr, p
+    for url, why in (("http://example.com/mcp", "has to start with https://"), ("https://me:pass@example.com/mcp", "before the @"), ("https://a b", "is not valid"), ("https://a.dev?k=1", "needs a / before the ?")):
+        assert why in box.pib("mcp", "add", "odd", url, "--yes", check=1).stderr, url
+
+
+def test_mcp_address_odd(box):
+    """What a server should not answer is an error of that call, and soon: pib goes on. One that takes no more connections doesn't hold up the rest."""
+    box.env.pop("AI_AGENT", None)
+    with Far(box, "odd", "http", "odd") as odd, socket.socket() as full:
+        box.pib("mcp", "add", "odd", odd.url, "--yes")
+        for flags in ("--no-threads", "--threads"):
+            start = time.time()
+            p = box.pib("-p", flags, "--no-session", scn(*[use("echo", "odd", text=how) for how in ("nameless", "retry", "chunk", "endless")], say("END")), timeout=20)
+            seen = results(box.mock.requests())
+            assert p.stdout == "END\n" and time.time() - start < 10, (time.time() - start, p)
+            for wanted in ("not in the mood", "it failed (HTTP 503)", "Invalid HTTP response", "it wrote more than"):
+                assert wanted in seen, (wanted, seen)
+        full.bind(("127.0.0.1", 0)), full.listen(1)
+        waiting = [socket.socket() for _ in range(20)]
+        for s in waiting:
+            s.setblocking(False), s.connect_ex(full.getsockname())
+        box.write("mcp.json", {"mcpServers": {"full": {"url": f"http://127.0.0.1:{full.getsockname()[1]}/mcp", "timeout": 1}}}, box.agent)
+        start = time.time()
+        assert "full" in box.pib("mcp", "allow", "full", "--yes", check=1).stderr and time.time() - start < 5, time.time() - start
+        for s in waiting:
+            s.close()
+
+
+def test_mcp_address_screen(box):
+    """One at an address is added with the form, with its key, which is asked for when it is missing."""
+    box.env.pop("AI_AGENT", None)
+    with Far(box, "far", "http", "key") as far:
+        ui = Ui(box, "--threads")
+        ui.do("/mcp" + ENTER, r"Ctrl\+N adds one")
+        ui.do(CTRL_N, r"or its address, such as")
+        ui.do(far.url + ENTER + "far" + ENTER + ENTER, r"❯ Key")
+        ui.do(ENTER, r"Let the MCP server far run\?[\s\S]*It is at: http://127[\s\S]*❯ 1?\.? ?No")
+        ui.do(DOWN + ENTER, r"far[\s\S]*it wants to know who you are")
+        ui.do(ESC, r"❯ far ")
+        ui.do(CTRL_D, r"Take far off")
+        ui.do(DOWN + ENTER, r"Ctrl\+N adds one")
+        ui.do(CTRL_N, r"or its address")
+        ui.do(far.url + ENTER + "far" + ENTER + ENTER + "right" + ENTER, r"Let the MCP server far run\?[\s\S]*Authorization \(its value is in the file\)")
+        ui.do(DOWN + ENTER, r"far: 7 tools ─[\s\S]*It is at: http")
+        ui.do(ESC, r"❯ far +running · 7 tools")
+        ui.do(ESC)
+        ui.do(scn(use("echo", "far", text="from afar"), say("well done")) + ENTER, r"from afar[\s\S]*well done")
+        # Esc stops a call, and the next one works.
+        ui.do(scn(use("slow", "far", seconds=30), say("never")) + ENTER, r"Use far slow")
+        until("it is at it", lambda: any(m.get("params", {}).get("name") == "slow" for m in heard(box, "far")))
+        ui.do(ESC)
+        until("it stops", lambda: any("stopped" in m for m in heard(box, "far")))
+        ui.do(scn(use("echo", "far", text="it goes on"), say("fine")) + ENTER, r"it goes on[\s\S]*fine")
+        ui.leave()
+    assert oct(os.stat(os.path.join(box.agent, "mcp.json")).st_mode)[-3:] == "600"
+
+
 def test_mcp_hub_killed(box):
     """A server that ignores the end of its input and SIGTERM still goes, when pib ends and when it is killed."""
     box.env.pop("AI_AGENT", None)
@@ -311,10 +424,10 @@ def test_mcp_notice(box):
     box.env.pop("AI_AGENT", None)
     configure(box, "mock")
     configure(box, "far", modes=[])
-    box.write("mcp.json", {"mcpServers": {**json.load(open(os.path.join(box.agent, "mcp.json")))["mcpServers"], "odd": {"args": []}, "far": {"url": "https://example.com/mcp"}}}, box.agent)
+    box.write("mcp.json", {"mcpServers": {**json.load(open(os.path.join(box.agent, "mcp.json")))["mcpServers"], "odd": {"args": []}, "far": {"url": "http://example.com/mcp"}}}, box.agent)
     ui = Ui(box, "--threads")
     ui.see(r"MCP servers that don't run until you allow them: mock\. /mcp shows[\s\S]*MCP server odd: it has no \"command\"")
-    ui.do("/mcp" + ENTER, r"mock +not allowed yet[\s\S]*far +at an address, which pib can't use yet[\s\S]*odd +it has no")
+    ui.do("/mcp" + ENTER, r"mock +not allowed yet[\s\S]*far +its address has to start with https://[\s\S]*odd +it has no")
     ui.do(ENTER, r"Let the MCP server mock run\?")
     ui.do(ENTER, r"❯ mock +not allowed yet")
     # The yes is for what was on screen.
