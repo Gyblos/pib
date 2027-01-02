@@ -22,6 +22,8 @@ pub struct McpTool {
     pub name: str
     pub about: str
     schema: str
+    /// The server says that it only looks, and changes nothing.
+    pub looks: bool = false
 }
 
 pub struct McpReply {
@@ -278,6 +280,21 @@ priv fn tools_found(tools: Vec<McpTool>, search: str) -> Vec<McpTool> {
     out
 }
 
+/// Those of its tools that the model may use, and the names of the rest.
+priv fn McpProcess.usable(p: McpProcess) -> (Vec<McpTool>, Vec<str>) {
+    let (out, rest): (Vec<McpTool>, Vec<str>) = ([], [])
+    for t in p.tools { if p.server.changes || t.looks { out.push(t.clone()) } else { rest.push(t.name.clone()) } }
+    (out, rest)
+}
+
+/// What the model is told when it looks for `search`.
+priv fn McpProcess.told(p: McpProcess, search: str) -> str {
+    let (tools, rest) = p.usable()
+    if rest.len() == 0 { return tools_told(p.server.name, tools, search) }
+    let about: str = "The user only lets you look in ${p.server.name}, so you can't use ${if rest.len() == 1 { "this one, which" } else { "these, which" }} may change things: ${brief(std.text.join(rest, ", "), 2000)}"
+    if tools.len() == 0 { about } else { "${tools_told(p.server.name, tools, search)}\n\n$about" }
+}
+
 /// What the model is told of the tools of a server, within the limits of what any tool gives.
 fn tools_told(server: str, tools: Vec<McpTool>, search: str) -> str { cut_answer(tools_in_full(server, tools, search)) }
 
@@ -317,7 +334,11 @@ pub fn McpServers.keep(mut c: McpServers, set: McpSet) needs { Sys } {
     for k in 0..c.all.len() {
         let there: bool = false
         for m in set.list {
-            if m.state == .On && m.name == c.all[k].server.name && m.sha == c.all[k].server.sha && m.project == c.all[k].server.project { there = true }
+            if m.state == .On && m.name == c.all[k].server.name && m.sha == c.all[k].server.sha && m.project == c.all[k].server.project {
+                there = true
+                // What the model may do with it counts at once.
+                c.all[k].server = m.clone()
+            }
         }
         if !there { c.end(k, "the user turned it off") }
     }
@@ -653,11 +674,15 @@ priv fn McpServers.advance(mut c: McpServers, k: u64) needs { Sys } {
         for a in asks {
             let one: McpAsk = a.clone()
             if one.id == 0 && one.tool.len() == 0 {
-                c.reply(one.key, tools_told(c.all[k].server.name, c.all[k].tools, one.about), false)
+                c.reply(one.key, c.all[k].told(one.about), false)
                 continue
             }
             if one.id == 0 && !c.all[k].tools.any({ t => t.name == one.tool }) {
-                c.reply(one.key, "${c.all[k].server.name} has no tool called \"${brief(one.tool, 80)}\".\n\n${tools_told(c.all[k].server.name, c.all[k].tools, "")}", true)
+                c.reply(one.key, "${c.all[k].server.name} has no tool called \"${brief(one.tool, 80)}\".\n\n${c.all[k].told("")}", true)
+                continue
+            }
+            if one.id == 0 && !c.all[k].server.changes && !c.all[k].tools.any({ t => t.name == one.tool && t.looks }) {
+                c.reply(one.key, "${one.tool} may change things, and the user only lets you look in ${c.all[k].server.name}. It has not been used. Only they can allow it: in /mcp, or with `pib mcp allow ${c.all[k].server.name} --changes`", true)
                 continue
             }
             if one.id == 0 {
@@ -863,7 +888,7 @@ priv fn McpServers.listed(mut c: McpServers, k: u64, result: std.json.Value, pro
             c.all[k].coming.push(McpTool { name, about: plain_text(j_str_or(t, "description", j_str_or(t, "title", ""))), schema: match t.get_view("inputSchema") {
                 .Some(s) => s.encode(),
                 .None => "{}",
-            } })
+            }, looks: t.get_view("annotations") is .Some(a) && j_bool_or(a, "readOnlyHint", false) })
         }
     }
     // An empty one is a cursor too. One that never ends is not followed for ever.

@@ -51,6 +51,10 @@ pub struct McpServer {
     /// What it said of itself when it was allowed: what it is for and its tools.
     pub says: str = ""
     pub tools: Vec<str> = []
+    /// Those of them that may change something, and whether the user lets the model use them. Without
+    /// that it can only look.
+    pub changers: Vec<str> = []
+    pub changes: bool = false
     pub state: McpState
     /// Why it can't run, when it is wrong.
     pub problem: str = ""
@@ -63,6 +67,8 @@ struct McpAllowed {
     sha: str
     says: str = ""
     tools: Vec<str> = []
+    changers: Vec<str> = []
+    changes: bool = false
 }
 
 /// The servers of a session.
@@ -153,6 +159,8 @@ priv fn McpServer.look_up(mut m: McpServer, allowed: Vec<McpAllowed>) {
         if a.sha == m.sha {
             m.says = a.says.clone()
             m.tools = a.tools.clone()
+            m.changers = a.changers.clone()
+            m.changes = a.changes
             if m.state == .New { m.state = .On }
         } else if m.state == .New { m.state = .Changed }
     }
@@ -428,7 +436,7 @@ priv fn read_allowed(dir: str) -> Result<Vec<McpAllowed>, str> needs { std.sys.F
     let out: Vec<McpAllowed> = []
     if doc.get_view("servers") is .Some(list) {
         for i in 0..j_len(list) {
-            if list.at_view(i) is .Some(v) { out.push(McpAllowed { name: j_str_or(v, "name", ""), project: j_str_or(v, "project", ""), sha: j_str_or(v, "sha256", ""), says: j_str_or(v, "says", ""), tools: text_list(v, "tools") ?? [] }) }
+            if list.at_view(i) is .Some(v) { out.push(McpAllowed { name: j_str_or(v, "name", ""), project: j_str_or(v, "project", ""), sha: j_str_or(v, "sha256", ""), says: j_str_or(v, "says", ""), tools: text_list(v, "tools") ?? [], changers: text_list(v, "changers") ?? [], changes: j_bool_or(v, "changes", false) }) }
         }
     }
     .Ok(out)
@@ -460,10 +468,13 @@ priv fn write_allowed(dir: str, list: Vec<McpAllowed>) -> str needs { std.sys.Fs
         if a.project.len() > 0 { w.field_str("project", a.project) }
         w.field_str("sha256", a.sha)
         if a.says.len() > 0 { w.field_str("says", a.says) }
-        w.key("tools")
-        w.begin_array()
-        for t in a.tools { w.str(t) }
-        w.end_array()
+        if a.changes { w.field_bool("changes", true) }
+        for (name, list) in [("tools", a.tools.clone()), ("changers", a.changers.clone())] {
+            w.key(name)
+            w.begin_array()
+            for t in list { w.str(t) }
+            w.end_array()
+        }
         w.end_object()
     }
     w.end_array()
@@ -480,26 +491,29 @@ priv fn save_private(path: str, text: str) -> str needs { std.sys.Fs } {
     }
 }
 
-/// From now on `m` runs, as it is. Returns why that can't be kept, or "".
-pub fn allow_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock } {
+/// From now on `m` runs, as it is, and the model can change things with it or only look. Returns why that can't be kept, or "".
+pub fn allow_mcp(dir: str, m: McpServer, changes: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
     change_allowed(dir, { mut list =>
         list.retain({ a => a.name != m.name || a.project != m.project })
-        list.push(McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone() })
+        list.push(McpAllowed { name: m.name.clone(), project: m.project.clone(), sha: m.sha.clone(), says: m.says.clone(), tools: m.tools.clone(), changers: m.changers.clone(), changes })
     })
 }
 
 /// Keeps what an allowed server says of itself, for the model to know what it is for before it runs.
-pub fn note_mcp(dir: str, m: McpServer, says: str, tools: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
-    let names: Vec<str> = []
+pub fn note_mcp(dir: str, m: McpServer, says: str, tools: Vec<McpTool>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let (names, changers): (Vec<str>, Vec<str>) = ([], [])
     for t in tools {
-        if names.len() < 200 { names.push(brief(one_line(t), 64)) }
+        if names.len() == 200 { break }
+        names.push(brief(t.name, 64))
+        if !t.looks { changers.push(brief(t.name, 64)) }
     }
-    if m.says == says && m.tools == names { return "" }
+    if m.says == says && m.tools == names && m.changers == changers { return "" }
     change_allowed(dir, { mut list =>
         for k in 0..list.len() {
             if list[k].name != m.name || list[k].project != m.project || list[k].sha != m.sha { continue }
             list[k].says = says.clone()
             list[k].tools = names.clone()
+            list[k].changers = changers.clone()
         }
     })
 }
@@ -634,9 +648,9 @@ pub fn new_mcp(dir: str, place: str, name: str, words: Vec<str>, given: Vec<(str
 fn is_address(text: str) -> bool { text.starts_with("http://") || text.starts_with("https://") }
 
 /// Writes `m` down and allows it, which the user has just said. Returns why it could not, or "".
-pub fn add_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock } {
+pub fn add_mcp(dir: str, m: McpServer, changes: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
     let why: str = change_mcp_file(m.file, m.name, m.entry())
-    if why.len() > 0 { why } else { allow_mcp(dir, m) }
+    if why.len() > 0 { why } else { allow_mcp(dir, m, changes) }
 }
 
 /// Takes `m` out of its file, and what was allowed of it.
@@ -725,15 +739,17 @@ priv fn mcp_line(m: McpServer) -> str {
     let line: str = "- ${m.name}"
     if about.ends_with(".") { about = about[0..about.len() - 1].clone() }
     if about.len() > 0 { line.push(": ${brief(about, 200)}") }
-    if m.tools.len() == 0 { return line }
+    let usable: Vec<str> = []
+    for t in m.tools { if m.changes || !m.changers.contains(t) { usable.push(t.clone()) } }
+    if usable.len() == 0 { return line }
     let shown: str = ""
     let n: u64 = 0
-    for t in m.tools {
+    for t in usable {
         if shown.len() + t.len() > 160 { break }
         shown.push("${if n > 0 { ", " } else { "" }}$t")
         n += 1
     }
-    line.push("${if about.len() > 0 { "." } else { ":" }} Tools: $shown${if n < m.tools.len() { " and ${m.tools.len() - n} more" } else { "" }}")
+    line.push("${if about.len() > 0 { "." } else { ":" }} Tools: $shown${if n < usable.len() { " and ${usable.len() - n} more" } else { "" }}")
     line
 }
 
@@ -799,9 +815,11 @@ test "a file of servers is read entry by entry" {
         let ours: McpSet = mcp_set(dir, "/home/me", "$dir/app")
         assert ours.list[0].command == "ours" && ours.list[0].project == "$dir/app" && ours.list[1].name == "b" && ours.list[1].state == .New
         // Allowing one says nothing of another with its name, and a change is seen without starting again.
-        assert allow_mcp(dir, set.list[0]) == "" && set.refresh() && !set.refresh()
+        assert allow_mcp(dir, set.list[0], false) == "" && set.refresh() && !set.refresh()
         assert set.list[0].state == .On && ours.refresh() && ours.list[0].state == .New
-        assert note_mcp(dir, set.list[0], "For this.", ["one", "two"]) == "" && set.refresh() && set.specs(ToolWish {})[0].description.ends_with("\n- a: For this. Tools: one, two")
+        assert note_mcp(dir, set.list[0], "For this.", [McpTool { name: "one", about: "", schema: "", looks: true }, McpTool { name: "two", about: "", schema: "", looks: true }, McpTool { name: "three", about: "", schema: "" }]) == "" && set.refresh() && set.specs(ToolWish {})[0].description.ends_with("\n- a: For this. Tools: one, two")
+        // With another answer it has all of them, and what it said of itself stays.
+        assert allow_mcp(dir, set.list[0], true) == "" && set.refresh() && set.specs(ToolWish {})[0].description.ends_with("Tools: one, two, three")
         assert set.specs(ToolWish { none: true }).len() == 0 && set.specs(ToolWish { excluded: ["mcp_*"] }).len() == 0
         std.sys.Fs.write_atomic("$dir/mcp-allowed.json", "{\"servers\":[")?
         assert set.refresh() && set.list.len() == 0 && set.problem.contains("is not a JSON object")

@@ -158,7 +158,7 @@ def test_mcp_signin(box):
         p = box.pib("mcp", "check", check=1)
         assert "wants the user to sign in, which only they can do: in /mcp, or with `pib mcp login door`" in p.stderr, p
         p = box.pib("mcp", "login", "door", "--yes")
-        assert f"You sign in to door at {gate.url}, and {gate.far.url[:-4]} gets what you allow." in p.stdout and "Signed in to door\n" in p.stdout and "door works, with 7 tools" in p.stdout, p
+        assert f"You sign in to door at {gate.url}, and {gate.far.url[:-4]} gets what you allow. It asks for: read, offline_access." in p.stdout and "Signed in to door\n" in p.stdout and "door works, with 7 tools" in p.stdout, p
         app, page, trade = gate.went("register")[0], gate.went("authorize")[0], gate.went("token")[0]
         assert app["client_name"] == "pib" and app["token_endpoint_auth_method"] == "none" and app["redirect_uris"] == [page["redirect_uri"]] and re.fullmatch(r"http://127\.0\.0\.1:\d+/callback", page["redirect_uri"]), app
         assert page["resource"] == trade["resource"] == gate.far.url and page["scope"] == "read offline_access" and page["client_id"] == trade["client_id"] == "app-1" and "client_secret" not in trade, (page, trade)
@@ -354,6 +354,8 @@ def test_mcp_signin_paste(box):
         t = box.term("mcp", "add", "again", gate.far.url)
         assert t.wait_for(r"Let the MCP server again run\?"), t.screen.text()
         t.send("y\r")
+        assert t.wait_for(r"Can the model also change things with again\?"), t.screen.text()
+        t.send("n\r")
         assert t.wait_for(r"wants the user to sign in[\s\S]*Your browser is opening this page[\s\S]*Signed in to again[\s\S]*again works, with 7 tools"), t.screen.text()
 
 

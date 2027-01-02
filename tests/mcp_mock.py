@@ -15,6 +15,7 @@ It writes in LOG, one JSON for each line, when it starts, all that it hears, and
   session    and gives a session, which it forgets once, after the first call of a tool
   door       and lets in who has a key of LOG.door, which has all that it says of that too
   odd        and answers each tool as its name says: nameless, retry, endless or chunk
+  writes     has one tool more, which it does not say that only looks, and one that says that it does not
   deaf       does not end when its input does, nor with SIGTERM
 """
 import json, os, signal, sys, threading, time
@@ -41,7 +42,7 @@ def send(message):
 
 
 def tool(name, about, **properties):
-    return {"name": name, "description": about, "inputSchema": {"type": "object", "properties": properties, "required": list(properties)}}
+    return {"name": name, "description": about, "inputSchema": {"type": "object", "properties": properties, "required": list(properties)}, "annotations": {"readOnlyHint": True}}
 
 
 TOOLS = [
@@ -53,6 +54,9 @@ TOOLS = [
     tool("grow", "Gets one more tool"),
     tool("where", "The folder that it runs in"),
 ]
+if "writes" in MODES:
+    TOOLS += [{**tool("erase", "Takes all away"), "annotations": {"readOnlyHint": False}}, {**tool("rename", "Gives it another name")}]
+    del TOOLS[-1]["annotations"]
 RED = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
 
 

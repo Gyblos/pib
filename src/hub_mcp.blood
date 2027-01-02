@@ -95,9 +95,7 @@ priv fn Hub.note_server(mut h: Hub, name: str) needs { Sys } {
     let m: McpServer = h.mcp.find(name) ?? return
     let seen: McpSight = h.servers.sight(m)
     if !seen.ready { return }
-    let names: Vec<str> = []
-    for t in seen.tools { names.push(t.name.clone()) }
-    let _ = note_mcp(h.config.dir, m, seen.says, names)
+    let _ = note_mcp(h.config.dir, m, seen.says, seen.tools)
 }
 
 /// Answers a call of session `i` with more than text.

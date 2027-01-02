@@ -54,6 +54,7 @@ priv fn mcp_choices(mut h: Hub, set: McpSet) -> Vec<Choice> needs { Sys } {
         } else if m.state == .Off {
             parts.push(mcp_state_text(m))
         } else { alert = mcp_state_text(m) }
+        if m.state == .On && m.changes { parts.push("can change things") }
         if m.project.len() > 0 { parts.push("of this project") }
         out.push(Choice { id: m.name.clone(), text: m.name.clone(), note: std.text.join(parts, " · "), alert, extra: "${m.about} ${m.command_line()}" })
     }
@@ -195,7 +196,8 @@ fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
 priv fn mcp_question(m: McpServer, home: str, secrets: Vec<str>) -> Picker {
     let q: Picker = new_picker("mcp-allow", if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }, [
         Choice { id: "no", text: "No" },
-        Choice { id: "yes", text: "Yes", note: "when it is needed, in every session" },
+        Choice { id: "look", text: "Yes, and the model only looks", note: "it can't use the tools that may change things" },
+        Choice { id: "change", text: "Yes, and the model can change things too" },
     ], "no")
     q.question = true
     q.body = m.warning(home, secrets)
@@ -205,8 +207,9 @@ priv fn mcp_question(m: McpServer, home: str, secrets: Vec<str>) -> Picker {
     q
 }
 
-/// The answer to the question of whether one runs, or is taken off.
-fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
+/// The answer to the question of whether one runs, or is taken off: `no`, or what it is.
+fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, answer: str) needs { Sys } {
+    let yes: bool = answer != "no"
     let parts: Vec<str> = if p.before == "new" { std.text.split(p.asked, "\n") } else { [] }
     if !yes {
         if p.before == "new" { ui.picker = .Some(mcp_form(parts[0], parts[1], parts[2], parts[3])) } else { open_mcp(mut ui, mut h, p.about) }
@@ -215,7 +218,7 @@ fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
     let why: str = ""
     if p.before == "new" {
         why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], key_headers(parts[3]), parts[2], h.threads[0].cwd) {
-            .Ok(m) => add_mcp(h.config.dir, m),
+            .Ok(m) => add_mcp(h.config.dir, m, answer == "change"),
             .Err(problem) => problem,
         }
     } else if h.mcp_now().find(p.about) is .Some(m) {
@@ -226,7 +229,7 @@ fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
             return
         }
         if p.kind == "mcp-remove" { why = leave_server(mut ui, h, m) }
-        if why.len() == 0 { why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m) } }
+        if why.len() == 0 { why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m, answer == "change") } }
     }
     if why.len() > 0 {
         ui_say(mut ui, BAD, "", why)
@@ -253,7 +256,8 @@ priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) needs { S
     let list: Vec<Choice> = []
     if m.state == .On {
         if seen.locked { list.push(Choice { id: "login", text: "Sign in", style: ACCENT, note: "in your browser" }) }
-        for t in seen.tools { list.push(Choice { id: "tool:${t.name}", text: one_line(t.name), note: first_sentence(t.about) }) }
+        for t in seen.tools { list.push(Choice { id: "tool:${t.name}", text: one_line(t.name), note: if m.changes || t.looks { first_sentence(t.about) } else { "" }, alert: if m.changes || t.looks { "" } else { "not for the model: may change things" } }) }
+        list.push(if m.changes { Choice { id: "look", text: "Only let it look", style: ACCENT, note: "the model can't use the tools that may change things" } } else { Choice { id: "change", text: "Let it change things", style: ACCENT, note: "the model can use all the tools" } })
         let signed: bool = has_grant(grants_file(h.config.dir), m.sign_in_key())
         if !seen.locked && !signed && !seen.ready && problem.len() > 0 && !m.keyed() { list.push(Choice { id: "login", text: "Sign in", style: ACCENT, note: "in your browser, if it lets you" }) }
         if signed { list.push(Choice { id: "logout", text: "Sign out", style: ACCENT, note: "ends what you allowed in the browser" }) }
@@ -265,6 +269,7 @@ priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) needs { S
     p.title = "${m.name}${if m.state == .Off { ", which is off" } else if seen.locked { ", which asks you to sign in" } else if seen.ready { ": ${plural(seen.tools.len(), "tool")}" } else if problem.len() == 0 { ", which is starting" } else { "" }}"
     p.body = [m.place_line()]
     if m.about.len() > 0 { p.body.push(m.about.clone()) }
+    if m.state == .On { p.body.push(if m.changes { "The model can change things with it" } else { "The model can only look" }) }
     p.warning = if seen.locked { "" } else { problem.clone() }
     p.help = "The model looks for the tool that it needs · Esc goes back"
 }
@@ -282,7 +287,7 @@ fn mcp_told(mut ui: Ui, mut h: Hub, name: str, data: std.json.Value) needs { Sys
 /// What the lists of this file do with the choice `id`. Returns whether the list stays open.
 fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sys } {
     if p.kind == "mcp-allow" || p.kind == "mcp-remove" {
-        mcp_answered(mut ui, mut h, p, id == "yes")
+        mcp_answered(mut ui, mut h, p, id)
         return false
     }
     let name: str = if p.kind == "mcp" { id.clone() } else { p.about.clone() }
@@ -294,6 +299,15 @@ fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sy
         }
         if m.state == .Wrong {
             p.warning = "${m.name}: ${m.problem}"
+            return true
+        }
+        look_inside(mut ui, mut h, name)
+        return false
+    }
+    if (id == "look" || id == "change") && m.state == .On {
+        let why: str = allow_mcp(h.config.dir, m, id == "change")
+        if why.len() > 0 {
+            p.warning = why
             return true
         }
         look_inside(mut ui, mut h, name)
@@ -346,7 +360,7 @@ fn mcp_signed(mut ui: Ui, mut h: Hub, name: str, failed: bool) needs { Sys } {
 
 /// One of the lists was left.
 fn mcp_left(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
-    if p.kind == "mcp-allow" || p.kind == "mcp-remove" { mcp_answered(mut ui, mut h, p, false) } else if p.kind != "mcp" { open_mcp(mut ui, mut h, p.about) }
+    if p.kind == "mcp-allow" || p.kind == "mcp-remove" { mcp_answered(mut ui, mut h, p, "no") } else if p.kind != "mcp" { open_mcp(mut ui, mut h, p.about) }
 }
 
 /// Tells which servers are there and don't run.

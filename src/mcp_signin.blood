@@ -277,7 +277,7 @@ priv fn SignIn.open_mcp_page(mut s: SignIn) needs { std.sys.Clock } {
     // Most services only give a key that can be renewed when they are asked to.
     if std.text.split_whitespace(s.mcp.scopes).contains("offline_access") { pairs.push(("prompt", "consent")) }
     let (at, there) = (origin_of(s.mcp.page), origin_of(s.mcp.place.url))
-    s.about = "You sign in to ${s.mcp.place.name} at $at${if at == there { "" } else { ", and $there gets what you allow" }}"
+    s.about = "You sign in to ${s.mcp.place.name} at $at${if at == there { "" } else { ", and $there gets what you allow" }}${if s.mcp.scopes.len() > 0 { ". It asks for: ${brief(one_line(std.text.join(std.text.split_whitespace(s.mcp.scopes), ", ")), 400)}" } else { "" }}"
     s.stage = .Browser
     s.wait_for_user()
     s.url = "${s.mcp.page}${if s.mcp.page.contains("?") { "&" } else { "?" }}${form(pairs)}"
