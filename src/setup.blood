@@ -82,7 +82,7 @@ pub fn open_or_create_session(o: Options, config: Config, cwd: str) -> (Session,
     }
     let named: str = named_session(o, config, cwd)?
     // A file given by its path may be empty, or not there yet.
-    let new: bool = o.session.len() > 0 && (session_text(named) ?? "").trim().len() == 0
+    let new: bool = o.session.len() > 0 && session_head(named) is .None && (session_text(named) ?? "").trim().len() == 0
     if new { fresh.file = named.clone() }
     if named.len() > 0 && !new { return open_existing(named)? }
     if id.len() > 0 { std.sys.Stdio.eprintln("Warning: No project session found with id '$id'; creating a new session with that id.") }

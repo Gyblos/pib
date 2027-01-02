@@ -354,6 +354,8 @@ priv fn bash_text(v: std.json.Value) -> str {
 /// A message of one of pi's own roles, or `.None` when `v` is an ordinary one.
 priv fn special_message(v: std.json.Value) -> Option<Message> {
     let role: str = j_str_or(v, "role", "user")
+    // Nearly all are one of these, and writing down each of them again takes longer than reading it.
+    if role == "user" || role == "assistant" || role == "toolResult" { return .None }
     let m: Message = Message { role: role.clone(), timestamp: j_u64_or(v, "timestamp", 0), raw: v.encode() }
     if role == "bashExecution" {
         m.content = [text_block(bash_text(v))]

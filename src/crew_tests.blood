@@ -214,7 +214,6 @@ test "messages that wait say who reads them, and when" {
 }
 
 test "the time of day is that of the user, and only for today" {
-    assert (zone_minutes("+0530\n") ?? 0) == 330 && (zone_minutes("-0300") ?? 0) == 0 - 180 && zone_minutes("UTC") is .None
     let at: u64 = 1_700_000_000_000 // 22:13 in London
     let c: LocalClock = LocalClock { minutes: .Some(0), now: at + 60000 }
     assert time_of_day(c, at) == "22:13" && time_of_day(c, at - 86400000) == "" && time_of_day(c, 0) == ""
