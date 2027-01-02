@@ -161,6 +161,8 @@ A native specialist starts in its caller's folder with fresh context. It can use
 
 Set `researchModel` and `verifyModel` in your **user** settings to exact `provider/model` names with an optional thinking level. Leave them unset to use the project's ordinary thread routing. An explicit model in the request takes precedence. An invalid configured route fails before a process starts. All roles share the hub's cost limit. The existing [sandbox plugin](../examples/plugins/sandbox.py) still selects the command environment, including Daytona.
 
+The lead starts with local inspection. It can ask a researcher to resolve an unknown dependency or a verifier to investigate a failed check. This is guidance to the model. The hub rejects a duplicate active specialist with the same parent, role and trimmed task, returning its id. To compare independent hypotheses, give each specialist a distinct question.
+
 ### Exchanging evidence
 
 Each author owns a single current publication. The hub supplies the identity. The following requests use `thread_pool`. Replace the receipt placeholder with the value returned by the watch.
@@ -178,6 +180,23 @@ Each author owns a single current publication. The hub supplies the identity. Th
 
 Saved conversations retain the latest publications, subscriptions and receipts through the thread ledger. Sessions without storage use memory only. Use `read` instead of `watch` when a finding is advisory. The external pi engine does not enforce native write checks.
 
+### Reviewing a specialist
+
+Use `evidence` for a structured finding. Its body is JSON encoded as a string. The hub requires six nonempty strings. Use an explicit unknown for an unresolved question. The hub checks the shape. The parent checks the claims against the code and runs any necessary tests.
+
+```json
+{"op":"evidence","author":"","revision":1,"receipt":"","body":"{\"cause\":\"Keys differ in case\",\"references\":\"index.py lookup()\",\"callers\":\"resolve()\",\"input\":\"lookup A with stored a\",\"expected\":\"match\",\"uncertainty\":\"Unicode untested\"}"}
+```
+
+After reading and acknowledging the current publication, only the delegating parent can record a decision. Use the same receipt and revision. For example, request a correction with the first call below. After the specialist publishes revision 2, read and acknowledge it before making the second call.
+
+```json
+{"op":"revise","author":"t1","revision":1,"receipt":"<first receipt>","body":"Check Unicode case folding."}
+{"op":"accept","author":"t1","revision":2,"receipt":"<second receipt>","body":"Verified against the regression test."}
+```
+
+A revision request sends feedback through ordinary thread mail. An identical retry leaves the recorded decision in place and sends no further message. If interrupted after recording the decision but before delivery, inspect the thread and use `thread_send` to follow up. Each new publication clears the decision. Acceptance is advisory and never closes a thread or substitutes for a test. Acknowledgment alone releases the watch gate. Existing free-text publications remain supported.
+
 ## The tools
 
 The model gets these tools:
@@ -185,7 +204,7 @@ The model gets these tools:
 | Tool | What it does |
 |---|---|
 | `thread_delegate` | Starts a native, read-only specialist with role `research` or `verify` and returns its id |
-| `thread_pool` | Publishes, lists, reads, watches and acknowledges versioned findings in this conversation |
+| `thread_pool` | Shares versioned findings and records a parent’s review |
 | `thread_spawn` | Starts a thread on a task. Accepts `name`, `model` (only [if you named one](#their-model)), `cwd`, `context` (`fresh`, or `fork` to copy the conversation), `worktree` and `question` ([whom it is for](#who-takes-a-question)) |
 | `thread_swarm` | Starts all the agents of a swarm and returns their reports. It only works when you [ask for one](#starting-a-swarm) |
 | `thread_grind` | Starts a [grind](#grinding) and returns how it went. It only works when you ask for it |

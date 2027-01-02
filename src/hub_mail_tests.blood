@@ -1293,3 +1293,48 @@ test "pool rejects impersonation, skipped revisions and conflicting replay" {
         close_test_hub(move h)
     }
 }
+
+test "specialist review binds the parent to one acknowledged revision and sends feedback only once" {
+    provide { std.sys.Host, std.os.Libc, Libcurl, Limits } {
+        let h: Hub = test_hub()
+        attach(mut h, 0)
+        let child: u64 = add_thread(mut h, "t1", "main", .Running)
+        h.threads[child].specialist = "research"
+        attach(mut h, child)
+        let peer: u64 = add_thread(mut h, "t2", "main", .Running)
+        attach(mut h, peer)
+        let (_, incomplete) = call_tool(mut h, child, "thread_pool", r#"{"op":"evidence","revision":1,"body":"{}"}"#)
+        assert incomplete && h.publications.len() == 0
+        let (_, bad) = call_tool(mut h, child, "thread_pool", r#"{"op":"evidence","revision":1,"body":"{\"cause\":\"case\",\"references\":\"x.py f\",\"callers\":\"g\",\"input\":\"A\",\"expected\":\"a\",\"uncertainty\":\"unknown\"}"}"#)
+        assert !bad
+        let (payload, _) = call_tool(mut h, 0, "thread_pool", r#"{"op":"read","author":"t1"}"#)
+        let receipt: str = said(payload, "receipt")
+        let ack: str = "{\"op\":\"ack\",\"author\":\"t1\",\"revision\":1,\"receipt\":\"$receipt\"}"
+        let revise: str = "{\"op\":\"revise\",\"author\":\"t1\",\"revision\":1,\"receipt\":\"$receipt\",\"body\":\"Check unicode\"}"
+        let (_, early) = call_tool(mut h, 0, "thread_pool", revise)
+        assert early
+        let _ = call_tool(mut h, peer, "thread_pool", ack)
+        let (_, foreign) = call_tool(mut h, peer, "thread_pool", revise)
+        assert foreign
+        let _ = call_tool(mut h, 0, "thread_pool", ack)
+        for _ in 0..2 {
+            let (_, failed) = call_tool(mut h, 0, "thread_pool", revise)
+            assert !failed
+        }
+        let messages: Vec<str> = sent(mut h, child)
+        assert messages.len() == 1 && messages[0].contains("Check unicode")
+        let (reviewed, _) = call_tool(mut h, 0, "thread_pool", r#"{"op":"read","author":"t1"}"#)
+        assert said(reviewed, "decision") == "revise"
+        let _ = call_tool(mut h, child, "thread_pool", r#"{"op":"publish","revision":2,"body":"corrected"}"#)
+        assert h.publications[0].decision.len() == 0
+        let (_, stale) = call_tool(mut h, 0, "thread_pool", revise)
+        assert stale
+        let next: str = short_hash("corrected")
+        let _ = call_tool(mut h, 0, "thread_pool", "{\"op\":\"ack\",\"author\":\"t1\",\"revision\":2,\"receipt\":\"$next\"}")
+        let (accepted, refused) = call_tool(mut h, 0, "thread_pool", "{\"op\":\"accept\",\"author\":\"t1\",\"revision\":2,\"receipt\":\"$next\"}")
+        assert !refused && said(accepted, "decision") == "accept"
+        let (_, conflict) = call_tool(mut h, 0, "thread_pool", "{\"op\":\"revise\",\"author\":\"t1\",\"revision\":2,\"receipt\":\"$next\",\"body\":\"again\"}")
+        assert conflict && h.publications[0].decision == "accept"
+        close_test_hub(move h)
+    }
+}

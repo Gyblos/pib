@@ -524,14 +524,23 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         answer(mut h, i, call_id, "That is this session", true)
         return
     }
+    if !can_deliver(mut h, i, t, call_id) { return }
+    send_to_thread(mut h, i, t, call_id, message, j_str_or(args, "question", ""), j_str_or(args, "mode", "steer"))
+}
+
+fn can_deliver(mut h: Hub, i: u64, t: u64, call_id: str) -> bool needs { Sys } {
     if h.tried(t) {
         answer(mut h, i, call_id, "That try is over and its folder is gone. thread_read tells what it did.", true)
-        return
+        return false
     }
     if h.homeless(t) {
         answer(mut h, i, call_id, "Not sent: $HOMELESS", true)
-        return
+        return false
     }
+    true
+}
+
+fn send_to_thread(mut h: Hub, i: u64, t: u64, call_id: str, message: str, question: str, mode: str) needs { Sys } {
     let sender: str = if h.threads[t].id == h.threads[i].parent {
         "your thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     } else if h.threads[i].id == h.threads[t].parent {
@@ -539,11 +548,11 @@ fn tool_send(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     } else {
         "thread \"${h.threads[i].name}\" (${h.threads[i].id})"
     }
-    if i == 0 { question_taken(mut h, t, false, j_str_or(args, "question", "")) }
+    if i == 0 { question_taken(mut h, t, false, question) }
     // Whoever sent it waits for an answer, whatever the user is talking about with it.
     h.threads[t].owes = true
     let body: str = "[Message from $sender]\n$message"
-    let behavior: str = if j_str_or(args, "mode", "steer") == "follow_up" { "followUp" } else { "steer" }
+    let behavior: str = if mode == "follow_up" { "followUp" } else { "steer" }
     let later: str = ""
     if h.threads[t].wait is .Some(_) {
         session_prompt(mut h, t, body, "steer")

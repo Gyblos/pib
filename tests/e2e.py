@@ -1719,10 +1719,15 @@ def test_conductor_resume(box):
     assert box.pib("-p", "--threads", main).stdout == "PAUSE\n"
     resume = scn(call("bash", command="touch blocked"),
                  call("thread_pool", op="ack", author="t1", revision=1, receipt="6yxu2x15iznyh", body=""),
+                 call("thread_pool", op="accept", author="t1", revision=1, receipt="6yxu2x15iznyh", body="checked"),
                  call("bash", command="echo yes > allowed"), say("RESUMED"))
     assert box.pib("-p", "--threads", "-c", resume).stdout == "RESUMED\n"
     assert not os.path.exists(os.path.join(box.work, "blocked"))
     assert box.read("allowed") == "yes\n"
+    inspect = scn(call("thread_pool", op="read", author="t1", revision=0, receipt="", body=""), say("SAVED"))
+    assert box.pib("-p", "--threads", "-c", inspect).stdout == "SAVED\n"
+    last = box.mock.requests()[-1]["toolResults"][-1]["text"]
+    assert '"decision":"accept"' in last and '"feedback":"checked"' in last, last
 
 
 def test_conductor_double_wait(box):

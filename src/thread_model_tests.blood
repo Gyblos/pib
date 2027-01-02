@@ -184,6 +184,8 @@ test "specialists use role models, respect depth and reject a missing route befo
         let (_, bad) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"research","task":"inspect","cwd":"/missing","worktree":true}"#)
         assert !bad && h.threads[1].model == "p/small" && h.threads[1].thinking == "low"
         assert h.threads[1].worktree.len() == 0 && h.threads[1].cwd == h.threads[0].cwd
+        let (existing, duplicate) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"research","task":" inspect "}"#)
+        assert duplicate && existing.contains("Already assigned") && h.threads.len() == 2
         h.options.max_depth = 0
         let (_, refused) = call_tool(mut h, 0, "thread_delegate", r#"{"role":"verify","task":"review","model":"p/big"}"#)
         assert refused && h.threads.len() == 2

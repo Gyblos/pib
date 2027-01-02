@@ -6,6 +6,8 @@ struct Publication {
     author: str
     revision: u64
     body: str
+    decision: str = ""
+    feedback: str = ""
     readers: Vec<str> = []
     subscribers: Vec<str> = []
 }
@@ -23,6 +25,10 @@ priv fn Publication.json(p: Publication, full: bool) -> str {
     w.field_str("id", "publication")
     w.field_str("author", p.author)
     w.field_u64("revision", p.revision)
+    if p.decision.len() > 0 {
+        w.field_str("decision", p.decision)
+        if full { w.field_str("feedback", p.feedback) }
+    }
     if full {
         w.field_str("receipt", short_hash(p.body))
         w.field_str("subscribers", std.text.join(p.subscribers, ","))
@@ -40,7 +46,12 @@ fn restore_publication(mut h: Hub, doc: std.json.Value) {
     if author.len() == 0 || body.len() == 0 || body.len() > 4096 || revision == 0 || j_str_or(doc, "receipt", "") != short_hash(body) { return }
     let seen: str = j_str_or(doc, "acknowledgedBy", "")
     let watching: str = j_str_or(doc, "subscribers", "")
+    let decision: str = j_str_or(doc, "decision", "")
+    let feedback: str = j_str_or(doc, "feedback", "")
+    if decision != "" && decision != "accept" && decision != "revise" { return }
+    if feedback.len() > 4096 || decision == "revise" && feedback.trim().len() == 0 { return }
     let p: Publication = Publication {
+        decision, feedback,
         author: author.clone(), revision, body,
         subscribers: if watching.len() == 0 { [] } else { std.text.split(watching, ",") },
         readers: if seen.len() == 0 { [] } else { std.text.split(seen, ",") },
@@ -71,7 +82,12 @@ fn tool_pool(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         return
     }
     let target: str = j_str_or(args, "author", "")
-    let j: u64 = if op == "publish" || target.len() == 0 { i } else { h.find(target) ?? h.threads.len() }
+    let publishing: bool = op == "publish" || op == "evidence"
+    if publishing && target.len() > 0 && target != actor {
+        answer(mut h, i, call_id, "Leave author empty to publish as $actor.", true)
+        return
+    }
+    let j: u64 = if publishing || target.len() == 0 { i } else { h.find(target) ?? h.threads.len() }
     if j >= h.threads.len() || target.len() > 0 && target != h.threads[j].id {
         answer(mut h, i, call_id, "Use an existing thread id. Only the author can publish.", true)
         return
@@ -84,18 +100,27 @@ fn tool_pool(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
     let revision: u64 = j_u64_or(args, "revision", 0)
     let k: u64 = h.slot_of(author) ?? h.publications.len()
     let latest: u64 = if k < h.publications.len() { h.publications[k].revision } else { 0 }
-    if op == "publish" {
+    if publishing {
         let body: str = j_str_or(args, "body", "")
         if body.trim().len() == 0 || body.len() > 4096 {
             answer(mut h, i, call_id, "Publish 1 to 4096 bytes.", true)
             return
+        }
+        if op == "evidence" {
+            let report: std.json.Value = j_parse(body) ?? .Null
+            for field in ["cause", "references", "callers", "input", "expected", "uncertainty"] {
+                if j_str_or(report, field, "").trim().len() == 0 {
+                    answer(mut h, i, call_id, "Evidence body needs a nonempty string for $field.", true)
+                    return
+                }
+            }
         }
         if latest > 0 && revision == latest && h.publications[k].body == body {
             answer(mut h, i, call_id, h.publications[k].json(false), false)
             return
         }
         if revision == 0 || revision != latest + 1 {
-            answer(mut h, i, call_id, "Revision conflict. Current revision: $latest", true)
+            answer(mut h, i, call_id, "Revision conflict for $actor. Current revision: $latest. Read it before changing it, then publish revision ${latest + 1}.", true)
             return
         }
         let p: Publication = Publication { author: author.clone(), revision, body }
@@ -113,12 +138,35 @@ fn tool_pool(mut h: Hub, i: u64, call_id: str, args: std.json.Value) needs { Sys
         }
         return
     }
-    if op == "ack" {
+    if op == "ack" || op == "accept" || op == "revise" {
         if latest == 0 || revision != latest || j_str_or(args, "receipt", "") != short_hash(h.publications[k].body) {
             answer(mut h, i, call_id, "Stale or missing receipt. Read the latest publication.", true)
             return
         }
-        if !h.publications[k].readers.contains(actor) {
+        if op != "ack" {
+            if i == j || h.threads[j].parent != actor || h.threads[j].specialist.len() == 0 || !h.publications[k].readers.contains(actor) {
+                answer(mut h, i, call_id, "Only the delegating parent can review an acknowledged specialist revision.", true)
+                return
+            }
+            let feedback: str = j_str_or(args, "body", "").trim()
+            if feedback.len() > 4096 || op == "revise" && feedback.len() == 0 {
+                answer(mut h, i, call_id, "Give a concrete revision request in body (up to 4096 bytes).", true)
+                return
+            }
+            if h.publications[k].decision.len() > 0 {
+                let same: bool = h.publications[k].decision == op && h.publications[k].feedback == feedback
+                answer(mut h, i, call_id, h.publications[k].json(false), !same)
+                return
+            }
+            if op == "revise" && !can_deliver(mut h, i, j, call_id) { return }
+            h.publications[k].decision = op.clone()
+            h.publications[k].feedback = feedback.clone()
+            save_publication(h, k)
+            if op == "revise" {
+                let message: str = "Revise publication $revision and publish revision ${revision + 1}. $feedback"
+                return send_to_thread(mut h, i, j, call_id, message, "", "steer")
+            }
+        } else if !h.publications[k].readers.contains(actor) {
             h.publications[k].readers.push(actor)
             save_publication(h, k)
         }
@@ -169,6 +217,13 @@ fn pending_publication(h: Hub, i: u64) -> str {
 /// Only the common task fields cross this boundary. A specialist cannot select a new
 /// folder, fork a conversation or ask for a worktree through undeclared arguments.
 fn delegate_specialist(mut h: Hub, i: u64, call_id: str, role: str, args: std.json.Value) needs { Sys } {
+    let task: str = j_str_or(args, "task", "").trim()
+    for t in h.threads {
+        if t.parent == h.threads[i].id && t.specialist == role && t.task == task && t.status.unfinished() {
+            answer(mut h, i, call_id, "Already assigned to ${t.id}. Use its report.", true)
+            return
+        }
+    }
     let route: str = if role == "research" { h.config.settings.research_model.clone() } else { h.config.settings.verify_model.clone() }
     let model: str = j_str_or(args, "model", "").trim()
     if model.len() == 0 && route.len() > 0 {
@@ -181,7 +236,7 @@ fn delegate_specialist(mut h: Hub, i: u64, call_id: str, role: str, args: std.js
     let w: std.json.Writer = std.json.Writer.new()
     w.begin_object()
     w.field_str("model", model)
-    w.field_str("task", j_str_or(args, "task", ""))
+    w.field_str("task", task)
     w.field_str("name", j_str_or(args, "name", role))
     w.end_object()
     start_assignment(mut h, i, call_id, j_parse(w.finish()) ?? .Null, role)

@@ -441,3 +441,22 @@ def test_swarm_shared_pool(box):
     assert box.pib("-p", "--threads", prompt, timeout=15).stdout == "END\n"
     seen = results(box.mock.requests())
     assert '"acknowledgedBy":"t2"' in seen and "author done" in seen and "reader done" in seen, seen
+
+
+def test_conductor_evidence_32(box):
+    """Each delegated researcher owns a distinct publication even in one parallel batch."""
+    import json
+    jobs = []
+    for i in range(32):
+        body = json.dumps(dict(cause="case mismatch", references=f"file{i}.py:f", callers="g",
+                               input="A", expected="a", uncertainty="untested"))
+        task = scn(call("thread_pool", op="evidence", revision=1, author="", receipt="", body=body),
+                   say(f"found {i}"))
+        jobs.append(call("thread_delegate", task=task, name=f"reader{i}", role="research", model=""))
+    box.write("batch.txt", scn({"parallel": jobs}, call("thread_wait"),
+                               call("thread_pool", op="list", author="", revision=0, receipt="", body=""), say("END")))
+    assert box.pib("-p", "--threads", "--max-threads", "32", "@batch.txt", timeout=60).stdout == "END\n"
+    rows = [json.loads(r["text"]) for q in box.mock.requests() for r in q["toolResults"]
+            if r["text"].startswith('[{"id":"publication"')]
+    assert rows and {p["author"] for p in rows[-1]} == {f"t{i}" for i in range(1, 33)}
+    assert len(rows[-1]) == 32 and all(p["revision"] == 1 for p in rows[-1])

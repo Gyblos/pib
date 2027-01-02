@@ -582,7 +582,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     if role.len() > 0 { tools.retain({ t => specialist_tool(t.name) }) }
     let system: str = build_system_prompt(o, config, cwd, tools)
     if role.len() > 0 {
-        system.push("\nYour role is read-only $role. Inspect source independently. Publish the evidence, paths and remaining uncertainty via thread_pool before your final report. Never claim to have run tests.")
+        system.push("\nYour role is read-only $role. Inspect source independently. Before reporting, use thread_pool op evidence, empty author and receipt, revision 1 then increment. Body is a JSON object encoded as text with nonempty strings: cause (against the requirement), references (file and symbol), callers, input (distinguishing case), expected, uncertainty. Mark unknowns explicitly. Never claim to have run tests.")
     }
     let settings: Settings = config.settings.clone()
     // A request already says what they do, and the prompt stays the same without them.
