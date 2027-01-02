@@ -212,15 +212,16 @@ def test_mcp_taken_back(box):
     add(box, "mock", "writes", "twice", "lazy", flags=["--write"])
     for flags in ("--no-threads", "--threads"):
         box.pib("mcp", "allow", "mock", "--yes", "--write")
-        count = len(starts(box))
+        count, asked = len(starts(box)), len(box.mock.requests())
         p = start(box, flags, "--no-session", scn(use("rename"), use("erase"), look("erase"), say("END")))
         until("it starts", lambda: len(starts(box)) > count)
         path = os.path.join(box.agent, "mcp-allowed.json")
         doc = json.load(open(path))
         del doc["servers"][0]["changes"], doc["servers"][0]["changers"]  # as an older one is, which can't say what each tool does
-        box.write("mcp-allowed.json", doc, box.agent)
+        # At once, as pib does: it reads the file meanwhile, and an empty one allows nothing.
+        os.replace(box.write("mcp-allowed.new", doc, box.agent), path)
         out, err = p.communicate(timeout=20)
-        seen = results(box.mock.requests())
+        seen = results(box.mock.requests()[asked:])
         assert out == "END\n" and called() == [] and "rename may change things" in seen and "erase may change things" in seen and 'No tool of mock has "erase"' not in seen, (flags, seen)
         # What each tool does is written down again.
         kept = json.load(open(path))["servers"][0]
