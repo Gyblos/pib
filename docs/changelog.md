@@ -2,11 +2,11 @@
 
 What changes for whoever uses pib, newest first. `pib docs changelog` prints it, and each [release](https://github.com/gilbertsahumada/pib/releases) has its part.
 
-## Unreleased
+## 0.1.4-alpha (2027-01-02)
 
 ### New
 
-- **MCP servers.** `pib mcp add exa https://mcp.exa.ai/mcp`, or `/mcp`, gives the model the tools of a server, after you allow it: one at an address, or a program that runs on your computer, as in `pib mcp add notion -- npx -y @notionhq/notion-mcp-server`. The model looks up the tools it needs, so a server adds one line to each request and not thousands of tokens, and all your threads share one process. Once a server has said which tools it has, you choose what the model can use: those that only read, all of them, or the ones that you pick. Those of Sentry, Notion, Linear and others like them open the page to sign in by themselves: `pib mcp add sentry https://mcp.sentry.dev/mcp`. ([#103](https://github.com/gilbertsahumada/pib/pull/103), [#105](https://github.com/gilbertsahumada/pib/pull/105), [#107](https://github.com/gilbertsahumada/pib/pull/107), [#108](https://github.com/gilbertsahumada/pib/pull/108), [how](mcp.md))
+- **MCP servers.** `pib mcp add exa https://mcp.exa.ai/mcp`, or `/mcp`, gives the model the tools of a server, after you allow it: one at an address, or a program that runs on your computer, as in `pib mcp add notion -- npx -y @notionhq/notion-mcp-server`. The model looks up the tools it needs, so a server adds one line to each request and not thousands of tokens, and all your threads share one process. Once a server has said which tools it has, you choose what the model can use: those that only read, all of them, or the ones that you pick. Those of Sentry, Notion, Linear and others like them open the page to sign in by themselves: `pib mcp add sentry https://mcp.sentry.dev/mcp`. ([#103](https://github.com/gilbertsahumada/pib/pull/103), [#105](https://github.com/gilbertsahumada/pib/pull/105), [#107](https://github.com/gilbertsahumada/pib/pull/107), [#108](https://github.com/gilbertsahumada/pib/pull/108), [#109](https://github.com/gilbertsahumada/pib/pull/109), [how](mcp.md))
 - **Keep what you use from outside at hand.** Drop a folder and pib offers to save it as a reference of the project, with when to use it. It comes first in `@`, and the model and its threads know where it is. `/references` has them all. ([#99](https://github.com/gilbertsahumada/pib/pull/99))
 - **Your agents can work in a sandbox.** With the plugin `sandbox`, their commands run in Docker, InstaBox or Daytona instead of on your computer, and the files come back to your folder. ([#104](https://github.com/gilbertsahumada/pib/pull/104))
 
@@ -16,6 +16,7 @@ What changes for whoever uses pib, newest first. `pib docs changelog` prints it,
 - A swarm with a file as the folder of one agent started the others and lost that one. Now none starts, and the model is told why. ([#101](https://github.com/gilbertsahumada/pib/pull/101))
 - `/max-cost` written as soon as pib opens was accepted for a model whose price is not known, and could not be kept. Now pib says so and goes back to the limit there was. ([#102](https://github.com/gilbertsahumada/pib/pull/102))
 - With a plugin that runs the commands, such as `sandbox`, a swarm said "tests pass in 2 of 8" when all eight had passed, and left out the files that their commands changed. ([#106](https://github.com/gilbertsahumada/pib/pull/106))
+- When you sign in from another machine, an address pasted at once could be shown in the terminal and lost. ([#109](https://github.com/gilbertsahumada/pib/pull/109))
 
 ## 0.1.3-alpha (2027-01-01)
 
