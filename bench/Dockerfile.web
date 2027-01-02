@@ -1,0 +1,16 @@
+# The machine where bench/web.py runs pib: the published program, and what the plugin `web` needs, which is compiled here.
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git libc6-dev libcurl4-openssl-dev procps python3 \
+    && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 node && mkdir /work && chown node /work
+ARG PIB_VERSION
+RUN cd /tmp && arch=$(uname -m | sed 's/aarch64/arm64/') && base=https://github.com/gilbertsahumada/pib/releases/download/v$PIB_VERSION \
+    && curl -fsSLO $base/pib-linux-$arch.tar.gz && curl -fsSLO $base/SHA256SUMS && grep "pib-linux-$arch" SHA256SUMS | sha256sum -c - \
+    && tar xzf pib-linux-$arch.tar.gz && mv "$(find . -name pib -type f | head -1)" /usr/local/bin/pib && rm -rf /tmp/*
+USER node
+ARG BLOOD_VERSION
+RUN curl -fsSL https://blood-lang.org/install.sh -o /tmp/install.sh && sh /tmp/install.sh --version "$BLOOD_VERSION" && rm /tmp/install.sh
+# The services are reached through bench/web.py, which has the keys.
+COPY --chown=node web.blood /home/node/web.blood
+RUN cd /home/node && sed -i 's#https://s.context.dev/#http://127.0.0.1:9000/search/#; s#https://r.context.dev/#http://127.0.0.1:9000/read/#' web.blood \
+    && PATH=$HOME/.blood/bin:$PATH PIB_AGENT_DIR=/home/node/context pib plugins allow web.blood --yes
+WORKDIR /work
