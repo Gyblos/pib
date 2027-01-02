@@ -1260,7 +1260,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         let own: bool = r.shells.len() > 0 || r.asks.len() > 0 || r.incoming.len() > 0 || r.asides.len() > 0
         let active: bool = agent.busy() || own
         let outside: bool = agent.waits_outside() && !own
-        let still: bool = sleeps && !active && agent.plugins_rest() is .Some(_)
+        let still: bool = sleeps && !active && !agent.servers.settles() && agent.plugins_rest() is .Some(_)
         let before: u64 = input.len()
         if !read_stdin(mut input, if active && !outside || still { 0 } else { 100000000 }) { eof = true }
         let quiet: bool = !eof && still && input.len() == before
@@ -1278,6 +1278,7 @@ pub fn run_rpc(o: Options, config: Config, cwd: str, watcher: std.sys.SignalWatc
         step_asides(mut r, mut agent, if agent.busy() { 0 } else { 10000000 })
         if r.incoming.len() > 0 { step_incoming(mut r, mut agent, 10000000) }
         agent.tend_plugins(0)
+        if !agent.busy() { agent.servers.settle() }
         if agent.busy() {
             publish(mut r, agent.step(if outside { 0 } else { 10000000 }))
         } else {

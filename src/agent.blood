@@ -326,6 +326,7 @@ fn spending_text(spent: f64, limit: f64, paid: Paid) -> str {
 /// Moves the run forward, waiting at most about `wait_ns`, and returns what happened.
 pub fn Agent.step(mut a: Agent, wait_ns: u64) -> Vec<Event> needs { Sys } {
     let wait: u64 = if a.events.len() > 0 { 0 } else { wait_ns }
+    if !(a.phase is .Tools) { a.servers.settle() }
     match a.phase {
         .Idle => {},
         .Opening => step_asks(mut a, wait),

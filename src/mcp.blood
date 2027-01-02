@@ -37,6 +37,8 @@ pub struct McpServer {
     /// Where it is, for one that does not run here, and what each request to it has.
     pub url: str = ""
     pub headers: Vec<(str, str)> = []
+    /// The app to sign in to it with, when the user has one.
+    pub app: McpApp = McpApp {}
     /// What it is for, in the words of the user.
     pub about: str = ""
     pub limit_ms: u64 = 60000
@@ -237,6 +239,13 @@ priv fn read_server(name: str, v: std.json.Value, file: str, project: str, home:
             }
         } else { m.problem = "\"headers\" has to be an object" }
     }
+    if v.get_view("oauth") is .Some(app) {
+        if app.is_object() {
+            m.app = McpApp { client: j_str_or(app, "clientId", ""), secret: j_str_or(app, "clientSecret", ""), port: j_u64_or(app, "callbackPort", 0), scope: one_line(j_str_or(app, "scope", "")) }
+            if m.app.secret.starts_with("!") { m.problem = "\"clientSecret\" runs a command (!...), which pib does not do: use $${NAME}" }
+            if m.app.port > 65535 { m.problem = "\"callbackPort\" has to be a port" }
+        } else { m.problem = "\"oauth\" has to be an object" }
+    }
     let way: str = j_str_or(v, "type", if m.url.len() > 0 { "http" } else { "stdio" })
     if !good_name(name) {
         m.problem = "its name can only have letters, digits, - and _, up to 64"
@@ -263,6 +272,9 @@ priv fn McpServer.what_runs(m: McpServer) -> str {
         for h in m.headers {
             w.str(h.0)
             w.str(h.1)
+        }
+        if m.app.client.len() > 0 || m.app.secret.len() > 0 || m.app.scope.len() > 0 {
+            for text in [m.app.client.clone(), m.app.secret.clone(), m.app.scope.clone()] { w.str(text) }
         }
         w.end_array()
         return w.finish()
@@ -307,6 +319,7 @@ pub fn McpServer.warning(m: McpServer, home: str, secrets: Vec<str>) -> Vec<str>
         for e in given { parts.push(shown_variable(e.0, e.1, m.url.len() > 0 || sounds_secret(e.0))) }
         out.push("With: ${std.text.join(parts, ", ")}")
     }
+    if m.url.len() > 0 && m.app.client.len() > 0 { out.push("You sign in to it with the app: ${one_line(m.app.client)}${if m.app.secret.len() > 0 { ", ${shown_variable("clientSecret", m.app.secret, true)}" } else { "" }}") }
     let taken: Vec<str> = []
     for name in m.takes() {
         if secrets.contains(name) && !taken.contains(name) { taken.push(name.clone()) }
@@ -351,10 +364,24 @@ priv fn shown_address(url: str) -> str {
     "${flat[0..at]}?${std.text.join(parts, "&")}"
 }
 
+/// Whether it has a key of its own, so that nobody signs in to it.
+pub fn McpServer.keyed(m: McpServer) -> bool { m.url.len() == 0 || m.headers.any({ h => std.text.ascii_lower_str(h.0.clone()) == "authorization" }) }
+
+/// What to sign in to, with the variables that it names. Those with one address and other names are
+/// signed in to apart, as for two accounts.
+pub fn McpServer.place(m: McpServer) -> McpPlace needs { std.sys.Env } {
+    let headers: Vec<(str, str)> = []
+    for h in m.headers { headers.push((h.0.clone(), header_text(with_variables(h.1)))) }
+    McpPlace { name: m.name.clone(), key: m.sign_in_key(), url: with_variables(m.url), headers, app: McpApp { client: with_variables(m.app.client), secret: with_variables(m.app.secret), port: m.app.port, scope: m.app.scope.clone() } }
+}
+
+/// Its entry in the file of sign-ins, or "" when it has none.
+pub fn McpServer.sign_in_key(m: McpServer) -> str needs { std.sys.Env } { if m.keyed() { "" } else { "${m.name} ${with_variables(m.url)}" } }
+
 /// The variables of the user that it names.
 priv fn McpServer.takes(m: McpServer) -> Vec<str> {
     let out: Vec<str> = []
-    let texts: Vec<str> = if m.url.len() > 0 { [m.url.clone()] } else { [m.command.clone(), m.cwd.clone()] }
+    let texts: Vec<str> = if m.url.len() > 0 { [m.url.clone(), m.app.client.clone(), m.app.secret.clone()] } else { [m.command.clone(), m.cwd.clone()] }
     if m.url.len() == 0 {
         for a in m.args { texts.push(a.clone()) }
         for e in m.env { texts.push(e.1.clone()) }
@@ -613,11 +640,20 @@ pub fn add_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock 
 }
 
 /// Takes `m` out of its file, and what was allowed of it.
-pub fn remove_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock } {
+pub fn remove_mcp(dir: str, m: McpServer) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let why: str = change_mcp_file(m.file, m.name, "")
     if why.len() > 0 { return why }
-    change_allowed(dir, { mut list => list.retain({ a => a.name != m.name || a.project != m.project }) })
+    let problem: str = change_allowed(dir, { mut list => list.retain({ a => a.name != m.name || a.project != m.project }) })
+    if problem.len() > 0 { return problem }
+    // Another one with its name doesn't get in with what was allowed to this.
+    match leave_mcp(dir, m) {
+        .Ok(_) => "",
+        .Err(why) => why,
+    }
 }
+
+/// Forgets the sign-in to `m`. Returns what there was of it, which the server has to be told too.
+pub fn leave_mcp(dir: str, m: McpServer) -> Result<Option<McpGrant>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } { take_grant(grants_file(dir), m.sign_in_key()) }
 
 /// Turns `m` on or off in its file.
 pub fn switch_mcp(m: McpServer, on: bool) -> str needs { std.sys.Fs, std.sys.Clock } {

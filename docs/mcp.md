@@ -1,6 +1,6 @@
 # MCP servers
 
-An [MCP](https://modelcontextprotocol.io) server gives the model tools for something else: Notion, a browser, a database. It may be a program that pib starts on your computer, or be at an address, as those of Exa and Firecrawl are.
+An [MCP](https://modelcontextprotocol.io) server gives the model tools for something else: Notion, a browser, a database. It may be a program that pib starts on your computer, or be at an address, as those of Exa, Firecrawl, Sentry, Notion and Linear are.
 
 ## Adding one
 
@@ -8,6 +8,7 @@ An [MCP](https://modelcontextprotocol.io) server gives the model tools for somet
 pib mcp add notion --env 'NOTION_TOKEN=${NOTION_TOKEN}' -- npx -y @notionhq/notion-mcp-server
 pib mcp add exa https://mcp.exa.ai/mcp
 pib mcp add firecrawl --header 'Authorization: Bearer ${FIRECRAWL_API_KEY}' https://mcp.firecrawl.dev/v2/mcp
+pib mcp add sentry https://mcp.sentry.dev/mcp
 ```
 
 Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and asks you once. If you say yes, it starts the server, says which tools it has, and the sessions that are open have them from their next message on.
@@ -18,9 +19,32 @@ Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and as
 | `pib mcp` | The same from a terminal |
 | `pib mcp check [name]` | Starts it and says which tools it has, or why it does not work |
 | `pib mcp allow <name>` | For one that is written down and has not been allowed |
+| `pib mcp login <name>`, `pib mcp logout <name>` | [Signs in](#signing-in) to one, and ends that |
 | `pib mcp off <name>`, `pib mcp on <name>` | Leaves it out for a while |
 | `pib mcp remove <name>` | Takes it off |
 | `pib --no-mcp` | None of them this time |
+
+## Signing in
+
+Some servers want to know who you are, as those of Sentry, Notion and Linear do. When you add one in a terminal, pib opens the page to sign in by itself. In `/mcp` it says that it asks you to sign in: Enter looks inside, and **Sign in** opens the page. `pib mcp login <name>` does the same at any time.
+
+pib says where you sign in, and who gets what you allow when that is another address. Allow only what you want the model to use: it decides when. If the browser is on another machine it can't come back by itself: copy the address that it ends at and paste it in pib.
+
+- **What you allowed is in `mcp-auth.json`**, which only you can read, and which `read` and `grep` don't show to the model. It goes to that server and to who renews it, and to nobody else.
+- **pib renews it by itself.** When the server does not want it any more, or a tool needs more than you allowed, the model hears that you have to sign in, and can't do that for you.
+- **`pib mcp logout`, or Sign out in `/mcp`, ends it**, here and at the service if it has a way to do that. Taking the server off does too.
+- **Two accounts of one service** are two servers with the same address and other names.
+
+pib registers itself as "pib" at each sign-in. Where only known apps can sign in, register one of your own that comes back to `http://127.0.0.1:8765/callback`, and write it in [the file](#the-file):
+
+```json
+"example": {
+  "url": "https://mcp.example.com/mcp",
+  "oauth": { "clientId": "my-app", "clientSecret": "${EXAMPLE_SECRET}", "callbackPort": 8765 }
+}
+```
+
+pib asks for all that the server says that it has, which may include changing things. `scope` in `oauth` asks for less: `"oauth": { "scope": "org:read" }`.
 
 ## Before you say yes
 
@@ -69,8 +93,8 @@ Without servers, pib sends and weighs the same as before.
 ```
 
 - `command` is one program, and `args` what comes after it. They are not a line for a shell.
-- `${NAME}` is the value of one of your variables, and `${NAME:-other}` has something for when there is none. It works in `command`, `args`, `env`, `cwd`, `url` and `headers`.
-- `url` is for one at an address, which speaks streamable HTTP, and `headers` is what each request to it has.
+- `${NAME}` is the value of one of your variables, and `${NAME:-other}` has something for when there is none. It works in `command`, `args`, `env`, `cwd`, `url`, `headers`, `clientId` and `clientSecret`.
+- `url` is for one at an address, which speaks streamable HTTP, `headers` is what each request to it has, and `oauth` is for [signing in](#signing-in) with an app of your own.
 - `timeout` is how many seconds a call may take, 60 if you don't say. A server that says how it is doing has more.
 - `enabled: false` leaves it out.
 
@@ -80,7 +104,7 @@ What you allowed is in `mcp-allowed.json`.
 
 ## What is missing
 
-- **Signing in** to a server in the browser. One that wants it says so when you add it. Those that take a key work.
+- **Signing in without a browser of yours**, as an app or a company does, and pi's `clientName`, `callbackUrl` and `clientRegistration`.
 - **The older kind of address** (`"type": "sse"`). Most of those servers also answer at one that ends in `/mcp`.
 - **Resources, prompts and `instructions`** of a server, and what it asks of you or of the model in the middle of a call. Only its tools.
 - **Values that run a command** (`"!command"`) in `env` and `headers`.

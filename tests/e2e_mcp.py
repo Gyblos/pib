@@ -243,7 +243,7 @@ def test_mcp_address(box):
     box.env["MY_KEY"] = "right"
     with Far(box, "events", "http", "key") as events, Far(box, "plain", "json", "session") as plain, Far(box, "modern", "json", "modern") as modern:
         p = box.pib("mcp", "add", "events", events.url, "--yes", check=1)
-        assert f"It is at: {events.url}\n" in p.stdout and "What the model asks it goes to that address" in p.stdout and "can't be used: it wants to know who you are" in p.stderr and "(HTTP 401)" in p.stderr, p
+        assert f"It is at: {events.url}\n" in p.stdout and "What the model asks it goes to that address" in p.stdout and "can't be used: it wants to know who the user is" in p.stderr and "(HTTP 401)" in p.stderr, p
         box.pib("mcp", "remove", "events", "--yes")
         p = box.pib("mcp", "add", "events", "--header", "Authorization: Bearer ${MY_KEY}", "--yes", "--url", events.url)
         assert "With: Authorization='Bearer ${MY_KEY}'\n" in p.stdout and "right" not in p.stdout and "events works, with 7 tools" in p.stdout, p.stdout
@@ -315,7 +315,7 @@ def test_mcp_address_screen(box):
         ui.do(CTRL_N, r"or its address, such as")
         ui.do(far.url + ENTER + "far" + ENTER + ENTER, r"❯ Key")
         ui.do(ENTER, r"Let the MCP server far run\?[\s\S]*It is at: http://127[\s\S]*❯ 1?\.? ?No")
-        ui.do(DOWN + ENTER, r"far[\s\S]*it wants to know who you are")
+        ui.do(DOWN + ENTER, r"far[\s\S]*it wants to know who the user is")
         ui.do(ESC, r"❯ far ")
         ui.do(CTRL_D, r"Take far off")
         ui.do(DOWN + ENTER, r"Ctrl\+N adds one")

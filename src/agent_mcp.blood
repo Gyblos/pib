@@ -3,11 +3,12 @@
 namespace pib;
 
 /// Gives the session the two tools when there are servers, under a hub or not.
-pub fn Agent.use_mcp(mut a: Agent, set: McpSet, under_hub: bool) {
+pub fn Agent.use_mcp(mut a: Agent, set: McpSet, under_hub: bool) needs { std.sys.Fs } {
     a.mcp = set.clone()
     a.mcp_here = !under_hub
     a.servers.secrets = a.settings.secret_env.clone()
     a.servers.proxy = a.settings.network.proxy.clone()
+    a.servers.grants = grants_file(set.dir)
     if under_hub {
         a.external.push(MCP_LOOK.clone())
         a.external.push(MCP_CALL.clone())

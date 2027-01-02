@@ -17,6 +17,7 @@ fn Hub.mcp_now(mut h: Hub) -> McpSet needs { Sys } {
         h.mcp = mcp_set(h.config.dir, h.config.home, place)
         h.servers.secrets = h.config.settings.secret_env.clone()
         h.servers.proxy = h.config.settings.network.proxy.clone()
+        h.servers.grants = grants_file(h.config.dir)
         h.servers.keep(h.mcp)
     } else if h.mcp.refresh() { h.servers.keep(h.mcp) }
     h.watch_mcps()
