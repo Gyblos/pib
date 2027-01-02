@@ -24,7 +24,7 @@ priv const PROTECTED: [str; 28] = [
 ]
 
 /// The files with keys and sign-ins.
-priv const SECRETS: [str; 2] = ["auth.json", "mcp-auth.json"]
+priv fn secret_files() -> Vec<str> { ["auth.json", "mcp-auth.json"] }
 
 /// A protected path, as what is left of it below the closest part that exists. That part is
 /// compared by identity, so that another spelling of it, or a hard link, is still the same.
@@ -192,19 +192,20 @@ priv fn protected_among(path: str, dirs: Vec<str>, names: Vec<str>) -> str needs
     ""
 }
 
-/// Whether `path` is there and is surely not the file `name` of any of `dirs`, nor in a folder of that
-/// name. The system follows the links on the way to them; when one of them is a link itself, or `path`
+/// Whether `path` is there and is surely none of the files `names` of any of `dirs`, nor in a folder of such
+/// a name. The system follows the links on the way to them; when one of them is a link itself, or `path`
 /// is not there, it takes a closer look.
-priv fn other_file(path: str, dirs: Vec<str>, name: str) -> bool needs { std.sys.Fs } {
+priv fn other_file(path: str, dirs: Vec<str>, names: Vec<str>) -> bool needs { std.sys.Fs } {
     let target: std.sys.Stat = identity(path) ?? return false
     let missing: bool = false
     for k in 0..dirs.len() {
         if k > 0 && dirs[k] == dirs[k - 1] { continue }
-        let place: str = child(dirs[k], name)
-        if identity(place) is .Some(kept) {
-            if !(kept.kind is .File) || target.kind is .Symlink || kept.inode == target.inode && kept.dev == target.dev && kept.inode_hi == target.inode_hi { return false }
-        } else {
-            missing = true
+        for name in names {
+            if identity(child(dirs[k], name)) is .Some(kept) {
+                if !(kept.kind is .File) || target.kind is .Symlink || kept.inode == target.inode && kept.dev == target.dev && kept.inode_hi == target.inode_hi { return false }
+            } else {
+                missing = true
+            }
         }
     }
     if !missing { return true }
@@ -212,7 +213,8 @@ priv fn other_file(path: str, dirs: Vec<str>, name: str) -> bool needs { std.sys
     let (at, links) = trace_links(absolute_here(path))
     links.push(at)
     for way in links {
-        if fold(way).contains(name) { return false }
+        let plain: str = fold(way)
+        for name in names { if plain.contains(name) { return false } }
     }
     true
 }
@@ -224,11 +226,8 @@ priv fn config_dirs(home: str) -> Vec<str> needs { std.sys.Env } {
 /// Why `read` and `grep` don't show `absolute` to the model, or "": what it reads goes to the
 /// provider and stays in the session, and keys and sign-ins have no business in either.
 pub fn refused_read(path: str, absolute: str, home: str) -> str needs { std.sys.Fs, std.sys.Env } {
-    let secret: bool = false
-    for name in SECRETS {
-        if !other_file(absolute, config_dirs(home), name) && protected_among(absolute, config_dirs(home), [name.clone()]).len() > 0 { secret = true }
-    }
-    if !secret { return "" }
+    let (dirs, names) = (config_dirs(home), secret_files())
+    if other_file(absolute, dirs, names) || protected_among(absolute, dirs, names).len() == 0 { return "" }
     "Refusing to read $path: it has the keys and sign-ins that pib uses, which are not shown to the model."
 }
 
@@ -240,7 +239,7 @@ pub fn secrets_below(folder: str, home: str) -> Vec<str> needs { std.sys.Fs, std
     let out: Vec<str> = []
     for dir in config_dirs(home) {
         // The file may be a link to one kept elsewhere: neither place is shown.
-        for name in SECRETS {
+        for name in secret_files() {
             for place in [std.path.join(real_path(dir), name), real_path(std.path.join(dir, name))] {
                 if place.starts_with(root) { out.push(fold(place[root.len()..])) }
             }
