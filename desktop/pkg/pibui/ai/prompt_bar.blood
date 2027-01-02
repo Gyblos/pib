@@ -1,0 +1,125 @@
+/// The composer bar: the frame around a prompt, not the prompt itself.
+///
+/// Beautiful UI's `Prompt Bar` is an input with `@` sources, `/` commands, a model picker and
+/// dictation. The text field belongs to the caller — it owns the words, the caret and the IME, and
+/// it decides what `@` and `/` open — so this primitive is only the bar around it: the attach
+/// button, the text as it stands (or a placeholder when it is empty), the model chip, the Enter
+/// hint and the send button. It refuses to hold state: `text` and `focused` arrive as values and
+/// the border is a pure function of them, so a focused bar is one rebuild and no timer.
+namespace pibui.ai;
+
+/// The silhouette of the bar: a rounded rectangle, or a pill for a one-line ask.
+@derive(Copy, Eq)
+pub enum PromptShape { Rounded, Pill }
+
+/// The bar around a prompt. `attach`, `pick_model` and `send` are the three things it can ask of
+/// the caller; the editable field itself is the caller's node, not this one.
+pub fn prompt_bar<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    text: str,
+    model: str,
+    shape: PromptShape,
+    focused: bool,
+    move send: Msg,
+    move pick_model: Msg,
+    move attach: Msg,
+) {
+    let radius: f32 = match shape {
+        .Rounded => 10.0
+        .Pill => 18.0
+    }
+    // The border is the only thing `focused` changes, and it settles rather than snaps.
+    let box: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.raised)
+        border: .Some(pibui.over(p.raised, p.accent, if focused { 0.34 } else { 0.0 }))
+        border_w: 1.0
+        radius: radius
+        pad: ui.Insets.xy(14.0, 10.0)
+        transition: .Curve(motion.SETTLE.enter)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, style: box }, |mut v| {
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let clip: ui.StyleId = v.style(ui.Style {
+                radius: pibui.corners().sm
+                hover_bg: .Some(p.overlay)
+                transition: .Curve(motion.SWIFT.enter)
+            })
+            v.col("attach", ui.Box {
+                w: .Fixed { pt: 24.0 }
+                h: .Fixed { pt: 24.0 }
+                align: .Center
+                justify: .Center
+                style: clip
+            }, |mut v| {
+                v.on_click(move attach)
+                pibui.icon(mut v, "i", pibui.Icon.Clip, 13.0, p.faint)
+            })
+            if text.len() == 0u64 {
+                pibui.text(mut v, "text", "Escribí un mensaje…", p.faint, pibui.sizes().body)
+            } else {
+                pibui.text(mut v, "text", text, p.text, pibui.sizes().body)
+            }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            let chip: ui.StyleId = v.style(ui.Style {
+                bg: .Some(p.surface)
+                hover_bg: .Some(p.overlay)
+                radius: pibui.corners().sm
+                pad: ui.Insets.xy(7.0, 3.0)
+                transition: .Curve(motion.SWIFT.enter)
+            })
+            v.row("model", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center, style: chip }, |mut v| {
+                v.on_click(move pick_model)
+                pibui.icon(mut v, "i", pibui.Icon.Command, 10.0, p.muted)
+                pibui.text(mut v, "t", model, p.muted, pibui.sizes().small)
+            })
+            pibui.kit.kbd(mut v, "kbd", "↵", p.skin())
+            let send_st: ui.StyleId = v.style(ui.Style {
+                bg: .Some(p.accent)
+                hover_bg: .Some(pibui.over(p.accent, p.on_accent, 0.18))
+                radius: 7.0
+                transition: .Curve(motion.SWIFT.enter)
+            })
+            v.col("send", ui.Box {
+                w: .Fixed { pt: 26.0 }
+                h: .Fixed { pt: 26.0 }
+                align: .Center
+                justify: .Center
+                style: send_st
+            }, |mut v| {
+                v.on_click(move send)
+                pibui.icon(mut v, "i", pibui.Icon.ArrowUp, 13.0, p.on_accent)
+            })
+        })
+    })
+}
+
+/// Live field. Keep the field ID stable as text changes and the send action becomes available.
+pub fn prompt_input<Msg>(
+    mut v: ui.View<Msg>, key: str, p: pibui.Palette, placeholder: str, context: str,
+    field: ui.TextField, change: |move ui.FieldChange| -> Msg, move submit: Msg,
+) {
+    let ready: bool = std.text.trim(field.value).len() > 0
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(if ready { pibui.over(p.border, p.accent, 0.5) } else { p.subtle })
+        border_w: 1.0
+        radius: 16.0
+        pad: ui.Insets.xy(16.0, 12.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: st }) { mut v =>
+        let plain = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 14.0 }, bg: .Some(ui.Color.clear()), border_w: 0.0 })
+        v.text_field("field", placeholder, field, ui.FieldSpec { h: .Fixed(24.0), style: plain }, change)
+        v.row("footer", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+            pibui.icon(mut v, "scope", pibui.Icon.Folder, 14.0, p.muted)
+            pibui.text(mut v, "context", context, p.muted, 12.0)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            if ready {
+                pibui.button(mut v, "send", "Enviar ↵", p, pibui.ButtonKind.Primary, pibui.Size.Sm, move submit)
+            } else {
+                pibui.kit.kbd(mut v, "enter", "↵", p.skin())
+            }
+        }
+    }
+}

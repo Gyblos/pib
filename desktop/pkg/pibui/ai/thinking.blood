@@ -1,0 +1,83 @@
+/// The reasoning trace: a header that opens into the steps an agent took.
+///
+/// Beautiful UI calls this `Thinking`. It refuses to be a transcript: each step is one line — a
+/// state dot, an icon in the state's ink, a label and the state's word — and the whole tree is a
+/// pure function of `open` and `now_ms`. The app owns the toggle and the clock.
+namespace pibui.ai;
+
+/// One step of a reasoning trace: the icon of what it did, its label, and how it went.
+pub struct ThinkStep {
+    pub icon: pibui.Icon
+    pub label: str
+    pub state: AiState
+}
+
+/// Whether any step is still running: the header trades its chevron for a loader then.
+fn think_running(steps: [ThinkStep]) -> bool {
+    for i in 0..steps.len() {
+        if steps[i].state == .Running { return true }
+    }
+    false
+}
+
+/// One step as a row: dot, icon, label, and the state's word as a stamp at the right edge.
+fn think_row<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, s: ThinkStep, now_ms: u64) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }, |mut v| {
+        state_dot(mut v, "dot", s.state, p, 6.0, now_ms)
+        pibui.icon(mut v, "ic", s.icon, 11.0, AiState.ink(s.state, p))
+        pibui.text(mut v, "lb", s.label, p.muted, pibui.sizes().small)
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        stamp(mut v, "wd", AiState.words(s.state), p)
+    })
+}
+
+/// An expandable reasoning trace. `toggle` is the app's message for opening and closing it; while
+/// any step runs, the chevron becomes an orbit loader.
+pub fn thinking<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    title: str,
+    steps: [ThinkStep],
+    open: bool,
+    now_ms: u64,
+    move toggle: Msg,
+) {
+    let n: u64 = steps.len()
+    let running: bool = think_running(steps)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+        let hst: ui.StyleId = v.style(ui.Style {
+            pad: ui.Insets.xy(6.0, 5.0)
+            radius: pibui.corners().md
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(p.raised)
+            transition: .Curve(motion.SWIFT.enter)
+        })
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: hst }, |mut v| {
+            v.on_click(move toggle)
+            if running {
+                loading(mut v, "lead", p, .Orbit, 12.0, now_ms)
+            } else {
+                pibui.icon(mut v, "lead", if open { pibui.Icon.ChevronDown } else { pibui.Icon.ChevronRight }, 12.0, p.muted)
+            }
+            pibui.text(mut v, "title", title, p.text, pibui.sizes().body)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            stamp(mut v, "count", "${n}", p)
+        })
+        if open {
+            // The body glides open: it rises 6 pt and fades in, and what follows moves by FLIP.
+            let bst: ui.StyleId = v.style(ui.Style {
+                animate: true
+                fade_enter: true
+                enter_dy: 6.0
+                transition: .Curve(motion.SNAP.enter)
+                pad: ui.Insets { left: 20.0, top: 2.0, right: 6.0, bottom: 4.0 }
+            })
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: bst }, |mut v| {
+                for i in 0..n {
+                    think_row(mut v, "s${i}", p, steps[i], now_ms)
+                }
+            })
+        }
+    })
+}

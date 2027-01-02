@@ -1,0 +1,120 @@
+namespace demo;
+
+test "an answer writes itself one word per tick" {
+    let e: Entry = replying(["Hola,", "mundo."])
+    assert e.writing()
+    assert e.text == ""
+    assert e.rest.len() == 2
+    e.step()
+    assert e.text == "Hola,"
+    assert e.at == 1
+    assert e.writing()
+    e.step()
+    assert e.text == "Hola, mundo."
+    assert !e.writing()
+}
+
+test "a finished answer is not written again" {
+    let e: Entry = Entry { who: .Pib, text: "ya está" }
+    assert !e.writing()
+    e.step()
+    assert e.text == "ya está"
+}
+
+test "a clock counts seconds and then minutes" {
+    assert clock(40000) == "40s"
+    assert clock(60000) == "1m 0s"
+    assert clock(125000) == "2m 5s"
+}
+
+test "money keeps three cents" {
+    assert money(4) == "$0.004"
+    assert money(1031) == "$1.031"
+}
+
+test "every phase has words and a colour role" {
+    assert Phase.words(.Working) == "trabajando"
+    assert Phase.words(.Asking) == "necesita de vos"
+}
+
+fn demo_state() -> State {
+    State { now: 120000, projects: seed(120000) }
+}
+
+test "sending restores focus to the composer under the all row" {
+    let s: State = demo_state()
+    s.field.set("Hola")
+    let effect: Effect = reduce(mut s, .Submit)
+    assert effect == .Focus
+    let measure: ui.Id = ui.key("root").child("all").child("center").child("measure")
+    assert field_key() == measure.child("foot").child("box").child("field")
+    assert s.field.value == ""
+}
+
+test "cleanup approval survives project navigation and cannot run twice" {
+    let s: State = demo_state()
+    let before: u64 = s.chat().len()
+    assert pending_cleanup(s) is .Some
+    let _ = reduce(mut s, .Diff)
+    let _ = reduce(mut s, .Approve)
+    assert !s.show_diff
+    let _ = reduce(mut s, .Pick { i: 1 })
+    let _ = reduce(mut s, .Pick { i: 0 })
+    assert pending_cleanup(s) is .None
+    assert s.projects[0].threads[3].phase == .Ready
+    let _ = reduce(mut s, .Approve)
+    assert s.chat().len() == before + 1
+}
+
+test "diff toggles inline without changing the thread filter" {
+    let s: State = demo_state()
+    let _ = reduce(mut s, .Tab { i: 1 })
+    let _ = reduce(mut s, .Diff)
+    assert s.show_diff
+    assert s.tab == 1
+    let _ = reduce(mut s, .Diff)
+    assert !s.show_diff
+    let _ = reduce(mut s, .Diff)
+    let _ = reduce(mut s, .Pick { i: 1 })
+    assert !s.show_diff
+    assert s.tab == 1
+}
+
+test "project reply announces exactly the one thread opened" {
+    let s: State = demo_state()
+    let _ = reduce(mut s, .Pick { i: 2 })
+    s.field.set("Revisá la guía")
+    let _ = reduce(mut s, .Submit)
+    assert s.projects[2].threads.len() == 1
+    assert s.projects[2].threads[0].chat[0].text == "Revisá la guía"
+    for i in 0..12 { let _ = reduce(mut s, .Tick) }
+    assert s.chat()[2].text == "Anotado. Abrí un hilo para tu pedido."
+}
+
+test "rejecting cleanup closes the preview and prevents a late approval" {
+    let s: State = demo_state()
+    let before: u64 = s.chat().len()
+    let _ = reduce(mut s, .Diff)
+    let _ = reduce(mut s, .Reject)
+    let _ = reduce(mut s, .Approve)
+    assert !s.show_diff
+    assert pending_cleanup(s) is .None
+    assert s.projects[0].threads[3].phase == .Stopped
+    assert s.chat().len() == before + 1
+    assert s.chat()[before].text == "Cancelé la limpieza. Dejé dist/ intacto."
+}
+
+test "tool details toggle and stay scoped to the conversation" {
+    let s: State = demo_state()
+    let _ = reduce(mut s, .Tools { i: 4 })
+    assert s.expanded_tools is .Some
+    let _ = reduce(mut s, .Tools { i: 4 })
+    assert s.expanded_tools is .None
+    let _ = reduce(mut s, .Tools { i: 4 })
+    let _ = reduce(mut s, .Into { i: 0 })
+    assert s.expanded_tools is .None
+    let _ = reduce(mut s, .Back)
+    let _ = reduce(mut s, .Tools { i: 4 })
+    let _ = reduce(mut s, .Pick { i: 1 })
+    assert s.expanded_tools is .None
+}

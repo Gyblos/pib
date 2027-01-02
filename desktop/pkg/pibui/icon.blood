@@ -1,0 +1,31 @@
+/// An icon, drawn as strokes from `icons.blood`: no font, no atlas, any size.
+namespace pibui;
+
+/// An icon, drawn as strokes in the ink you give it. It scales with `size`, so the same shape is
+/// sharp at 12 pt in a chip and at 32 pt in a gallery.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, i: Icon, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { paint_icon(mut c, i, size, ink) })
+}
+
+fn paint_icon(mut c: ui.canvas.Ctx, i: Icon, size: f32, ink: ui.Color) {
+    if size <= 0.0 { return }
+    let s: f32 = size / 24.0
+    let st: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+        width: 1.5 * s
+        ink
+        caps: ui.CAP_ROUND
+    }
+    let (first, count): (u32, u64) = icon_runs(i)
+    for r in 0..count {
+        let run: Run = icon_run(first.to_u64() + r)
+        for k in 1..run.n.to_u64() {
+            let a: u64 = (run.at.to_u64() + k - 1) * 2
+            let b: u64 = (run.at.to_u64() + k) * 2
+            c.line(
+                ui.canvas.Pt { x: icon_point(a) * s, y: icon_point(a + 1) * s },
+                ui.canvas.Pt { x: icon_point(b) * s, y: icon_point(b + 1) * s },
+                st,
+            )
+        }
+    }
+}

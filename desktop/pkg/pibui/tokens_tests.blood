@@ -1,0 +1,73 @@
+namespace pibui;
+
+/// Reading an optional colour, so an assertion is one comparison and not a match.
+fn or(c: Option<ui.Color>, fallback: ui.Color) -> ui.Color {
+    match c {
+        .Some(x) => x
+        .None => fallback
+    }
+}
+
+test "the two tones share neither paper nor ink" {
+    assert black().bg != blood().bg
+    assert black().text != blood().text
+    assert black().accent != blood().accent
+    assert tone_name(.Black) == "Black"
+    assert tone_name(.Blood) == "Blood"
+    assert tone_other(.Black) == .Blood
+    assert tone_other(.Blood) == .Black
+}
+
+test "the bridge to ui.theme keeps every role it has" {
+    let p: Palette = blood()
+    let t: ui.Theme = to_ui_theme(p)
+    assert t.bg == p.bg
+    assert t.surface == p.surface
+    assert t.border == p.border
+    assert t.text == p.text
+    assert t.muted == p.muted
+    assert t.subtle == p.subtle
+    assert t.accent == p.accent
+}
+
+test "a primary sits on the accent, a ghost on nothing" {
+    let p: Palette = black()
+    let primary: ui.Style = button_style(p, .Primary, .Md)
+    let ghost: ui.Style = button_style(p, .Ghost, .Md)
+    assert or(primary.bg, ui.Color.clear()) == p.accent
+    assert or(primary.color, ui.Color.clear()) == p.on_accent
+    assert or(ghost.bg, p.text) == ui.Color.clear()
+    assert or(ghost.color, ui.Color.clear()) == p.muted
+}
+
+test "hover and pressed are derived from the ground, never copied from it" {
+    let p: Palette = black()
+    let s: ui.Style = button_style(p, .Primary, .Md)
+    let ground: ui.Color = or(s.bg, p.text)
+    let hover: ui.Color = or(s.hover_bg, ground)
+    let pressed: ui.Color = or(s.pressed_bg, ground)
+    assert hover != ground
+    assert pressed != ground
+    assert hover != pressed
+}
+
+test "a badge is a tint of its own colour, so one palette entry gives a whole badge" {
+    let p: Palette = blood()
+    let ok: ui.Style = badge_style(p, .Ok)
+    assert or(ok.bg, p.ok) != p.surface
+    assert or(ok.color, ui.Color.clear()) == p.ok
+}
+
+test "a size changes the box, not the colour" {
+    let p: Palette = black()
+    let sm: ui.Style = button_style(p, .Secondary, .Sm)
+    let md: ui.Style = button_style(p, .Secondary, .Md)
+    assert sm.bg == md.bg
+    assert sm.pad != md.pad
+}
+
+test "space is one grid" {
+    assert space(0) == 0.0
+    assert space(1) == 4.0
+    assert space(4) == 16.0
+}

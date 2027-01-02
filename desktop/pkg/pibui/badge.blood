@@ -1,0 +1,29 @@
+/// The badge: a tint of one ink, for state that is worth three words or fewer.
+namespace pibui;
+
+@derive(Copy, Eq)
+pub enum BadgeTone { Neutral, Accent, Ok, Warn, Danger }
+
+/// A badge's style: a tint of its own colour, so one palette entry gives a whole badge.
+pub fn badge_style(p: Palette, tone: BadgeTone) -> ui.Style {
+    let ink: ui.Color = match tone {
+        .Neutral => p.muted
+        .Accent => p.accent
+        .Ok => p.ok
+        .Warn => p.warn
+        .Danger => p.danger
+    }
+    ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        radius: corners().sm
+        bg: .Some(tint(p, ink))
+        color: .Some(ink)
+        font: ui.Font { size_pt: sizes().small }
+        transition: .Curve(motion.SNAP.enter)
+    }
+}
+
+pub fn badge<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette, tone: BadgeTone, move msg: Msg) {
+    let st: ui.StyleId = v.style(badge_style(p, tone))
+    v.button_styled(key, label, st, move msg)
+}

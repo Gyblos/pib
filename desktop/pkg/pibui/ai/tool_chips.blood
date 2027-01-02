@@ -1,0 +1,65 @@
+/// Tool calls and code edits as compact chips: what ran, and how it went.
+///
+/// Beautiful UI calls these `Tool Chips`. A chip refuses to be a log line: it is one hug row — an
+/// icon in the state's ink, a label, and either a loader or the elapsed time — so a turn can carry
+/// a dozen of them without becoming a wall of text.
+namespace pibui.ai;
+
+/// One tool call or code edit: what it was, its state, and how long it took.
+pub struct ToolCall {
+    pub icon: pibui.Icon
+    pub label: str
+    pub state: AiState
+    pub ms: u64
+}
+
+/// One chip: the icon in the state's ink, the label, and a loader while running or the elapsed
+/// time once it is not.
+pub fn tool_chip<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, call: ToolCall, now_ms: u64) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.raised)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().md
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: st }, |mut v| {
+        pibui.icon(mut v, "ic", call.icon, 11.0, AiState.ink(call.state, p))
+        pibui.text(mut v, "lb", call.label, p.text, pibui.sizes().small)
+        if call.state == .Running {
+            loading(mut v, "spin", p, .Dots, 8.0, now_ms)
+        } else {
+            stamp(mut v, "ms", elapsed(0u64, call.ms), p)
+        }
+    })
+}
+
+/// A hug row of chips. Empty means no row at all, so a turn with no tools leaves no gap.
+pub fn tool_chips<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, calls: [ToolCall], now_ms: u64) {
+    if calls.len() == 0u64 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        for i in 0..calls.len() {
+            tool_chip(mut v, "c${i}", p, calls[i], now_ms)
+        }
+    })
+}
+
+/// The count line under a row of chips: how many tools ran and how many messages they answer.
+pub fn tool_summary<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, calls: u64, messages: u64) {
+    let tools: str = if calls == 1u64 { "herramienta" } else { "herramientas" }
+    let msgs: str = if messages == 1u64 { "mensaje" } else { "mensajes" }
+    pibui.text(mut v, key, "${calls} ${tools} · ${messages} ${msgs}", p.faint, pibui.sizes().small)
+}
+
+/// Keep consecutive tool calls together and expose their details on demand.
+@inline
+pub fn tool_group<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, summary: str, expanded: bool, move toggle: Msg, details: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("summary", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            pibui.icon(mut v, "shell", pibui.Icon.Terminal, 14.0, p.muted)
+            pibui.button(mut v, "toggle", summary, p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move toggle)
+            pibui.icon(mut v, "caret", if expanded { pibui.Icon.ChevronDown } else { pibui.Icon.ChevronRight }, 12.0, p.muted)
+        }
+        if expanded { details(mut v) }
+    }
+}

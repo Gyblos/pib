@@ -1,0 +1,95 @@
+/// The diff table: an agent's proposed edits sweeping through tabular data.
+///
+/// Beautiful UI calls this `Diff Table`. A cell wears the ink of its change and a removed cell wears
+/// a ground, so a reader sees what moved without reading every value. It refuses to sort, to page and
+/// to edit: the caller owns the rows, the widths and the clock, and a table whose widths do not match
+/// its header renders nothing rather than half a table.
+namespace pibui.ai;
+
+/// What happened to a cell.
+@derive(Copy, Eq)
+pub enum CellChange { Same, Added, Removed, Changed }
+
+/// One cell: its text and what happened to it.
+pub struct DiffCell { pub text: str, pub change: CellChange }
+
+/// One row of the table: its cells, in the order of the header.
+pub struct DiffRow { pub cells: [DiffCell] }
+
+/// The ink of a change. `Same` is the text ink, because an untouched cell is not news.
+fn diff_ink(p: pibui.Palette, change: CellChange) -> ui.Color {
+    match change {
+        .Same => p.text
+        .Added => p.ok
+        .Removed => p.danger
+        .Changed => p.warn
+    }
+}
+
+/// The ground of a cell: only a removed cell wears one, so the eye finds the gaps first.
+fn diff_cell_ground(p: pibui.Palette, change: CellChange) -> ui.Style {
+    if change == .Removed {
+        ui.Style {
+            bg: .Some(pibui.tint(p, p.danger))
+            radius: 3.0
+            pad: ui.Insets.xy(4.0, 1.0)
+        }
+    } else {
+        ui.Style {}
+    }
+}
+
+/// One cell in its fixed-width column.
+fn diff_cell<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, cell: DiffCell, w: f32) {
+    let ground: ui.StyleId = v.style(diff_cell_ground(p, cell.change))
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(diff_ink(p, cell.change))
+        font: ui.Font { size_pt: pibui.sizes().small }
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, style: ground }, |mut v| {
+        v.text("t", cell.text, ink)
+    })
+}
+
+/// The header of the table: one fixed-width column per title, in the label voice.
+fn diff_head<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, head: [str], widths: [f32]) {
+    let st: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.faint)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.4 }
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+        for j in 0..head.len() {
+            v.col("h${j}", ui.Box { w: .Fixed { pt: widths[j] }, h: .Hug }, |mut v| {
+                v.text("t", head[j], st)
+            })
+        }
+    })
+}
+
+/// The table. `widths` must name one width per title; when it does not, nothing is rendered.
+pub fn diff_table<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, title: str, head: [str], rows: [DiffRow], widths: [f32]) {
+    if widths.len() != head.len() { return }
+    let n: u64 = rows.len()
+    let count: str = "${n} filas"
+    v.col(key, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+        v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.text(mut v, "t", title, p.text, pibui.sizes().body)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            stamp(mut v, "n", count, p)
+        })
+        diff_head(mut v, "head", p, head, widths)
+        for i in 0..n {
+            v.row("r${i}", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                let cells: u64 = rows[i].cells.len()
+                let cols: u64 = head.len()
+                let m: u64 = if cells < cols { cells } else { cols }
+                for j in 0..m {
+                    diff_cell(mut v, "c${j}", p, rows[i].cells[j], widths[j])
+                }
+            })
+            if i + 1u64 < n {
+                pibui.rule(mut v, "rule${i}", p)
+            }
+        }
+    })
+}

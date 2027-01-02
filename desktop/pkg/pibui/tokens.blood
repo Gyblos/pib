@@ -1,0 +1,151 @@
+/// The tokens: one palette as data, and the scales everything is measured with.
+///
+/// This is the piece that `ui.kit` is missing. `ui.kit` takes `ui.tokens.Theme`, an enum of two
+/// palettes whose colours are `const` tables, so a control can only be dark or light. Here a
+/// palette is a struct the app builds, which is what makes a house style possible at all.
+namespace pibui;
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// A named theme. The gallery draws both of them at once.
+@derive(Copy, Eq)
+pub enum Tone { Black, Blood }
+
+/// Every colour role the app draws with. It mirrors `ui.tokens`' vocabulary — surfaces from the
+/// window down to a card, inks from loud to quiet — and adds what an agent needs: a selection,
+/// a ground for code, and the three states of a run.
+@derive(Copy)
+pub struct Palette {
+    pub bg: ui.Color
+    pub sunken: ui.Color
+    pub surface: ui.Color
+    pub raised: ui.Color
+    pub overlay: ui.Color
+    pub border: ui.Color
+    pub subtle: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub ok: ui.Color
+    pub warn: ui.Color
+    pub danger: ui.Color
+    pub link: ui.Color
+    pub selection: ui.Color
+    pub code: ui.Color
+}
+
+/// The theme of the terminal: black paper, one red that is never a background.
+pub fn black() -> Palette {
+    Palette {
+        bg: rgb(0x0c0c0d)
+        sunken: rgb(0x08080a)
+        surface: rgb(0x131315)
+        raised: rgb(0x1b1b1e)
+        overlay: rgb(0x24242a)
+        border: rgb(0x2e2e34)
+        subtle: rgb(0x3d3d44)
+        text: rgb(0xe4e4e6)
+        muted: rgb(0x9c9ca2)
+        faint: rgb(0x75757c)
+        accent: rgb(0xdc1f3a)
+        on_accent: rgb(0xffffff)
+        ok: rgb(0x8fe0c0)
+        warn: rgb(0xf3cf7c)
+        danger: rgb(0xff5e5e)
+        link: rgb(0x93baed)
+        selection: rgb(0x7d1128)
+        code: rgb(0x101012)
+    }
+}
+
+/// The theme of the blood: the same ladder over a warm paper, so a red can be a ground.
+pub fn blood() -> Palette {
+    Palette {
+        bg: rgb(0x140e10)
+        sunken: rgb(0x0f0a0c)
+        surface: rgb(0x1c1316)
+        raised: rgb(0x251a1e)
+        overlay: rgb(0x2e2026)
+        border: rgb(0x452b34)
+        subtle: rgb(0x5a3944)
+        text: rgb(0xe9dcd9)
+        muted: rgb(0xa8969c)
+        faint: rgb(0x6e5a64)
+        accent: rgb(0xff4258)
+        on_accent: rgb(0x120c0e)
+        ok: rgb(0x8fe0c0)
+        warn: rgb(0xf3cf7c)
+        danger: rgb(0xff6b6b)
+        link: rgb(0xd3b3e0)
+        selection: rgb(0x7a1c33)
+        code: rgb(0x180f12)
+    }
+}
+
+pub fn tone_palette(t: Tone) -> Palette {
+    match t {
+        .Black => black()
+        .Blood => blood()
+    }
+}
+
+pub fn tone_name(t: Tone) -> str {
+    match t {
+        .Black => "Black"
+        .Blood => "Blood"
+    }
+}
+
+pub fn tone_other(t: Tone) -> Tone {
+    match t {
+        .Black => .Blood
+        .Blood => .Black
+    }
+}
+
+/// One 4 pt grid: `space(4)` is 16 pt. No control carries a magic number.
+pub fn space(n: u64) -> f32 { n.to_f32() * 4.0 }
+
+@derive(Copy)
+pub struct Corners {
+    pub sm: f32
+    pub md: f32
+    pub lg: f32
+}
+
+pub fn corners() -> Corners { Corners { sm: 4.0, md: 6.0, lg: 10.0 } }
+
+@derive(Copy)
+pub struct Sizes {
+    pub small: f32
+    pub body: f32
+    pub title: f32
+    pub display: f32
+}
+
+pub fn sizes() -> Sizes { Sizes { small: 11.5, body: 13.0, title: 16.0, display: 22.0 } }
+
+/// The bridge to `ui`'s own theme: what a window fill or a default ink wants. `ui.run` opens a
+/// window with `ui.tokens.Theme`, so this is how our palette reaches the parts of `ui` that ask.
+pub fn to_ui_theme(p: Palette) -> ui.Theme {
+    ui.Theme {
+        bg: p.bg
+        surface: p.surface
+        border: p.border
+        text: p.text
+        muted: p.muted
+        subtle: p.subtle
+        accent: p.accent
+    }
+}
+
+/// Hover and pressed are derived, never authored: one lever moves every control.
+pub fn over(base: ui.Color, toward: ui.Color, amount: f32) -> ui.Color {
+    ui.Color.over_srgb(base, toward, amount)
+}
+
+/// A quiet tint of a colour over a surface. This is how a badge gets its background without a
+/// second entry in the palette.
+pub fn tint(p: Palette, c: ui.Color) -> ui.Color { over(p.surface, c, 0.16) }

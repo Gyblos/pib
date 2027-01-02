@@ -1,0 +1,80 @@
+/// The command palette: a query, the hits it leaves, and the one row that is active.
+///
+/// Beautiful UI's `Search` is a field that filters as you type. Filtering is the caller's job — it
+/// owns the query, the list and the active index — and this primitive only renders those three
+/// things: the query row with its Esc hint, a hairline, and one row per hit, or an empty state
+/// when nothing matched. It refuses to match, to sort and to remember the last query, so the same
+/// card serves a command palette, a file finder and a jump-to-thread.
+namespace pibui.ai;
+
+/// One match: the icon, the title, and the hint that rides at the end of the row.
+pub struct Hit {
+    pub icon: pibui.Icon
+    pub title: str
+    pub hint: str
+}
+
+/// The palette card. `query` is shown as typed (or as a placeholder), `hits` are rendered in the
+/// order given, and `active` is the row that keeps the raised ground; `pick(i)` is sent on click.
+pub fn search_palette<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    query: str,
+    hits: [Hit],
+    active: u64,
+    pick: |u64| -> Msg,
+) {
+    let card: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().lg
+        pad: ui.Insets.all(10.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card }, |mut v| {
+        v.row("query", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.icon(mut v, "i", pibui.Icon.Search, 13.0, p.faint)
+            if query.len() == 0u64 {
+                pibui.text(mut v, "q", "Buscá un comando…", p.faint, pibui.sizes().body)
+            } else {
+                pibui.text(mut v, "q", query, p.text, pibui.sizes().body)
+            }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.kit.kbd(mut v, "esc", "Esc", p.skin())
+        })
+        pibui.rule(mut v, "rule", p)
+        if hits.len() == 0u64 {
+            let empty_st: ui.StyleId = v.style(ui.Style { pad: ui.Insets.all(18.0) })
+            v.col("empty", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 4.0
+                align: .Center
+                justify: .Center
+                style: empty_st
+            }, |mut v| {
+                pibui.text(mut v, "t", "Sin resultados", p.muted, pibui.sizes().small)
+                pibui.text(mut v, "q", query, p.faint, pibui.sizes().small)
+            })
+        } else {
+            for i in 0..hits.len() {
+                let st: ui.StyleId = v.style(ui.Style {
+                    bg: .Some(if i == active { p.raised } else { ui.Color.clear() })
+                    hover_bg: .Some(p.overlay)
+                    radius: pibui.corners().md
+                    pad: ui.Insets.xy(8.0, 6.0)
+                    animate: true
+                    transition: .Curve(motion.SWIFT.enter)
+                })
+                v.row("h${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st }, |mut v| {
+                    v.on_click(pick(i))
+                    pibui.icon(mut v, "i", hits[i].icon, 12.0, p.muted)
+                    pibui.text(mut v, "t", hits[i].title, p.text, pibui.sizes().small)
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    stamp(mut v, "hint", hits[i].hint, p)
+                })
+            }
+        }
+    })
+}

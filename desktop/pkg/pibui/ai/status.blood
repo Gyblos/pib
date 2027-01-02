@@ -1,0 +1,99 @@
+/// One state for every piece of agent work, so no primitive invents its own ink.
+///
+/// `pibui` has colours for surfaces and inks; it did not have a word for "this step is running".
+/// This file is that word. Every primitive in `pibui.ai` reads its colour, its label and its badge
+/// tone from here, so a new state is two new cases and not a new idea in five components.
+namespace pibui.ai;
+
+/// What a step, a tool call, a thread or a plan is doing.
+@derive(Copy, Eq)
+pub enum AiState { Queued, Running, Done, Failed, Asking, Expired }
+
+/// The ink of a state.
+///
+/// `Running` is the one state allowed to borrow the accent: the accent is the colour of *now*, and
+/// `pibui.loader` and `pibui.shine` already spend it on a thing that is working. Everything else is
+/// quiet — `ok`, `warn`, `danger`, `faint` — and shape carries the rest (a loader against a tick).
+pub fn AiState.ink(s: AiState, p: pibui.Palette) -> ui.Color {
+    match s {
+        .Queued => p.faint
+        .Running => p.accent
+        .Done => p.ok
+        .Failed => p.danger
+        .Asking => p.warn
+        .Expired => p.faint
+    }
+}
+
+/// The word of a state, lowercase, for a meta line or a badge.
+pub fn AiState.words(s: AiState) -> str {
+    match s {
+        .Queued => "en cola"
+        .Running => "trabajando"
+        .Done => "listo"
+        .Failed => "falló"
+        .Asking => "te necesita"
+        .Expired => "venció"
+    }
+}
+
+/// The badge tone of a state, for when a state has to fit in three words.
+pub fn AiState.tone(s: AiState) -> pibui.BadgeTone {
+    match s {
+        .Queued => pibui.BadgeTone.Neutral
+        .Running => pibui.BadgeTone.Accent
+        .Done => pibui.BadgeTone.Ok
+        .Failed => pibui.BadgeTone.Danger
+        .Asking => pibui.BadgeTone.Warn
+        .Expired => pibui.BadgeTone.Neutral
+    }
+}
+
+/// Whether a state is still open: the ones an app should keep animating.
+pub fn AiState.open(s: AiState) -> bool {
+    match s {
+        .Running => true
+        .Asking => true
+        .Queued => false
+        .Done => false
+        .Failed => false
+        .Expired => false
+    }
+}
+
+/// A state as a badge. The cheapest way to put a state next to a title.
+pub fn state_badge<Msg>(mut v: ui.View<Msg>, key: str, s: AiState, p: pibui.Palette, move msg: Msg) {
+    pibui.badge(mut v, key, AiState.words(s), p, AiState.tone(s), move msg)
+}
+
+/// A state as a dot, with the shape doing the work the colour cannot: a ring while it runs, a filled
+/// dot when it is done, a hollow one when it is only queued.
+pub fn state_dot<Msg>(mut v: ui.View<Msg>, key: str, s: AiState, p: pibui.Palette, d: f32, now_ms: u64) {
+    let ink: ui.Color = AiState.ink(s, p)
+    let side: f32 = if d > 2.0 { d } else { 6.0 }
+    if s == .Running {
+        // A ring with a light going round it: the same idea as `loading(.Orbit)`, at dot size.
+        let t: f32 = (now_ms % 1400u64).to_f32() / 1400.0
+        v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| {
+            let mid: ui.canvas.Pt = ui.canvas.Pt { x: side * 0.5, y: side * 0.5 }
+            let r: f32 = side * 0.5 - 1.0
+            let track: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+                ink: pibui.over(p.raised, ink, 0.35)
+                width: 1.4
+            }
+            c.arc(mid, r, 0.0, 6.2832, track)
+            let head: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink, width: 1.4, caps: ui.CAP_ROUND }
+            let a0: f32 = t * 6.2832
+            c.arc(mid, r, a0, a0 + 1.5, head)
+        })
+        return
+    }
+    let filled: bool = s == .Done || s == .Failed || s == .Asking
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(if filled { ink } else { ui.Color.clear() })
+        border: .Some(ink)
+        border_w: 1.2
+        radius: side * 0.5
+    })
+    v.rect(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: st })
+}

@@ -1,0 +1,66 @@
+/// Retrieved knowledge, with the source it came from.
+///
+/// Beautiful UI's `Context Cards`: the chunks an agent retrieved before it answered, each with its
+/// kind and its source, so a person can check where a claim came from. It refuses to rank, trim or
+/// count — the caller passes the chunks in the order they were used, and `total` separately, because
+/// it can include what was retrieved and then dropped.
+namespace pibui.ai;
+
+/// One retrieved chunk: what it says, what kind of knowledge it is, where it lives, and how big.
+pub struct Chunk {
+    pub title: str
+    pub body: str
+    pub kind: str
+    pub source: str
+    pub chars: u64
+}
+
+/// The kind of a chunk as a tinted chip: `link` ground and ink, so a source reads as a reference.
+/// The box is `.Hug` — a chip that filled the row would look like a button.
+fn chunk_kind_chip<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, kind: str) {
+    let chip: ui.StyleId = v.style(ui.Style {
+        bg: .Some(pibui.tint(p, p.link))
+        radius: pibui.corners().sm
+        pad: ui.Insets.xy(6.0, 1.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: chip }, |mut v| {
+        pibui.text(mut v, "t", kind, p.link, pibui.sizes().small)
+    })
+}
+
+/// One chunk as a card: title and size on top, the body, then the kind chip beside its source.
+pub fn context_card<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, chunk: Chunk) {
+    let card: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().md
+        pad: ui.Insets.all(10.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.text(mut v, "t", chunk.title, p.text, pibui.sizes().small)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            stamp(mut v, "n", "${chunk.chars}", p)
+        })
+        pibui.text(mut v, "b", chunk.body, p.muted, pibui.sizes().small)
+        v.row("src", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            chunk_kind_chip(mut v, "k", p, chunk.kind)
+            pibui.text(mut v, "s", chunk.source, p.faint, 10.0)
+        })
+    })
+}
+
+/// The header — "Contexto" and the total — and then the cards, in the order they were retrieved.
+pub fn context_cards<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, chunks: [Chunk], total: u64) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            pibui.text(mut v, "t", "Contexto", p.faint, pibui.sizes().small)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            stamp(mut v, "n", "${total}", p)
+        })
+        for i in 0..chunks.len() {
+            context_card(mut v, "c${i}", p, chunks[i])
+        }
+    })
+}

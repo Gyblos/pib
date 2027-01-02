@@ -1,0 +1,62 @@
+/// The button: one shape, four weights, two sizes.
+///
+/// A kind is a pair of inks and a ground; hover and pressed are derived from them, so a palette
+/// entry moves every state. `Primary` is the only thing that should be the accent in a view.
+namespace pibui;
+
+@derive(Copy, Eq)
+pub enum ButtonKind { Primary, Secondary, Ghost, Danger }
+
+@derive(Copy, Eq)
+pub enum Size { Sm, Md }
+
+fn button_pad(size: Size) -> ui.Insets {
+    match size {
+        .Sm => ui.Insets.xy(10.0, 5.0)
+        .Md => ui.Insets.xy(14.0, 8.0)
+    }
+}
+
+fn button_pt(size: Size) -> f32 {
+    match size {
+        .Sm => sizes().small
+        .Md => sizes().body
+    }
+}
+
+/// A button's style. `Primary` is the one thing on the screen that is the accent; `Ghost` is a
+/// target with no ground; `Danger` is the one that loses data.
+pub fn button_style(p: Palette, kind: ButtonKind, size: Size) -> ui.Style {
+    let pair: (ui.Color, ui.Color) = match kind {
+        .Primary => (p.accent, p.on_accent)
+        .Secondary => (p.raised, p.text)
+        .Ghost => (ui.Color.clear(), p.muted)
+        .Danger => (p.danger, p.bg)
+    }
+    let (bg, ink): (ui.Color, ui.Color) = pair
+    ui.Style {
+        pad: button_pad(size)
+        radius: corners().md
+        bg: .Some(bg)
+        hover_bg: .Some(over(bg, ink, 0.10))
+        pressed_bg: .Some(over(bg, ink, 0.20))
+        color: .Some(ink)
+        font: ui.Font { size_pt: button_pt(size) }
+        // A control that answers the pointer in 120 ms feels like a control.
+        transition: .Curve(motion.SWIFT.enter)
+        pressed_opacity: .Some(0.88)
+    }
+}
+
+pub fn button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    p: Palette,
+    kind: ButtonKind,
+    size: Size,
+    move msg: Msg,
+) {
+    let st: ui.StyleId = v.style(button_style(p, kind, size))
+    v.button_styled(key, label, st, move msg)
+}

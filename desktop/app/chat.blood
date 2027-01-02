@@ -1,0 +1,335 @@
+/// A still of how pib should look: the same information as the prototype, with a type scale, a
+/// surface ladder, and an accent that is spent on three things instead of ten.
+///
+/// Static on purpose — it is a design proof, not the app. `--headless-render out.png` draws it.
+namespace chat;
+
+@derive(Copy, Eq)
+enum Msg { Nothing, Theme, Quit }
+
+@derive(Copy)
+struct State { tone: pibui.Tone }
+
+// ---- type ----------------------------------------------------------------------------------
+
+fn ui_font(pt: f32, face: u8) -> ui.Font {
+    ui.Font { size_pt: pt, face, explicit_face: face != 0u8 }
+}
+
+fn mono(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_MONO, explicit_face: true }
+}
+
+/// Prose: the only place with its own line height, because it is the only place that wraps in
+/// sentences instead of rows.
+fn prose(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_REGULAR, line_height: pt * 1.55, explicit_face: false }
+}
+
+fn num(pt: f32) -> ui.Font {
+    ui.Font { size_pt: pt, face: ui.FACE_TABULAR_MONO, explicit_face: true }
+}
+
+fn txt<Msg>(mut v: ui.View<Msg>, key: str, s: str, ink: ui.Color, f: ui.Font) {
+    let st: ui.StyleId = v.style(ui.Style { color: .Some(ink), font: f })
+    v.text(key, s, st)
+}
+
+/// The only tracking in the app: section labels are read as a heading, not as a sentence.
+fn label<Msg>(mut v: ui.View<Msg>, key: str, s: str, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.faint)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.5 }
+    })
+    v.text(key, s, st)
+}
+
+fn kbd<Msg>(mut v: ui.View<Msg>, key: str, s: str, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.overlay)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 1.0)
+        color: .Some(p.muted)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_MEDIUM, explicit_face: true }
+    })
+    v.text(key, s, st)
+}
+
+fn dot<Msg>(mut v: ui.View<Msg>, key: str, c: ui.Color, d: f32) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(c), corners: .Circle })
+    v.rect(key, ui.Box { w: .Fixed { pt: d }, h: .Fixed { pt: d }, style: st })
+}
+
+// ---- pieces --------------------------------------------------------------------------------
+
+fn project(mut v: ui.View<Msg>, ix: u64, name: str, path: str, p: pibui.Palette, active: bool) {
+    let bg: ui.Color = if active { p.raised } else { ui.Color.clear() }
+    let hover: ui.Color = p.overlay
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: st }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            if active { dot(mut v, "here", p.accent, 6.0) }
+            txt(mut v, "n", name, if active { p.text } else { p.muted }, ui_font(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+        }
+        txt(mut v, "p", path, p.faint, mono(10.5))
+    }
+}
+
+fn thread(mut v: ui.View<Msg>, ix: u64, name: str, step: str, meta: str, c: ui.Color, p: pibui.Palette) {
+    v.col_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, gap: 7.0, align: .Center }) { mut v =>
+            dot(mut v, "d", c, 6.0)
+            txt(mut v, "n", name, p.text, ui_font(12.5, ui.FACE_MEDIUM))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            txt(mut v, "m", meta, p.faint, num(10.5))
+        }
+        v.row("step", ui.Box { w: .Fill, pad: ui.Insets { left: 13.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            txt(mut v, "s", step, p.muted, ui_font(11.0, ui.FACE_REGULAR))
+        }
+    }
+}
+
+fn tool<Msg>(mut v: ui.View<Msg>, key: str, name: str, args: str, meta: str, c: ui.Color, p: pibui.Palette) {
+    v.row(key, ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        dot(mut v, "d", c, 5.0)
+        txt(mut v, "n", name, p.text, mono(11.5))
+        txt(mut v, "a", args, p.faint, ui_font(11.5, ui.FACE_REGULAR))
+        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+        txt(mut v, "m", meta, p.faint, num(10.5))
+    }
+}
+
+fn sidebar(mut v: ui.View<Msg>, p: pibui.Palette, tone: pibui.Tone) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(p.sunken), pad: ui.Insets.all(12.0) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 236.0 }, h: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 8.0) }) { mut v =>
+            txt(mut v, "logo", "pib", p.accent, ui_font(16.0, ui.FACE_BOLD))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            txt(mut v, "v", "0.0.28", p.faint, mono(10.0))
+        }
+        v.col("gap1", ui.Box { w: .Fill, h: .Fixed { pt: 10.0 } }, |_| {})
+        label(mut v, "proj_l", "PROYECTOS", p)
+        project(mut v, 0, "Shop", "~/shop · main", p, true)
+        project(mut v, 1, "API", "~/api · rates", p, false)
+        project(mut v, 2, "Docs", "~/docs · main", p, false)
+        v.spacer("grow", .Fill, .Fill)
+        pibui.rule(mut v, "r", p)
+        v.col("gap2", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 } }, |_| {})
+        v.row("theme", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            txt(mut v, "t", pibui.tone_name(tone), p.muted, ui_font(12.0, ui.FACE_REGULAR))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            kbd(mut v, "k", "⌘T", p)
+        }
+        v.row("cost", ui.Box { w: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            txt(mut v, "c", "$0.031 de $20", p.muted, num(11.0))
+        }
+    }
+}
+
+fn header(mut v: ui.View<Msg>, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 0.0, right: 20.0, bottom: 0.0 } })
+    let chip: ui.StyleId = v.style(ui.Style { bg: .Some(p.raised), radius: 5.0 })
+    v.col("head_v", ui.Box { w: .Fill, h: .Hug, style: st }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center }) { mut v =>
+            txt(mut v, "name", "Shop", p.text, ui_font(15.0, ui.FACE_SEMIBOLD))
+            v.row("branch", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 2.0), style: chip }) { mut v =>
+                txt(mut v, "b", "main", p.muted, mono(10.5))
+            }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.badge(mut v, "free", "libre", p, pibui.BadgeTone.Ok, Msg.Nothing)
+            txt(mut v, "hint", "podés seguir pidiendo", p.faint, ui_font(11.0, ui.FACE_REGULAR))
+        }
+        pibui.rule(mut v, "hr", p)
+    })
+}
+
+fn conversation(mut v: ui.View<Msg>, p: pibui.Palette) {
+    v.col("convo", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: 18.0
+        justify: .Start
+        pad: ui.Insets { left: 24.0, top: 22.0, right: 24.0, bottom: 20.0 }
+    }) { mut v =>
+        v.col("turns", ui.Box { w: .Fill, h: .Hug, gap: 18.0 }) { mut v =>
+            // What happened before, folded to two lines: history should not compete with the turn
+            // you are reading now.
+            v.col("before", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+                label(mut v, "when", "HACE 6 MIN", p)
+                txt(
+                    mut v,
+                    "found",
+                    "Encontré el flaky: un timeout de 2s en cart.spec.ts. Lo subí a 5s y corrí la suite veinte veces.",
+                    p.muted,
+                    prose(13.5),
+                )
+                v.row("proof", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    txt(mut v, "cmd", "vitest", p.text, mono(11.5))
+                    txt(mut v, "say", "20 corridas, 0 fallos", p.faint, ui_font(11.0, ui.FACE_REGULAR))
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    txt(mut v, "diff", "+3 −2", p.ok, num(10.5))
+                    txt(mut v, "files", "en 2 archivos", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+                }
+            }
+
+            // What you asked, as a card: a card is quieter than a coloured bar.
+            let you: ui.StyleId = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.all(14.0)
+            })
+            v.col("said", ui.Box { w: .Fill, h: .Hug, style: you }, |mut v| {
+                txt(
+                    mut v,
+                    "q",
+                    "Checkout tiene que andar con Apple Pay. Averiguá por qué la búsqueda está lenta, escribí tests del carrito y limpiá lo que deja el build.",
+                    p.text,
+                    prose(13.5),
+                )
+            })
+
+            // What pib said: one paragraph of prose, then the tools folded into one card.
+            v.col("answer", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+                txt(
+                    mut v,
+                    "a1",
+                    "Cuatro hilos están en eso. La búsqueda lenta es casi seguro la base: te digo en cuanto lo sepa.",
+                    p.text,
+                    prose(13.5),
+                )
+                let tools: ui.StyleId = v.style(ui.Style { bg: .Some(p.code), radius: 8.0, pad: ui.Insets.xy(12.0, 10.0) })
+                v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: tools }) { mut v =>
+                    v.row("th", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                        txt(mut v, "n", "4 herramientas", p.muted, ui_font(11.0, ui.FACE_MEDIUM))
+                        v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                        txt(mut v, "c", "$0.004", p.faint, num(10.5))
+                    }
+                    tool(mut v, "t1", "apple-pay", "Read src/checkout/pay.ts", "2s", p.ok, p)
+                    tool(mut v, "t2", "search-speed", "Search \"LIKE\" in src", "8s", p.warn, p)
+                    tool(mut v, "t3", "cart-tests", "Read src/cart/cart.ts", "1s", p.ok, p)
+                    txt(mut v, "more", "+1 más · 0.2s", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+                }
+            })
+
+            // The only place with a loud ground: something needs you.
+            let ask: ui.StyleId = v.style(ui.Style {
+                bg: .Some(pibui.over(p.surface, p.accent, 0.09))
+                border: .Some(pibui.over(p.surface, p.accent, 0.45))
+                border_w: 1.0
+                radius: 10.0
+                pad: ui.Insets.all(14.0)
+            })
+            v.col("ask", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: ask }, |mut v| {
+                txt(mut v, "who", "cleanup necesita de vos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
+                txt(
+                    mut v,
+                    "what",
+                    "¿Puedo borrar dist/ y volver a construirlo? Son 240 MB y tarda 40s.",
+                    p.muted,
+                    prose(12.5),
+                )
+                v.row("ans", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                    pibui.button(mut v, "yes", "Sí, dale", p, pibui.ButtonKind.Primary, pibui.Size.Sm, Msg.Nothing)
+                    pibui.button(mut v, "no", "Ver el diff", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, Msg.Nothing)
+                }
+            })
+        }
+    }
+}
+
+fn composer(mut v: ui.View<Msg>, p: pibui.Palette) {
+    v.col("foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 14.0 } }) { mut v =>
+        let box: ui.StyleId = v.style(ui.Style {
+            bg: .Some(p.raised)
+            border: .Some(p.border)
+            border_w: 1.0
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 12.0)
+        })
+        v.col("box", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: box }) { mut v =>
+            txt(mut v, "ph", "Pedile algo a Shop…", p.faint, ui_font(13.5, ui.FACE_REGULAR))
+            v.row("acts", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                kbd(mut v, "k", "⌘K", p)
+                txt(mut v, "kc", "comandos", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+                v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                kbd(mut v, "send_k", "⌘↵", p)
+                pibui.button(mut v, "send", "Enviar", p, pibui.ButtonKind.Primary, pibui.Size.Sm, Msg.Nothing)
+            }
+        }
+        txt(mut v, "note", "Shop · main · Claude Sonnet · el hilo se elige solo", p.faint, ui_font(10.5, ui.FACE_REGULAR))
+    }
+}
+
+fn rail(mut v: ui.View<Msg>, p: pibui.Palette) {
+    let st: ui.StyleId = v.style(ui.Style { bg: .Some(p.sunken), pad: ui.Insets.all(12.0) })
+    v.col("rail", ui.Box { w: .Fixed { pt: 276.0 }, h: .Fill, gap: 6.0, style: st }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+            txt(mut v, "h", "Hilos", p.text, ui_font(13.0, ui.FACE_SEMIBOLD))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            txt(mut v, "n", "12", p.faint, num(11.0))
+        }
+        label(mut v, "work_l", "TRABAJANDO · 4", p)
+        thread(mut v, 0, "apple-pay", "Read src/checkout/pay.ts", "2s", p.ok, p)
+        thread(mut v, 1, "search-speed", "Search \"LIKE\" in src", "8s", p.warn, p)
+        thread(mut v, 2, "cart-tests", "Read src/cart/cart.ts", "1s", p.ok, p)
+        thread(mut v, 3, "lighthouse", "Run lighthouse /product/12", "4s", p.ok, p)
+        label(mut v, "wait_l", "ESPERANDO · 1", p)
+        thread(mut v, 4, "deps", "waits for another thread", "—", p.muted, p)
+        label(mut v, "done_l", "LISTOS · 7", p)
+        thread(mut v, 5, "stock-sync", "Read src/stock/sync.ts", "12s", p.muted, p)
+        thread(mut v, 6, "emails", "Read emails/order.mjml", "9s", p.muted, p)
+        v.spacer("grow", .Fill, .Fill)
+        pibui.rule(mut v, "r", p)
+        v.row("all", ui.Box { w: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 8.0) }) { mut v =>
+            txt(mut v, "a", "Ver todos los hilos", p.muted, ui_font(11.5, ui.FACE_REGULAR))
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            kbd(mut v, "k", "⌘2", p)
+        }
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let p: pibui.Palette = pibui.tone_palette(s.tone)
+    let root: ui.StyleId = v.style(ui.Style { bg: .Some(p.bg) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }, |mut v| {
+        v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, Msg.Theme)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.row("all", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            sidebar(mut v, p, s.tone)
+            // One measure for the header, the conversation and the composer: everything starts on
+            // the same line, which is most of why a window looks composed.
+            v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.col("measure", ui.Box { w: .Fill, max_w: 560.0, h: .Fill }) { mut v =>
+                    header(mut v, p)
+                    conversation(mut v, p)
+                    composer(mut v, p)
+                }
+            }
+            rail(mut v, p)
+        })
+    })
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Nothing => {}
+        .Theme => s.tone = pibui.tone_other(s.tone)
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host } {
+        let tone: pibui.Tone = .Black
+        for a in std.os.args() { if a == "--blood" { tone = .Blood } }
+        ui.run("pib · Shop", 1180.0, 700.0, State { tone }, draw, on)
+    }
+}

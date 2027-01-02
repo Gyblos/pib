@@ -1,0 +1,44 @@
+/// The floating toolbar over a selected passage: one button per thing you can do with the words.
+///
+/// Beautiful UI calls this `Selection Actions`. The toolbar is only the row of buttons: positioning
+/// it above the selection is the caller's job (put this in a `v.stack` over the text), and it
+/// refuses to invent actions of its own — every button comes from the caller, with its icon, its
+/// label and its message.
+namespace pibui.ai;
+
+/// One action the toolbar offers: the icon that shows it and, when it is not empty, its label.
+pub struct Action {
+    pub icon: pibui.Icon
+    pub label: str
+}
+
+/// The row of actions over a selection. `pick(i)` is the message of the i-th action.
+///
+/// Positioning above the selection is the caller's job: put this in a `v.stack` over the text.
+pub fn selection_actions<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, actions: [Action], pick: |u64| -> Msg) {
+    let shell: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.overlay)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 12.0
+        pad: ui.Insets.xy(6.0, 4.0)
+    })
+    let btn: ui.StyleId = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.raised)
+        radius: 8.0
+        pad: ui.Insets.xy(7.0, 4.0)
+        transition: .Curve(motion.SWIFT.enter)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center, style: shell }, |mut v| {
+        for i in 0..actions.len() {
+            v.row("a${i}", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center, style: btn }, |mut v| {
+                v.on_click(pick(i))
+                pibui.icon(mut v, "i", actions[i].icon, 12.0, p.text)
+                if actions[i].label.len() > 0u64 {
+                    pibui.text(mut v, "t", actions[i].label, p.text, pibui.sizes().small)
+                }
+            })
+        }
+    })
+}

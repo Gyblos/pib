@@ -1,0 +1,112 @@
+/// The records table and its filter chips: the grid an agent fills in, and the row the user picks.
+///
+/// Beautiful UI calls these `Records Table` and `Filter Table`. A record row is a target, not a
+/// form: it refuses to sort, to page and to edit a cell, and it refuses to invent a filter — the
+/// caller owns the rows, the active index and the message each click sends.
+namespace pibui.ai;
+
+/// One column of the grid: its title and the width its cells keep.
+pub struct Column { pub title: str, pub width: f32 }
+
+/// One record: the text of each cell, in the order of the columns.
+pub struct Row { pub cells: [str] }
+
+/// The header of the grid: one fixed-width column per title, in the label voice, on the same pad as
+/// a record row so the titles sit on the cells' columns.
+fn data_head<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, cols: [Column]) {
+    let bar: ui.StyleId = v.style(ui.Style { pad: ui.Insets.xy(6.0, 5.0) })
+    let st: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.faint)
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD, explicit_face: true, letter_spacing: 0.4 }
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, style: bar }, |mut v| {
+        for j in 0..cols.len() {
+            v.col("h${j}", ui.Box { w: .Fixed { pt: cols[j].width }, h: .Hug }, |mut v| {
+                v.text("t", cols[j].title, st)
+            })
+        }
+    })
+}
+
+/// The style of a record row: raised when it is the active one, and always ready for the pointer.
+fn data_row_style(p: pibui.Palette, on: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(if on { p.raised } else { ui.Color.clear() })
+        hover_bg: .Some(p.raised)
+        radius: pibui.corners().sm
+        pad: ui.Insets.xy(6.0, 5.0)
+        animate: true
+        transition: .Curve(motion.SWIFT.enter)
+    }
+}
+
+/// The records grid. `active` is the row that is raised, and `pick` is what a click on row `i` sends.
+/// A row renders as many cells as it and the columns agree on.
+pub fn data_table<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, cols: [Column], rows: [Row], active: u64, pick: |u64| -> Msg) {
+    let ink_on: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font { size_pt: pibui.sizes().small }
+    })
+    let ink_off: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.muted)
+        font: ui.Font { size_pt: pibui.sizes().small }
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug }, |mut v| {
+        data_head(mut v, "head", p, cols)
+        for i in 0..rows.len() {
+            let on: bool = i == active
+            let rst: ui.StyleId = v.style(data_row_style(p, on))
+            let ink: ui.StyleId = if on { ink_on } else { ink_off }
+            v.row("r${i}", ui.Box { w: .Fill, h: .Hug, style: rst }, |mut v| {
+                v.on_click(pick(i))
+                let cells: u64 = rows[i].cells.len()
+                let cols_n: u64 = cols.len()
+                let m: u64 = if cells < cols_n { cells } else { cols_n }
+                for j in 0..m {
+                    v.col("c${j}", ui.Box { w: .Fixed { pt: cols[j].width }, h: .Hug }, |mut v| {
+                        v.text("t", rows[i].cells[j], ink)
+                    })
+                }
+            })
+            if i + 1u64 < rows.len() {
+                pibui.rule(mut v, "rule${i}", p)
+            }
+        }
+    })
+}
+
+/// The style of a chip: a tint of the accent when it is the active filter, clear when it is not.
+/// The active chip answers the pointer with a stronger tint, derived as every hover is derived.
+fn chip_style(p: pibui.Palette, on: bool) -> ui.Style {
+    let ground: ui.Color = if on { pibui.tint(p, p.accent) } else { ui.Color.clear() }
+    ui.Style {
+        bg: .Some(ground)
+        hover_bg: .Some(if on { pibui.over(ground, p.accent, 0.10) } else { p.raised })
+        radius: pibui.corners().sm
+        pad: ui.Insets.xy(8.0, 3.0)
+        transition: .Curve(motion.SWIFT.enter)
+    }
+}
+
+/// The ink of a chip: the accent when it is active, muted when it is only an offer.
+fn chip_ink(p: pibui.Palette, on: bool) -> ui.Style {
+    ui.Style {
+        color: .Some(if on { p.accent } else { p.muted })
+        font: ui.Font { size_pt: pibui.sizes().small }
+    }
+}
+
+/// The filter chips: one hugging button per label, and the active one wears the accent's tint.
+pub fn filter_chips<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, labels: [str], active: u64, pick: |u64| -> Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        for i in 0..labels.len() {
+            let on: bool = i == active
+            let ground: ui.StyleId = v.style(chip_style(p, on))
+            let ink: ui.StyleId = v.style(chip_ink(p, on))
+            v.row("chip${i}", ui.Box { w: .Hug, h: .Hug, style: ground }, |mut v| {
+                v.on_click(pick(i))
+                v.text("t", labels[i], ink)
+            })
+        }
+    })
+}

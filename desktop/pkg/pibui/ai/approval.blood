@@ -1,0 +1,140 @@
+/// The human-in-the-loop question, and what it becomes when it lapses.
+///
+/// Beautiful UI's `Approval Card` and `Expired Approval` are one primitive here: a question with
+/// selectable options while it waits, and the same card read-only once it is answered or expired.
+/// It refuses to decide anything — `pick`, `confirm` and `skip` come from the caller, and so does
+/// the clock — so the card owns no timer and never moves on its own.
+///
+/// The states are meant to read next to `AiState`, not beside it: waiting is `Asking`, approved is
+/// `Done`, a lapse keeps `Asking`'s warn because an expired question still needs you, and a decline
+/// stays neutral instead of `Failed`'s danger — a "no" is an answer, not an error.
+namespace pibui.ai;
+
+/// Where an approval stands. Only `Waiting` takes input.
+@derive(Copy, Eq)
+pub enum Approval { Waiting, Approved, Declined, Expired }
+
+/// The radio of an option row: a ring in `subtle`, and a dot in `accent` when the row is chosen.
+/// Drawn as two strokes rather than an icon — `pibui.Icon` has no radio, and `state_dot` draws its
+/// rings the same way.
+fn approval_radio<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, on: bool, d: f32) {
+    let side: f32 = if d > 4.0 { d } else { 12.0 }
+    v.canvas(key, ui.Size { w: side, h: side }, |mut c, _| {
+        let mid: ui.canvas.Pt = ui.canvas.Pt { x: side * 0.5, y: side * 0.5 }
+        let ring: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink: p.subtle, width: 1.2 }
+        c.arc(mid, side * 0.5 - 1.0, 0.0, 6.2832, ring)
+        if on {
+            let dot: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle {
+                ink: p.accent
+                width: side * 0.40
+                caps: ui.CAP_ROUND
+            }
+            c.line(mid, ui.canvas.Pt { x: mid.x + 0.01, y: mid.y }, dot)
+        }
+    })
+}
+
+/// One approval card. `expires_ms` and `now_ms` are the caller's clock: the footer shows the time
+/// *left*, `elapsed(now_ms, expires_ms)`, and nothing here schedules anything.
+pub fn approval_card<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    p: pibui.Palette,
+    question: str,
+    detail: str,
+    options: [str],
+    chosen: u64,
+    state: Approval,
+    expires_ms: u64,
+    now_ms: u64,
+    pick: |u64| -> Msg,
+    move confirm: Msg,
+    move skip: Msg,
+) {
+    let card: ui.StyleId = v.style(pibui.card_style(p))
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card }, |mut v| {
+        pibui.text(mut v, "q", question, p.text, pibui.sizes().body)
+        if detail.len() > 0u64 {
+            pibui.text(mut v, "d", detail, p.muted, pibui.sizes().small)
+        }
+        v.col("opts", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            for i in 0..options.len() {
+                let row: ui.StyleId = v.style(ui.Style {
+                    pad: ui.Insets.xy(8.0, 6.0)
+                    radius: pibui.corners().md
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(p.raised)
+                    animate: true
+                    transition: .Curve(motion.SWIFT.enter)
+                })
+                v.row("o${i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row }, |mut v| {
+                    v.on_click(pick(i))
+                    approval_radio(mut v, "r", p, i == chosen, 12.0)
+                    pibui.text(mut v, "t", options[i], p.text, pibui.sizes().small)
+                })
+            }
+        })
+        v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            match state {
+                .Waiting => {
+                    pibui.button(mut v, "skip", "Skip", p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move skip)
+                    pibui.button(mut v, "confirm", "Continuar", p, pibui.ButtonKind.Primary, pibui.Size.Sm, move confirm)
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    stamp(mut v, "left", elapsed(now_ms, expires_ms), p)
+                }
+                .Expired => {
+                    // One message, one target: the mark says what happened, the button acts on it.
+                    let mark: ui.StyleId = v.style(pibui.badge_style(p, pibui.BadgeTone.Warn))
+                    v.row("lapsed", ui.Box { w: .Hug, h: .Hug, style: mark }, |mut v| {
+                        pibui.text(mut v, "t", "venció", p.warn, pibui.sizes().small)
+                    })
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    pibui.button(mut v, "approve", "Aprobar", p, pibui.ButtonKind.Primary, pibui.Size.Sm, move confirm)
+                }
+                .Approved => {
+                    pibui.badge(mut v, "done", "aprobado", p, pibui.BadgeTone.Ok, move confirm)
+                }
+                .Declined => {
+                    pibui.badge(mut v, "declined", "descartado", p, pibui.BadgeTone.Neutral, move confirm)
+                }
+            }
+        })
+    })
+}
+
+/// One pending operation. The caller supplies a preview and owns the decision.
+@inline
+pub fn action_review<Msg>(
+    mut v: ui.View<Msg>, key: str, p: pibui.Palette,
+    agent: str, title: str, detail: str, confirm_label: str,
+    expanded: bool, move toggle: Msg, move decline: Msg, move confirm: Msg,
+    preview: |mut ui.View<Msg>| -> (),
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 14.0
+        pad: ui.Insets.all(14.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: st }) { mut v =>
+        v.row("agent", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            pibui.icon(mut v, "alert", pibui.Icon.Alert, 14.0, p.warn)
+            pibui.text(mut v, "name", agent, p.warn, 12.0)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.button(mut v, "preview", if expanded { "Ocultar diff" } else { "Ver diff" }, p, pibui.ButtonKind.Ghost, pibui.Size.Sm, move toggle)
+        }
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let title_style = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD, explicit_face: true } })
+            v.text("title", title, title_style)
+            pibui.text(mut v, "detail", detail, p.muted, 12.5)
+        }
+        pibui.rule(mut v, "rule", p)
+        v.row("actions", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            pibui.button(mut v, "decline", "Rechazar", p, pibui.ButtonKind.Secondary, pibui.Size.Sm, move decline)
+            pibui.button(mut v, "confirm", confirm_label, p, pibui.ButtonKind.Primary, pibui.Size.Sm, move confirm)
+        }
+        if expanded { preview(mut v) }
+    }
+}

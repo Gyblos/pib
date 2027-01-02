@@ -1,0 +1,90 @@
+/// The insight cards: a number, its delta and the shape of its recent history, side by side.
+///
+/// Beautiful UI calls this `Insight Cards`. A card is read in one glance — label, value, delta,
+/// spark — so it refuses to page, to animate on its own and to choose its own ink: the caller owns
+/// the page, the clock and the `up` flag, and the spark is a pure function of the points it is given.
+namespace pibui.ai;
+
+/// One insight: what is measured, its value, the delta in words, which way it went, and the series.
+pub struct Insight {
+    pub label: str
+    pub value: str
+    pub delta: str
+    pub up: bool
+    pub points: [f32]
+}
+
+/// The sparkline: a polyline through `points`, normalized into the box, in the ink the caller gives.
+/// A series with no range left is drawn as one level line at mid height, which still says "flat".
+/// `p` travels with every primitive in this package; here the ink arrives on its own, so the palette
+/// is only there to keep the shape of the call.
+pub fn spark<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, points: [f32], w: f32, h: f32, ink: ui.Color) {
+    let n: u64 = points.len()
+    if n < 2u64 || w <= 0.0 || h <= 0.0 { return }
+    let lo: f32 = points[0]
+    let hi: f32 = points[0]
+    for i in 1u64..n {
+        let x: f32 = points[i]
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+    }
+    let span: f32 = hi - lo
+    v.canvas(key, ui.Size { w: w, h: h }, |mut c, _| {
+        let st: ui.canvas.StrokeStyle = ui.canvas.StrokeStyle { ink: ink, width: 1.5, caps: ui.CAP_ROUND }
+        if span <= 0.0 {
+            c.line(ui.canvas.Pt { x: 0.0, y: h * 0.5 }, ui.canvas.Pt { x: w, y: h * 0.5 }, st)
+        } else {
+            let px: f32 = 0.0
+            let py: f32 = h * 0.5
+            for i in 0..n {
+                let x: f32 = i.to_f32() / (n - 1u64).to_f32() * w
+                let y: f32 = h - (points[i] - lo) / span * h
+                if i > 0u64 {
+                    c.line(ui.canvas.Pt { x: px, y: py }, ui.canvas.Pt { x: x, y: y }, st)
+                }
+                px = x
+                py = y
+            }
+        }
+    })
+}
+
+/// One card: the label, the value in tabular figures, the delta with its arrow, and the spark.
+pub fn insight_card<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, card: Insight, w: f32) {
+    let delta_ink: ui.Color = if card.up { p.ok } else { p.danger }
+    let spark_ink: ui.Color = if card.up { p.accent } else { p.muted }
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: pibui.corners().md
+        pad: ui.Insets.all(12.0)
+    })
+    let value: ui.StyleId = v.style(ui.Style {
+        color: .Some(p.text)
+        font: ui.Font { size_pt: pibui.sizes().title, face: ui.FACE_TABULAR_MONO, explicit_face: true }
+    })
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 6.0, style: st }, |mut v| {
+        pibui.text(mut v, "label", card.label, p.faint, pibui.sizes().small)
+        v.text("value", card.value, value)
+        v.row("delta", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+            if card.up {
+                pibui.icon(mut v, "arrow", pibui.Icon.ArrowUp, 10.0, delta_ink)
+            } else {
+                pibui.icon(mut v, "arrow", pibui.Icon.ChevronDown, 10.0, delta_ink)
+            }
+            pibui.text(mut v, "d", card.delta, delta_ink, pibui.sizes().small)
+        })
+        // The card pads 12 pt on each side, so the spark gets what the padding leaves.
+        spark(mut v, "spark", p, card.points, w - 24.0, 28.0, spark_ink)
+    })
+}
+
+/// A page of cards, hugging: the caller turns the page, this only lays the cards out.
+pub fn insight_cards<Msg>(mut v: ui.View<Msg>, key: str, p: pibui.Palette, cards: [Insight], w: f32) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0 }, |mut v| {
+        for i in 0..cards.len() {
+            insight_card(mut v, "c${i}", p, cards[i], w)
+        }
+    })
+}
