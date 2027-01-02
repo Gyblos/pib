@@ -8,7 +8,7 @@ namespace pib;
 
 /// The entries of a configuration directory that are protected, folders with everything in them.
 /// Sessions and worktrees are kept there too and are not among them.
-priv const PROTECTED: [str; 26] = [
+priv const PROTECTED: [str; 27] = [
     // Where requests and keys go, what runs, what is trusted, what the keys do and what a project may spend.
     "models.json", "auth.json", "settings.json", "trust.json", "keybindings.json", "projects.json",
     // What every later session is told.
@@ -17,8 +17,10 @@ priv const PROTECTED: [str; 26] = [
     "bin", "pib-threads.ts",
     // Which plugins run, and what they are: only the user decides.
     "plugins", "plugins.json", "plugin-cache",
+    // The same for MCP servers.
+    "mcp.json", "mcp-allowed.json",
     // What pi loads from here, when the directory is its own.
-    "mcp.json", "extensions", "themes", "git", "npm",
+    "extensions", "themes", "git", "npm",
 ]
 
 /// A protected path, as what is left of it below the closest part that exists. That part is

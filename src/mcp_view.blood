@@ -1,0 +1,303 @@
+/// The MCP servers on screen: the list of `/mcp`, the form of a new one, what is inside one, and the
+/// question before one runs.
+namespace pib;
+
+priv const MCP_COMMAND: str = "Command"
+priv const MCP_ABOUT: str = "What it is for"
+priv const MCP_NAME: str = "Name"
+
+/// The memory of the process groups `groups`, in MB, in the same order.
+priv fn groups_memory(groups: Vec<u64>) -> Vec<u64> needs { std.sys.Process } {
+    let out: Vec<u64> = []
+    for _ in groups { out.push(0) }
+    if !groups.any({ g => g > 0 }) { return out }
+    let cmd: std.sys.Command = std.sys.command("ps")
+    for a in ["-A", "-o", "pgid=,rss="] { std.sys.arg(mut cmd, a) }
+    let text: str = try {
+        std.sys.Process.run(cmd)?.stdout.clone()
+    } catch {
+        _ => return out,
+    }
+    for line in std.text.split(text, "\n") {
+        let flat: str = line.trim().clone()
+        let at: u64 = find_at(flat, " ", 0) ?? continue
+        let group: u64 = std.text.parse_u64(flat[0..at]) ?? continue
+        let kb: u64 = std.text.parse_u64(flat[at..].trim()) ?? continue
+        for k in 0..groups.len() { if groups[k] > 0 && groups[k] == group { out[k] = out[k] + kb } }
+    }
+    for k in 0..out.len() { out[k] = (out[k] + 512) / 1024 }
+    out
+}
+
+priv fn mcp_choices(mut h: Hub, set: McpSet) -> Vec<Choice> needs { Sys } {
+    let out: Vec<Choice> = []
+    let groups: Vec<u64> = []
+    for m in set.list { groups.push(h.servers.sight(m).group) }
+    let memory: Vec<u64> = groups_memory(groups)
+    for k in 0..set.list.len() {
+        let m: view McpServer = set.list[k]
+        let seen: McpSight = h.servers.sight(m)
+        let parts: Vec<str> = []
+        let alert: str = ""
+        if seen.running {
+            parts.push(if seen.ready { "running" } else { "starting" })
+            if seen.ready { parts.push(plural(seen.tools.len(), "tool")) }
+            if memory[k] > 0 { parts.push("${memory[k]} MB") }
+            if seen.users > 0 { parts.push("used by ${plural(seen.users, "session")}") }
+        } else if m.state == .On {
+            if m.tools.len() > 0 { parts.push(plural(m.tools.len(), "tool")) }
+            parts.push("starts when it is needed")
+        } else if m.state == .Off || m.state == .Remote {
+            parts.push(mcp_state_text(m))
+        } else { alert = mcp_state_text(m) }
+        if m.project.len() > 0 { parts.push("of this project") }
+        out.push(Choice { id: m.name.clone(), text: m.name.clone(), note: std.text.join(parts, " · "), alert, extra: "${m.about} ${m.command_line()}" })
+    }
+    out
+}
+
+fn open_mcp(mut ui: Ui, mut h: Hub, selected: str) needs { Sys } {
+    if runs_pi(h.options) {
+        ui_say(mut ui, BAD, "", "With --engine pi the sessions are pi's, which has its own MCP servers: pi mcp list")
+        return
+    }
+    if h.options.no_mcp {
+        ui_say(mut ui, DIM, "  ", "pib was started with --no-mcp")
+        return
+    }
+    let set: McpSet = h.mcp_now()
+    if set.problem.len() > 0 {
+        ui_say(mut ui, BAD, "", set.problem)
+        return
+    }
+    let p: Picker = new_picker("mcp", "MCP servers", mcp_choices(mut h, set), selected)
+    p.table = true
+    let (new, gone) = (ui.bindings.shown("app.mcp.new"), ui.bindings.shown("app.mcp.remove"))
+    p.help = if set.list.len() > 0 { "Enter looks inside · $new adds one · $gone takes it off" } else { "$new adds one" }
+    ui.picker = .Some(p)
+}
+
+/// The keys of the list. Returns whether it stays open, if the key was for it.
+fn mcp_key_pressed(mut ui: Ui, mut h: Hub, mut p: Picker, key: str) -> Option<bool> needs { Sys } {
+    if ui.bindings.has("app.mcp.new", key) {
+        ui.picker = .Some(mcp_form("", "", ""))
+        return .Some(false)
+    }
+    if !ui.bindings.has("app.mcp.remove", key) { return .None }
+    let name: str = p.selected_id()
+    let m: McpServer = h.mcp_now().find(name) ?? return .Some(true)
+    let q: Picker = new_picker("mcp-remove", "Take ${m.name} off?", [
+        Choice { id: "no", text: "No, keep it" },
+        Choice { id: "yes", text: "Yes, take it off", note: "from ${short_path(m.file, h.config.home)}" },
+    ], "no")
+    q.question = true
+    q.about = name
+    q.help = "Enter answers · Esc goes back"
+    ui.picker = .Some(q)
+    .Some(false)
+}
+
+priv fn mcp_form(name: str, command: str, about: str) -> Picker {
+    let p: Picker = new_picker("mcp-new", "New MCP server", [], "")
+    p.add_field(MCP_COMMAND, command)
+    p.add_field(MCP_NAME, name)
+    p.add_field(MCP_ABOUT, about)
+    p.body = ["The command that starts it on this computer, such as npx -y @playwright/mcp"]
+    p.help = "Enter goes on, and nothing runs before you allow it · Esc goes back"
+    p
+}
+
+/// A name for the server that `words` starts: `npx -y @playwright/mcp@latest` is playwright.
+priv fn usual_mcp_name(words: Vec<str>) -> str {
+    let best: str = ""
+    for w in words {
+        if w.starts_with("-") || w.starts_with("/") && best.len() > 0 || w == "npx" || w == "uvx" || w == "node" || w == "python" || w == "python3" || w == "docker" || w == "run" || w == "bunx" { continue }
+        best = w.clone()
+        break
+    }
+    let parts: Vec<str> = std.text.split(best, "/")
+    let name: str = ""
+    let k: u64 = parts.len()
+    while k > 0 {
+        k -= 1
+        let one: str = parts[k].clone()
+        if one.starts_with("@") { one = one[1..].clone() }
+        one = one[0..find_at(one, "@", 0) ?? one.len()].clone()
+        for noise in ["-mcp-server", "mcp-server-", "-server-mcp", "server-", "-mcp", "mcp-", "-server"] { one = std.text.replace(one, noise, "") }
+        if one.len() == 0 || one == "mcp" || one == "server" { continue }
+        name = one
+        break
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c: u8 = name.byte(i)
+        if out.len() < 64 { out.push_byte(if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' { c } else { '-' }) }
+    }
+    out.to_str() ?? ""
+}
+
+/// The form is accepted. Returns whether it stays open.
+fn mcp_written(mut ui: Ui, mut h: Hub, mut p: Picker) -> bool needs { Sys } {
+    let words: Vec<str> = match command_words(p.written(MCP_COMMAND)) {
+        .Some(list) => list,
+        .None => {
+            p.warning = "A quote is not closed"
+            p.field = 0
+            return true
+        },
+    }
+    let name: str = p.written(MCP_NAME)
+    if name.len() == 0 { name = usual_mcp_name(words) }
+    let m: McpServer = match new_mcp(h.config.dir, "", name, words, [], p.written(MCP_ABOUT), h.threads[0].cwd) {
+        .Ok(one) => one,
+        .Err(why) => {
+            p.field = if words.len() == 0 || why.contains("address") { 0 } else { 1 }
+            p.warning = why
+            return true
+        },
+    }
+    if h.mcp_now().find(m.name) is .Some(_) {
+        p.warning = "There is already one called ${m.name}"
+        p.field = 1
+        return true
+    }
+    // It is written down only once it is allowed, and until then it is in the form.
+    let q: Picker = mcp_question(m, h.config.home, h.config.settings.secret_env)
+    q.before = "new"
+    q.fields = []
+    q.asked = "${m.name}\n${p.written(MCP_COMMAND)}\n${p.written(MCP_ABOUT)}"
+    ui.picker = .Some(q)
+    false
+}
+
+/// It says yes to what is on screen and nothing else: `asked` has which one that is.
+priv fn mcp_question(m: McpServer, home: str, secrets: Vec<str>) -> Picker {
+    let q: Picker = new_picker("mcp-allow", if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }, [
+        Choice { id: "no", text: "No" },
+        Choice { id: "yes", text: "Yes", note: "when it is needed, in every session" },
+    ], "no")
+    q.question = true
+    q.body = m.warning(home, secrets)
+    q.about = m.name.clone()
+    q.asked = m.sha.clone()
+    q.help = "Enter answers · Esc goes back"
+    q
+}
+
+/// The answer to the question of whether one runs, or is taken off.
+fn mcp_answered(mut ui: Ui, mut h: Hub, p: Picker, yes: bool) needs { Sys } {
+    let parts: Vec<str> = if p.before == "new" { std.text.split(p.asked, "\n") } else { [] }
+    if !yes {
+        if p.before == "new" { ui.picker = .Some(mcp_form(parts[0], parts[1], parts[2])) } else { open_mcp(mut ui, mut h, p.about) }
+        return
+    }
+    let why: str = ""
+    if p.before == "new" {
+        why = match new_mcp(h.config.dir, "", parts[0], command_words(parts[1]) ?? [], [], parts[2], h.threads[0].cwd) {
+            .Ok(m) => add_mcp(h.config.dir, m),
+            .Err(problem) => problem,
+        }
+    } else if h.mcp_now().find(p.about) is .Some(m) {
+        if p.kind == "mcp-allow" && m.sha != p.asked {
+            let q: Picker = mcp_question(m, h.config.home, h.config.settings.secret_env)
+            q.warning = "It changed while you were reading. This is what it runs now"
+            ui.picker = .Some(q)
+            return
+        }
+        why = if p.kind == "mcp-remove" { remove_mcp(h.config.dir, m) } else { allow_mcp(h.config.dir, m) }
+    }
+    if why.len() > 0 {
+        ui_say(mut ui, BAD, "", why)
+    } else if p.kind == "mcp-allow" {
+        look_inside(mut ui, mut h, p.about)
+        return
+    }
+    open_mcp(mut ui, mut h, "")
+}
+
+/// Shows what is inside a server, which starts for that if it isn't running.
+priv fn look_inside(mut ui: Ui, mut h: Hub, name: str) needs { Sys } {
+    let m: McpServer = h.mcp_now().find(name) ?? return
+    let p: Picker = new_picker("mcp-inside", m.name, [], "")
+    p.about = name.clone()
+    let before: McpSight = h.servers.sight(m)
+    if m.state == .On && !before.ready { h.look_at_mcp(name) }
+    fill_inside(h, mut p, m, "")
+    ui.picker = .Some(p)
+}
+
+priv fn fill_inside(h: Hub, mut p: Picker, m: McpServer, problem: str) {
+    let seen: McpSight = h.servers.sight(m)
+    let list: Vec<Choice> = []
+    if m.state == .On {
+        for t in seen.tools { list.push(Choice { id: "tool:${t.name}", text: one_line(t.name), note: first_sentence(t.about) }) }
+        if seen.running { list.push(Choice { id: "again", text: "Start it again", style: ACCENT, note: "the next time that it is needed" }) }
+        list.push(Choice { id: "off", text: "Turn it off", style: ACCENT, note: "its tools are not there until you turn it on" })
+    } else { list.push(Choice { id: "on", text: "Turn it on", style: ACCENT }) }
+    p.offer(list, if p.choices.any({ c => c.id.starts_with("tool:") }) { p.selected_id() } else { "" })
+    p.table = true
+    p.title = "${m.name}${if m.state == .Off { ", which is off" } else if seen.ready { ": ${plural(seen.tools.len(), "tool")}" } else if problem.len() == 0 { ", which is starting" } else { "" }}"
+    p.body = ["It runs: ${m.command_line()}"]
+    if m.about.len() > 0 { p.body.push(m.about.clone()) }
+    p.warning = problem.clone()
+    p.help = "The model looks for the tool that it needs · Esc goes back"
+}
+
+/// A server that somebody looks inside of has answered, or can't.
+fn mcp_told(mut ui: Ui, mut h: Hub, name: str, data: std.json.Value) needs { Sys } {
+    if ui.picker is .Some(old) && old.kind == "mcp-inside" && old.about == name {
+        let m: McpServer = h.mcp_now().find(name) ?? return
+        let p: Picker = std.mem.replace(mut ui.picker, .None) ?? return
+        fill_inside(h, mut p, m, if j_bool_or(data, "failed", false) { one_line(j_str_or(data, "text", "")) } else { "" })
+        ui.picker = .Some(p)
+    }
+}
+
+/// What the lists of this file do with the choice `id`. Returns whether the list stays open.
+fn mcp_chosen(mut ui: Ui, mut h: Hub, mut p: Picker, id: str) -> bool needs { Sys } {
+    if p.kind == "mcp-allow" || p.kind == "mcp-remove" {
+        mcp_answered(mut ui, mut h, p, id == "yes")
+        return false
+    }
+    let name: str = if p.kind == "mcp" { id.clone() } else { p.about.clone() }
+    let m: McpServer = h.mcp_now().find(name) ?? return false
+    if p.kind == "mcp" {
+        if m.state == .New || m.state == .Changed {
+            ui.picker = .Some(mcp_question(m, h.config.home, h.config.settings.secret_env))
+            return false
+        }
+        if m.state == .Wrong || m.state == .Remote {
+            p.warning = "${m.name}: ${if m.state == .Remote { "pib can't use servers at an address yet, only programs that it starts here" } else { m.problem }}"
+            return true
+        }
+        look_inside(mut ui, mut h, name)
+        return false
+    }
+    if id == "again" { h.stop_mcp(name) } else if id == "on" || id == "off" {
+        let why: str = switch_mcp(m, id == "on")
+        if why.len() > 0 {
+            p.warning = why
+            return true
+        }
+    } else { return true }
+    open_mcp(mut ui, mut h, name)
+    false
+}
+
+/// One of the lists was left.
+fn mcp_left(mut ui: Ui, mut h: Hub, p: Picker) needs { Sys } {
+    if p.kind == "mcp-allow" || p.kind == "mcp-remove" { mcp_answered(mut ui, mut h, p, false) } else if p.kind != "mcp" { open_mcp(mut ui, mut h, p.about) }
+}
+
+/// Tells which servers are there and don't run.
+fn ui_mcp_notice(mut ui: Ui, mut h: Hub) needs { Sys } {
+    if runs_pi(h.options) || h.options.no_mcp { return }
+    let text: str = h.mcp_now().notice()
+    if text.len() > 0 { ui_say(mut ui, WARN, "", text) }
+}
+
+test "a server gets a name from its command" {
+    for (line, name) in [("npx -y @notionhq/notion-mcp-server", "notion"), ("npx -y @playwright/mcp@latest", "playwright"), ("uvx mcp-server-git --repository .", "git"), ("npx -y @modelcontextprotocol/server-filesystem /tmp", "filesystem"), ("/opt/tools/my server", "my"), ("npx -y chrome-devtools-mcp@latest", "chrome-devtools")] {
+        assert usual_mcp_name(command_words(line) ?? []) == name
+    }
+}

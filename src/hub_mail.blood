@@ -394,6 +394,7 @@ fn session_settled(mut h: Hub, i: u64, aborted: bool) needs { Sys } {
     // pi makes the file of a new session with the first reply.
     if i == 0 { hold_for_pi(mut h) }
     drop_questions(mut h, i)
+    forget_mcp(mut h, i)
     if h.threads[i].unacked > 0 { return }
     // It has tried again as often as it may: not every plan says why it takes no more.
     if h.capped.len() == 0 && !aborted && h.threads[i].error.starts_with("429 ") && h.payer(h.threads[i].model) == .Plan && h.others_at_work(i) {
@@ -447,6 +448,7 @@ priv fn ask_again(mut h: Hub, i: u64) needs { Sys } {
 /// A session's process ended or could not start.
 fn session_lost(mut h: Hub, i: u64, errors: str) needs { Sys } {
     drop_questions(mut h, i)
+    forget_mcp(mut h, i)
     if halt_lost(mut h, i) { return }
     if h.threads[i].closing {
         // As it was asked to, unless something came up in the meantime.

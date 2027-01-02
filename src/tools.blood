@@ -73,6 +73,9 @@ fn is_directory(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// The largest image that goes to a model, in bytes.
+const IMAGE_LIMIT: u64 = 3500000
+
 fn image_mime(b: [u8]) -> str {
     let n: u64 = b.len()
     if n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
@@ -326,6 +329,8 @@ pub fn tool_summary(name: str, args: std.json.Value) -> str {
     if name == "thread_grind" || name == "thread_delusional" { return brief(j_str_or(args, "goal", ""), 80) }
     if name == "thread_pick" { return "${if args.get_view("picks") is .Some(list) { list.len() } else { 0 }} ideas" }
     if name == "thread_send" { return brief("${j_str_or(args, "to", "")}: ${j_str_or(args, "message", "")}", 80) }
+    if name == "mcp_call" { return brief("${j_str_or(args, "server", "")} ${j_str_or(args, "tool", "")}${if args.get_view("arguments") is .Some(a) && a.encode() != "{}" { " ${a.encode()}" } else { "" }}", 80) }
+    if name == "mcp_tools" { return brief("${j_str_or(args, "server", "")}${if j_str_or(args, "search", "").len() > 0 { ": ${j_str_or(args, "search", "")}" } else { "" }}", 80) }
     if name == "thread_read" || name == "thread_stop" { return brief(j_str_or(args, "id", ""), 40) }
     ""
 }

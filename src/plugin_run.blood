@@ -302,7 +302,7 @@ fn all_says(doc: std.json.Value) -> Option<PluginSays> {
 
 /// The start of what a tool gives, within the limits of the other tools. What one of those gave, cut
 /// there and with a last line that says so, still fits.
-priv fn cut_answer(text: str) -> str {
+fn cut_answer(text: str) -> str {
     if truncate_head(text, MAX_LINES + 10, MAX_BYTES + 1000).by.len() == 0 { return text.clone() }
     let t: Truncation = truncate_head(text, MAX_LINES, MAX_BYTES)
     let kept: str = if t.first_line_exceeds { text[0..text.floor_char_boundary(MAX_BYTES)].clone() } else { t.content.clone() }

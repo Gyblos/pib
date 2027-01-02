@@ -67,18 +67,18 @@ priv fn put_stayer(mut s: Stayer, move child: std.sys.IoChild) needs { std.sys.P
 }
 
 /// Tells the guard of a group that starts (`+`) or that has ended (`-`).
-priv fn Stayers.tell_guard(mut c: Stayers, what: str, group: u64) needs { std.sys.Process } {
-    let guard: Option<std.sys.IoChild> = match move std.mem.replace(mut c.guard, .None) {
+fn tell_guard(mut guard: Option<std.sys.IoChild>, what: str, group: u64) needs { std.sys.Process } {
+    let there: Option<std.sys.IoChild> = match move std.mem.replace(mut guard, .None) {
         .Some(g) => .Some(move g),
         .None => start_stay_guard(),
     }
-    match move guard {
+    match move there {
         .Some(g) => {
-            let there: std.sys.IoChild = g
+            let one: std.sys.IoChild = g
             let line: std.bytes.Bytes = std.bytes.Bytes.new()
             line.push_str("$what $group\n")
-            feed(mut there, mut line)
-            match move std.mem.replace(mut c.guard, .Some(move there)) {
+            feed(mut one, mut line)
+            match move std.mem.replace(mut guard, .Some(move one)) {
                 .Some(old) => old.abort(),
                 .None => {},
             }
@@ -128,7 +128,7 @@ pub fn Stayers.start(mut c: Stayers, p: Plugin, program: str, cwd: str, secrets:
         for fd in reading_ends() {
             if !before.contains(fd) { c.all[k].outlets.push(fd) }
         }
-        c.tell_guard("+", group)
+        tell_guard(mut c.guard, "+", group)
         ""
     } catch {
         std.sys.IoError { kind, .. } => {
@@ -161,7 +161,7 @@ priv fn Stayers.end(mut c: Stayers, k: u64, why: str) needs { std.sys.Process } 
         .Some(child) => {
             let group: u64 = child.pid().to_u64()
             child.abort()
-            c.tell_guard("-", group)
+            tell_guard(mut c.guard, "-", group)
         },
         .None => {},
     }

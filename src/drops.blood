@@ -3,7 +3,6 @@
 namespace pib;
 
 /// The size that model providers take of an image, before it is written as text.
-priv const IMAGE_LIMIT: u64 = 3500000
 /// No more is read of one to make it smaller.
 priv const IMAGE_MOST: u64 = 60000000
 /// The columns of a name in the box.

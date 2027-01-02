@@ -1130,6 +1130,8 @@ priv fn handle(mut r: Rpc, mut agent: Agent, line: str) needs { Sys } {
         let doc: std.json.Value = j_parse(reply) ?? .Null
         let output: ToolOutput = if j_bool_or(command, "cancelled", false) || !doc.is_object() {
             error_output("Cancelled")
+        } else if doc.get_view("content") is .Some(content) {
+            ToolOutput { content: parse_content(content), is_error: j_bool_or(doc, "isError", false) }
         } else if j_bool_or(doc, "isError", false) {
             error_output(j_str_or(doc, "text", ""))
         } else {

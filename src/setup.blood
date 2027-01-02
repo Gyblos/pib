@@ -378,7 +378,7 @@ pub fn chosen_tools(o: Options, settings: Settings, plugins: PluginSet) -> Vec<T
     }
     for e in asked {
         let name: str = if changing > 0 { e[1..].clone() } else { e.clone() }
-        if !name.contains("*") && !known.contains(name) { fail SetupError { message: "Unknown tool \"$name\" (available: ${std.text.join(known, ", ")})" } }
+        if !name.contains("*") && !known.contains(name) && !is_mcp_tool(name) { fail SetupError { message: "Unknown tool \"$name\" (available: ${std.text.join(known, ", ")})" } }
     }
     let wanted: Vec<str> = if changing > 0 { change_tools(usual, asked) } else if o.tools.len() > 0 { asked } else { usual }
     let excluded: Vec<str> = comma_list(o.exclude_tools)
@@ -581,6 +581,8 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     let settings: Settings = config.settings.clone()
     // A request already says what they do, and the prompt stays the same without them.
     for t in plugins.tools() { tools.push(t.clone()) }
+    let mcp: McpSet = if o.no_mcp { McpSet {} } else { mcp_for(config, cwd) }
+    for t in mcp.specs(plugins.wants) { tools.push(t.clone()) }
     let agent: Agent = new_agent(session, model, system, move tools, cwd, config.home, settings)
     agent.thinking = clamp_level(agent.model, thinking)
     // What a new session starts with, so that opening it again finds the same.
@@ -591,6 +593,7 @@ pub fn agent_for(o: Options, config: Config, cwd: str, move session: Session) ->
     agent.offline = o.offline
     agent.programs = std.path.join(config.dir, "bin")
     if under_hub { agent.external = thread_tool_names() }
+    agent.use_mcp(mcp, under_hub)
     agent.counter.on = under_hub && env_get(COUNTS_CHANGES) is .Some(_)
     agent.kept = kept
     agent.hear_past()

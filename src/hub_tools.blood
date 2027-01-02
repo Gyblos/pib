@@ -27,6 +27,7 @@ fn session_request(mut h: Hub, i: u64, move doc: std.json.Value) needs { Sys } {
         answer(mut h, i, call_id, why, true)
         return
     }
+    if is_mcp_tool(tool) { return tool_mcp(mut h, i, call_id, tool, args) }
     if tool == "thread_spawn" {
         tool_spawn(mut h, i, call_id, args)
     } else if tool == "thread_swarm" {
@@ -109,6 +110,7 @@ pub fn Hub.forget_threads(mut h: Hub) needs { Sys } {
     for i in 1..h.threads.len() {
         let id: str = h.threads[i].id.clone()
         let _ = h.stop(id)
+        forget_mcp(mut h, i)
     }
     // What the block and the view knew of them goes with them.
     h.pulses = []

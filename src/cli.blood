@@ -41,6 +41,7 @@ pub struct Options {
     pub name: str = ""
     pub no_context_files: bool = false
     pub no_skills: bool = false
+    pub no_mcp: bool = false
     pub no_prompt_templates: bool = false
     pub prompt_templates: Vec<str> = []
     pub list_models: bool = false
@@ -177,6 +178,8 @@ pub fn parse_args(args: Vec<str>) -> Options fails { UsageError } {
             o.name = value
         } else if flag == "--no-context-files" || flag == "-nc" {
             o.no_context_files = true
+        } else if flag == "--no-mcp" {
+            o.no_mcp = true
         } else if flag == "--no-skills" || flag == "-ns" {
             o.no_skills = true
         } else if flag == "--prompt-template" {
@@ -234,6 +237,7 @@ pub const HELP: str = "pib - a coding agent with session threads, written in Blo
 usage: pib [options] [@files...] [messages...]
        pib auth               connect providers: ChatGPT, OpenRouter, plans or a key
        pib plugins [guide | check <file> | try <file> <question> | allow <file> | remove <name>]
+       pib mcp [add <name> -- <command> | allow <name> | check <name> | remove <name>]
        pib docs [<page> | find <words> | blood [<topic>]]
        pib self [unpack <folder> | build <folder> | guide]   its source, and building another pib
 
@@ -278,6 +282,7 @@ Prompt and tools
   --offline                 don't download the programs that grep and find need
   -nc, --no-context-files   ignore AGENTS.md and CLAUDE.md
   -ns, --no-skills          ignore skills
+  --no-mcp                  no MCP servers
   --skill <path>            load a skill from a file or folder (repeatable)
   --prompt-template <path>  load a /command from a markdown file or folder
   -np, --no-prompt-templates  ignore prompts/*.md

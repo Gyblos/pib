@@ -52,18 +52,7 @@ fn end_commands(mut h: Hub, i: u64) needs { std.sys.Process } {
     kill_groups(std.mem.replace(mut h.threads[i].groups, []))
 }
 
-fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } {
-    if groups.len() == 0 { return }
-    let cmd: std.sys.Command = std.sys.command("kill")
-    std.sys.arg(mut cmd, "-KILL")
-    std.sys.arg(mut cmd, "--")
-    for g in groups { std.sys.arg(mut cmd, "-$g") }
-    try {
-        let _ = std.sys.Process.run(cmd)?
-    } catch {
-        _ => {},
-    }
-}
+fn kill_groups(groups: Vec<u64>) needs { std.sys.Process } { signal_groups(groups, "KILL") }
 
 /// Whether thread `i` has nothing left to do that needs its process.
 fn Hub.may_close(h: Hub, i: u64) -> bool {
@@ -119,6 +108,7 @@ fn shared_args(mut args: Vec<str>, o: Options) {
     }
     if o.no_context_files { args.push("--no-context-files") }
     if o.no_skills { args.push("--no-skills") }
+    if o.no_mcp { args.push("--no-mcp") }
     if o.no_prompt_templates { args.push("--no-prompt-templates") }
     for path in o.prompt_templates { flag(mut args, "--prompt-template", path) }
     for path in o.skills { flag(mut args, "--skill", path) }

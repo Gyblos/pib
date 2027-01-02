@@ -33,7 +33,7 @@ fn Pulse.mark(mut p: Pulse, at: u64, doing: Doing) {
 
 fn tool_kind(name: str) -> Doing {
     if name == "edit" || name == "write" { return .Editing }
-    if name == "read" || name == "grep" || name == "find" || name == "ls" || name == "thread_read" || name == "thread_list" { return .Reading }
+    if name == "read" || name == "grep" || name == "find" || name == "ls" || name == "thread_read" || name == "thread_list" || name == "mcp_tools" { return .Reading }
     if name == "thread_wait" || starts_work(name) { return .Waiting }
     // To give work to a thread, or to stop it, is to write to it.
     if name.starts_with("thread_") { return .Writing }

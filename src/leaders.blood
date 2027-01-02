@@ -634,6 +634,7 @@ fn start_leader(mut all: Vec<Leader>, at: u64, o: Options, origin: str, n: NewLe
     }
     for w in warnings { ui_say(mut ui, WARN, "", w) }
     ui_plugin_notice(mut ui, hub)
+    ui_mcp_notice(mut ui, mut hub)
     ui_blank(mut ui)
     if mine.session.len() > 0 { ui_replay(mut ui, mut hub) }
     let watched: bool = hub.watch_user(all[at].hub.alarms)

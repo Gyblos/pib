@@ -310,15 +310,6 @@ These are not pi's extensions, which are TypeScript and need a JavaScript engine
 
 "Never" means while plugins stay this simple. We wrote four of the twenty (`folder-rules` is `claude-rules`); the rest is from reading them.
 
-## Could one bring MCP?
+## And MCP?
 
-On paper, yes; nobody has written it. It would be a plugin that stays, in Python or any other language. It starts the MCP server, answers `offers` with the server's tools, and passes each `tool` question on to it. Several questions can be open at once, and it may answer them in any order. A server has 20 seconds to say what it offers and up to 10 minutes for each call.
-
-What would be missing:
-
-- **A list of tools that changes.** They are the ones that you allowed: after a change you have to allow it again. And what you allow is the plugin's file, not the server that it starts.
-- **Images and files.** A tool of a plugin gives only text.
-- **Stopping one call.** Esc ends the whole server, which starts again when it is needed.
-- **One server for all.** Each thread that uses it would start its own.
-- **Finding tools when they are needed.** All of them go with every request, with what they cost.
-- **What a server asks of you or of the model.** For signing in, it can show you an address.
+pib has [MCP servers](mcp.md) without a plugin. A plugin can have a say in their calls: `tool_call` comes with the tool `mcp_call` and, in its arguments, `server`, `tool` and `arguments`.

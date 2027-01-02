@@ -7,6 +7,8 @@ priv const KEYBOARD: u64 = 1000000
 const ELSEWHERE: u64 = 1000001
 /// The token of what only has to wake up whoever sleeps: signals and the size of the window.
 priv const ALARM: u64 = 1000002
+/// The same for a program that the hub talks to and is no session.
+const ONLY_WAKES: u64 = 1000003
 /// How long to wait at most when something can't be watched.
 const BLIND_WAIT_NS: u64 = 10000000
 /// How long to sleep at most, with nothing to wait for. Everything that can happen wakes pib up;
