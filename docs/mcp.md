@@ -11,14 +11,14 @@ pib mcp add firecrawl --header 'Authorization: Bearer ${FIRECRAWL_API_KEY}' http
 pib mcp add sentry https://mcp.sentry.dev/mcp
 ```
 
-Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and asks you once. If you say yes, it starts the server, says which tools it has, and the sessions that are open have them from their next message on.
+Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and asks you once: whether it runs, and whether the model can also [change things](#only-looking) with it. If you say yes, it starts the server, says which tools it has, and the sessions that are open have them from their next message on.
 
 | | |
 |---|---|
 | `/mcp` | The servers you have and what each one is doing. Enter looks inside, where you can also turn it off or start it again |
 | `pib mcp` | The same from a terminal |
 | `pib mcp check [name]` | Starts it and says which tools it has, or why it does not work |
-| `pib mcp allow <name>` | For one that is written down and has not been allowed |
+| `pib mcp allow <name>` | For one that is written down and has not been allowed, or to change what the model can do with it: `--changes` lets it change things |
 | `pib mcp login <name>`, `pib mcp logout <name>` | [Signs in](#signing-in) to one, and ends that |
 | `pib mcp off <name>`, `pib mcp on <name>` | Leaves it out for a while |
 | `pib mcp remove <name>` | Takes it off |
@@ -28,7 +28,7 @@ Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and as
 
 Some servers want to know who you are, as those of Sentry, Notion and Linear do. When you add one in a terminal, pib opens the page to sign in by itself. In `/mcp` it says that it asks you to sign in: Enter looks inside, and **Sign in** opens the page. `pib mcp login <name>` does the same at any time.
 
-pib says where you sign in, and who gets what you allow when that is another address. Allow only what you want the model to use: it decides when. If the browser is on another machine it can't come back by itself: copy the address that it ends at and paste it in pib.
+pib says where you sign in, what it asks for, and who gets what you allow when that is another address. If the browser is on another machine it can't come back by itself: copy the address that it ends at and paste it in pib.
 
 - **What you allowed is in `mcp-auth.json`**, which only you can read, and which `read` and `grep` don't show to the model. It goes to that server and to who renews it, and to nobody else.
 - **pib renews it by itself.** When the server does not want it any more, or a tool needs more than you allowed, the model hears that you have to sign in, and can't do that for you.
@@ -44,11 +44,19 @@ pib registers itself as "pib" at each sign-in. Where only known apps can sign in
 }
 ```
 
-pib asks for all that the server says that it has, which may include changing things. `scope` in `oauth` asks for less: `"oauth": { "scope": "org:read" }`.
+pib asks for all that the server says that it has, which may include changing things: many services don't offer less. What the model can do with that is [another matter](#only-looking). `scope` in `oauth` asks for less: `"oauth": { "scope": "org:read" }`.
+
+## Only looking
+
+A server often has tools to look at things and others to change or delete them. Unless you say otherwise, the model only gets the first ones: when it tries another, nothing happens, and it hears that only you can allow it.
+
+You choose when you add a server, and can change your mind at any time: in `/mcp`, inside the server, with **Let it change things** and **Only let it look**, or with `pib mcp allow <name> --changes` and the same without it. It counts at once, for the sessions that are open too.
+
+Servers say of each tool whether it only looks (`readOnlyHint`), and pib takes their word for it. A tool that says nothing counts as one that changes things, so with some servers the model can't use any until you let it. This is a guard against mistakes of the model, and no protection from a server that lies.
 
 ## Before you say yes
 
-**A server can do anything that you can on this computer**, and the model decides when to use its tools. Only add those you trust. What pib does:
+**A server can do anything that you can on this computer**, and the model decides when to use those that you let it. Only add those you trust. What pib does:
 
 - **Nothing runs until you allow it.** That also goes for what you copy from elsewhere and for what comes with a project. With another command, folder or variable it is another server, and pib asks again. An entry such as `npx -y something` runs whatever its author publishes next: write the version (`something@1.2.3`) if that matters to you.
 - **It does not get the keys of your model providers**, only the variables that its entry names. The question shows them, and says so when one is a key of a provider.

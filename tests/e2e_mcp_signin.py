@@ -18,7 +18,7 @@ class Gate:
 
     def __init__(self, box, name="door", **how):
         # What a test may change: `meta` and `paper` go over what it says of itself and of the server.
-        self.how = {"life": 3600, "scopes": ["read", "offline_access"], "meta": {}, "paper": {}, "named": True, "iss": True, "registers": True, "method": "none", "slow": 0, "scope": "draw", "prefix": "", **how}
+        self.how = {"life": 3600, "scopes": ["read", "offline_access"], "meta": {}, "paper": {}, "named": True, "iss": True, "registers": True, "method": "none", "slow": 0, "scope": "draw", "prefix": "", "modes": [], **how}
         self.asked, self.keys, self.codes, self.live, self.revoked, self.refused = [], [], {}, set(), [], ""
         self.count, self.lock, self.more = 0, threading.Lock(), None
         outer = self
@@ -51,7 +51,7 @@ class Gate:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.door = log(box, name) + ".door"
         self.write({})
-        self.far = Far(box, name, "json", "door")
+        self.far = Far(box, name, "json", "door", *self.how["modes"])
         self.write({"/.well-known/oauth-protected-resource/mcp": {"resource": self.far.url, "authorization_servers": [self.url], "scopes_supported": ["read"], **self.how["paper"]}})
         browser = box.write("browser", '#!/bin/sh\necho "$1" >>"$0.log"\nexec curl -s -L -o "$0.html" "$1"\n', box.root)
         os.chmod(browser, 0o755)
@@ -158,7 +158,7 @@ def test_mcp_signin(box):
         p = box.pib("mcp", "check", check=1)
         assert "wants the user to sign in, which only they can do: in /mcp, or with `pib mcp login door`" in p.stderr, p
         p = box.pib("mcp", "login", "door", "--yes")
-        assert f"You sign in to door at {gate.url}, and {gate.far.url[:-4]} gets what you allow." in p.stdout and "Signed in to door\n" in p.stdout and "door works, with 7 tools" in p.stdout, p
+        assert f"You sign in to door at {gate.url}, and {gate.far.url[:-4]} gets what you allow. It asks for: read, offline_access." in p.stdout and "Signed in to door\n" in p.stdout and "door works, with 7 tools" in p.stdout, p
         app, page, trade = gate.went("register")[0], gate.went("authorize")[0], gate.went("token")[0]
         assert app["client_name"] == "pib" and app["token_endpoint_auth_method"] == "none" and app["redirect_uris"] == [page["redirect_uri"]] and re.fullmatch(r"http://127\.0\.0\.1:\d+/callback", page["redirect_uri"]), app
         assert page["resource"] == trade["resource"] == gate.far.url and page["scope"] == "read offline_access" and page["client_id"] == trade["client_id"] == "app-1" and "client_secret" not in trade, (page, trade)
@@ -239,7 +239,7 @@ def asks(gate):
 
 def test_mcp_signin_stopped(box):
     """A call that is stopped while its key is renewed is never made, under a hub or not, and the new key is kept. Who signs out meanwhile is out."""
-    with Gate(box) as gate:
+    with Gate(box, modes=["writes"]) as gate:
         box.pib("mcp", "login", "door", "--yes")
         name = f"door {gate.far.url}"
         for turn, flags in enumerate((["--no-threads"], ["--threads"])):
@@ -261,14 +261,23 @@ def test_mcp_signin_stopped(box):
             tell("prompt", message=scn(use("echo", "door", text=f"on {turn}"), say("END")))
             until("it goes on", lambda: called(f"on {turn}"))
             p.stdin.close(), p.stdout.close(), p.wait(15)
+        # What the user takes back while the key is renewed is not done either.
+        box.pib("mcp", "allow", "door", "--yes", "--changes")
+        gate.how["slow"] = 1.5
+        change(box, expires=1)
+        p = start(box, "--threads", "--no-session", scn(use("rename", "door"), say("END")))
+        until("it is renewed", lambda: len(asks(gate)) == 3)
+        box.pib("mcp", "allow", "door", "--yes", check=None)
+        p.communicate(timeout=20)
+        assert "rename may change things" in results(box.mock.requests()) and not any((m.get("params") or {}).get("name") == "rename" for m in heard(box, "door"))
         # Out, while another one is at it.
         gate.how["slow"] = 1
         change(box, expires=1)
         p = start(box, "--no-session", scn(use("echo", "door", text="too late"), say("END")))
-        until("it is renewed", lambda: len(asks(gate)) == 3)
+        until("it is renewed", lambda: len(asks(gate)) == 4)
         box.pib("mcp", "logout", "door", "--yes")
         p.communicate(timeout=20)
-        assert kept(box) == {} and gate.revoked == ["refresh-3", "refresh-4"], gate.revoked
+        assert kept(box) == {} and gate.revoked == ["refresh-4", "refresh-5"], gate.revoked
 
 
 def test_mcp_signin_odd(box):
@@ -354,6 +363,8 @@ def test_mcp_signin_paste(box):
         t = box.term("mcp", "add", "again", gate.far.url)
         assert t.wait_for(r"Let the MCP server again run\?"), t.screen.text()
         t.send("y\r")
+        assert t.wait_for(r"Can the model also change things with again\?"), t.screen.text()
+        t.send("n\r")
         assert t.wait_for(r"wants the user to sign in[\s\S]*Your browser is opening this page[\s\S]*Signed in to again[\s\S]*again works, with 7 tools"), t.screen.text()
 
 
