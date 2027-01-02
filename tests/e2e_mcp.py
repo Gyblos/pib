@@ -248,7 +248,7 @@ def test_mcp_choose(box):
         t = box.term("mcp", "add", name, "--", *command(box, name, *modes))
         assert t.wait_for(rf"Let the MCP server {name} run\?"), t.screen.text()
         t.send("y\r")
-        for answer, asks in zip(answers, (r"1  Read only: 7 tools, echo[\s\S]*2  Read and write: all 9, also erase, rename[\s\S]*Enter for 1:", r"Read only: echo[\s\S]*May change things: erase, rename[\s\S]*Their names", r'no tool called "nope"[\s\S]*Their names')):
+        for answer, asks in zip(answers, (r"1  Read only \(7 tools\): echo[\s\S]*2  Read and write \(all 9\): also erase, rename[\s\S]*Enter for 1:", r"Read only: echo[\s\S]*May change things: erase, rename[\s\S]*Their names", r'no tool called "nope"[\s\S]*Their names')):
             assert t.wait_for(asks), t.screen.text()
             t.send(answer)
         assert t.wait_for(r"The model can use (7|all|2) "), t.screen.text()
@@ -310,7 +310,7 @@ def test_mcp_choice_kept(box):
     # Another one answers while the question is open.
     box.pib("mcp", "on", "mock", "--yes")
     box.pib("mcp", "allow", "mock", "--yes", "--write")
-    asks = r"2  Read and write: all 9[\s\S]*Enter for 2:\s*$"
+    asks = r"2  Read and write \(all 9\)[\s\S]*Enter for 2:\s*$"
     t = box.term("mcp", "allow", "mock")
     assert t.wait_for(asks), t.screen.text()
     t.send("all\r")

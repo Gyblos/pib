@@ -295,8 +295,8 @@ priv fn picked_tools(tools: Vec<McpTool>, text: str) -> Result<Vec<str>, str> {
 priv fn ask_reach(m: McpServer, tools: Vec<McpTool>) -> Option<McpReach> needs { Sys } {
     let (reading, rest) = sorted_tools(tools)
     let _ = out_line("\nWhat can the model use of ${m.name}?")
-    let _ = out_line(if tools.len() == 0 { "  1  Read only" } else if reading.len() > 0 { "  1  Read only: ${plural(reading.len(), "tool")}, ${some_names(tool_names(reading), 80)}" } else { "  1  None for now, as it doesn't say of any that it only reads" })
-    let _ = out_line("  2  Read and write${if tools.len() > 0 { ": all ${tools.len()}" } else { "" }}${if rest.len() > 0 { ", also ${some_names(tool_names(rest), 80)}" } else { "" }}")
+    let _ = out_line(if tools.len() == 0 { "  1  Read only" } else if reading.len() > 0 { "  1  Read only (${plural(reading.len(), "tool")}): ${some_names(tool_names(reading), 55)}" } else { "  1  None for now, as it doesn't say of any that it only reads" })
+    let _ = out_line("  2  Read and write${if tools.len() > 0 { " (all ${tools.len()})" } else { "" }}${if rest.len() > 0 { ": also ${some_names(tool_names(rest), 50)}" } else { "" }}")
     if tools.len() > 0 { let _ = out_line("  3  Choose the tools") }
     let usual: str = match m.reach {
         .All => "2",
@@ -328,7 +328,7 @@ priv fn tell_reach(m: McpServer, tools: Vec<McpTool>) needs { Sys } {
     if tools.len() == 0 { return }
     let rest: Vec<str> = []
     for t in tools { if !m.reach.lets(t.name, t.looks) { rest.push(t.name.clone()) } }
-    let _ = out_line("${reach_told(m, tools)}${if rest.len() > 0 { "\nNot ${if rest.len() == tools.len() { "these" } else { "the other ${rest.len()}" }}${if m.reach is .These { .. } { "" } else { ", which may change things" }}: ${some_names(rest, 120)}\n`pib mcp allow ${m.name}` changes that" } else { "" }}")
+    let _ = out_line("${reach_told(m, tools)}${if rest.len() > 0 { "\nNot ${if rest.len() == tools.len() { "these" } else { "the other ${rest.len()}" }}${if m.reach is .These { .. } { "" } else { ", which may change things" }}: ${some_names(rest, 40)}\n`pib mcp allow ${m.name}` changes that" } else { "" }}")
 }
 
 /// What the model can use of `m`, which has `tools`, in a line.
@@ -337,7 +337,7 @@ fn reach_told(m: McpServer, tools: Vec<McpTool>) -> str {
     for t in tools { if m.reach.lets(t.name, t.looks) { names.push(t.name.clone()) } }
     if names.len() == 0 { return "The model can't use any of its tools" }
     let which: str = if names.len() == tools.len() { "all its tools" } else { "${names.len()} of its ${tools.len()} tools${if m.reach is .These { .. } { "" } else { ", which only read" }}" }
-    "The model can use $which: ${some_names(names, 120)}"
+    "The model can use $which: ${some_names(names, 50)}"
 }
 
 /// The same of one that may not run now, in a few words.
